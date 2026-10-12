@@ -16,6 +16,7 @@ RViz에서 `/bt/goal_pose`로 목적지를 찍으면, 로봇이 아래 순서로
 |---|---|
 | [TEAM_ROLES.md](TEAM_ROLES.md) | 4인 업무 분담, 확정한 이름(Blackboard 키, 서비스, 노드, 브랜치) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 협업 규칙: 브랜치, 커밋 메시지, Pull Request |
+| [TODO.md](TODO.md) | 할 일 체크리스트: 팀 준비, 공통, 역할별, 통합 테스트, 제출 |
 
 ## 폴더 구조 (예정)
 
@@ -25,6 +26,7 @@ RViz에서 `/bt/goal_pose`로 목적지를 찍으면, 로봇이 아래 순서로
 ├── capture_service/         # 사진 찍는 ROS 2 Service 패키지
 ├── docs/                    # 실행 매뉴얼, 시연 자료
 ├── TEAM_ROLES.md
+├── TODO.md
 └── CONTRIBUTING.md
 ```
 
