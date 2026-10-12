@@ -9,7 +9,7 @@
 | 1번: 트리거·위치 | | RViz에 SetGoal 도구 추가 후 토픽을 `/bt/goal_pose`로 변경. 목표 수신 여부를 확인하는 Condition 노드. 출발 전 처음 위치를 Blackboard에 저장. 시나리오 폴더와 `config.yaml` 뼈대 | RViz 설정 파일, Condition 노드, 위치 저장 코드, 폴더 뼈대 | RViz에서 클릭하면 `goal_pose`, `home_pose`가 Blackboard에 들어가는지 로그로 확인 |
 | 2번: 이동 | | `MoveToGoal`, `Return` Action 노드 (Nav2 `/navigate_to_pose`의 Action Client) | `bt_nodes.py`의 이동 노드 2개 | Blackboard에 좌표를 직접 넣고 로봇이 가는지 확인 |
 | 3번: 사진 | | 사진 찍는 ROS Service 노드 (`/TurtleBot3Burger/front_camera/image_color` 수신 후 이미지 저장). BT의 `CaptureImage` 노드 (Service Client) | 별도 Service 노드, `bt_nodes.py`의 노드 1개 | `ros2 service call`로 사진 파일이 생기는지 확인 |
-| 4번: 통합·문서 | | git 저장소 생성과 병합 관리. `default_bt.xml`로 나무 조립. 전체 시나리오 테스트. 실행 매뉴얼과 시연 영상 | 저장소, 나무 XML, 매뉴얼, 영상 | 항상 `SUCCESS`를 돌려주는 가짜 노드로 나무 구조를 먼저 검증 |
+| 4번: 통합·문서 | 팀장 | git 저장소 생성과 병합 관리. `default_bt.xml`로 나무 조립. 전체 시나리오 테스트. 실행 매뉴얼과 시연 영상 | 저장소, 나무 XML, 매뉴얼, 영상 | 항상 `SUCCESS`를 돌려주는 가짜 노드로 나무 구조를 먼저 검증 |
 
 최종 통합 테스트는 4명이 함께 한다.
 
@@ -19,21 +19,29 @@
 - py_bt_ros를 clone 해서 Simple Demo(turtlesim 예제) 실행해 보기
 - `modules/base_bt_nodes_ros.py` 읽기
 
-## 먼저 통일할 이름 (제안값, 팀에서 확정 필요)
+## 확정한 이름
 
-| 항목 | 제안 |
+| 항목 | 값 |
 |---|---|
 | Blackboard 키: 목적지 | `goal_pose` |
 | Blackboard 키: 처음 위치 | `home_pose` |
 | 사진 서비스 이름 | `/capture_image` |
 | 사진 서비스 타입 | `std_srvs/srv/Trigger` |
-| BT 노드 이름 | `MoveToGoal`, `CaptureImage`, `Return` (노션의 가제) |
-| 시나리오 폴더 이름 | 미정 |
-| 사진 저장 위치와 파일 이름 | 미정 |
+| BT Condition 노드 (1번) | `GoalReceived` |
+| BT Action 노드: 처음 위치 저장 (1번) | `SaveHomePose` |
+| BT Action 노드: 이동 (2번) | `MoveToGoal`, `Return` |
+| BT Action 노드: 사진 (3번) | `CaptureImage` |
+| 사진 Service 노드 (3번) | 패키지 `capture_service`, 노드 `capture_image_server` |
+| 시나리오 폴더 | `scenarios/tb3_capture/` |
+| 사진 저장 위치 | `~/bt_captures/` |
+| 사진 파일 이름 | `capture_YYYYMMDD_HHMMSS.png` |
+| 브랜치 이름 | `feature/1-trigger`, `feature/2-move`, `feature/3-capture`, `feature/4-integration` |
+
+바꿔야 할 이유가 생기면 팀장에게 말하고 이 표를 먼저 고친다.
 
 ## 진행 순서
 
-1. 첫 모임에서 위 이름 확정
+1. 1~3번 담당 정하기 (이름은 위 표로 확정됨)
 2. 4번이 저장소와 폴더 뼈대를 올림 (1번과 같이 정리)
 3. 1, 2, 3번이 동시에 개발
 4. 4번이 병합하고 4명이 함께 전체 시나리오 테스트
@@ -48,4 +56,4 @@
 ## 확인이 필요한 것
 
 - 과제 페이지에 제출물과 배점이 적혀 있지 않다. 매뉴얼과 영상 제출 여부는 강의 공지로 확인한다.
-- Blackboard 사용법은 py_bt_ros 코드를 확인한 뒤 확정한다.
+- Blackboard에 값을 넣고 읽는 방법은 py_bt_ros 코드를 확인한 뒤 확정한다. 키 이름은 위 표대로 쓴다.
