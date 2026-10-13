@@ -2,10 +2,12 @@
 
 from copy import deepcopy
 
+from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from nav2_msgs.action import NavigateToPose
 
 from modules.base_bt_nodes import Node, Status
-from modules.base_bt_nodes_ros import ConditionWithROSTopics
+from modules.base_bt_nodes_ros import ActionWithROSAction, ConditionWithROSTopics
 
 
 class GoalReceived(ConditionWithROSTopics):
@@ -69,3 +71,75 @@ class SaveHomePose(Node):
         )
         self.status = Status.SUCCESS
         return self.status
+
+
+class MoveToGoal(ActionWithROSAction):
+    """Send blackboard['goal_pose'] to Nav2 once and wait for its result."""
+
+    def __init__(self, name, agent):
+        super().__init__(name, agent, (NavigateToPose, "/navigate_to_pose"))
+        self._active_goal_pose = None
+        self._rejection_reason = None
+
+    def _build_goal(self, agent, blackboard):
+        pose = blackboard.get("goal_pose")
+        if not isinstance(pose, PoseStamped) or not pose.header.frame_id:
+            self.ros.node.get_logger().error("goal_pose must be a PoseStamped with a frame_id")
+            blackboard["handled_goal_pose"] = pose
+            blackboard["nav_result"] = "invalid_goal"
+            return None
+
+        self._active_goal_pose = pose
+        request = NavigateToPose.Goal()
+        # Keep RViz's simulation-time stamp; the bridge node does not set use_sim_time.
+        request.pose = deepcopy(pose)
+        self.ros.node.get_logger().info("Sending goal to /navigate_to_pose")
+        return request
+
+    def _on_goal_response(self, future):
+        try:
+            goal_handle = future.result()
+        except Exception as exc:
+            self._rejection_reason = str(exc)
+            self._phase = "rejected"
+            return
+        if not goal_handle.accepted:
+            self._rejection_reason = "Nav2 rejected the goal"
+            self._phase = "rejected"
+            return
+        self._goal_handle = goal_handle
+        self._result_future = goal_handle.get_result_async()
+        self._phase = "running"
+
+    async def run(self, agent, blackboard):
+        if self._phase == "rejected":
+            blackboard["handled_goal_pose"] = self._active_goal_pose
+            blackboard["nav_result"] = "rejected"
+            self.ros.node.get_logger().error(self._rejection_reason or "Nav2 goal failed")
+            self._phase = "idle"
+            self.status = Status.FAILURE
+            return self.status
+        return await super().run(agent, blackboard)
+
+    def _interpret_result(self, result, agent, blackboard, status_code=None):
+        blackboard["handled_goal_pose"] = self._active_goal_pose
+        if status_code == GoalStatus.STATUS_SUCCEEDED:
+            blackboard["nav_result"] = "succeeded"
+            self.ros.node.get_logger().info("Nav2 goal succeeded")
+            return Status.SUCCESS
+
+        if status_code == GoalStatus.STATUS_CANCELED:
+            blackboard["nav_result"] = "canceled"
+        else:
+            blackboard["nav_result"] = "aborted"
+        self.ros.node.get_logger().error(f"Nav2 goal failed: {blackboard['nav_result']}")
+        return Status.FAILURE
+
+    def halt(self):
+        # The Sequence halts its children after a completed result. Do not cancel
+        # a goal that Nav2 has already completed.
+        if self._phase in ("sending", "running"):
+            super().halt()
+        self._goal_handle = None
+        self._result_future = None
+        self._phase = "idle"
