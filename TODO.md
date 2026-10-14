@@ -37,7 +37,7 @@
 - [ ] `MoveToGoal` Action 노드: `goal_pose`를 Nav2 `/navigate_to_pose`로 전송 (2번에서 이관)
 - [ ] `scenarios/tb3_capture/` 폴더와 `config.yaml` 뼈대
 - [x] PR 열기 (#2)
-- [ ] PR #2 리뷰 반영: `BTNodeList` 등록 틀 추가, `/amcl_pose` QoS 확인
+- [x] PR #2 리뷰 반영 (합침): `BTNodeList` 등록 틀 추가, `/amcl_pose` QoS 확인
 
 ### 2번: 이동 — 송우주 (`feature/2-move`)
 
