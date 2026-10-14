@@ -6,8 +6,22 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
 
-from modules.base_bt_nodes import Node, Status
+from modules.base_bt_nodes import (
+    BTNodeList,
+    Node,
+    Status,
+    Sequence,
+    Fallback,
+    ReactiveSequence,
+    ReactiveFallback,
+)
 from modules.base_bt_nodes_ros import ActionWithROSAction, ConditionWithROSTopics
+
+
+CUSTOM_ACTION_NODES = ["SaveHomePose", "MoveToGoal"]
+CUSTOM_CONDITION_NODES = ["GoalReceived"]
+BTNodeList.ACTION_NODES.extend(CUSTOM_ACTION_NODES)
+BTNodeList.CONDITION_NODES.extend(CUSTOM_CONDITION_NODES)
 
 
 class GoalReceived(ConditionWithROSTopics):
