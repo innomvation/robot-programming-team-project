@@ -41,11 +41,13 @@
 
 ### 2번: 이동 — 송우주 (`feature/2-move`)
 
-- [ ] `/navigate_to_pose` 액션을 명령줄로 보내 로봇이 가는지 먼저 확인
-- [ ] `Return` Action 노드: `home_pose`를 Nav2 `/navigate_to_pose`로 전송 (1번의 `MoveToGoal` 참고)
-- [ ] 이동 실패 처리: 갈 수 없는 목적지, Nav2 거부·취소 시 BT가 멈추지 않고 실패로 끝나는지
-- [ ] 이동 중 `RUNNING`, 도착 `SUCCESS`, 실패 `FAILURE`가 맞게 나오는지 확인
-- [ ] PR 열기
+- [x] `/navigate_to_pose` 액션을 명령줄로 보내 로봇이 가는지 먼저 확인
+- [x] `Return` Action 노드: `home_pose`를 Nav2 `/navigate_to_pose`로 전송 (1번의 `MoveToGoal` 참고)
+- [x] 이동 실패 처리: 갈 수 없는 목적지, Nav2 거부·취소 시 BT가 멈추지 않고 실패로 끝나는지
+- [x] 이동 중 `RUNNING`, 도착 `SUCCESS`, 실패 `FAILURE`가 맞게 나오는지 확인
+- [x] PR 열기 (#3)
+
+> 검증: Humble에서 명령줄 이동·Return 복귀 성공, 18개 테스트 통과. 거절·ABORTED·CANCELED·타임아웃은 테스트 대역으로 실패 반환을 확인했다. Jazzy 전체 통합은 팀장 PC에서 별도 확인한다.
 
 ### 3번: 사진 — 유하민 (`feature/3-capture`)
 
