@@ -10,8 +10,8 @@
 - [x] 이름 확정 (Blackboard 키, 서비스, 노드, 브랜치)
 - [x] 협업 규칙과 PR·이슈 양식 올리기
 - [x] 만료된 초대 다시 보내고 팀원에게 안내 (수락, 담당 고르기, 노션 체크)
-- [ ] 팀원 3명 저장소 초대 수락 확인
-- [ ] 1~3번 담당 정하고 `TEAM_ROLES.md` 이름 칸 채우기
+- [x] 팀원 3명 저장소 초대 수락 확인
+- [x] 1~3번 담당 정하고 `TEAM_ROLES.md` 이름 칸 채우기 (김정후 1번, 송우주 2번, 유하민 3번)
 - [x] 마감일 확인: 10월 25일 (강의 공지)
 - [ ] 제출 방법 확인 (강의 공지)
 
@@ -28,7 +28,7 @@
 
 ## 2. 역할별
 
-### 1번: 트리거·위치 (`feature/1-trigger`)
+### 1번: 트리거·위치 — 김정후 (`feature/1-trigger`)
 
 - [ ] RViz에 SetGoal 도구 추가, 토픽을 `/bt/goal_pose`로 변경하고 설정 저장
 - [ ] RViz에서 클릭하면 `/bt/goal_pose`가 나오는지 `ros2 topic echo`로 확인
@@ -37,7 +37,7 @@
 - [ ] `scenarios/tb3_capture/` 폴더와 `config.yaml` 뼈대
 - [ ] PR 열기
 
-### 2번: 이동 (`feature/2-move`)
+### 2번: 이동 — 송우주 (`feature/2-move`)
 
 - [ ] `/navigate_to_pose` 액션을 명령줄로 보내 로봇이 가는지 먼저 확인
 - [ ] `MoveToGoal` Action 노드: `goal_pose`를 Nav2 `/navigate_to_pose`로 전송
@@ -45,7 +45,7 @@
 - [ ] 이동 중 `RUNNING`, 도착 `SUCCESS`, 실패 `FAILURE`가 맞게 나오는지 확인
 - [ ] PR 열기
 
-### 3번: 사진 (`feature/3-capture`)
+### 3번: 사진 — 유하민 (`feature/3-capture`)
 
 - [ ] `/TurtleBot3Burger/front_camera/image_color` 토픽이 나오는지 확인
 - [ ] `capture_service` 패키지, `capture_image_server` 노드: `/capture_image` (`std_srvs/srv/Trigger`) 요청을 받으면 최신 이미지를 `~/bt_captures/capture_YYYYMMDD_HHMMSS.png`로 저장
@@ -53,7 +53,7 @@
 - [ ] `CaptureImage` Action 노드: `/capture_image` 서비스 호출
 - [ ] PR 열기
 
-### 4번: 통합·문서 (`feature/4-integration`)
+### 4번: 통합·문서 — 팀장 (`feature/4-integration`)
 
 - [ ] 항상 `SUCCESS`를 돌려주는 가짜 노드로 `default_bt.xml` 나무 구조 먼저 만들기
 - [ ] 1~3번 PR 검토하고 합치기
