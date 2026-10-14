@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root BTCPP_format="4">
+  <BehaviorTree ID="tb3_capture">
+    <Sequence>
+      <GoalReceived/>
+      <SaveHomePose/>
+      <MoveToGoal/>
+      <!-- CaptureImage 자리: 3번 PR이 합쳐지면 교체 -->
+      <AlwaysSuccess/>
+      <Return/>
+    </Sequence>
+  </BehaviorTree>
+</root>
