@@ -6,12 +6,14 @@
 
 | 담당 | 이름 | 맡는 일 | 결과물 | 혼자 테스트하는 방법 |
 |---|---|---|---|---|
-| 1번: 트리거·위치 | 김정후 | RViz에 SetGoal 도구 추가 후 토픽을 `/bt/goal_pose`로 변경. 목표 수신 여부를 확인하는 Condition 노드. 출발 전 처음 위치를 Blackboard에 저장. 시나리오 폴더와 `config.yaml` 뼈대 | RViz 설정 파일, Condition 노드, 위치 저장 코드, 폴더 뼈대 | RViz에서 클릭하면 `goal_pose`, `home_pose`가 Blackboard에 들어가는지 로그로 확인 |
-| 2번: 이동 | 송우주 | `MoveToGoal`, `Return` Action 노드 (Nav2 `/navigate_to_pose`의 Action Client) | `bt_nodes.py`의 이동 노드 2개 | Blackboard에 좌표를 직접 넣고 로봇이 가는지 확인 |
+| 1번: 트리거·위치 | 김정후 | RViz에 SetGoal 도구 추가 후 토픽을 `/bt/goal_pose`로 변경. 목표 수신 여부를 확인하는 Condition 노드. 출발 전 처음 위치를 Blackboard에 저장. `MoveToGoal` Action 노드 (Nav2 `/navigate_to_pose`). 시나리오 폴더와 `config.yaml` 뼈대 | RViz 설정 파일, Condition 노드, 위치 저장 코드, `MoveToGoal`, 폴더 뼈대 | RViz에서 클릭하면 `goal_pose`, `home_pose`가 Blackboard에 들어가는지 로그로 확인 |
+| 2번: 이동 | 송우주 | `Return` Action 노드 (`home_pose`로 이동, 1번의 `MoveToGoal` 참고). 이동 실패 처리 (갈 수 없는 목적지, Nav2 거부·취소) | `bt_nodes.py`의 `Return` 노드, 실패 처리 | Blackboard에 좌표를 직접 넣고 로봇이 가는지 확인 |
 | 3번: 사진 | 유하민 | 사진 찍는 ROS Service 노드 (`/TurtleBot3Burger/front_camera/image_color` 수신 후 이미지 저장). BT의 `CaptureImage` 노드 (Service Client) | 별도 Service 노드, `bt_nodes.py`의 노드 1개 | `ros2 service call`로 사진 파일이 생기는지 확인 |
 | 4번: 통합·문서 | 팀장 | git 저장소 생성과 병합 관리. `default_bt.xml`로 나무 조립. 전체 시나리오 테스트. 실행 매뉴얼과 시연 영상 | 저장소, 나무 XML, 매뉴얼, 영상 | 항상 `SUCCESS`를 돌려주는 가짜 노드로 나무 구조를 먼저 검증 |
 
 최종 통합 테스트는 4명이 함께 한다.
+
+> 10월 14일 조정: `MoveToGoal`은 1번(김정후)이 PR #2에서 이미 구현해 1번으로 옮겼다. 2번은 `Return`과 이동 실패 처리를 맡는다.
 
 ## 4명 모두 각자 할 일
 
@@ -29,7 +31,7 @@
 | 사진 서비스 타입 | `std_srvs/srv/Trigger` |
 | BT Condition 노드 (1번) | `GoalReceived` |
 | BT Action 노드: 처음 위치 저장 (1번) | `SaveHomePose` |
-| BT Action 노드: 이동 (2번) | `MoveToGoal`, `Return` |
+| BT Action 노드: 이동 | `MoveToGoal` (1번), `Return` (2번) |
 | BT Action 노드: 사진 (3번) | `CaptureImage` |
 | 사진 Service 노드 (3번) | 패키지 `capture_service`, 노드 `capture_image_server` |
 | 시나리오 폴더 | `scenarios/tb3_capture/` |

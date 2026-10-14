@@ -34,14 +34,16 @@
 - [ ] RViz에서 클릭하면 `/bt/goal_pose`가 나오는지 `ros2 topic echo`로 확인
 - [ ] `GoalReceived` Condition 노드: 목표를 받으면 Blackboard `goal_pose`에 저장
 - [ ] `SaveHomePose` Action 노드: 출발 전 현재 위치를 Blackboard `home_pose`에 저장
+- [ ] `MoveToGoal` Action 노드: `goal_pose`를 Nav2 `/navigate_to_pose`로 전송 (2번에서 이관)
 - [ ] `scenarios/tb3_capture/` 폴더와 `config.yaml` 뼈대
-- [ ] PR 열기
+- [x] PR 열기 (#2)
+- [ ] PR #2 리뷰 반영: `BTNodeList` 등록 틀 추가, `/amcl_pose` QoS 확인
 
 ### 2번: 이동 — 송우주 (`feature/2-move`)
 
 - [ ] `/navigate_to_pose` 액션을 명령줄로 보내 로봇이 가는지 먼저 확인
-- [ ] `MoveToGoal` Action 노드: `goal_pose`를 Nav2 `/navigate_to_pose`로 전송
-- [ ] `Return` Action 노드: `home_pose`를 Nav2 `/navigate_to_pose`로 전송
+- [ ] `Return` Action 노드: `home_pose`를 Nav2 `/navigate_to_pose`로 전송 (1번의 `MoveToGoal` 참고)
+- [ ] 이동 실패 처리: 갈 수 없는 목적지, Nav2 거부·취소 시 BT가 멈추지 않고 실패로 끝나는지
 - [ ] 이동 중 `RUNNING`, 도착 `SUCCESS`, 실패 `FAILURE`가 맞게 나오는지 확인
 - [ ] PR 열기
 
