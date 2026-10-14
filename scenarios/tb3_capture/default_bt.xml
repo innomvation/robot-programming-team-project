@@ -5,8 +5,10 @@
       <GoalReceived/>
       <SaveHomePose/>
       <MoveToGoal/>
-      <!-- CaptureImage 자리: 3번 PR이 합쳐지면 교체 -->
-      <AlwaysSuccess/>
+      <Fallback>
+        <CaptureImage/>
+        <AlwaysSuccess/>
+      </Fallback>
       <Return/>
     </Sequence>
   </BehaviorTree>
