@@ -22,7 +22,7 @@ from modules.base_bt_nodes import (
 from modules.base_bt_nodes_ros import ActionWithROSAction, ConditionWithROSTopics
 
 
-CUSTOM_ACTION_NODES = ["SaveHomePose", "MoveToGoal"]
+CUSTOM_ACTION_NODES = ["SaveHomePose", "MoveToGoal", "Return"]
 CUSTOM_CONDITION_NODES = ["GoalReceived"]
 BTNodeList.ACTION_NODES.extend(CUSTOM_ACTION_NODES)
 BTNodeList.CONDITION_NODES.extend(CUSTOM_CONDITION_NODES)
