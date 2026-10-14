@@ -14,6 +14,7 @@ from datetime import datetime
 import cv2
 import rclpy
 from cv_bridge import CvBridge, CvBridgeError
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -28,7 +29,9 @@ class CaptureImageServer(Node):
         self.declare_parameter('image_topic', '/TurtleBot3Burger/front_camera/image_color')
         self.declare_parameter('save_dir', '~/bt_captures')
         # 마지막 이미지가 이보다 오래됐으면 카메라가 멈춘 것으로 보고 실패 처리 (0 이하면 검사 안 함)
-        self.declare_parameter('max_image_age_sec', 2.0)
+        # dynamic_typing: -p max_image_age_sec:=0 처럼 정수로 넘겨도 받는다
+        self.declare_parameter(
+            'max_image_age_sec', 2.0, ParameterDescriptor(dynamic_typing=True))
 
         image_topic = self.get_parameter('image_topic').value
         self.save_dir = os.path.expanduser(self.get_parameter('save_dir').value)
