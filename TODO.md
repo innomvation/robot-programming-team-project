@@ -51,11 +51,13 @@
 
 ### 3번: 사진 — 유하민 (`feature/3-capture`)
 
-- [ ] `/TurtleBot3Burger/front_camera/image_color` 토픽이 나오는지 확인
-- [ ] `capture_service` 패키지, `capture_image_server` 노드: `/capture_image` (`std_srvs/srv/Trigger`) 요청을 받으면 최신 이미지를 `~/bt_captures/capture_YYYYMMDD_HHMMSS.png`로 저장
-- [ ] `ros2 service call /capture_image std_srvs/srv/Trigger`로 사진 파일이 생기는지 확인
-- [ ] `CaptureImage` Action 노드: `/capture_image` 서비스 호출
-- [ ] PR 열기
+- [x] `/TurtleBot3Burger/front_camera/image_color` 토픽이 나오는지 확인
+- [x] `capture_service` 패키지, `capture_image_server` 노드: `/capture_image` (`std_srvs/srv/Trigger`) 요청을 받으면 최신 이미지를 `~/bt_captures/capture_YYYYMMDD_HHMMSS.png`로 저장
+- [x] `ros2 service call /capture_image std_srvs/srv/Trigger`로 사진 파일이 생기는지 확인
+- [x] `CaptureImage` Action 노드: `/capture_image` 서비스 호출
+- [x] PR 열기 (#5)
+
+> 검증: Jazzy + Webots TurtleBot3에서 카메라 토픽(640px, `bgra8`) 확인, `ros2 service call`로 PNG 저장 확인, 11개 테스트 통과. py_bt_ros에서 `CaptureImage`가 성공 시 SUCCESS, 서버 실패 응답·서버 없음(10초) 시 FAILURE인 것을 확인했다. Humble 실행과 전체 시나리오는 통합 테스트에서 확인한다.
 
 ### 4번: 통합·문서 — 팀장 (`feature/4-integration`)
 
