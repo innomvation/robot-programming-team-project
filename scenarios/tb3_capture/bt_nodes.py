@@ -330,3 +330,76 @@ class Return(ActionWithROSAction):
         with self._lock:
             attempts = self._pending + ([self._attempt] if self._attempt else [])
             return any(a['sent'] is not None and not a['done'] for a in attempts)
+
+
+from std_srvs.srv import Trigger
+from modules.base_bt_nodes_ros import ActionWithROSService
+
+
+class CaptureImage(ActionWithROSService):
+    """Call /capture_image (std_srvs/Trigger) once and wait for the saved photo.
+
+    The capture_service package's capture_image_server node saves the latest
+    camera image and returns its path in response.message. Timeouts use
+    wall-clock seconds so a missing or stuck server ends in FAILURE instead of
+    RUNNING forever.
+    """
+
+    def __init__(self, name, agent):
+        super().__init__(name, agent, (Trigger, "/capture_image"))
+        self.server_timeout = 10.0
+        self.response_timeout = 5.0
+        self._started = None
+
+    def _build_request(self, agent, blackboard):
+        return Trigger.Request()
+
+    def _interpret_response(self, response, agent, blackboard):
+        if response.success:
+            self.ros.node.get_logger().info(f"Photo saved: {response.message}")
+            return Status.SUCCESS
+        self.ros.node.get_logger().error(f"Photo capture failed: {response.message}")
+        return Status.FAILURE
+
+    def _fail(self, reason):
+        self.ros.node.get_logger().error(f"CaptureImage: {reason}")
+        self.halt()
+        self.status = Status.FAILURE
+        return self.status
+
+    async def run(self, agent, blackboard):
+        now = time.monotonic()
+        if self._started is None:
+            self._started = now
+
+        if not self._sent:
+            if not self.client.service_is_ready():
+                if now - self._started >= self.server_timeout:
+                    return self._fail("/capture_image service unavailable")
+                self.status = Status.RUNNING
+                return self.status
+            self._future = self.client.call_async(self._build_request(agent, blackboard))
+            self._sent = True
+            self._started = now
+            self.status = Status.RUNNING
+            return self.status
+
+        if self._future.done():
+            try:
+                response = self._future.result()
+            except Exception as exc:
+                return self._fail(f"service call error: {exc}")
+            self.status = self._interpret_response(response, agent, blackboard)
+            self.halt()
+            return self.status
+
+        if now - self._started >= self.response_timeout:
+            return self._fail("no response from /capture_image")
+        self.status = Status.RUNNING
+        return self.status
+
+    def halt(self):
+        # Services cannot be canceled; a late response is simply ignored.
+        super().halt()
+        self._future = None
+        self._started = None
