@@ -13,7 +13,7 @@
 - [x] 팀원 3명 저장소 초대 수락 확인
 - [x] 1~3번 담당 정하고 `TEAM_ROLES.md` 이름 칸 채우기 (김정후 1번, 송우주 2번, 유하민 3번)
 - [x] 마감일 확인: 10월 25일 (강의 공지)
-- [ ] 제출 방법 확인 (강의 공지)
+- [x] 제출 방법 확인: 학교 사이트에 압축 파일(zip)로 제출
 
 ## 1. 공통 (4명 모두, 각자 PC에서)
 
@@ -31,11 +31,11 @@
 ### 1번: 트리거·위치 — 김정후 (`feature/1-trigger`)
 
 - [ ] RViz에 SetGoal 도구 추가, 토픽을 `/bt/goal_pose`로 변경하고 설정 저장
-- [ ] RViz에서 클릭하면 `/bt/goal_pose`가 나오는지 `ros2 topic echo`로 확인
-- [ ] `GoalReceived` Condition 노드: 목표를 받으면 Blackboard `goal_pose`에 저장
-- [ ] `SaveHomePose` Action 노드: 출발 전 현재 위치를 Blackboard `home_pose`에 저장
-- [ ] `MoveToGoal` Action 노드: `goal_pose`를 Nav2 `/navigate_to_pose`로 전송 (2번에서 이관)
-- [ ] `scenarios/tb3_capture/` 폴더와 `config.yaml` 뼈대
+- [x] RViz에서 클릭하면 `/bt/goal_pose`가 나오는지 `ros2 topic echo`로 확인
+- [x] `GoalReceived` Condition 노드: 목표를 받으면 Blackboard `goal_pose`에 저장
+- [x] `SaveHomePose` Action 노드: 출발 전 현재 위치를 Blackboard `home_pose`에 저장
+- [x] `MoveToGoal` Action 노드: `goal_pose`를 Nav2 `/navigate_to_pose`로 전송 (2번에서 이관)
+- [x] `scenarios/tb3_capture/` 폴더와 `config.yaml` 뼈대
 - [x] PR 열기 (#2)
 - [x] PR #2 리뷰 반영 (합침): `BTNodeList` 등록 틀 추가, `/amcl_pose` QoS 확인
 
@@ -61,21 +61,23 @@
 
 ### 4번: 통합·문서 — 팀장 (`feature/4-integration`)
 
-- [ ] 항상 `SUCCESS`를 돌려주는 가짜 노드로 `default_bt.xml` 나무 구조 먼저 만들기
-- [ ] 1~3번 PR 검토하고 합치기
-- [ ] `CUSTOM_ACTION_NODES`, `CUSTOM_CONDITION_NODES` 목록 정리
-- [ ] 가짜 노드를 실제 노드로 교체
-- [ ] 실행 매뉴얼 작성 (`docs/`)
+- [x] 항상 `SUCCESS`를 돌려주는 가짜 노드로 `default_bt.xml` 나무 구조 먼저 만들기
+- [x] 1~3번 PR 검토하고 합치기
+- [x] `CUSTOM_ACTION_NODES`, `CUSTOM_CONDITION_NODES` 목록 정리
+- [x] 가짜 노드를 실제 노드로 교체 (`CaptureImage`는 실패해도 복귀하도록 `Fallback`으로 감쌈)
+- [x] 실행 매뉴얼 작성 ([docs/MANUAL.md](docs/MANUAL.md))
 
 ## 3. 통합 테스트 (4명 함께)
 
-- [ ] RViz 클릭 → 목적지 이동 → 사진 저장 → 처음 위치 복귀가 한 번에 되는지
-- [ ] 목적지를 여러 번 바꿔 가며 반복해도 되는지
+- [x] RViz 클릭 → 목적지 이동 → 사진 저장 → 처음 위치 복귀가 한 번에 되는지
+- [x] 목적지를 여러 번 바꿔 가며 반복해도 되는지
 - [ ] 갈 수 없는 곳을 찍었을 때 멈추지 않고 실패 처리되는지
 - [ ] 다른 팀원 PC에서 매뉴얼만 보고 실행되는지
 
+> 검증 (10월 14일, 팀장 PC: Ubuntu 24.04 + Jazzy + Webots R2025a): BT를 한 번 켠 채로 목적지를 5번 바꿔 찍어 모두 이동 → 사진 저장 → 복귀 성공. 화면 녹화(GNOME 기본 녹화기)를 켜면 CPU 부하로 Nav2가 실패해서, 시연 영상은 GPU 인코딩(ffmpeg `h264_nvenc`)으로 찍었다.
+
 ## 4. 제출
 
-- [ ] 시연 영상 촬영
-- [ ] 매뉴얼 최종 확인
-- [ ] 공지된 방법으로 제출
+- [x] 시연 영상 촬영
+- [x] 매뉴얼 최종 확인
+- [ ] 학교 사이트에 압축 파일 업로드 (팀장)

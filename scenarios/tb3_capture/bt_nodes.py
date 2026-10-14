@@ -18,11 +18,12 @@ from modules.base_bt_nodes import (
     Fallback,
     ReactiveSequence,
     ReactiveFallback,
+    AlwaysSuccess,
 )
 from modules.base_bt_nodes_ros import ActionWithROSAction, ConditionWithROSTopics
 
 
-CUSTOM_ACTION_NODES = ["SaveHomePose", "MoveToGoal", "Return"]
+CUSTOM_ACTION_NODES = ["SaveHomePose", "MoveToGoal", "Return", "CaptureImage"]
 CUSTOM_CONDITION_NODES = ["GoalReceived"]
 BTNodeList.ACTION_NODES.extend(CUSTOM_ACTION_NODES)
 BTNodeList.CONDITION_NODES.extend(CUSTOM_CONDITION_NODES)
