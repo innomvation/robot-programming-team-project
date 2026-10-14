@@ -5,6 +5,7 @@ from copy import deepcopy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
+from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy
 
 from modules.base_bt_nodes import (
     BTNodeList,
@@ -64,7 +65,11 @@ class SaveHomePose(Node):
             PoseWithCovarianceStamped,
             "/amcl_pose",
             self._remember_pose,
-            10,
+            QoSProfile(
+                depth=1,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                reliability=QoSReliabilityPolicy.RELIABLE,
+            ),
         )
 
     def _remember_pose(self, message):
