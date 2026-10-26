@@ -2,7 +2,7 @@
 
 **마감: 10월 25일**
 
-끝낸 항목은 `- [x]`로 바꾼다. 담당과 이름 규칙은 [TEAM_ROLES.md](TEAM_ROLES.md), 올리는 방법은 [CONTRIBUTING.md](CONTRIBUTING.md) 참고.
+끝낸 항목은 `- [x]`로 바꾼다. 담당과 이름 규칙은 [TEAM_ROLES.md](TEAM_ROLES.md), 올리는 방법은 [CONTRIBUTING.md](../../CONTRIBUTING.md) 참고.
 
 ## 0. 팀 준비 (팀장)
 

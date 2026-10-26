@@ -14,6 +14,15 @@
 
 `main`에는 직접 push 하지 않는다. `main`은 항상 실행되는 상태로 둔다.
 
+## 기말 프로젝트 브랜치 규칙 (2026-10-26~)
+
+기말 프로젝트부터는 `main` 앞에 통합 브랜치 `dev`를 둔다.
+
+- 작업 브랜치는 **`dev`에서** 만들고, PR도 **`dev`로** 연다. (`main`에 바로 PR을 열지 않는다.)
+- `dev` → `main` 병합은 Lead가 스프린트 끝(데모 직전)에 한다. `main`은 항상 실행되는 상태.
+- BT 과제 제출 시점은 태그 `bt-homework-submitted`로 남겨 두었다.
+- 설계 문서와 결정 기록은 `docs/`가 기준이고, AI 컨텍스트는 `CLAUDE.md`에 둔다. Notion은 칸반·일정용.
+
 ## 브랜치
 
 | 담당 | 브랜치 |
@@ -61,7 +70,7 @@ git push -u origin feature/2-move
 | `test` | 테스트 추가·수정 |
 | `chore` | 설정, 폴더 정리 등 |
 
-범위는 `trigger`, `move`, `capture`, `bt`, `docs` 중에서 고른다. 생략해도 된다.
+범위는 패키지 이름에서 따온다(`perception`, `navigation`, `manipulation`, `bt`, `docs` 등). 생략해도 된다.
 
 예시:
 
@@ -84,9 +93,9 @@ docs: add run manual
 
 ## 충돌을 줄이는 규칙
 
-- `scenarios/tb3_capture/bt_nodes.py`는 1, 2, 3번이 모두 고친다. 각자 **자기 클래스만** 추가한다.
-- 파일 상단의 `CUSTOM_ACTION_NODES`, `CUSTOM_CONDITION_NODES` 목록과 `default_bt.xml`은 4번이 정리한다. 다른 사람은 PR 설명에 "목록에 추가할 이름"을 적는다.
-- Blackboard 키, 서비스 이름, 노드 이름은 [TEAM_ROLES.md](TEAM_ROLES.md)의 표대로 쓴다. 바꿔야 하면 그 표를 먼저 고치는 PR을 연다.
+- 여러 사람이 같은 파일을 고쳐야 하면(예: BT 노드 목록) 각자 **자기 부분만** 추가하고, 공용 목록·XML 정리는 Lead가 한다. (BT 과제 때의 규칙: `archive/bt-homework/`)
+- 다른 사람이 정리해야 하는 이름·목록은 PR 설명에 적는다.
+- Blackboard 키, 서비스·토픽·노드 이름처럼 팀이 함께 쓰는 이름은 `docs/design/overview.md`와 ADR에 적힌 대로 쓴다. 바꿔야 하면 문서를 먼저 고치는 PR을 연다.
 
 ## 올리지 않는 것
 
