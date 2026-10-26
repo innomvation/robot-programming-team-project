@@ -1,7 +1,7 @@
 ---
 name: 할 일
 about: 맡은 작업을 기록한다
-title: "[1번|2번|3번|4번] "
+title: "[월드|인식|잡기|통합] "
 labels: ""
 assignees: ""
 ---

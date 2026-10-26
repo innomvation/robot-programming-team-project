@@ -37,6 +37,7 @@ Notion은 **칸반·일정·일일 기록**용이고, **설계 문서와 결정 
 - 브랜치: `main`(항상 실행되는 상태) ← `dev`(통합) ← `feature/...`, `docs/...`
 - 작업 브랜치는 **`dev`에서** 만들고 PR도 `dev`로 연다. `dev` → `main`은 Lead가 스프린트 끝에 합친다.
 - 커밋 메시지는 Conventional Commits (`feat(scope): ...`). 자세한 것은 `CONTRIBUTING.md`
+- `archive/bt-homework/`: 제출 끝난 BT 과제(보관). 새 작업은 여기에 하지 않는다
 - 폴더: `table_setting_ws/src/`(ROS 패키지), `docs/adr/`(결정), `docs/design/`(설계·평가), `docs/status/`(날짜별 진행)
 
 ## AI에게 부탁하는 작업 방식

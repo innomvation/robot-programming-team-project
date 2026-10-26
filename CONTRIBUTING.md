@@ -70,7 +70,7 @@ git push -u origin feature/2-move
 | `test` | 테스트 추가·수정 |
 | `chore` | 설정, 폴더 정리 등 |
 
-범위는 `trigger`, `move`, `capture`, `bt`, `docs` 중에서 고른다. 생략해도 된다.
+범위는 패키지 이름에서 따온다(`perception`, `navigation`, `manipulation`, `bt`, `docs` 등). 생략해도 된다.
 
 예시:
 
@@ -93,9 +93,9 @@ docs: add run manual
 
 ## 충돌을 줄이는 규칙
 
-- `scenarios/tb3_capture/bt_nodes.py`는 1, 2, 3번이 모두 고친다. 각자 **자기 클래스만** 추가한다.
-- 파일 상단의 `CUSTOM_ACTION_NODES`, `CUSTOM_CONDITION_NODES` 목록과 `default_bt.xml`은 4번이 정리한다. 다른 사람은 PR 설명에 "목록에 추가할 이름"을 적는다.
-- Blackboard 키, 서비스 이름, 노드 이름은 [TEAM_ROLES.md](TEAM_ROLES.md)의 표대로 쓴다. 바꿔야 하면 그 표를 먼저 고치는 PR을 연다.
+- 여러 사람이 같은 파일을 고쳐야 하면(예: BT 노드 목록) 각자 **자기 부분만** 추가하고, 공용 목록·XML 정리는 Lead가 한다. (BT 과제 때의 규칙: `archive/bt-homework/`)
+- 다른 사람이 정리해야 하는 이름·목록은 PR 설명에 적는다.
+- Blackboard 키, 서비스·토픽·노드 이름처럼 팀이 함께 쓰는 이름은 `docs/design/overview.md`와 ADR에 적힌 대로 쓴다. 바꿔야 하면 문서를 먼저 고치는 PR을 연다.
 
 ## 올리지 않는 것
 
