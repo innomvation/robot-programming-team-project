@@ -15,3 +15,21 @@ ros2 run ts_sim drive --ros-args -p mode:=forward -p value:=1.0 -p use_sim_time:
 ## 확인 (2026-10-28, 팀장 데스크탑, 창 없이)
 - 모델 스폰, 컨트롤러 3개 활성, `/odom` 확인
 - 회전 90° → 1m 직진 → 회전 -90°: odom 기준 (0.01, 1.00)에 도착, **실제 위치는 (-0.27, 0.96)** → 바퀴 미끄럼으로 약 27cm 오차. **튜닝 필요** (바퀴 마찰, 회전 속도)
+
+## 바퀴 튜닝 (2026-10-28, `feature/ts-sim-wheel-tuning`) — **효과 확인 필요**
+위 27cm 오차를 줄이려고 바꾼 값. 노트북(Humble)에서 만들어서 **아직 시뮬로 돌려보지 않았다.**
+
+| 바꾼 것 | 전 → 후 | 이유 |
+|---|---|---|
+| 물리 계산 간격 (`ts_demo_world.sdf`) | 5ms → **1ms** (갱신 500 → 1000Hz) | 이름은 `1ms`인데 값이 5ms였음. 간격이 크면 바퀴 접촉이 거칠게 계산돼 미끄럼 |
+| 바퀴 마찰 `wheel_mu` | 1.0 → **1.5** | 덜 미끄러지게 |
+| 바퀴 접촉 `kp`/`kd`/`minDepth` | 없음 → 1e6 / 100 / 0.001 | 바퀴가 바닥에 파묻히거나 튀지 않게 |
+| 보조바퀴(캐스터) 높이 `caster_gap` | 땅에 닿음 → **2mm 띄움** | 4점 접촉이면 무게가 캐스터로 빠져 구동 바퀴가 헛돔 |
+| 회전 속도 `turn_speed` (drive.py 기본값) | 0.6 → **0.3 rad/s** | 제자리 회전할 때 미끄럼 줄이기 |
+
+확인 방법 (데스크탑):
+```bash
+ros2 launch ts_sim mobile_omx_gazebo.launch.py   # 다른 터미널에서
+cd table_setting_ws/src/ts_sim && bash scripts/check_drift.sh   # odom vs 실제 위치 출력, 목표 오차 5cm 이하
+```
+안 줄면: `wheel_mu`를 2.0으로, `turn_speed`를 0.2로 더 낮춰 보거나, 데모는 Gazebo 실제 위치(정답 위치)를 써서 이동하는 방법으로 우회.

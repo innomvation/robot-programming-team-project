@@ -20,6 +20,9 @@
   <xacro:property name="wheel_r" value="0.045" />
   <xacro:property name="wheel_w" value="0.04" />
   <xacro:property name="wheel_sep" value="0.26" />
+  <!-- 튜닝(10-28): 바퀴 마찰, 보조바퀴(캐스터)를 땅에서 띄우는 높이 -->
+  <xacro:property name="wheel_mu" value="1.5" />
+  <xacro:property name="caster_gap" value="0.002" />
   <!-- 받침대 바닥 높이 = 바퀴 축 높이, 윗면 높이 = 팔 장착 높이 -->
   <xacro:property name="body_bottom" value="${wheel_r}" />
   <xacro:property name="body_top" value="${wheel_r + body_z}" />
@@ -101,14 +104,18 @@
         <inertia ixx="0.0002" ixy="0" ixz="0" iyy="0.0002" iyz="0" izz="0.0003"/>
       </inertial>
     </link>
+    <!-- 튜닝(10-28): 마찰 1.0→1.5, 접촉 강성(kp)·감쇠(kd)를 줘서 바퀴가 바닥에 파묻히거나 튀지 않게 -->
     <gazebo reference="$(arg prefix)${side}_wheel">
-      <mu1>1.0</mu1><mu2>1.0</mu2>
+      <mu1>${wheel_mu}</mu1><mu2>${wheel_mu}</mu2>
+      <kp>1e6</kp><kd>100</kd><minDepth>0.001</minDepth>
     </gazebo>
   </xacro:macro>
   <xacro:drive_wheel side="left" y="${wheel_sep/2}"/>
   <xacro:drive_wheel side="right" y="${-wheel_sep/2}"/>
 
-  <!-- 앞뒤 미끄럼 바퀴 (마찰 0인 공): 받침대가 앞뒤로 기울지 않게 받친다 -->
+  <!-- 앞뒤 미끄럼 바퀴 (마찰 0인 공): 받침대가 앞뒤로 기울지 않게 받친다.
+       튜닝(10-28): 원래는 구동 바퀴와 같은 높이로 땅에 닿아 4점 접촉 → 무게가 캐스터로 빠져 구동 바퀴가 헛돌 수 있음.
+       caster_gap 만큼 띄워서 무게는 구동 바퀴가 받고, 기울 때만 캐스터가 받치게 한다. -->
   <xacro:macro name="caster" params="name x">
     <joint name="$(arg prefix)${name}_caster_joint" type="fixed">
       <parent link="$(arg prefix)base_link"/>
@@ -116,8 +123,8 @@
       <origin xyz="${x} 0 ${wheel_r - 0.001}"/>
     </joint>
     <link name="$(arg prefix)${name}_caster">
-      <visual><geometry><sphere radius="${wheel_r - 0.001}"/></geometry></visual>
-      <collision><geometry><sphere radius="${wheel_r - 0.001}"/></geometry></collision>
+      <visual><geometry><sphere radius="${wheel_r - 0.001 - caster_gap}"/></geometry></visual>
+      <collision><geometry><sphere radius="${wheel_r - 0.001 - caster_gap}"/></geometry></collision>
       <inertial>
         <mass value="0.05"/>
         <inertia ixx="0.00004" ixy="0" ixz="0" iyy="0.00004" iyz="0" izz="0.00004"/>

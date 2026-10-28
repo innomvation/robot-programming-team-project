@@ -25,7 +25,7 @@ class Drive(Node):
         self.mode = self.declare_parameter('mode', 'forward').value
         self.value = float(self.declare_parameter('value', 0.5).value)
         self.speed = float(self.declare_parameter('speed', 0.15).value)       # m/s
-        self.turn_speed = float(self.declare_parameter('turn_speed', 0.6).value)  # rad/s
+        self.turn_speed = float(self.declare_parameter('turn_speed', 0.3).value)  # rad/s (튜닝 10-28: 0.6→0.3, 제자리 회전 미끄럼 줄이기)
         self.timeout = float(self.declare_parameter('timeout', 30.0).value)    # s
         self.pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.create_subscription(Odometry, '/odom', self.on_odom, 10)
