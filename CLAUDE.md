@@ -30,7 +30,7 @@ Notion은 **칸반·일정·일일 기록**용이고, **설계 문서와 결정 
 ## 환경 (사실만 적는다. 확인 안 된 것은 "확인 필요")
 - 개발 PC: Ubuntu 24.04 + ROS 2 **Jazzy** (원격 데스크탑은 시뮬 전용, Live 데모에는 못 씀)
 - OMX-F 공식 패키지는 **Jazzy** 브랜치. `humble` 브랜치에는 OMX-F가 없다
-- LIMO 로봇(Jetson Orin Nano) 안의 ROS 버전: **확인 필요** (`echo $ROS_DISTRO`)
+- LIMO 로봇(Jetson Orin Nano 8GB, JetPack 36.4.7, Ubuntu 22.04.5) 안의 ROS 버전: **ROS 2 Humble** (2026-10-28 SSH로 확인). OMX 팔은 LIMO 위 Docker 컨테이너(Jazzy)로 실행 → `docs/setup/limo_omx_teleop.md`
 - 로봇 안의 `wego_ws`는 **수정 금지.** 우리 코드는 `table_setting_ws/`에서 만든다
 
 ## 저장소 규칙
