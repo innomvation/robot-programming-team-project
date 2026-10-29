@@ -2,7 +2,17 @@
 EXTERNPROTO "../protos/LimoOmx.proto"
 EXTERNPROTO "../protos/OmxFArm.proto"
 WorldInfo {
-  basicTimeStep 4
+  # 10 ms like the original LIMO world: at 4 ms limo_sensors' /odom reported the wrong sign
+  basicTimeStep 10
+  contactProperties [
+    ContactProperties {
+      material1 "wheel"
+      material2 "default"
+      coulombFriction 1.0
+      forceDependentSlip 0.01
+      bounce 0
+    }
+  ]
 }
 Viewpoint {
   orientation -0.3 0.3 0.9 1.9
@@ -16,7 +26,7 @@ Solid {
   boundingObject Plane { size 5 5 }
 }
 LimoOmx {
-  translation 0 0 0.16
+  translation 0 0 0.145
   name "LIMO"
   controller "<extern>"
   armSlot [ OmxFArm { } ]

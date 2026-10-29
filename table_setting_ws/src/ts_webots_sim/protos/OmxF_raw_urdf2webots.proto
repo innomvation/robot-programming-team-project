@@ -2,7 +2,7 @@
 # license: Apache License 2.0
 # license url: http://www.apache.org/licenses/LICENSE-2.0
 # This is a proto file for Webots for the OmxF
-# Extracted from: /tmp/claude-1000/-home-hyeokshin-kwon/e70d5e1d-2d31-4ed0-889a-b2eeaaf4c76f/scratchpad/webots_omx_spike/omx_f_abs.urdf
+# Extracted with urdf2webots 2025.0.0 from the OMX-F URDF (raw output, kept for reference; use OmxFArm.proto)
 
 PROTO OmxF [
   field  SFVec3f     translation     0 0 0
@@ -38,7 +38,7 @@ PROTO OmxF [
                   metalness 0
                 }
                 geometry DEF follower_01_base Mesh {
-                  url "/home/hyeokshin-kwon/omx_ws/install/open_manipulator_description/share/open_manipulator_description/meshes/omx_f/follower_01_base.stl"
+                  url "meshes/omx_f/follower_01_base.stl"
                 }
               }
             ]
@@ -70,7 +70,7 @@ PROTO OmxF [
                     Shape {
                       appearance USE grey
                       geometry DEF follower_02_base_tilt_Revised Mesh {
-                        url "/home/hyeokshin-kwon/omx_ws/install/open_manipulator_description/share/open_manipulator_description/meshes/omx_f/follower_02_base_tilt_Revised.stl"
+                        url "meshes/omx_f/follower_02_base_tilt_Revised.stl"
                       }
                     }
                   ]
@@ -102,7 +102,7 @@ PROTO OmxF [
                           Shape {
                             appearance USE grey
                             geometry DEF follower_03_middle_verticle Mesh {
-                              url "/home/hyeokshin-kwon/omx_ws/install/open_manipulator_description/share/open_manipulator_description/meshes/omx_f/follower_03_middle_verticle.stl"
+                              url "meshes/omx_f/follower_03_middle_verticle.stl"
                             }
                           }
                         ]
@@ -134,7 +134,7 @@ PROTO OmxF [
                                 Shape {
                                   appearance USE grey
                                   geometry DEF follower_04_middle_horizontal Mesh {
-                                    url "/home/hyeokshin-kwon/omx_ws/install/open_manipulator_description/share/open_manipulator_description/meshes/omx_f/follower_04_middle_horizontal.stl"
+                                    url "meshes/omx_f/follower_04_middle_horizontal.stl"
                                   }
                                 }
                               ]
@@ -166,7 +166,7 @@ PROTO OmxF [
                                       Shape {
                                         appearance USE grey
                                         geometry DEF follower_05_tip Mesh {
-                                          url "/home/hyeokshin-kwon/omx_ws/install/open_manipulator_description/share/open_manipulator_description/meshes/omx_f/follower_05_tip.stl"
+                                          url "meshes/omx_f/follower_05_tip.stl"
                                         }
                                       }
                                     ]
@@ -197,7 +197,7 @@ PROTO OmxF [
                                             Shape {
                                               appearance USE grey
                                               geometry DEF follower_06_pan_Revised Mesh {
-                                                url "/home/hyeokshin-kwon/omx_ws/install/open_manipulator_description/share/open_manipulator_description/meshes/omx_f/follower_06_pan_Revised.stl"
+                                                url "meshes/omx_f/follower_06_pan_Revised.stl"
                                               }
                                             }
                                           ]
@@ -229,7 +229,7 @@ PROTO OmxF [
                                                   Shape {
                                                     appearance USE grey
                                                     geometry DEF follower_07_gripper_motorized Mesh {
-                                                      url "/home/hyeokshin-kwon/omx_ws/install/open_manipulator_description/share/open_manipulator_description/meshes/omx_f/follower_07_gripper_motorized.stl"
+                                                      url "meshes/omx_f/follower_07_gripper_motorized.stl"
                                                     }
                                                   }
                                                 ]
@@ -275,7 +275,7 @@ PROTO OmxF [
                                                   Shape {
                                                     appearance USE grey
                                                     geometry DEF follower_08_gripper_gear Mesh {
-                                                      url "/home/hyeokshin-kwon/omx_ws/install/open_manipulator_description/share/open_manipulator_description/meshes/omx_f/follower_08_gripper_gear.stl"
+                                                      url "meshes/omx_f/follower_08_gripper_gear.stl"
                                                     }
                                                   }
                                                 ]

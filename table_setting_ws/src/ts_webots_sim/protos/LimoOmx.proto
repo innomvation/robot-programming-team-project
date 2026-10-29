@@ -38,7 +38,7 @@ PROTO LimoOmx [
         rotation 0.000000 0.000000 1.000000 1.570000
         children [
           DEF limo_base_visual CadShape {
-            url "/home/hyeokshin-kwon/limo_ws/src/webots_ros2_limo/protos/meshes/limo_base.dae"
+            url "https://raw.githubusercontent.com/inmo-jang/webots_ros2_limo/main/protos/meshes/limo_base.dae"
           }
         ]
       }
@@ -215,7 +215,7 @@ PROTO LimoOmx [
           translation 0.100000 0.065000 -0.100000
           children [
             DEF limo_wheel_visual CadShape {
-              url "/home/hyeokshin-kwon/limo_ws/src/webots_ros2_limo/protos/meshes/limo_wheel.dae"
+              url "https://raw.githubusercontent.com/inmo-jang/webots_ros2_limo/main/protos/meshes/limo_wheel.dae"
             }
           ]
           name "front_left_wheel_link"
