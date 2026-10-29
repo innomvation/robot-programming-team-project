@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Position-driven pick -> drive -> place check for the Webots LIMO + OMX-F sim (headless).
+# Every arm pose comes from scripts/omx_ik.py (no hard-coded joints):
+#   chopstick (cx,cy) on the side holder  -> IK above / grasp / lift / high
+#   drive forward D m (odom, no Nav2)
+#   place target (px,py) on the table (world) -> converted to the base frame with the ODOM pose
+#   (what the robot believes) -> IK pre-place / place -> open wide -> lift open gripper -> back off.
+# Prints raw per-trial numbers and a pass count.
+#
+# usage: bash scripts/check_ik_pick_place.sh
+#        TRIALS="cx,cy,px,py,D ..." bash scripts/check_ik_pick_place.sh     (world frame, LIMO starts at 0,0)
+#        FALL_DX / FALL_DY: release-point offset (see README "놓기 보정"), default from measured runs
+# needs: /opt/ros/jazzy, ~/webots_ros2_ws/install, ~/limo_ws/install (Jazzy-patched webots_ros2_limo)
+set +u
+PKG=$(cd "$(dirname "$0")/.." && pwd)
+OUT=${IKPP_OUT:-/tmp/check_ik_pick_place_$$}; mkdir -p "$OUT"
+source /opt/ros/jazzy/setup.bash; source ~/webots_ros2_ws/install/setup.bash; source ~/limo_ws/install/setup.bash
+export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-89} WEBOTS_GUI=${WEBOTS_GUI:-0} WEBOTS_MODE=realtime
+export WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots} WEBOTS_WORLD=limo_omx_ik_pick_place.wbt
+TRIALS=${TRIALS:-"-0.0096,0.2413,0.720,0.000,0.50 0.030,0.230,0.740,0.060,0.50 -0.050,0.220,0.700,0.030,0.50 0.000,0.200,0.760,0.080,0.55"}
+LIMO_Z=0.145                         # LIMO base origin height (world)
+GRASP_ZW=0.1617                      # tool point height for grasping (world), as in check_ik_grasp.sh
+ABOVE_DZ=0.09; LIFT_DZ=0.07          # same as check_ik_grasp.sh
+HIGH_ZB=0.1547                       # carry height (base frame) = the hand-tuned HIGH pose
+TABLE_TOP=0.09; TX0=0.67; TX1=1.27; TY=0.40       # worlds/limo_omx_pick_place.wbt
+GRIP_TO_BOTTOM=0.1567                # tool point -> chopstick bottom while held (grasp: tool 0.1617, bottom 0.005)
+PLACE_MARGIN=${PLACE_MARGIN:-0.005}  # stick bottom this far above the table top at release
+FALL_DX=${FALL_DX:-0.0}; FALL_DY=${FALL_DY:-0.115}; NUDGE_DY=${NUDGE_DY:-0.05}  # release point = target - fall offset (measured, see README)
+IKPY="import sys,math; sys.path.insert(0,'$PKG/scripts'); import omx_ik as k"
+ikq(){ python3 -I -c "$IKPY
+x,y,z=$1,$2,$3; q1=math.atan2(y,x-k.J1[0]); yaw=round(q1/(math.pi/2))*(math.pi/2)
+print('['+', '.join('%.4f'%v for v in k.ik(x,y,z,yaw=yaw))+']')" 2>&1; }
+python3 -I "$PKG/scripts/omx_ik.py" --selftest >/dev/null || { echo "FAIL: IK self-test"; exit 1; }
+pass=0; n=0
+for T in $TRIALS; do
+  n=$((n+1)); IFS=, read CX CY PX PY D <<< "$T"; D=${D:-0.50}; DIR="$OUT/trial$n"; mkdir -p "$DIR"
+  zg=$(python3 -I -c "print($GRASP_ZW-$LIMO_Z)")
+  Q_ABOVE=$(ikq $CX $CY $(python3 -I -c "print($zg+$ABOVE_DZ)")); Q_GRASP=$(ikq $CX $CY $zg)
+  Q_LIFT=$(ikq $CX $CY $(python3 -I -c "print($zg+$LIFT_DZ)")); Q_HIGH_SIDE=$(ikq $CX $CY $HIGH_ZB)
+  Q_HIGH_FRONT=$(ikq 0.2096 -0.0016 $HIGH_ZB)
+  echo "=== trial $n  chopstick(world)=($CX,$CY)  place target(world)=($PX,$PY)  drive=$D m"
+  echo "ik grasp=$Q_GRASP  high_side=$Q_HIGH_SIDE"
+  case "$Q_ABOVE$Q_GRASP$Q_LIFT$Q_HIGH_SIDE" in *rror*|*reach*) echo "trial $n: IK failed (pick) -> FAIL"; continue;; esac
+  setsid ros2 launch "$PKG/launch/test_launch.py" > "$DIR/launch.log" 2>&1 & LPID=$!
+  sleep 6
+  TRIAL_XY="$CX,$CY" GRASP_LOG="$DIR/probe.csv" setsid "${WEBOTS_HOME}/webots-controller" --robot-name=grasp_probe "$PKG/controllers/grasp_probe/grasp_probe.py" > "$DIR/probe.log" 2>&1 & PPID_PROBE=$!
+  for i in $(seq 1 60); do c=$(timeout 8 ros2 control list_controllers 2>/dev/null | grep -c active); [ "$c" -ge 4 ] && break; sleep 3; done
+  if [ "$c" -lt 4 ]; then echo "trial $n: controllers not active -> FAIL"; tail -5 "$DIR/launch.log"
+  else
+    clk(){ timeout 8 ros2 topic echo /clock --once --qos-reliability best_effort --field clock 2>/dev/null | awk '$1=="sec:"{s=$2} $1=="nanosec:"{n=$2} END{printf "%.3f", s+n/1e9}'; }
+    arm(){ timeout 10 ros2 topic pub -r 2 -t 3 /arm_controller/joint_trajectory trajectory_msgs/msg/JointTrajectory "{joint_names: [joint1, joint2, joint3, joint4, joint5], points: [{positions: $1, time_from_start: {sec: ${2:-2}}}]}" >/dev/null 2>&1; sleep ${2:-2}; }
+    grip(){ timeout 8 ros2 topic pub -r 5 -t 5 /gripper_controller/commands std_msgs/msg/Float64MultiArray "{data: [$1, $2]}" >/dev/null 2>&1; sleep 1; }
+    sleep 3
+    arm "$Q_ABOVE"; grip 0.5 -0.5
+    arm "$Q_GRASP"; sleep 1
+    grip -0.05 0.05; sleep 1; T_closed=$(clk)
+    arm "$Q_LIFT"; arm "$Q_HIGH_SIDE" 3; arm "$Q_HIGH_FRONT" 4; sleep 1; T_high=$(clk)
+    DRV=$(python3 "$PKG/scripts/drive_distance.py" "$D" 0.05); echo "$DRV"; sleep 2; T_drive=$(clk)
+    OX=$(sed -n 's/.*odom_end x=\([-0-9.]*\) y=\([-0-9.]*\).*/\1/p' <<< "$DRV"); OY=$(sed -n 's/.*odom_end x=\([-0-9.]*\) y=\([-0-9.]*\).*/\2/p' <<< "$DRV")
+    # place target -> base frame using the odom pose (no rotation: straight drive), minus the fall offset
+    read BX BY ZP ZPRE <<< $(python3 -I -c "print($PX-$FALL_DX-${OX:-0}, $PY-$FALL_DY-${OY:-0}, $TABLE_TOP+$GRIP_TO_BOTTOM+$PLACE_MARGIN-$LIMO_Z, $TABLE_TOP+$GRIP_TO_BOTTOM+$PLACE_MARGIN+0.05-$LIMO_Z)")
+    Q_PRE=$(ikq $BX $BY $ZPRE); Q_PLACE=$(ikq $BX $BY $ZP); Q_UP=$(ikq $BX $BY $(python3 -I -c "print($ZP+0.043)"))
+    # tip-over control: after opening, push the stick with the open finger pad toward +y (NUDGE_DY) so it
+    # always falls the same way (left of the robot); without it the fall side was random (+y 11.7 cm here,
+    # -y 11.7 cm in check_pick_place.sh)
+    Q_NUDGE=$(ikq $BX $(python3 -I -c "print($BY+$NUDGE_DY)") $ZP)
+    echo "place(base, from odom x=$OX y=$OY)=($BX,$BY,z=$ZP)  ik place=$Q_PLACE"
+    case "$Q_PRE$Q_PLACE$Q_UP$Q_NUDGE" in
+      *rror*|*reach*) echo "trial $n: IK failed (place) -> FAIL"; T_place=$(clk); T_open=$T_place; T_retreat=$T_place; sleep 3; T_end=$(clk);;
+      *)
+        arm "$Q_PRE" 3; arm "$Q_PLACE" 3; sleep 1; T_place=$(clk)
+        grip 0.9 -0.9; sleep 1; T_open=$(clk)
+        [ "$NUDGE_DY" != "0" ] && arm "$Q_NUDGE" 3
+        arm "$Q_UP" 4; python3 "$PKG/scripts/drive_distance.py" -0.12 0.03 >/dev/null; arm "$Q_HIGH_FRONT" 3; sleep 1; T_retreat=$(clk)
+        sleep 3; T_end=$(clk);;
+    esac
+    python3 -I - "$DIR/probe.csv" $T_closed $T_high $T_drive $T_place $T_open $T_retreat $T_end $PX $PY $TABLE_TOP $TX0 $TX1 $TY $D "$ZP" "$LIMO_Z" <<'PY' > "$DIR/result.txt"
+import csv, math, sys
+rows = list(csv.DictReader(open(sys.argv[1])))
+at = lambda t: min(rows, key=lambda r: abs(float(r['t']) - float(t)))
+closed, high, drive, place, opn, retreat, end = (at(t) for t in sys.argv[2:9])
+px, py, top, tx0, tx1, ty, dm, zp, limo_z = map(float, sys.argv[9:18])
+g = lambda r, k: float(r[k])
+carried = g(drive, 'chop_z') - g(closed, 'chop_z') > 0.03
+moved = g(drive, 'limo_x') - g(high, 'limo_x')
+# intended tool point at release in the world = place target (minus fall offset) at height zp
+tool_e = (g(place, 'tool_z') - (zp + limo_z)) * 1000
+x, y, z = g(end, 'chop_x'), g(end, 'chop_y'), g(end, 'chop_z')
+err = math.hypot(x - px, y - py)
+on_table = tx0 <= x <= tx1 and abs(y) <= ty and top <= z <= top + 0.11
+still = abs(z - g(retreat, 'chop_z')) < 0.003 and math.hypot(x - g(retreat, 'chop_x'), y - g(retreat, 'chop_y')) < 0.005
+print(f"limo moved (probe) {moved:+.4f} m (target {dm:+.2f})   tool@place (sim) x={g(place,'tool_x'):.4f} y={g(place,'tool_y'):.4f} z={g(place,'tool_z'):.4f} (dz vs ik {tool_e:+.1f} mm)")
+print(f"chopstick @place x={g(place,'chop_x'):.4f} y={g(place,'chop_y'):.4f} z={g(place,'chop_z'):.4f} tilt={place['chop_tilt_deg']}deg")
+print(f"chopstick @end   x={x:.4f} y={y:.4f} z={z:.4f} tilt={end['chop_tilt_deg']}deg   target=({px:.3f},{py:.3f})  error={err*100:.1f} cm (dx={(x-px)*100:+.1f} dy={(y-py)*100:+.1f})")
+print(f"carried={carried} on_table={on_table} still_3s={still}")
+print('RESULT ->', 'PASS' if (carried and on_table and still and err <= 0.03) else 'FAIL')
+PY
+    cat "$DIR/result.txt"; grep -q "RESULT -> PASS" "$DIR/result.txt" && pass=$((pass+1))
+    echo "warnings: requested-position=$(grep -a -c 'requested position' $DIR/launch.log) contact-points=$(grep -a -c 'deepest contact points' $DIR/launch.log) errors=$(grep -a -c -i 'error' $DIR/launch.log)"
+  fi
+  kill -TERM -- -$PPID_PROBE 2>/dev/null; kill -TERM -- -$LPID 2>/dev/null; sleep 3; kill -KILL -- -$PPID_PROBE 2>/dev/null; kill -KILL -- -$LPID 2>/dev/null; sleep 2
+done
+echo "PASS COUNT: $pass / $n   (pass = carried, ends on the table top within 3 cm of the place target, still for 3 s)"
+echo "logs: $OUT"
