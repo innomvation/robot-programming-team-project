@@ -177,7 +177,7 @@ PROTO OmxFArm [
                                         name "joint5_sensor"
                                       }
                                     ]
-                                    endPoint Solid {
+                                    endPoint DEF LINK5 Solid {  # DEF lets the supervisor probe read the wrist pose (IK check)
                                       translation 0.028700 0.000000 0.000000
                                       children [
                                         Transform {

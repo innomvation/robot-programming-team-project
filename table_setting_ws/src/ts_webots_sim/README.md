@@ -3,6 +3,8 @@
 Webots LIMO(Jazzy 포팅본) 위에 OMX-F 팔을 단 시뮬. 2026-10-29 가능성 시험, 10-30 주행·팔 폭주 수정.
 
 ## 실행 (데스크탑, Jazzy)
+- IK로 여러 위치에서 집기: `bash scripts/check_ik_grasp.sh` (약 6분, 위치는 `TRIALS="x,y x,y"`로 바꿀 수 있음). IK만: `python3 scripts/omx_ik.py X Y Z [YAW]` (LIMO 기준 좌표)
+
 ```bash
 source /opt/ros/jazzy/setup.bash
 source ~/webots_ros2_ws/install/setup.bash   # webots_ros2_driver / webots_ros2_control
@@ -92,9 +94,35 @@ warnings: total=6 requested-position=0 contact-points=0 vertices=5 errors=0
 5. **식탁 윗면 충돌이 1 cm 두께일 때:** 쓰러지는 6 mm 젓가락이 10 ms 간격에서 윗면을 뚫고 바닥으로(z 0.003, 2회 중 1회). → 충돌 상자만 4 cm 두께(윗면 높이는 그대로).
 6. **손목을 기울여 놓기(joint4 ±0.5):** +0.5는 젓가락이 로봇 쪽으로 6.6 cm 물러남, -0.5는 8 cm 더 들어가지만 기울어진 젓가락 주위에서 손가락을 벌리면 물리 폭주(2회 모두). → 기울이지 않고 세운 채로 놓기(기본값). `PLACE_TILT`로 다시 시험할 수 있다.
 
+## 10-30 IK로 집기 (위치가 바뀌어도) — `scripts/check_ik_grasp.sh`
+고정 관절값 대신 **젓가락 위치(x, y, z)에서 관절값을 계산**한다. `scripts/omx_ik.py` (해석적 IK, MoveIt 없이).
+- **방식:** joint1로 방향을 맞추고, joint2~4는 평면 2링크 문제로 푼다. 그리퍼는 항상 수직 아래(q2+q3+q4 = π/2), joint5(손목 회전)는 q5 = q1 − yaw로 손가락이 닫히는 방향을 고정한다.
+- **치수:** OMX-F URDF(open_manipulator_description omx_f) + `protos/LimoOmx.proto`의 장착 높이 0.06 m(추정). 손끝 기준점은 URDF의 end_effector_link (link5 기준 0.09193, −0.0016, 0).
+- **왜 MoveIt이 아니라 해석적 IK:** OMX-F는 수직 그리퍼일 때 닫힌 식으로 풀리고, Webots 컨트롤러와 MoveIt 연결 없이 바로 쓸 수 있어서. MoveIt은 충돌 회피가 필요해지면 붙인다.
+- **검증:** `omx_ik.py --selftest`(손으로 맞춘 GRASP·LIFT 자세의 FK→IK 왕복 오차 < 1e-16 m), 그리고 시뮬에서 감시 로봇이 잰 실제 손끝 위치(link5 pose, `DEF LINK5`)와 목표의 차이.
+- **시험:** 감시 로봇(`grasp_probe.py`, `TRIAL_XY`)이 받침대와 젓가락을 5곳에 옮겨 놓고, 위(+9 cm) → 벌리기 → 내려가기 → 닫기 → 들기(+7 cm) → 3초 유지. 월드는 `worlds/limo_omx_ik_grasp.wbt`(집기 월드 + `DEF HOLDER`).
+
+| 시도 | 목표 x, y (월드, m) | 계산된 관절값 [q1..q5] | 손끝 오차 (시뮬 측정) | 젓가락 z 닫음 → 들기 → 유지 | 결과 |
+|---|---|---|---|---|---|
+| 1 | 0.230, −0.0017 | [−0.0004, 0.6651, −0.1229, 1.0286, −0.0004] | 0.4 mm | 0.110 → 0.180 → 0.180 | PASS |
+| 2 | 0.240, 0.050 | [0.2026, 0.7995, −0.3576, 1.1289, 0.2026] | 0.4 mm | 0.110 → 0.180 → 0.180 | PASS |
+| 3 | 0.210, −0.050 | [−0.2154, 0.5549, 0.0678, 0.9481, −0.2154] | 0.4 mm | 0.110 → 0.180 → 0.180 | PASS |
+| 4 | 0.250, −0.060 | [−0.2199, 0.9253, −0.5784, 1.2238, −0.2199] | 0.4 mm | 0.110 → 0.180 → 0.180 | PASS |
+| 5 | 0.200, 0.060 | [0.2837, 0.5107, 0.1437, 0.9165, 0.2837] | 0.4 mm | 0.110 → 0.180 → 0.180 | PASS |
+**5 / 5 PASS** (손끝 오차는 모두 dz = −0.4 mm, 나머지 축 ≤ 0.1 mm; 경고 requested-position 0, contact-points 0, errors 0).
+회귀: `check_grasp.sh` PASS(lift_dz +0.070 m), `check_pick_place.sh` PASS(odom 0.5136 m, 실제 0.5132 m, 젓가락 식탁 위 z 0.093, 3초 정지).
+
+**실패한 시도 (원본 숫자)**
+- 1차: 위 자세를 +5 cm(월드 z 0.212)로 했더니 젓가락 윗끝(z 0.215)보다 낮아서, 다가가는 동안 손가락이 젓가락을 밀었다 → 5/5 FAIL (닫기 전 젓가락 x 0.230→0.221, 기울기 6°). +9 cm로 바꿈(손으로 맞춘 자세와 같은 높이).
+- 2차(+9 cm): 1번만 PASS. joint1 ≠ 0인 3·4·5번은 손끝 오차 0.4 mm로 정확했지만, 손가락이 네모난 젓가락을 비스듬히 쥐어서 미끄러졌다(기울기 9~11°, 들어 올림 0 m). q5 = q1 − yaw로 손가락 방향을 맞춰 해결.
+- 2차의 (0.26, 0.04)는 위 자세가 닿지 않는다(수직 그리퍼로 y=0에서 x ≤ 0.262). 그래서 (0.24, 0.05)로 바꿨다.
+
 ## 남은 문제 (TODO)
 - [x] 그리퍼 충돌 모양 — 손끝 Box 패드로 젓가락 집기 PASS (10-30)
-- [ ] 집는 자세가 고정 관절값이다. 젓가락 위치가 바뀌면 다시 맞춰야 한다 → MoveIt/IK 연결
+- [x] 집는 자세를 젓가락 위치에서 계산 (해석적 IK, 5곳 5/5 PASS, `check_ik_grasp.sh`, 10-30)
+- [ ] 놓는 자세도 IK로 (지금 `check_pick_place.sh`의 놓기·들기 자세는 고정 관절값)
+- [ ] 닿는 범위가 좁다: 수직 그리퍼로 위 자세(+9 cm)는 joint1 기준 반경 약 0.27 m까지. 더 멀면 LIMO가 다가가야 함
+- [ ] 카메라로 찾은 젓가락 위치·방향(yaw)을 IK 입력으로 연결, MoveIt(충돌 회피)은 필요할 때
 - [ ] 그리퍼 컨트롤러를 OMX 공식과 같은 GripperActionController로 (지금 ForwardCommandController, g1·g2를 따로 명령), mimic 처리
 - [x] 집기 → 0.5 m 전진 → 식탁에 놓기 PASS (3/3, `check_pick_place.sh`, 10-30)
 - [ ] 놓을 때 젓가락이 세워졌다가 쓰러져 눕는다(누운 위치·방향은 매번 거의 같지만 제어하지 않음). 자리 위에 정해진 방향으로 놓기는 아직
