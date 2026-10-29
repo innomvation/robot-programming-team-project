@@ -25,15 +25,41 @@ HIGH_ZB=0.1547                       # carry height (base frame) = the hand-tune
 TABLE_TOP=0.09; TX0=0.67; TX1=1.27; TY=0.40       # worlds/limo_omx_pick_place.wbt
 GRIP_TO_BOTTOM=0.1567                # tool point -> chopstick bottom while held (grasp: tool 0.1617, bottom 0.005)
 PLACE_MARGIN=${PLACE_MARGIN:-0.005}  # stick bottom this far above the table top at release
-FALL_DX=${FALL_DX:-0.0}; FALL_DY=${FALL_DY:-0.115}; NUDGE_DY=${NUDGE_DY:-0.05}  # release point = target - fall offset (measured, see README)
+FALL_DX=${FALL_DX:-0.0}; NUDGE_DY=${NUDGE_DY:-0.05}
+FALL_DY=${FALL_DY:-0.115}            # +y nudge: stick falls to +y by this much (measured, README "놓기 보정")
+FALL_DY_NEG=${FALL_DY_NEG:-0.122}    # -y nudge: stick falls to -y by this much (measured 0.121, 0.124 m, README)
+KX_NEG=${KX_NEG:-0.086}              # -y nudge also drifts -x by about KX_NEG * joint1 [m/rad] (measured 8.9, 8.4 cm/rad)
+SIDE=${SIDE:-auto}                   # auto | +1 | -1 : which way to nudge (auto = the side whose release point is nearer the base x-axis, fallback to the other if IK fails)
+# safe drive limit: front of the LIMO = front wheel centre x 0.100 + radius 0.045 (protos/LimoOmx.proto);
+# the wheel top (z 0.09) is above the table box bottom (z 0.05), so the wheel hits the near edge TX0.
+LIMO_FRONT=0.145; DRIVE_CLEAR=${DRIVE_CLEAR:-0.005}; DRIVE_OVERSHOOT=0.015   # drive_distance.py stops ~1.4 cm late (measured)
+MAX_D=$(python3 -I -c "print(round($TX0-$LIMO_FRONT-$DRIVE_CLEAR-$DRIVE_OVERSHOOT,3))")
 IKPY="import sys,math; sys.path.insert(0,'$PKG/scripts'); import omx_ik as k"
 ikq(){ python3 -I -c "$IKPY
 x,y,z=$1,$2,$3; q1=math.atan2(y,x-k.J1[0]); yaw=round(q1/(math.pi/2))*(math.pi/2)
 print('['+', '.join('%.4f'%v for v in k.ik(x,y,z,yaw=yaw))+']')" 2>&1; }
+choose_side(){   # uses PX PY OX OY; sets S_USED BX BY ZP Q_PRE Q_PLACE Q_UP Q_NUDGE ORDER
+ZP=$(python3 -I -c "print($TABLE_TOP+$GRIP_TO_BOTTOM+$PLACE_MARGIN-$LIMO_Z)"); ZPRE=$(python3 -I -c "print($ZP+0.05)"); ZUP=$(python3 -I -c "print($ZP+0.043)")
+  rel_y(){ python3 -I -c "print($PY-$FALL_DY-${OY:-0} if $1>0 else $PY+$FALL_DY_NEG-${OY:-0})"; }
+  BX0=$(python3 -I -c "print($PX-$FALL_DX-${OX:-0})")
+  rel_x(){ if [ "$1" -gt 0 ]; then echo $BX0; else python3 -I -c "$IKPY
+by=$2; q1=math.atan2(by,$BX0-k.J1[0]); print($BX0+$KX_NEG*q1)"; fi; }
+  if [ "$SIDE" = auto ]; then
+    A=$(python3 -I -c "print(1 if abs($(rel_y 1)) <= abs($(rel_y -1)) else -1)"); ORDER="$A $((-A))"
+  else ORDER="$SIDE"; fi
+  S_USED=""
+  for S in $ORDER; do
+    BY=$(rel_y $S); BX=$(rel_x $S $BY); NY=$(python3 -I -c "print($BY+($S)*$NUDGE_DY)")
+    Q_PRE=$(ikq $BX $BY $ZPRE); Q_PLACE=$(ikq $BX $BY $ZP); Q_UP=$(ikq $BX $BY $ZUP); Q_NUDGE=$(ikq $BX $NY $ZP)
+    case "$Q_PRE$Q_PLACE$Q_UP$Q_NUDGE" in *rror*|*reach*) echo "side $S: release ($BX,$BY) out of reach";; *) S_USED=$S; break;; esac
+  done
+}
 python3 -I "$PKG/scripts/omx_ik.py" --selftest >/dev/null || { echo "FAIL: IK self-test"; exit 1; }
 pass=0; n=0
 for T in $TRIALS; do
   n=$((n+1)); IFS=, read CX CY PX PY D <<< "$T"; D=${D:-0.50}; DIR="$OUT/trial$n"; mkdir -p "$DIR"
+  D_REQ=$D; D=$(python3 -I -c "print(min($D,$MAX_D))")
+  python3 -I -c "import sys; sys.exit(0 if $D_REQ>$MAX_D else 1)" && echo "trial $n: drive clipped $D_REQ -> $D m (max $MAX_D: table near edge $TX0 - LIMO front $LIMO_FRONT - clearance $DRIVE_CLEAR - overshoot $DRIVE_OVERSHOOT)"
   zg=$(python3 -I -c "print($GRASP_ZW-$LIMO_Z)")
   Q_ABOVE=$(ikq $CX $CY $(python3 -I -c "print($zg+$ABOVE_DZ)")); Q_GRASP=$(ikq $CX $CY $zg)
   Q_LIFT=$(ikq $CX $CY $(python3 -I -c "print($zg+$LIFT_DZ)")); Q_HIGH_SIDE=$(ikq $CX $CY $HIGH_ZB)
@@ -41,6 +67,9 @@ for T in $TRIALS; do
   echo "=== trial $n  chopstick(world)=($CX,$CY)  place target(world)=($PX,$PY)  drive=$D m"
   echo "ik grasp=$Q_GRASP  high_side=$Q_HIGH_SIDE"
   case "$Q_ABOVE$Q_GRASP$Q_LIFT$Q_HIGH_SIDE" in *rror*|*reach*) echo "trial $n: IK failed (pick) -> FAIL"; continue;; esac
+  OX=$(python3 -I -c "print($D+$DRIVE_OVERSHOOT)"); OY=0; choose_side >/dev/null
+  if [ -z "$S_USED" ]; then echo "trial $n: place target ($PX,$PY) unreachable with the standing release on both sides (predicted base x after drive $OX) -> REFUSED (not run, counted as FAIL)"; continue; fi
+  echo "pre-check: place reachable, side=$S_USED"
   setsid ros2 launch "$PKG/launch/test_launch.py" > "$DIR/launch.log" 2>&1 & LPID=$!
   sleep 6
   TRIAL_XY="$CX,$CY" GRASP_LOG="$DIR/probe.csv" setsid "${WEBOTS_HOME}/webots-controller" --robot-name=grasp_probe "$PKG/controllers/grasp_probe/grasp_probe.py" > "$DIR/probe.log" 2>&1 & PPID_PROBE=$!
@@ -57,13 +86,11 @@ for T in $TRIALS; do
     arm "$Q_LIFT"; arm "$Q_HIGH_SIDE" 3; arm "$Q_HIGH_FRONT" 4; sleep 1; T_high=$(clk)
     DRV=$(python3 "$PKG/scripts/drive_distance.py" "$D" 0.05); echo "$DRV"; sleep 2; T_drive=$(clk)
     OX=$(sed -n 's/.*odom_end x=\([-0-9.]*\) y=\([-0-9.]*\).*/\1/p' <<< "$DRV"); OY=$(sed -n 's/.*odom_end x=\([-0-9.]*\) y=\([-0-9.]*\).*/\2/p' <<< "$DRV")
-    # place target -> base frame using the odom pose (no rotation: straight drive), minus the fall offset
-    read BX BY ZP ZPRE <<< $(python3 -I -c "print($PX-$FALL_DX-${OX:-0}, $PY-$FALL_DY-${OY:-0}, $TABLE_TOP+$GRIP_TO_BOTTOM+$PLACE_MARGIN-$LIMO_Z, $TABLE_TOP+$GRIP_TO_BOTTOM+$PLACE_MARGIN+0.05-$LIMO_Z)")
-    Q_PRE=$(ikq $BX $BY $ZPRE); Q_PLACE=$(ikq $BX $BY $ZP); Q_UP=$(ikq $BX $BY $(python3 -I -c "print($ZP+0.043)"))
-    # tip-over control: after opening, push the stick with the open finger pad toward +y (NUDGE_DY) so it
-    # always falls the same way (left of the robot); without it the fall side was random (+y 11.7 cm here,
-    # -y 11.7 cm in check_pick_place.sh)
-    Q_NUDGE=$(ikq $BX $(python3 -I -c "print($BY+$NUDGE_DY)") $ZP)
+    # place target -> base frame using the odom pose (no rotation: straight drive), shifted against the fall:
+    #   side +1: nudge +y, stick falls +FALL_DY   -> release y = target - FALL_DY
+    #   side -1: nudge -y, stick falls -FALL_DY_NEG -> release y = target + FALL_DY_NEG
+    choose_side
+    echo "side=${S_USED:-none} (order: $ORDER)"
     echo "place(base, from odom x=$OX y=$OY)=($BX,$BY,z=$ZP)  ik place=$Q_PLACE"
     case "$Q_PRE$Q_PLACE$Q_UP$Q_NUDGE" in
       *rror*|*reach*) echo "trial $n: IK failed (place) -> FAIL"; T_place=$(clk); T_open=$T_place; T_retreat=$T_place; sleep 3; T_end=$(clk);;
