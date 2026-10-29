@@ -7,10 +7,10 @@
 
 ## 한눈에 보기
 
-1. `main`에서 자기 브랜치를 만든다.
+1. `dev`에서 자기 브랜치를 만든다.
 2. 브랜치에서 작업하고 커밋한다.
-3. GitHub에 올리고 Pull Request(PR)를 연다.
-4. 팀원 1명 이상이 확인(Approve)하면 `main`에 합친다.
+3. GitHub에 올리고 `dev`로 Pull Request(PR)를 연다.
+4. 팀원 1명 이상이 확인(Approve)하면 `dev`에 합친다.
 
 `main`에는 직접 push 하지 않는다. `main`은 항상 실행되는 상태로 둔다.
 
@@ -25,6 +25,8 @@
 
 ## 브랜치
 
+BT 과제 때 쓴 담당 브랜치 (보관용, 새 작업에는 쓰지 않는다):
+
 | 담당 | 브랜치 |
 |---|---|
 | 1번: 트리거·위치 | `feature/1-trigger` |
@@ -32,30 +34,30 @@
 | 3번: 사진 | `feature/3-capture` |
 | 4번: 통합·문서 | `feature/4-integration` |
 
-그 밖의 작업은 `종류/짧은-설명` 형식으로 만든다. 예: `fix/return-goal-frame`, `docs/manual`
+기말 프로젝트 작업은 `종류/짧은-설명` 형식으로 만든다. 예: `fix/return-goal-frame`, `docs/manual`
 
 ## 작업 순서
 
 ```bash
-# 1. 최신 main 받기
-git switch main
+# 1. 최신 dev 받기
+git switch dev
 git pull
 
-# 2. 자기 브랜치로 이동 (처음이면 -c 로 새로 만든다)
-git switch feature/2-move
+# 2. dev에서 자기 브랜치 만들기 (이미 있으면 -c 없이 이동)
+git switch -c feature/ts-perception-table
 
-# 3. main의 최신 내용을 자기 브랜치에 반영
-git merge main
+# 3. dev의 최신 내용을 자기 브랜치에 반영
+git merge dev
 
 # 4. 작업 후 커밋
 git add 바꾼_파일
-git commit -m "feat(move): add MoveToGoal action node"
+git commit -m "feat(perception): detect table pose from depth"
 
 # 5. GitHub에 올리기
-git push -u origin feature/2-move
+git push -u origin feature/ts-perception-table
 ```
 
-그다음 GitHub 저장소 화면에서 **Compare & pull request** 버튼을 눌러 PR을 연다.
+그다음 GitHub 저장소 화면에서 **Compare & pull request** 버튼을 눌러 PR을 연다. base 브랜치가 **`dev`**인지 꼭 확인한다.
 
 ## 커밋 메시지
 

@@ -18,6 +18,8 @@
 | [CLAUDE.md](CLAUDE.md) | 팀·AI 공용 요약: 확정 결정, 환경, 규칙 |
 | [docs/design/overview.md](docs/design/overview.md) | 시나리오, 시스템 구조, 기술 스택, 일정 |
 | [docs/design/evaluation.md](docs/design/evaluation.md) | 교수님 평가 기준 요약 |
+| [docs/design/learning-and-sim.md](docs/design/learning-and-sim.md) | 모방학습·강화학습, 카메라, 시뮬 물리 메모 |
+| [docs/design/qna.md](docs/design/qna.md) | 교수님 예상 질문, 위험과 대응 |
 | [docs/adr/README.md](docs/adr/README.md) | 설계 결정 기록 (ADR-1~7) |
 | [docs/status/](docs/status/) | 날짜별 진행 기록 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 협업 규칙: 브랜치(`dev`), 커밋, PR |
