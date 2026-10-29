@@ -19,6 +19,7 @@ PROTO OmxFArm [
             scale 0.001000 0.001000 0.001000
             children [
               Shape {
+                castShadows FALSE  # mesh has >21845 triangles (Webots cannot cast its shadow)
                 appearance DEF grey PBRAppearance {
                   baseColor 0.200000 0.200000 0.200000
                   roughness 1.000000
@@ -39,10 +40,10 @@ PROTO OmxFArm [
             device [
               RotationalMotor {
                 name "joint1"
-                maxVelocity 4.8
+                maxVelocity 6.39
                 minPosition -6.283185307179586
                 maxPosition 6.283185307179586
-                maxTorque 5.0
+                maxTorque 1.5
               }
               PositionSensor {
                 name "joint1_sensor"
@@ -71,10 +72,10 @@ PROTO OmxFArm [
                   device [
                     RotationalMotor {
                       name "joint2"
-                      maxVelocity 4.8
+                      maxVelocity 6.39
                       minPosition -6.283185307179586
                       maxPosition 6.283185307179586
-                      maxTorque 5.0
+                      maxTorque 1.5
                     }
                     PositionSensor {
                       name "joint2_sensor"
@@ -103,10 +104,10 @@ PROTO OmxFArm [
                         device [
                           RotationalMotor {
                             name "joint3"
-                            maxVelocity 4.8
+                            maxVelocity 6.39
                             minPosition -6.283185307179586
                             maxPosition 6.283185307179586
-                            maxTorque 5.0
+                            maxTorque 1.5
                           }
                           PositionSensor {
                             name "joint3_sensor"
@@ -119,6 +120,7 @@ PROTO OmxFArm [
                               scale 0.001000 0.001000 0.001000
                               children [
                                 Shape {
+                                  castShadows FALSE  # mesh has >21845 triangles (Webots cannot cast its shadow)
                                   appearance USE grey
                                   geometry DEF follower_04_middle_horizontal Mesh {
                                     url "meshes/omx_f/follower_04_middle_horizontal.stl"
@@ -135,10 +137,10 @@ PROTO OmxFArm [
                               device [
                                 RotationalMotor {
                                   name "joint4"
-                                  maxVelocity 4.8
+                                  maxVelocity 10.8
                                   minPosition -6.283185307179586
                                   maxPosition 6.283185307179586
-                                  maxTorque 5.0
+                                  maxTorque 0.52
                                 }
                                 PositionSensor {
                                   name "joint4_sensor"
@@ -166,10 +168,10 @@ PROTO OmxFArm [
                                     device [
                                       RotationalMotor {
                                         name "joint5"
-                                        maxVelocity 4.8
+                                        maxVelocity 10.8
                                         minPosition -6.283185307179586
                                         maxPosition 6.283185307179586
-                                        maxTorque 5.0
+                                        maxTorque 0.52
                                       }
                                       PositionSensor {
                                         name "joint5_sensor"
@@ -198,10 +200,10 @@ PROTO OmxFArm [
                                           device [
                                             RotationalMotor {
                                               name "gripper_joint_1"
-                                              maxVelocity 4.8
+                                              maxVelocity 10.8
                                               minPosition -6.283185307179586
                                               maxPosition 6.283185307179586
-                                              maxTorque 0.3
+                                              maxTorque 0.52
                                             }
                                             PositionSensor {
                                               name "gripper_joint_1_sensor"
@@ -223,7 +225,13 @@ PROTO OmxFArm [
                                               }
                                             ]
                                             name "link6"
-                                            # boundingObject removed: Mesh colliders made the physics explode (see README)
+                                            # Fingertip pad only (mesh colliders made the physics explode, see README).
+                                            # Pad = inner face of the finger tip: x 53..65 mm, 6 mm thick toward the other finger, 18 mm tall.
+                                            contactMaterial "finger"
+                                            boundingObject Pose {
+                                              translation 0.059 -0.006 0
+                                              children [ Box { size 0.012 0.006 0.018 } ]
+                                            }
                                             physics Physics {
                                               density -1
                                               mass 0.012091
@@ -244,10 +252,10 @@ PROTO OmxFArm [
                                           device [
                                             RotationalMotor {
                                               name "gripper_joint_2"
-                                              maxVelocity 4.8
+                                              maxVelocity 10.8
                                               minPosition -6.283185307179586
                                               maxPosition 6.283185307179586
-                                              maxTorque 0.3
+                                              maxTorque 0.52
                                             }
                                             PositionSensor {
                                               name "gripper_joint_2_sensor"
@@ -269,7 +277,13 @@ PROTO OmxFArm [
                                               }
                                             ]
                                             name "link7"
-                                            # boundingObject removed: Mesh colliders made the physics explode (see README)
+                                            # Fingertip pad only (mesh colliders made the physics explode, see README).
+                                            # Pad = inner face of the finger tip: x 53..65 mm, 6 mm thick toward the other finger, 18 mm tall.
+                                            contactMaterial "finger"
+                                            boundingObject Pose {
+                                              translation 0.059 0.006 0
+                                              children [ Box { size 0.012 0.006 0.018 } ]
+                                            }
                                             physics Physics {
                                               density -1
                                               mass 0.012091
