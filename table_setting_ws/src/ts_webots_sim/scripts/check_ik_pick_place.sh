@@ -10,6 +10,10 @@
 # usage: bash scripts/check_ik_pick_place.sh
 #        TRIALS="cx,cy,px,py,D ..." bash scripts/check_ik_pick_place.sh     (world frame, LIMO starts at 0,0)
 #        FALL_DX / FALL_DY: release-point offset (see README "놓기 보정"), default from measured runs
+#        MODE=auto|stand|lay  (auto: standing release where it reaches, else lay-down; see README "눕혀 놓기")
+# Lay-down mode: the held stick is turned horizontal (gripper pitch 0, scripts/lay_place.py) at the carry height,
+# lowered in small Cartesian steps until its axis is LAY_AXIS_CLEAR above the table top, then released lying
+# (no fall). The drive distance is chosen so the stick centre ends LAY_CX ahead of the base (in reach).
 # needs: /opt/ros/jazzy, ~/webots_ros2_ws/install, ~/limo_ws/install (Jazzy-patched webots_ros2_limo)
 set +u
 PKG=$(cd "$(dirname "$0")/.." && pwd)
@@ -29,6 +33,12 @@ FALL_DX=${FALL_DX:-0.0}; NUDGE_DY=${NUDGE_DY:-0.05}
 FALL_DY=${FALL_DY:-0.115}            # +y nudge: stick falls to +y by this much (measured, README "놓기 보정")
 FALL_DY_NEG=${FALL_DY_NEG:-0.122}    # -y nudge: stick falls to -y by this much (measured 0.121, 0.124 m, README)
 KX_NEG=${KX_NEG:-0.086}              # -y nudge also drifts -x by about KX_NEG * joint1 [m/rad] (measured 8.9, 8.4 cm/rad)
+MODE=${MODE:-auto}
+LAY_AXIS_CLEAR=${LAY_AXIS_CLEAR:-0.024}  # lay-down: stick axis above the table top at release. The real finger meshes
+                                     # reach 21.3 mm below the axis (follower_07 STL z +-21.3 mm), the sim pads only 9 mm,
+                                     # so 24 mm keeps a real gripper off the table; the stick then drops ~21 mm lying flat.
+LAY_CX=${LAY_CX:-0.235}              # lay-down: stick centre x in the base frame that the drive aims for
+LAY_DMIN=0.30
 SIDE=${SIDE:-auto}                   # auto | +1 | -1 : which way to nudge (auto = the side whose release point is nearer the base x-axis, fallback to the other if IK fails)
 # safe drive limit: front of the LIMO = front wheel centre x 0.100 + radius 0.045 (protos/LimoOmx.proto);
 # the wheel top (z 0.09) is above the table box bottom (z 0.05), so the wheel hits the near edge TX0.
@@ -54,6 +64,17 @@ by=$2; q1=math.atan2(by,$BX0-k.J1[0]); print($BX0+$KX_NEG*q1)"; fi; }
     case "$Q_PRE$Q_PLACE$Q_UP$Q_NUDGE" in *rror*|*reach*) echo "side $S: release ($BX,$BY) out of reach";; *) S_USED=$S; break;; esac
   done
 }
+lay_plan(){   # uses PX PY OX OY; sets L_OK (1/0), L_INFO, and L_<NAME> poses from scripts/lay_place.py
+  ZL=$(python3 -I -c "print($TABLE_TOP+$LAY_AXIS_CLEAR-$LIMO_Z)")
+  local out; out=$(python3 -I "$PKG/scripts/lay_place.py" $(python3 -I -c "print($PX-${OX:-0})") $(python3 -I -c "print($PY-${OY:-0})") $ZL 0.2096 -0.0016 $HIGH_ZB 2>&1)
+  if grep -q '^ERROR' <<< "$out"; then L_OK=0; L_INFO=$(head -1 <<< "$out"); return; fi
+  L_OK=1; L_INFO=$(head -1 <<< "$out"); L_SEQ_DOWN=""; L_SEQ_UP=""
+  while read -r NAME Q; do
+    case "$NAME" in Q1_DEG) ;; *) eval "L_$NAME=\"$Q\"";;
+    esac
+    case "$NAME" in TILT*|DOWN*|PRE|PLACE) L_SEQ_DOWN="$L_SEQ_DOWN $NAME";; UP|RAISE*) L_SEQ_UP="$L_SEQ_UP $NAME";; esac
+  done <<< "$out"
+}
 python3 -I "$PKG/scripts/omx_ik.py" --selftest >/dev/null || { echo "FAIL: IK self-test"; exit 1; }
 pass=0; n=0
 for T in $TRIALS; do
@@ -67,9 +88,16 @@ for T in $TRIALS; do
   echo "=== trial $n  chopstick(world)=($CX,$CY)  place target(world)=($PX,$PY)  drive=$D m"
   echo "ik grasp=$Q_GRASP  high_side=$Q_HIGH_SIDE"
   case "$Q_ABOVE$Q_GRASP$Q_LIFT$Q_HIGH_SIDE" in *rror*|*reach*) echo "trial $n: IK failed (pick) -> FAIL"; continue;; esac
-  OX=$(python3 -I -c "print($D+$DRIVE_OVERSHOOT)"); OY=0; choose_side >/dev/null
-  if [ -z "$S_USED" ]; then echo "trial $n: place target ($PX,$PY) unreachable with the standing release on both sides (predicted base x after drive $OX) -> REFUSED (not run, counted as FAIL)"; continue; fi
-  echo "pre-check: place reachable, side=$S_USED"
+  OX=$(python3 -I -c "print($D+$DRIVE_OVERSHOOT)"); OY=0; S_USED=""; MODE_USED=""; L_INFO=""
+  [ "$MODE" != lay ] && { choose_side >/dev/null; [ -n "$S_USED" ] && MODE_USED=stand; }
+  if [ -z "$MODE_USED" ] && [ "$MODE" != stand ]; then
+    D_LAY=$(python3 -I -c "print(round(min($MAX_D, max($LAY_DMIN, $PX-$LAY_CX-$DRIVE_OVERSHOOT)),3))")
+    OX=$(python3 -I -c "print($D_LAY+$DRIVE_OVERSHOOT)"); lay_plan
+    if [ "$L_OK" = 1 ]; then MODE_USED=lay; [ "$D_LAY" != "$D" ] && echo "trial $n: lay-down mode, drive set $D -> $D_LAY m (stick centre aimed at base x $LAY_CX)"; D=$D_LAY
+    else echo "trial $n: lay-down also out of reach ($L_INFO)"; fi
+  fi
+  if [ -z "$MODE_USED" ]; then echo "trial $n: place target ($PX,$PY) unreachable (standing release on both sides${MODE:+, mode=$MODE}; lay-down: ${L_INFO:-not tried}) -> REFUSED (not run, counted as FAIL)"; continue; fi
+  echo "pre-check: place reachable, mode=$MODE_USED${S_USED:+ side=$S_USED} drive=$D"
   setsid ros2 launch "$PKG/launch/test_launch.py" > "$DIR/launch.log" 2>&1 & LPID=$!
   sleep 6
   TRIAL_XY="$CX,$CY" GRASP_LOG="$DIR/probe.csv" setsid "${WEBOTS_HOME}/webots-controller" --robot-name=grasp_probe "$PKG/controllers/grasp_probe/grasp_probe.py" > "$DIR/probe.log" 2>&1 & PPID_PROBE=$!
@@ -89,24 +117,43 @@ for T in $TRIALS; do
     # place target -> base frame using the odom pose (no rotation: straight drive), shifted against the fall:
     #   side +1: nudge +y, stick falls +FALL_DY   -> release y = target - FALL_DY
     #   side -1: nudge -y, stick falls -FALL_DY_NEG -> release y = target + FALL_DY_NEG
-    choose_side
-    echo "side=${S_USED:-none} (order: $ORDER)"
-    echo "place(base, from odom x=$OX y=$OY)=($BX,$BY,z=$ZP)  ik place=$Q_PLACE"
-    case "$Q_PRE$Q_PLACE$Q_UP$Q_NUDGE" in
-      *rror*|*reach*) echo "trial $n: IK failed (place) -> FAIL"; T_place=$(clk); T_open=$T_place; T_retreat=$T_place; sleep 3; T_end=$(clk);;
-      *)
-        arm "$Q_PRE" 3; arm "$Q_PLACE" 3; sleep 1; T_place=$(clk)
+    EXP_YAW=""
+    if [ "$MODE_USED" = stand ]; then
+      choose_side
+      echo "side=${S_USED:-none} (order: $ORDER)"
+      echo "place(base, from odom x=$OX y=$OY)=($BX,$BY,z=$ZP)  ik place=$Q_PLACE"
+      case "$Q_PRE$Q_PLACE$Q_UP$Q_NUDGE" in
+        *rror*|*reach*) echo "trial $n: IK failed (place) -> FAIL"; T_place=$(clk); T_open=$T_place; T_retreat=$T_place; sleep 3; T_end=$(clk);;
+        *)
+          arm "$Q_PRE" 3; arm "$Q_PLACE" 3; sleep 1; T_place=$(clk)
+          grip 0.9 -0.9; sleep 1; T_open=$(clk)
+          [ "$NUDGE_DY" != "0" ] && arm "$Q_NUDGE" 3
+          arm "$Q_UP" 4; python3 "$PKG/scripts/drive_distance.py" -0.12 0.03 >/dev/null; arm "$Q_HIGH_FRONT" 3; sleep 1; T_retreat=$(clk)
+          sleep 3; T_end=$(clk);;
+      esac
+      ZREL=$ZP
+    else
+      lay_plan; ZREL=$ZL; EXP_YAW=$(sed -n 's/^Q1_DEG \([-0-9.]*\).*/\1/p' <<< "$L_INFO")
+      echo "mode=lay  stick centre(base, from odom x=$OX y=$OY)=($(python3 -I -c "print(round($PX-$OX,4))"),$(python3 -I -c "print(round($PY-$OY,4))"))  axis z=$ZL  $L_INFO"
+      echo "lay poses: tilt0=$L_TILT0 pre=$L_PRE place=$L_PLACE"
+      if [ "$L_OK" != 1 ]; then echo "trial $n: IK failed (lay place: $L_INFO) -> FAIL"; T_place=$(clk); T_open=$T_place; T_retreat=$T_place; sleep 3; T_end=$(clk)
+      else
+        for N in $L_SEQ_DOWN; do eval "Q=\$L_$N"; case $N in TILT*) arm "$Q" 3;; PLACE) arm "$Q" 3;; *) arm "$Q" 2;; esac; done
+        sleep 1; T_place=$(clk)
         grip 0.9 -0.9; sleep 1; T_open=$(clk)
-        [ "$NUDGE_DY" != "0" ] && arm "$Q_NUDGE" 3
-        arm "$Q_UP" 4; python3 "$PKG/scripts/drive_distance.py" -0.12 0.03 >/dev/null; arm "$Q_HIGH_FRONT" 3; sleep 1; T_retreat=$(clk)
-        sleep 3; T_end=$(clk);;
-    esac
-    python3 -I - "$DIR/probe.csv" $T_closed $T_high $T_drive $T_place $T_open $T_retreat $T_end $PX $PY $TABLE_TOP $TX0 $TX1 $TY $D "$ZP" "$LIMO_Z" <<'PY' > "$DIR/result.txt"
+        for N in $L_SEQ_UP; do eval "Q=\$L_$N"; arm "$Q" 2; done
+        python3 "$PKG/scripts/drive_distance.py" -0.12 0.03 >/dev/null; arm "$Q_HIGH_FRONT" 4; sleep 1; T_retreat=$(clk)
+        sleep 3; T_end=$(clk)
+      fi
+    fi
+    python3 -I - "$DIR/probe.csv" $T_closed $T_high $T_drive $T_place $T_open $T_retreat $T_end $PX $PY $TABLE_TOP $TX0 $TX1 $TY $D "$ZREL" "$LIMO_Z" "$MODE_USED" "$EXP_YAW" <<'PY' > "$DIR/result.txt"
 import csv, math, sys
 rows = list(csv.DictReader(open(sys.argv[1])))
 at = lambda t: min(rows, key=lambda r: abs(float(r['t']) - float(t)))
 closed, high, drive, place, opn, retreat, end = (at(t) for t in sys.argv[2:9])
 px, py, top, tx0, tx1, ty, dm, zp, limo_z = map(float, sys.argv[9:18])
+mode = sys.argv[18]
+exp_yaw = float(sys.argv[19]) if len(sys.argv) > 19 and sys.argv[19] else float('nan')
 g = lambda r, k: float(r[k])
 carried = g(drive, 'chop_z') - g(closed, 'chop_z') > 0.03
 moved = g(drive, 'limo_x') - g(high, 'limo_x')
@@ -119,6 +166,9 @@ still = abs(z - g(retreat, 'chop_z')) < 0.003 and math.hypot(x - g(retreat, 'cho
 print(f"limo moved (probe) {moved:+.4f} m (target {dm:+.2f})   tool@place (sim) x={g(place,'tool_x'):.4f} y={g(place,'tool_y'):.4f} z={g(place,'tool_z'):.4f} (dz vs ik {tool_e:+.1f} mm)")
 print(f"chopstick @place x={g(place,'chop_x'):.4f} y={g(place,'chop_y'):.4f} z={g(place,'chop_z'):.4f} tilt={place['chop_tilt_deg']}deg")
 print(f"chopstick @end   x={x:.4f} y={y:.4f} z={z:.4f} tilt={end['chop_tilt_deg']}deg   target=({px:.3f},{py:.3f})  error={err*100:.1f} cm (dx={(x-px)*100:+.1f} dy={(y-py)*100:+.1f})")
+yaw = float(end.get('chop_yaw_deg', 'nan'))
+yaw_err = abs(((yaw - exp_yaw) + 90) % 180 - 90)          # a stick has no head: compare headings mod 180
+print(f"mode={mode}  chopstick yaw @end={yaw:.1f}deg  intended={exp_yaw:.1f}deg (along the arm)  yaw_err={yaw_err:.1f}deg")
 print(f"carried={carried} on_table={on_table} still_3s={still}")
 print('RESULT ->', 'PASS' if (carried and on_table and still and err <= 0.03) else 'FAIL')
 PY

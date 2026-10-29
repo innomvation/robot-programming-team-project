@@ -3,7 +3,8 @@
 Reads the scene. Optional (only when TRIAL_XY is set): at start it moves the chopstick holder
 (DEF HOLDER) and the chopstick (DEF CHOP) to the given x,y (world frame) and resets their physics.
 Output file: $GRASP_LOG (default /tmp/grasp_probe.csv).
-Columns: t, limo x y z, chop x y z, chop_tilt_deg, tool x y z (world, NaN if the arm is not found)
+Columns: t, limo x y z, chop x y z, chop_tilt_deg, tool x y z (world, NaN if the arm is not found), chop_yaw_deg
+(chop_yaw_deg = heading of the stick's long axis in the world xy plane, meaningful when it lies down)
 """
 import math
 import os
@@ -37,7 +38,7 @@ if trial and chop and holder:
 
 path = os.environ.get('GRASP_LOG', '/tmp/grasp_probe.csv')
 f = open(path, 'w')
-f.write('t,limo_x,limo_y,limo_z,chop_x,chop_y,chop_z,chop_tilt_deg,tool_x,tool_y,tool_z\n')
+f.write('t,limo_x,limo_y,limo_z,chop_x,chop_y,chop_z,chop_tilt_deg,tool_x,tool_y,tool_z,chop_yaw_deg\n')
 k = 0
 while sup.step(dt) != -1:
     k += 1
@@ -46,13 +47,14 @@ while sup.step(dt) != -1:
     nan3 = [float('nan')] * 3
     lp = limo.getPosition() if limo else nan3
     cp = chop.getPosition() if chop else nan3
-    tilt = float('nan')
+    tilt = yaw = float('nan')
     if chop:
         m = chop.getOrientation()          # 3x3 row-major; local z axis = column 2
         tilt = math.degrees(math.acos(max(-1.0, min(1.0, m[8]))))
+        yaw = math.degrees(math.atan2(m[5], m[2]))   # long axis heading (sign is arbitrary: a stick has two ends)
     tp = nan3
     if link5:
         p, m = link5.getPosition(), link5.getOrientation()
         tp = [p[i] + m[3 * i] * TOOL[0] + m[3 * i + 1] * TOOL[1] + m[3 * i + 2] * TOOL[2] for i in range(3)]
-    f.write('%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f\n' % (sup.getTime(), *lp, *cp, tilt, *tp))
+    f.write('%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f\n' % (sup.getTime(), *lp, *cp, tilt, *tp, yaw))
     f.flush()
