@@ -77,5 +77,6 @@ print(f"carried while driving: {carried}   on table top: {on_table} (z={z:.4f}, 
 print('RESULT ->', 'PASS' if (carried and on_table and still) else 'FAIL', '(pass = carried while driving, ends on the table top inside its area, still for 3 s)')
 PY
 L="$OUT/launch.log"
+python3 -I "$PKG/scripts/contact_summary.py" "$OUT/probe.csv"
 echo "warnings: total=$(grep -a -c 'WARNING' $L) requested-position=$(grep -a -c 'requested position' $L) contact-points=$(grep -a -c 'deepest contact points' $L) vertices=$(grep -a -c 'vertices' $L) errors=$(grep -a -c -i 'error' $L)"
 echo "logs: $OUT"

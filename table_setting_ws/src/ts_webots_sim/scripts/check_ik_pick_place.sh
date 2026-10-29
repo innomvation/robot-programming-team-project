@@ -173,6 +173,7 @@ print(f"carried={carried} on_table={on_table} still_3s={still}")
 print('RESULT ->', 'PASS' if (carried and on_table and still and err <= 0.03) else 'FAIL')
 PY
     cat "$DIR/result.txt"; grep -q "RESULT -> PASS" "$DIR/result.txt" && pass=$((pass+1))
+    python3 -I "$PKG/scripts/contact_summary.py" "$DIR/probe.csv"
     echo "warnings: requested-position=$(grep -a -c 'requested position' $DIR/launch.log) contact-points=$(grep -a -c 'deepest contact points' $DIR/launch.log) errors=$(grep -a -c -i 'error' $DIR/launch.log)"
   fi
   kill -TERM -- -$PPID_PROBE 2>/dev/null; kill -TERM -- -$LPID 2>/dev/null; sleep 3; kill -KILL -- -$PPID_PROBE 2>/dev/null; kill -KILL -- -$LPID 2>/dev/null; sleep 2

@@ -30,6 +30,31 @@ L2 = 0.162                      # joint3 -> joint4
 TOOL = 0.0287 + 0.09193         # joint4 -> tool point along the gripper
 TOOL_Y = -0.0016
 SHOULDER_Z = MOUNT_Z + J1[1] + J2_Z
+
+# Joint position limits of the real OMX-F follower (rad, 2026-10-30).
+# Source: ROBOTIS open_manipulator (jazzy) open_manipulator_description/ros2_control/omx_f.ros2_control.xacro,
+# Dynamixel "Min/Max Position Limit" registers, converted with the dynamixel_hardware_interface model files
+# (xl430_w250.model / xl330_m288.model: rad = tick * 0.0015339807878856412 - pi).
+#   joint2 ID12: 830..3129 -> -1.8684..1.6582      joint3 ID13: 1024..3140 -> -1.5708..1.6751
+#   joint4 ID14 / joint5 ID15: 0..4095 -> -3.1416..3.1401 (full turn)
+#   joint1 ID11: Operating Mode 4 (extended position) -> no register limit. ASSUMPTION: +-pi (cables).
+# The MoveIt joint_limits.yaml of omx_f has no position limits. Assumes the motor zero equals the URDF zero
+# (no Homing Offset in the xacro, state_following_offset 0.0).
+LIMITS = {
+    'joint1': (-3.1416, 3.1416),   # assumption (extended position mode has no register limit)
+    'joint2': (-1.8684, 1.6582),
+    'joint3': (-1.5708, 1.6751),
+    'joint4': (-3.1416, 3.1401),
+    'joint5': (-3.1416, 3.1401),
+}
+
+
+def check_limits(q):
+    for name, v in zip(('joint1', 'joint2', 'joint3', 'joint4', 'joint5'), q):
+        lo, hi = LIMITS[name]
+        if not lo <= v <= hi:
+            raise ValueError('joint limit: %s=%.4f outside [%.4f, %.4f] (out of reach for the real arm)' % (name, v, lo, hi))
+    return q
 L1 = math.hypot(*A)
 BETA = math.atan2(A[0], A[1])
 
@@ -69,7 +94,9 @@ def ik(x, y, z, yaw=0.0, pitch=math.pi / 2):
     q2 = a - BETA
     q3 = (b - math.pi / 2) - q2
     q4 = pitch - (q2 + q3)
-    return [q1, q2, q3, q4, q1 - yaw]
+    q5 = q1 - yaw
+    q5 = math.atan2(math.sin(q5), math.cos(q5))   # same wrist roll, wrapped into the motor's +-pi range
+    return check_limits([q1, q2, q3, q4, q5])
 
 
 def _selftest():

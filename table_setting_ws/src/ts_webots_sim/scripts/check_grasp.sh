@@ -46,5 +46,6 @@ z0=float(at(sys.argv[2])['chop_z']); z1=float(at(sys.argv[3])['chop_z']); z2=flo
 print(f"RESULT lift_dz={z1-z0:+.4f} m  hold_dz={z2-z0:+.4f} m  ->", 'PASS' if (z1-z0)>0.03 and (z2-z0)>0.03 else 'FAIL', '(pass = chopstick up > 3 cm at lift and after 3 s hold)')
 PY
 L="$OUT/launch.log"
+python3 -I "$PKG/scripts/contact_summary.py" "$OUT/probe.csv"
 echo "warnings: total=$(grep -a -c 'WARNING' $L) requested-position=$(grep -a -c 'requested position' $L) contact-points=$(grep -a -c 'deepest contact points' $L) triangles=$(grep -a -c 'Too many triangles' $L) vertices=$(grep -a -c 'vertices' $L) errors=$(grep -a -c -i 'error' $L)"
 echo "logs: $OUT"

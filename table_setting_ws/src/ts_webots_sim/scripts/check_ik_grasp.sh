@@ -57,6 +57,7 @@ print(f"chopstick@down x={cx0:.4f} y={cy0:.4f}  z closed={z0:.4f} lift={z1:.4f} 
 print(f"RESULT lift_dz={z1-z0:+.4f} m hold_dz={z2-z0:+.4f} m -> {'PASS' if ok else 'FAIL'}")
 PY
     cat "$D/result.txt"; grep -q "PASS" "$D/result.txt" && pass=$((pass+1))
+    python3 -I "$PKG/scripts/contact_summary.py" "$D/probe.csv"
     echo "warnings: requested-position=$(grep -a -c 'requested position' $D/launch.log) contact-points=$(grep -a -c 'deepest contact points' $D/launch.log) errors=$(grep -a -c -i 'error' $D/launch.log)"
   fi
   kill -TERM -- -$PPID_PROBE 2>/dev/null; kill -TERM -- -$LPID 2>/dev/null; sleep 3; kill -KILL -- -$PPID_PROBE 2>/dev/null; kill -KILL -- -$LPID 2>/dev/null; sleep 2

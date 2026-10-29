@@ -195,7 +195,61 @@ warnings: total=6 requested-position=0 contact-points=0 vertices=5 errors=0
 첫 시험(같은 1번 조합 1회): 오차 1.2 cm, 방향 오차 15.6°. 1번은 두 번 다 방향이 15~17° 돌아갔다(떨어질 때 회전), 나머지는 약 1°.
 **한계:** 수평 그리퍼 자세에서 joint2 최대 약 1.49 rad, joint4 약 −1.85 rad를 쓴다. OMX-F 공식 설정에 관절 위치 한계가 없어(URDF ±2π, MoveIt joint_limits에 position 없음) 실물에서 이 자세가 되는지는 **확인 필요**. 팔 링크에는 충돌 모양이 없어서(폭주 때문에 제거) 팔이 LIMO 본체·식탁과 닿는지는 시뮬이 잡지 못한다.
 
+## 10-30 실물 관절 한계 + 팔 충돌 검사 (4차)
+
+실물 팔로 옮기기 전에 시뮬과 실물의 차이 두 가지를 막았다: (A) 실제 관절 한계, (B) 팔이 LIMO·식탁·받침대에 부딪히는지.
+
+### A. 관절 한계 (출처)
+ROBOTIS `open_manipulator` (jazzy) `open_manipulator_description/ros2_control/omx_f.ros2_control.xacro`의 Dynamixel
+`Min/Max Position Limit` 레지스터를 `dynamixel_hardware_interface/param/dxl_model/xl430_w250.model`·`xl330_m288.model`의
+변환식(rad = tick × 0.0015339807878856412 − π)으로 바꿨다. MoveIt `joint_limits.yaml`(omx_f)에는 위치 한계가 없다.
+
+| 관절 | 레지스터 | 한계 (rad) | 비고 |
+|---|---|---|---|
+| joint1 (ID11) | Operating Mode 4 (확장 위치) | **±π (가정)** | 레지스터 한계 없음. 케이블 때문에 보수적으로 가정 |
+| joint2 (ID12) | 830 ~ 3129 | −1.8684 ~ 1.6582 (−107° ~ 95°) | |
+| joint3 (ID13) | 1024 ~ 3140 | −1.5708 ~ 1.6751 (−90° ~ 96°) | |
+| joint4 (ID14) | 0 ~ 4095 | −3.1416 ~ 3.1401 | 한 바퀴 |
+| joint5 (ID15) | 0 ~ 4095 | −3.1416 ~ 3.1401 | 한 바퀴. IK가 손목 회전을 ±π로 감아서 씀 |
+| gripper (ID16) | Operating Mode 5 (전류 기반 위치), 한계 없음 | **−0.2 ~ 1.0 (가정)** | 팀 실측 텔레오퍼레이션 범위는 0.02 ~ 0.70 rad(노션 트러블슈팅). 우리 놓기 동작의 0.9 벌림은 이 실측 범위를 넘는다 → 실물에서 확인 필요 |
+
+- 모터 0점 = URDF 0점이라고 가정했다 (xacro에 Homing Offset 없음, `state_following_offset 0.0`).
+- 적용: `protos/OmxFArm.proto` 모터의 `minPosition/maxPosition`, `scripts/omx_ik.py`의 `LIMITS`(넘으면 "joint limit … out of reach"로 거부).
+- 결과: 이번 시험의 모든 자세가 한계 안이라 **한계 때문에 거부된 시험은 없다.** 눕혀 놓기의 joint2 약 1.49 rad는 한계 1.658까지 약 10° 남는다.
+
+### B. 팔 충돌 모양 + 접촉 감시
+- `protos/OmxFArm.proto`: link1 Box, link2 Capsule, link3 Capsule, link4 Box, link5 Box (실제 크기 근사, 메시 아님). 손끝 패드는 그대로.
+- 시험 월드 4개의 LIMO에 `selfCollision TRUE` (팔 ↔ LIMO 본체, 팔 ↔ 팔). 메시가 아니라서 물리 폭주는 없었다 (requested-position·접촉점 경고 0).
+- `controllers/grasp_probe/grasp_probe.py`: LIMO 전체의 접촉점을 받아 **팔 링크 충돌 모양 위에 있는 점**을 그 링크의 접촉으로 본다
+  (PROTO 안 노드는 따로 추적이 안 돼서 위치로 판단). 상대는 식탁·받침대·젓가락·바닥 목록에서 같은 점을 찾고, 없으면 `unknown`
+  (LIMO 본체나 팔 자신). `scripts/contact_summary.py`가 시험마다 한 줄로 출력하고 `ARM_COLLISION=YES/no`를 붙인다.
+- 검출 확인: 팔을 일부러 LIMO 위로 접는 동작과 앞 아래로 뻗는 동작에서 접촉이 잡혔다 (`collide_test`, 저장소에는 없음).
+
+### 결과 (화면 없이, 원본)
+| 시험 | 결과 | 팔 충돌 |
+|---|---|---|
+| `check_grasp.sh` | PASS (lift_dz +0.070) | 없음 (손끝–젓가락 접촉만) |
+| `check_pick_place.sh` | PASS (실제 이동 0.5128 m, 식탁 위 z 0.093) | 없음 |
+| `check_ik_grasp.sh` | 5/5 PASS | 5곳 모두 없음 |
+| `check_ik_pick_place.sh` 기본 4조합 (세워 놓기) | 4/4 PASS (오차 0.1 ~ 0.3 cm) | 4개 모두 없음 |
+| 눕혀 놓기 9조합 (1회차) | 6/9 PASS | **9개 모두 YES** |
+| 눕혀 놓기 9조합 (2회차, 판정 허용 6 mm) | 5/9 PASS | **9개 모두 YES** |
+
+눕혀 놓기 2회차 (목표 → 결과, 놓은 위치 오차, 방향 오차, 팔 접촉 샘플 수):
+(0.730,−0.030) FAIL 7.9 cm 68° 643 · (0.740,−0.060) FAIL 3.1 cm 2° 643 · (0.760,0.000) PASS 2.5 cm 25° 526 ·
+(0.780,−0.040) PASS 1.0 cm 3° 528 · (0.800,0.060) PASS 0.1 cm 1° 188 · (0.750,−0.045) FAIL 5.5 cm 26° 677 ·
+(0.770,0.020) PASS 0.1 cm 1° 514 · (0.735,−0.050) FAIL 33.9 cm 57° 682 · (0.790,0.030) PASS 0.5 cm 1° 424.
+
+- **눕혀 놓기에서 손목(link4)이 LIMO 앞쪽에 닿는다.** 디버그 출력으로 확인한 접촉 위치는 월드 (0.61, −0.03~0.00, 0.182)이고
+  LIMO 앞 깊이 카메라 상자 근처다 (팔 놓는 동안 약 27 초). 분류는 `unknown`으로 나오지만 위치로 보면 LIMO 본체다.
+- 충돌 모양이 없을 때 7/7, 4/4였던 눕혀 놓기가 충돌을 넣자 5~6/9로 떨어졌다. **실물에서도 같은 자세면 손목이 LIMO에 부딪힐 수 있다.**
+  단 팔 장착 높이 0.06 m가 추정값이라, 실측 높이에 따라 결과가 달라질 수 있다.
+- 세워 놓기와 집기는 충돌이 없다.
+
 ## 남은 문제 (TODO)
+- [ ] **눕혀 놓기 중 손목(link4)이 LIMO 앞쪽에 닿음** → 손목이 LIMO 앞을 피하는 경로/자세(예: 더 높이 기울이기, joint1을 옆으로)와 장착 높이 실측 (4차)
+- [ ] 그리퍼 한계는 가정값. 실물 텔레오퍼레이션 범위 0.02 ~ 0.70 rad를 넘는 0.9 벌림을 실물에서 확인 (4차)
+- [ ] joint1 한계 ±π는 가정 (확장 위치 모드) (4차)
 - [x] 젓가락을 눕혀서 놓기 — 수평 그리퍼로 눕혀 놓기, 7/7 PASS, 2차에서 거부된 목표 포함 (`MODE=auto`, 10-30)
 - [ ] 눕혀 놓기 자세의 실물 관절 범위 확인 (joint2 ~1.49 rad, joint4 ~−1.85 rad), 팔 링크와 LIMO·식탁 충돌 확인(시뮬은 팔 링크 충돌 없음)
 - [ ] 눕혀 놓을 때 방향이 15~17° 돌아가는 경우(1번 조합): 떨어지는 높이(21 mm)를 줄이려면 손가락 모양을 실측해 `LAY_AXIS_CLEAR` 조정

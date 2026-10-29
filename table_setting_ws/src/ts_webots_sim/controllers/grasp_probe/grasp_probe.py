@@ -4,7 +4,13 @@ Reads the scene. Optional (only when TRIAL_XY is set): at start it moves the cho
 (DEF HOLDER) and the chopstick (DEF CHOP) to the given x,y (world frame) and resets their physics.
 Output file: $GRASP_LOG (default /tmp/grasp_probe.csv).
 Columns: t, limo x y z, chop x y z, chop_tilt_deg, tool x y z (world, NaN if the arm is not found), chop_yaw_deg
-(chop_yaw_deg = heading of the stick's long axis in the world xy plane, meaningful when it lies down)
+(chop_yaw_deg = heading of the stick's long axis in the world xy plane, meaningful when it lies down),
+then contact counts at that sample (2026-10-30, simple arm colliders):
+  arm_limo arm_table arm_holder arm_chop arm_self arm_floor arm_unknown = contact points of arm links LINK1..LINK5
+  with the LIMO body / table / holder / chopstick / another arm link / floor / not identified (LIMO body or arm);
+  fing_table fing_holder fing_chop fing_floor fing_unknown = the same for the fingertip pads (FINGER1, FINGER2).
+LIMO contact points are attributed to an arm link geometrically (point on the link's simple collider); the other
+body is found by the same point (within 3 mm) in the table / holder / chopstick lists or another LIMO part.
 """
 import math
 import os
@@ -36,9 +42,117 @@ if trial and chop and holder:
     holder.resetPhysics()
     chop.resetPhysics()
 
+def _get(defn):
+    try:
+        return arm.getFromProtoDef(defn)
+    except Exception:
+        return None
+
+
+ARM, FING = [], []
+try:
+    ARM = [(i, _get('LINK%d' % i)) for i in range(1, 6)]
+    ARM = [(i, n) for i, n in ARM if n]
+    FING = [n for n in (_get('FINGER1'), _get('FINGER2')) if n]
+except NameError:
+    pass
+table = sup.getFromDef('TABLE')
+PERIOD = dt * 5
+for n in [x for x in (table, holder, chop) if x]:
+    n.enableContactPointsTracking(PERIOD)
+if limo:
+    limo.enableContactPointsTracking(PERIOD, True)
+# Internal PROTO nodes (arm links) cannot be tracked one by one (their id is -1), so contact points of the
+# whole LIMO robot are attributed to an arm link GEOMETRICALLY: a point belongs to a link if it lies on that
+# link's simple collider (same shapes as protos/OmxFArm.proto), within TOL.
+# (kind, centre in the link frame, half extents / (radius, half-length, axis))
+import math as _m
+COLL = {
+    1: ('box', (0.0, 0.0, 0.035), (0.0175, 0.025, 0.035)),
+    2: ('cap', (0.02075, 0.0, 0.05658), (0.014, 0.045, (_m.sin(0.3515), 0.0, _m.cos(0.3515)))),
+    3: ('cap', (0.081, 0.0, 0.0), (0.013, 0.06, (1.0, 0.0, 0.0))),
+    4: ('box', (0.0145, 0.0, 0.0), (0.015, 0.0175, 0.015)),
+    5: ('box', (0.017, 0.0, 0.0), (0.017, 0.017, 0.013)),
+}
+PADS = [((0.059, -0.006, 0.0), (0.006, 0.003, 0.009)), ((0.059, 0.006, 0.0), (0.006, 0.003, 0.009))]
+TOL = 0.004
+
+
+def _local(node, p):
+    o, m = node.getPosition(), node.getOrientation()   # m row-major, columns = local axes in world
+    d = [p[i] - o[i] for i in range(3)]
+    return [sum(m[3 * r + c] * d[r] for r in range(3)) for c in range(3)]
+
+
+def _on_box(q, c, h):
+    return all(abs(q[i] - c[i]) <= h[i] + TOL for i in range(3))
+
+
+def _on_cap(q, c, r, hl, ax):
+    d = [q[i] - c[i] for i in range(3)]
+    t = max(-hl, min(hl, sum(d[i] * ax[i] for i in range(3))))
+    e = [d[i] - t * ax[i] for i in range(3)]
+    return _m.sqrt(sum(v * v for v in e)) <= r + TOL
+
+
+def _owner(p):
+    for i, n in ARM:
+        kind, c, g = COLL[i]
+        q = _local(n, p)
+        if (kind == 'box' and _on_box(q, c, g)) or (kind == 'cap' and _on_cap(q, c, *g)):
+            return 'L%d' % i
+    for j, n in enumerate(FING):
+        c, h = PADS[j]
+        if _on_box(_local(n, p), c, h):
+            return 'F'
+    return None
+
+
+def _pts(node, desc=False):
+    try:
+        return node.getContactPoints(desc) if node else []
+    except Exception:
+        return []
+
+
+def _near(p, pts, tol=0.003):
+    return any(abs(p[0] - q[0]) < tol and abs(p[1] - q[1]) < tol and abs(p[2] - q[2]) < tol for q in pts)
+
+
+def contacts():
+    """Returns arm-link and fingertip contact counts by the other body (see module docstring)."""
+    tp = [c.getPoint() for c in _pts(table)]
+    hp = [c.getPoint() for c in _pts(holder)]
+    cp_ = [c.getPoint() for c in _pts(chop)]
+    allp = [(c.getPoint(), c.getNodeId()) for c in _pts(limo, True)]
+    own = [(p, nid, _owner(p)) for p, nid in allp]
+    arm = dict(limo=0, table=0, holder=0, chop=0, self=0, floor=0, unknown=0)
+    fin = dict(table=0, holder=0, chop=0, floor=0, unknown=0)
+    for p, nid, ow in own:
+        if ow is None:
+            continue
+        mates = [o2 for p2, n2, o2 in own if n2 != nid and _near(p, [p2], 0.006)]
+        if _near(p, tp): k = 'table'
+        elif _near(p, hp): k = 'holder'
+        elif _near(p, cp_): k = 'chop'
+        elif p[2] < 0.005: k = 'floor'
+        elif any(o2 and o2.startswith('L') for o2 in mates): k = 'self'
+        elif mates: k = 'limo'
+        else: k = 'unknown'      # not on table/holder/stick/floor: LIMO body or arm itself (self-collision)
+        if k == 'unknown' and os.environ.get('PROBE_DEBUG') and int(sup.getTime() * 20) % 20 == 0:
+            print('DEBUG unknown owner=%s nid=%d p=(%.3f,%.3f,%.3f) mates=%s' % (ow, nid, p[0], p[1], p[2], mates), flush=True)
+        if ow == 'F':
+            fin[k if k in fin else 'unknown'] += 1
+        else:
+            arm[k] += 1
+    return arm, fin
+
+
 path = os.environ.get('GRASP_LOG', '/tmp/grasp_probe.csv')
 f = open(path, 'w')
-f.write('t,limo_x,limo_y,limo_z,chop_x,chop_y,chop_z,chop_tilt_deg,tool_x,tool_y,tool_z,chop_yaw_deg\n')
+f.write('t,limo_x,limo_y,limo_z,chop_x,chop_y,chop_z,chop_tilt_deg,tool_x,tool_y,tool_z,chop_yaw_deg,'
+        'arm_limo,arm_table,arm_holder,arm_chop,arm_self,arm_floor,arm_unknown,'
+        'fing_table,fing_holder,fing_chop,fing_floor,fing_unknown\n')
 k = 0
 while sup.step(dt) != -1:
     k += 1
@@ -56,5 +170,8 @@ while sup.step(dt) != -1:
     if link5:
         p, m = link5.getPosition(), link5.getOrientation()
         tp = [p[i] + m[3 * i] * TOOL[0] + m[3 * i + 1] * TOOL[1] + m[3 * i + 2] * TOOL[2] for i in range(3)]
-    f.write('%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f\n' % (sup.getTime(), *lp, *cp, tilt, *tp, yaw))
+    ac, fc = contacts()
+    f.write('%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f,' % (sup.getTime(), *lp, *cp, tilt, *tp, yaw)
+            + ','.join(str(ac[k]) for k in ('limo', 'table', 'holder', 'chop', 'self', 'floor', 'unknown')) + ','
+            + ','.join(str(fc[k]) for k in ('table', 'holder', 'chop', 'floor', 'unknown')) + '\n')
     f.flush()
