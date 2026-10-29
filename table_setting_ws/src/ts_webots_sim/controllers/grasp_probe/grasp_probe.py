@@ -3,7 +3,8 @@
 Reads the scene. Optional (only when TRIAL_XY is set): at start it moves the chopstick holder
 (DEF HOLDER) and the chopstick (DEF CHOP) to the given x,y (world frame) and resets their physics.
 Output file: $GRASP_LOG (default /tmp/grasp_probe.csv).
-Columns: t, limo x y z, chop x y z, chop_tilt_deg, tool x y z (world, NaN if the arm is not found), chop_yaw_deg
+Columns: t, limo x y z, chop x y z, chop_tilt_deg, tool x y z (world, NaN if the arm is not found), chop_yaw_deg,
+(contact columns), limo_yaw_deg (heading of the LIMO in the world, for turn-in-place checks)
 (chop_yaw_deg = heading of the stick's long axis in the world xy plane, meaningful when it lies down),
 then contact counts at that sample (2026-10-30, simple arm colliders):
   arm_limo arm_table arm_holder arm_chop arm_self arm_floor arm_unknown = contact points of arm links LINK1..LINK5
@@ -152,7 +153,7 @@ path = os.environ.get('GRASP_LOG', '/tmp/grasp_probe.csv')
 f = open(path, 'w')
 f.write('t,limo_x,limo_y,limo_z,chop_x,chop_y,chop_z,chop_tilt_deg,tool_x,tool_y,tool_z,chop_yaw_deg,'
         'arm_limo,arm_table,arm_holder,arm_chop,arm_self,arm_floor,arm_unknown,'
-        'fing_table,fing_holder,fing_chop,fing_floor,fing_unknown\n')
+        'fing_table,fing_holder,fing_chop,fing_floor,fing_unknown,limo_yaw_deg\n')
 k = 0
 while sup.step(dt) != -1:
     k += 1
@@ -170,8 +171,13 @@ while sup.step(dt) != -1:
     if link5:
         p, m = link5.getPosition(), link5.getOrientation()
         tp = [p[i] + m[3 * i] * TOOL[0] + m[3 * i + 1] * TOOL[1] + m[3 * i + 2] * TOOL[2] for i in range(3)]
+    limo_yaw = float('nan')
+    if limo:
+        lm = limo.getOrientation()
+        limo_yaw = math.degrees(math.atan2(lm[3], lm[0]))   # heading of the LIMO body x axis in the world
     ac, fc = contacts()
     f.write('%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f,' % (sup.getTime(), *lp, *cp, tilt, *tp, yaw)
             + ','.join(str(ac[k]) for k in ('limo', 'table', 'holder', 'chop', 'self', 'floor', 'unknown')) + ','
-            + ','.join(str(fc[k]) for k in ('table', 'holder', 'chop', 'floor', 'unknown')) + '\n')
+            + ','.join(str(fc[k]) for k in ('table', 'holder', 'chop', 'floor', 'unknown'))
+            + ',%.2f\n' % limo_yaw)
     f.flush()
