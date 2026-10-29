@@ -60,11 +60,46 @@ bash scripts/check_grasp.sh          # ROS_DOMAIN_ID 기본 83, 로그는 /tmp/c
 - 정지 토크는 **순간 최대값**이라 실제 연속 출력보다 크다. 팀 측정 전압은 ID 11~13 11.7 V, ID 14~16 5.0 V (12 V보다 약간 낮음).
 - 출처: [OMX 제품 페이지](https://www.robotis.us/omx), [XL430-W250](https://emanual.robotis.com/docs/en/dxl/x/xl430-w250/), [XL330-M288](https://emanual.robotis.com/docs/en/dxl/x/xl330-m288/)
 
+## 10-30 집기 → 앞으로 이동 → 식탁에 놓기 — `scripts/check_pick_place.sh`
+화면 없이 정해진 순서를 돌리고 원본 숫자를 출력한다. 월드는 `worlds/limo_omx_pick_place.wbt` (다른 월드는 그대로).
+```bash
+cd table_setting_ws/src/ts_webots_sim
+bash scripts/check_pick_place.sh       # ROS_DOMAIN_ID 기본 85, 로그는 /tmp/check_pick_place_<pid>
+```
+순서: 팔을 왼쪽(joint1 = +90°)으로 → 받침대의 젓가락 집기(check_grasp.sh와 같은 자세) → 높이 들기 → 팔을 앞으로 → `/diffdrive_controller/odom`을 보며 0.50 m 전진(Nav2 없음, `scripts/drive_distance.py`, 0.05 m/s, 가감속 0.05 m/s²) → 식탁 위로 내리기 → 넓게 벌리기 → 천천히 들기 → 0.12 m 후진 → 3초 대기.
+성공 기준: 이동 중 들고 있음 + 마지막에 식탁 윗면 위(영역 안) + 3초 동안 정지.
+
+**최종 설정 결과 (3회 실행, 3회 PASS):**
+```
+limo moved (probe): +0.5135 m  (target +0.50 m)         # 실제 이동(감시용 로봇) = odom 0.5139 m
+chopstick @lower  x=0.7386 y=-0.0011 z=0.2048 tilt=1.7deg
+chopstick @open   x=0.7386 y=-0.0229 z=0.1928 tilt=13.6deg
+chopstick @end    x=0.7219 y=-0.1173 z=0.0930 tilt=90.0deg   # 식탁 윗면 0.09 + 반 두께 0.003, 누운 상태
+carried while driving: True   on table top: True (z=0.0930, top=0.090, lying)   still for 3 s: True
+RESULT -> PASS
+warnings: total=6 requested-position=0 contact-points=0 vertices=5 errors=0
+```
+(2·3회차 끝 위치: x=0.7196 y=-0.1169 / x=0.7196 y=-0.1182, z=0.0930) — 회귀: `check_grasp.sh` PASS (lift_dz=+0.0700 m).
+
+**식탁:** 팀 식탁 80×60 cm(윗면) 그대로, 높이는 아직 안 정해져서 **윗면 0.09 m**로 했다(종이컵 1개 약 8 cm + 상판 1 cm). LIMO 앞 0.67 m부터 시작. 받침대는 LIMO 왼쪽 옆(팔 joint1 +90°).
+
+### 시도와 실패 (순서대로, 원본 숫자)
+1. **받침대를 정면에 두었을 때 FAIL:** odom은 0.5136 m인데 실제 이동은 0.2175 m. 팔을 접은 상태에서도 같았다(0.5132 / 0.2175). **원인: LIMO의 IMU 충돌 상자(본체 아래 z=0.045 m)가 받침대(높이 0.055 m)에 걸려 멈췄고, 바퀴는 계속 돌아 odom만 늘었다.** 물체 없는 월드에서는 odom 0.5144 = 실제 0.5144로 미끄러짐이 없었다. → 받침대를 옆으로 옮김(실제 LIMO도 정면 물체에 걸린다).
+   - 참고: 앞서 "바퀴 헛돔" 측정은 모두 odom(바퀴 엔코더)만 봤다. odom은 미끄러짐이나 걸림을 알 수 없으므로, 이번부터 감시용 로봇의 실제 위치(`limo moved (probe)`)를 같이 출력한다.
+2. **받침대 위치 보정:** joint1 회전축이 팔 바닥보다 11.25 mm 뒤라 옆 위치를 (-0.0096, 0.2413)으로 맞춤(처음 (0.0017, 0.23)에서는 집기 실패, z 0.110 그대로).
+3. **놓은 뒤 팔을 먼저 들었을 때:** 벌린 손가락 패드가 젓가락을 끌어올려 물리가 폭주(젓가락 좌표 수백 m). → 넓게 벌리고(0.9 rad) 천천히 들기.
+4. **먼저 후진했을 때:** 손가락이 젓가락을 끌어 식탁 밖 바닥으로(z 0.003).
+5. **식탁 윗면 충돌이 1 cm 두께일 때:** 쓰러지는 6 mm 젓가락이 10 ms 간격에서 윗면을 뚫고 바닥으로(z 0.003, 2회 중 1회). → 충돌 상자만 4 cm 두께(윗면 높이는 그대로).
+6. **손목을 기울여 놓기(joint4 ±0.5):** +0.5는 젓가락이 로봇 쪽으로 6.6 cm 물러남, -0.5는 8 cm 더 들어가지만 기울어진 젓가락 주위에서 손가락을 벌리면 물리 폭주(2회 모두). → 기울이지 않고 세운 채로 놓기(기본값). `PLACE_TILT`로 다시 시험할 수 있다.
+
 ## 남은 문제 (TODO)
 - [x] 그리퍼 충돌 모양 — 손끝 Box 패드로 젓가락 집기 PASS (10-30)
 - [ ] 집는 자세가 고정 관절값이다. 젓가락 위치가 바뀌면 다시 맞춰야 한다 → MoveIt/IK 연결
 - [ ] 그리퍼 컨트롤러를 OMX 공식과 같은 GripperActionController로 (지금 ForwardCommandController, g1·g2를 따로 명령), mimic 처리
-- [ ] 젓가락을 식탁에 **놓기**, 이동하면서 들고 있기는 아직 시험 안 함
+- [x] 집기 → 0.5 m 전진 → 식탁에 놓기 PASS (3/3, `check_pick_place.sh`, 10-30)
+- [ ] 놓을 때 젓가락이 세워졌다가 쓰러져 눕는다(누운 위치·방향은 매번 거의 같지만 제어하지 않음). 자리 위에 정해진 방향으로 놓기는 아직
+- [ ] 식탁 높이는 가정값(윗면 0.09 m). 실제 높이가 정해지면 자세 다시 맞추기
+- [ ] 손목을 기울여 더 깊이 놓기는 물리 폭주로 실패(얇고 가벼운 젓가락 + 손가락 패드 접촉)
 - [ ] 팔 장착 위치·높이 실측 (지금 0.06 m 추정)
 - [ ] 유하민 식당 맵(.wbt)에 넣기, LIMO 메시 경량화(교수님 저장소 메시)
 - [ ] colcon 패키지로 만들기 (`package.xml` 없음)
