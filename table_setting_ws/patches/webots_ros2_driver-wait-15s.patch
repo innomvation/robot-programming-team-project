@@ -1,0 +1,13 @@
+diff --git a/webots_ros2_driver/src/WebotsNode.cpp b/webots_ros2_driver/src/WebotsNode.cpp
+index 62e5f1c..d764b6e 100644
+--- a/webots_ros2_driver/src/WebotsNode.cpp
++++ b/webots_ros2_driver/src/WebotsNode.cpp
+@@ -328,7 +328,7 @@ namespace webots_ros2_driver {
+ 
+   void WebotsNode::setAnotherNodeParameter(std::string anotherNodeName, std::string parameterName, std::string parameterValue) {
+     mClient = create_client<rcl_interfaces::srv::SetParameters>(anotherNodeName + "/set_parameters");
+-    mClient->wait_for_service(std::chrono::seconds(1));
++    mClient->wait_for_service(std::chrono::seconds(15));
+     rcl_interfaces::srv::SetParameters::Request::SharedPtr request =
+       std::make_shared<rcl_interfaces::srv::SetParameters::Request>();
+     rcl_interfaces::msg::Parameter parameter;
