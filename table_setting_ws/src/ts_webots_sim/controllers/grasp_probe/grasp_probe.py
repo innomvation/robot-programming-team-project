@@ -4,7 +4,9 @@ Reads the scene. Optional (only when TRIAL_XY is set): at start it moves the cho
 (DEF HOLDER) and the chopstick (DEF CHOP) to the given x,y (world frame) and resets their physics.
 Output file: $GRASP_LOG (default /tmp/grasp_probe.csv).
 Columns: t, limo x y z, chop x y z, chop_tilt_deg, tool x y z (world, NaN if the arm is not found), chop_yaw_deg,
-(contact columns), limo_yaw_deg (heading of the LIMO in the world, for turn-in-place checks)
+(contact columns), limo_yaw_deg (heading of the LIMO in the world, for turn-in-place checks),
+then (2026-10-31, two-seat scene; NaN when DEF CHOP2 / TABLE do not exist) chop2 x y z, chop2_tilt_deg, chop2_yaw_deg,
+table x y yaw_deg (pose of DEF TABLE: the seat geometry is computed from it, later from the camera).
 (chop_yaw_deg = heading of the stick's long axis in the world xy plane, meaningful when it lies down),
 then contact counts at that sample (2026-10-30, simple arm colliders):
   arm_limo arm_table arm_holder arm_chop arm_self arm_floor arm_unknown = contact points of arm links LINK1..LINK5
@@ -25,6 +27,8 @@ dt = int(sup.getBasicTimeStep())
 limo = sup.getFromDef('LIMO')
 chop = sup.getFromDef('CHOP')
 holder = sup.getFromDef('HOLDER')
+chop2 = sup.getFromDef('CHOP2')
+holder2 = sup.getFromDef('HOLDER2')
 link5 = None
 try:
     arm = limo.getField('armSlot').getMFNode(0)
@@ -59,7 +63,7 @@ except NameError:
     pass
 table = sup.getFromDef('TABLE')
 PERIOD = dt * 5
-for n in [x for x in (table, holder, chop) if x]:
+for n in [x for x in (table, holder, chop, holder2, chop2) if x]:
     n.enableContactPointsTracking(PERIOD)
 if limo:
     limo.enableContactPointsTracking(PERIOD, True)
@@ -123,8 +127,8 @@ def _near(p, pts, tol=0.003):
 def contacts():
     """Returns arm-link and fingertip contact counts by the other body (see module docstring)."""
     tp = [c.getPoint() for c in _pts(table)]
-    hp = [c.getPoint() for c in _pts(holder)]
-    cp_ = [c.getPoint() for c in _pts(chop)]
+    hp = [c.getPoint() for c in _pts(holder)] + [c.getPoint() for c in _pts(holder2)]
+    cp_ = [c.getPoint() for c in _pts(chop)] + [c.getPoint() for c in _pts(chop2)]
     allp = [(c.getPoint(), c.getNodeId()) for c in _pts(limo, True)]
     own = [(p, nid, _owner(p)) for p, nid in allp]
     arm = dict(limo=0, table=0, holder=0, chop=0, self=0, floor=0, unknown=0)
@@ -153,7 +157,8 @@ path = os.environ.get('GRASP_LOG', '/tmp/grasp_probe.csv')
 f = open(path, 'w')
 f.write('t,limo_x,limo_y,limo_z,chop_x,chop_y,chop_z,chop_tilt_deg,tool_x,tool_y,tool_z,chop_yaw_deg,'
         'arm_limo,arm_table,arm_holder,arm_chop,arm_self,arm_floor,arm_unknown,'
-        'fing_table,fing_holder,fing_chop,fing_floor,fing_unknown,limo_yaw_deg\n')
+        'fing_table,fing_holder,fing_chop,fing_floor,fing_unknown,limo_yaw_deg,'
+        'chop2_x,chop2_y,chop2_z,chop2_tilt_deg,chop2_yaw_deg,table_x,table_y,table_yaw_deg\n')
 k = 0
 while sup.step(dt) != -1:
     k += 1
@@ -176,8 +181,17 @@ while sup.step(dt) != -1:
         lm = limo.getOrientation()
         limo_yaw = math.degrees(math.atan2(lm[3], lm[0]))   # heading of the LIMO body x axis in the world
     ac, fc = contacts()
+    c2p, tilt2, yaw2 = nan3, float('nan'), float('nan')
+    if chop2:
+        c2p = chop2.getPosition(); m2 = chop2.getOrientation()
+        tilt2 = math.degrees(math.acos(max(-1.0, min(1.0, m2[8])))); yaw2 = math.degrees(math.atan2(m2[5], m2[2]))
+    tbp, tyaw = (float('nan'),) * 2, float('nan')
+    if table:
+        tp_, tm = table.getPosition(), table.getOrientation()
+        tbp, tyaw = (tp_[0], tp_[1]), math.degrees(math.atan2(tm[3], tm[0]))
     f.write('%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.1f,%.4f,%.4f,%.4f,%.1f,' % (sup.getTime(), *lp, *cp, tilt, *tp, yaw)
             + ','.join(str(ac[k]) for k in ('limo', 'table', 'holder', 'chop', 'self', 'floor', 'unknown')) + ','
             + ','.join(str(fc[k]) for k in ('table', 'holder', 'chop', 'floor', 'unknown'))
-            + ',%.2f\n' % limo_yaw)
+            + ',%.2f,' % limo_yaw + ','.join('%.4f' % v for v in c2p) + ',%.1f,%.1f,' % (tilt2, yaw2)
+            + '%.4f,%.4f,%.2f\n' % (*tbp, tyaw))
     f.flush()
