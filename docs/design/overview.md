@@ -47,8 +47,8 @@
 ```
 
 ## 기술 스택
-- 로봇: AgileX LIMO PRO (Jetson Orin Nano) + 로봇팔 **OMX-F 예정** (도달 400mm, 가반 250g, 최대 거리에서 100g, 출처: ROBOTIS 공식 사양. **실물 장착 일정 확인 필요**)
-- ROS 2: 강의는 Humble. 로봇 안 버전은 **확인 필요** (`echo $ROS_DISTRO`). OMX-F 공식 패키지는 Jazzy
+- 로봇: AgileX LIMO PRO (Jetson Orin Nano) + 로봇팔 **실물 OMX 리더·팔로워** (OMX-F 도달 400mm, 가반 250g, 최대 거리에서 100g, 출처: ROBOTIS 공식 사양). 팔은 LIMO 위 Docker 컨테이너로 구동 → [`../setup/limo_omx_teleop.md`](../setup/limo_omx_teleop.md). **LIMO에 팔을 물리적으로 장착하는 방식·시기는 확인 필요**
+- ROS 2: **LIMO·노트북 = Humble (Ubuntu 22.04), 데스크탑 = Jazzy (Ubuntu 24.04)** (2026-10-26 SSH로 확인). OMX-F 공식 패키지는 Jazzy라서 LIMO 위에서는 Jazzy Docker 컨테이너로 실행
 - 지도·주행: Cartographer, Nav2. 팔: MoveIt 2. 작업 관리: py_bt_ros
 - 인식: 식탁은 YOLO + 깊이, 식기는 직접 학습한 YOLO. 마커(ArUco/AprilTag)는 보험용. Jetson에서 실시간 속도 확인 필요
 - 카메라: LIMO 본체 깊이 카메라 + LiDAR, 그리퍼 위 소형 USB 카메라(깊이 없음). 그리퍼 카메라는 높이를 아는 평면에 투영해 3D 좌표를 계산 → 카메라-팔 보정 필수
@@ -56,7 +56,7 @@
 - 시뮬: Webots(이동·좌석 계획), 팔은 Gazebo(OMX, Jazzy 전용)
 
 ## 일정
-- Sprint 01: 10/26~11/2 (데모 11/2) · 교수님 미팅 11/5 17:00 (젯슨 워크스페이스 허락, 팔 장착 일정)
+- Sprint 01: 10/26~11/2 (데모 11/2) · 교수님 미팅 11/5 17:00 (데모 결과 공유, 팔 장착 방식)
 - 11/2 주차부터 주간 멘토링(조별 매주 30분)
 - M1 로봇 연결·지도 생성·식탁 인식 비교 실험 → M2 팔 단독 Pick & Place, YOLO 학습 → M3 이동 + 팔 통합, 1자리 → **11/30 중간평가** → M4 2인 세팅 안정화 + 실패 복구
 - **기말 12/17(목) 13시**, 20분 발표 + Live 데모 (강의동 303호 또는 비전홀)
