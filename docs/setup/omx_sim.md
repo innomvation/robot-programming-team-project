@@ -55,7 +55,7 @@ ros2 launch open_manipulator_moveit_config omx_f_moveit.launch.py use_sim:=true
 ## 확인
 
 - Gazebo 창 왼쪽 Entity Tree에 `omx_f`가 보이면 설치 성공.
-- MoveIt으로 팔을 움직이는 것은 아직 확인하지 않았다 (확인 필요, 송우주 PC 설치 때 확인).
+- MoveIt으로 팔 움직이기: 2026-10-30 유하민 노트북에서 시뮬로 확인했다. `/move_action`으로 joint1 = -0.5 목표를 계획·실행해 Gazebo 팔이 -0.491까지 움직였다. 자세한 기록은 `docs/status/2026-10-30-sprint01-launch-test.md`.
 
 ## 자주 생기는 문제
 
