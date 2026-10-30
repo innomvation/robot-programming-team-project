@@ -8,6 +8,14 @@
         <device reference="depth_camera"><ros><enabled>false</enabled></ros></device>
         <device reference="ir_camera"><ros><enabled>false</enabled></ros></device>
         <device reference="imu compass"><ros><enabled>false</enabled></ros></device>
+        <!-- Wrist (gripper) camera, same topic as open_manipulator_bringup camera_usb_cam.launch.py: published by the driver as /camera1/image_raw and /camera1/camera_info. -->
+        <device reference="wrist_camera" type="Camera">
+            <ros>
+                <topicName>/camera1</topicName>
+                <imageSuffix>/image_raw</imageSuffix>
+                <updateRate>15</updateRate>
+            </ros>
+        </device>
 
         <!-- /scan, /imu and all /camera/* topics, published with the same names, types,
              frames, rates and QoS as the real LIMO (see webots_ros2_limo/limo_sensors.py). -->
