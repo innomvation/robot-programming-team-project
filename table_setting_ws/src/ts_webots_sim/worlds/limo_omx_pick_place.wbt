@@ -1,0 +1,107 @@
+#VRML_SIM R2025a utf8
+EXTERNPROTO "../protos/LimoOmx.proto"
+EXTERNPROTO "../protos/OmxFArm.proto"
+WorldInfo {
+  # 10 ms like the original LIMO world: at 4 ms limo_sensors' /odom reported the wrong sign
+  basicTimeStep 10
+  contactProperties [
+    ContactProperties {
+      material1 "wheel"
+      material2 "default"
+      coulombFriction 1.0
+      forceDependentSlip 0.01
+      bounce 0
+    }
+    ContactProperties {
+      material1 "finger"
+      material2 "chopstick"
+      coulombFriction 2.0
+      bounce 0
+      softCFM 0.0001
+    }
+  ]
+}
+Viewpoint {
+  orientation -0.3 0.3 0.9 1.9
+  position 0.6 -1.2 0.9
+}
+Background { skyColor [0.4 0.6 0.8] }
+DirectionalLight { direction -0.5 -0.5 -1 }
+Solid {
+  children [ Shape { geometry Plane { size 5 5 } } ]
+  name "floor"
+  boundingObject Plane { size 5 5 }
+}
+DEF LIMO LimoOmx {
+  translation 0 0 0.145
+  name "LIMO"
+  selfCollision TRUE   # arm links vs LIMO body and arm link vs arm link (2026-10-30, simple colliders)
+  controller "<extern>"
+  armSlot [ OmxFArm { } ]
+}
+
+# --- grasp scene (same as limo_omx_grasp.wbt) (2026-10-30): chopstick standing in a small holder in front of the LIMO ---
+# Holder moved to the LIMO's left side (arm joint1 = +90 deg; joint1 axis is 11.25 mm behind the arm base, so the
+# grasp point (0.23, -0.0017) rotates to (-0.0096, 0.2413)): straight ahead it sits in the driving path and
+# the LIMO's IMU collision box (z = 0.045 m under the body) hits it - the robot stopped at x = 0.2175 m
+# while odom (wheel encoders) kept counting to 0.51 m. A real LIMO would hit it too.
+Solid {
+  translation -0.0096 0.2413 0
+  name "chopstick_holder"
+  children [
+    Pose { translation 0 0 0.0025 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.024 0.024 0.005 } } ] }
+    Pose { translation 0.0095 0.0000 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.05 } } ] }
+    Pose { translation -0.0095 0.0000 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.05 } } ] }
+    Pose { translation 0.0000 0.0095 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.05 } } ] }
+    Pose { translation 0.0000 -0.0095 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.05 } } ] }
+  ]
+  boundingObject Group {
+    children [
+      Pose { translation 0.0095 0 0.03 children [ Box { size 0.005 0.024 0.05 } ] }
+      Pose { translation -0.0095 0 0.03 children [ Box { size 0.005 0.024 0.05 } ] }
+      Pose { translation 0 0.0095 0.03 children [ Box { size 0.014 0.005 0.05 } ] }
+      Pose { translation 0 -0.0095 0.03 children [ Box { size 0.014 0.005 0.05 } ] }
+      Pose { translation 0 0 0.0025 children [ Box { size 0.024 0.024 0.005 } ] }
+    ]
+  }
+}
+DEF CHOP Solid {
+  translation -0.0096 0.2413 0.1101
+  name "chopstick"
+  contactMaterial "chopstick"
+  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.6 0.35 roughness 1 metalness 0 } geometry Box { size 0.006 0.006 0.21 } } ]
+  boundingObject Box { size 0.006 0.006 0.21 }
+  physics Physics { density -1 mass 0.008 }  # ~8 g. Webots warns "light and oblong" for any thin stick (also at 20 g); kept realistic
+}
+# --- pick & place scene (2026-10-30): low table in front of the LIMO ---
+# Team table: 80x60 cm top (black foam board, 2x5 mm) on paper-cup legs. Real height is still undecided
+# (depends on the arm mount); one paper cup ~8 cm + 1 cm top -> top surface at 0.09 m here.
+# Near edge at x=0.67: after driving 0.50 m the LIMO front wheels (x+0.145) stop before it and the
+# held chopstick (x+0.23) is 6 cm inside the table.
+DEF TABLE Solid {
+  translation 0.97 0 0
+  name "table"
+  children [
+    Pose { translation 0 0 0.085 children [ Shape { appearance PBRAppearance { baseColor 0.05 0.05 0.05 roughness 1 metalness 0 } geometry Box { size 0.6 0.8 0.01 } } ] }
+    Pose { translation 0.27 0.37 0.04 children [ DEF LEG Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.03 height 0.08 } } ] }
+    Pose { translation 0.27 -0.37 0.04 children [ USE LEG ] }
+    Pose { translation -0.27 0.37 0.04 children [ USE LEG ] }
+    Pose { translation -0.27 -0.37 0.04 children [ USE LEG ] }
+  ]
+  boundingObject Group {
+    children [
+      # collision top is 4 cm thick (top surface still at 0.09): with a 1 cm slab the falling 6 mm chopstick
+      # tunnelled through it at the 10 ms time step and ended on the floor under the table
+      Pose { translation 0 0 0.07 children [ Box { size 0.6 0.8 0.04 } ] }
+      Pose { translation 0.27 0.37 0.04 children [ Cylinder { radius 0.03 height 0.08 } ] }
+      Pose { translation 0.27 -0.37 0.04 children [ Cylinder { radius 0.03 height 0.08 } ] }
+      Pose { translation -0.27 0.37 0.04 children [ Cylinder { radius 0.03 height 0.08 } ] }
+      Pose { translation -0.27 -0.37 0.04 children [ Cylinder { radius 0.03 height 0.08 } ] }
+    ]
+  }
+}
+Robot {
+  name "grasp_probe"
+  supervisor TRUE
+  controller "<extern>"  # started by scripts/check_grasp.sh via webots-controller (the launcher copies the world to /tmp, so a project controller dir is not found)
+}

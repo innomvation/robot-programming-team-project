@@ -1,0 +1,33 @@
+#VRML_SIM R2025a utf8
+EXTERNPROTO "../protos/LimoOmx.proto"
+EXTERNPROTO "../protos/OmxFArm.proto"
+WorldInfo {
+  # 10 ms like the original LIMO world: at 4 ms limo_sensors' /odom reported the wrong sign
+  basicTimeStep 10
+  contactProperties [
+    ContactProperties {
+      material1 "wheel"
+      material2 "default"
+      coulombFriction 1.0
+      forceDependentSlip 0.01
+      bounce 0
+    }
+  ]
+}
+Viewpoint {
+  orientation -0.3 0.3 0.9 1.9
+  position 0.6 -1.2 0.9
+}
+Background { skyColor [0.4 0.6 0.8] }
+DirectionalLight { direction -0.5 -0.5 -1 }
+Solid {
+  children [ Shape { geometry Plane { size 5 5 } } ]
+  name "floor"
+  boundingObject Plane { size 5 5 }
+}
+LimoOmx {
+  translation 0 0 0.145
+  name "LIMO"
+  controller "<extern>"
+  armSlot [ OmxFArm { } ]
+}
