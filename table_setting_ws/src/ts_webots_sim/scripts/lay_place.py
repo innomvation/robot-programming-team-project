@@ -23,17 +23,21 @@ import sys
 sys.path.insert(0, __file__.rsplit('/', 1)[0])
 import omx_ik as k
 
+import os
 STICK_LEN = 0.21
-GRIP_TO_BOTTOM = 0.1567
-CENTER_AHEAD = GRIP_TO_BOTTOM - STICK_LEN / 2      # 0.0517 m
+# tool point -> stick bottom while held. 0.1567 = old grasp (5.3 cm below the top end); the near-top grasp
+# (2026-10-31, check_two_seats.sh, tool 2.5 cm below the top end) uses 0.185 via the GRIP_TO_BOTTOM environment.
+GRIP_TO_BOTTOM = float(os.environ.get('GRIP_TO_BOTTOM', 0.1567))
+CENTER_AHEAD = GRIP_TO_BOTTOM - STICK_LEN / 2      # 0.0517 m (old grasp), 0.080 m (near-top grasp)
 PRE_DZ = 0.04
 UP_DZ = 0.04
 DOWN_STEP = 0.03                                    # Cartesian steps keep the IK branch continuous
 
 
-def poses(cx, cy, ztool, hx, hy, hz):
+def poses(cx, cy, ztool, hx, hy, hz, center_ahead=None):
+    ca = CENTER_AHEAD if center_ahead is None else center_ahead
     q1 = math.atan2(cy, cx - k.J1[0])                 # radial direction of the stick centre
-    tx, ty = cx - CENTER_AHEAD * math.cos(q1), cy - CENTER_AHEAD * math.sin(q1)
+    tx, ty = cx - ca * math.cos(q1), cy - ca * math.sin(q1)
     out = []
     # tilt at the carry height, moving the tool from the carry point to above the release point
     for name, frac, pitch in (('TILT60', 1 / 3, math.radians(60)), ('TILT30', 2 / 3, math.radians(30)), ('TILT0', 1.0, 0.0)):
