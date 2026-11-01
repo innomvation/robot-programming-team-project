@@ -47,18 +47,21 @@ import omx_ik as k  # noqa: E402
 import lay_place as lp  # noqa: E402
 import seats as st  # noqa: E402
 import base_pose as bp  # noqa: E402
+import env_config  # noqa: E402
 
 E = lambda n, d: float(os.environ.get(n, d))
-LIMO_Z = 0.145
-TABLE_TOP = 0.09
-STICK_LEN = 0.21
-GRIP_FROM_TOP = E('GRIP_FROM_TOP', 0.025)          # tool point below the stick's top end (team lead: grasp near the top)
+_D = env_config.derived()
+LIMO_Z = _D['limo_z']                              # LIMO body origin height (LIMO model)
+TABLE_TOP = _D['table_top']                        # config A1 (sim 0.09)
+STICK_LEN = _D['stick_len']                        # config C1 (sim 0.21)
+GRIP_FROM_TOP = E('GRIP_FROM_TOP', _D['grip_from_top'])   # tool point below the stick's top end (team lead: grasp near the top)
 GRIP_TO_BOTTOM = STICK_LEN - GRIP_FROM_TOP         # 0.185
 CENTER_AHEAD = GRIP_TO_BOTTOM - STICK_LEN / 2      # 0.080
 LAY_AXIS_CLEAR = E('LAY_AXIS_CLEAR', 0.024)        # stick axis above the table top at release (real finger mesh 21.3 mm)
 ZL = TABLE_TOP + LAY_AXIS_CLEAR - LIMO_Z           # tool z at release (base frame)
 HIGH_ZB = E('HIGH_ZB', 0.18)                       # carry height (base frame): stick bottom at world 0.14
-HIGH_R = 0.2096 - k.J1[0]                          # carry radius from the joint1 axis (= the front carry pose)
+FRONT_CARRY = (k.J1[0] + 0.22085, k.J1_Y - 0.0016)   # front carry tool point (base frame; sim (0.2096, -0.0016))
+HIGH_R = FRONT_CARRY[0] - k.J1[0]                  # carry radius from the joint1 axis (= the front carry pose)
 HALF_L, HALF_W = 0.145, 0.110                      # wheel footprint (protos/LimoOmx.proto: wheels x +-0.1 r 0.045, y to +-0.11)
 R_TURN = math.hypot(HALF_L, HALF_W)
 CLEAR = E('SIDE_CLEAR', 0.010)                     # wheels to table edge at the final pose (drive clearance + leg error)
@@ -93,7 +96,7 @@ def _R(axis, a):
 
 def frames(q):
     q1, q2, q3, q4, q5 = q
-    f1 = _T(0, 0, k.MOUNT_Z) @ _T(k.J1[0], 0, k.J1[1]) @ _R('z', q1)
+    f1 = _T(0, 0, k.MOUNT_Z) @ _T(k.J1[0], k.J1_Y, k.J1[1]) @ _R('z', q1)
     f2 = f1 @ _T(0, 0, k.J2_Z) @ _R('y', q2)
     f3 = f2 @ _T(k.A[0], 0, k.A[1]) @ _R('y', q3)
     f4 = f3 @ _T(k.L2, 0, 0) @ _R('y', q4)
@@ -170,7 +173,7 @@ def path_hits(seq, pose, g, n=12):
 
 
 def q_high_front():
-    return k.ik(0.2096, -0.0016, HIGH_ZB, yaw=0.0)
+    return k.ik(FRONT_CARRY[0], FRONT_CARRY[1], HIGH_ZB, yaw=0.0)
 
 
 def to_base(px, py, pose):
@@ -184,13 +187,13 @@ def lay_sequence(px, py, pose, center_ahead=None, side=True):
     """Arm poses for laying the stick (centre at world px, py) down from a base pose. Returns (seq, info) or raises."""
     ca = CENTER_AHEAD if center_ahead is None else center_ahead
     cx, cy = to_base(px, py, pose)
-    q1 = math.atan2(cy, cx - k.J1[0])
+    q1 = k.q1_of(cx, cy)
     qf = q_high_front()
     if side:
-        hx, hy = k.J1[0] + HIGH_R * math.cos(q1), HIGH_R * math.sin(q1)
+        hx, hy = k.J1[0] + HIGH_R * math.cos(q1), k.J1_Y + HIGH_R * math.sin(q1)
         qs = k.ik(hx, hy, HIGH_ZB, yaw=q1)
     else:
-        hx, hy, qs = 0.2096, -0.0016, qf
+        hx, hy, qs = FRONT_CARRY[0], FRONT_CARRY[1], qf
     _, tx, ty, ps = lp.poses(cx, cy, ZL, hx, hy, HIGH_ZB, center_ahead=ca)
     seq = [('HIGH_FRONT', qf, True)]
     if side:
@@ -425,7 +428,7 @@ def main(a):
         return
     if cmd == 'check':
         q = list(map(float, a[1:6]))
-        g = st.geometry(0.97, 0, 0)
+        g = st.geometry(_D['table_x'], _D['table_y'], _D['table_yaw_deg'])
         print(collisions(q, True, (0, 0, 0), g))
         return
     print(__doc__)

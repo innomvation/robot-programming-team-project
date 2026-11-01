@@ -7,6 +7,7 @@
 
 PROTO LimoOmx [
   field  MFNode      armSlot         []
+  field  SFVec3f     armMount        0 0 0.06        # OMX-F base on the body (config/environment.yaml D1-D3; 0.06 is a guess)
   field  SFVec3f     translation     0 0 0
   field  SFRotation  rotation        0 0 1 0
   field  SFString    name            "LimoFourDiff"  # Is `Robot.name`.
@@ -28,8 +29,8 @@ PROTO LimoOmx [
     synchronization IS synchronization
     selfCollision IS selfCollision
     children [
-      Pose {  # OMX-F mount on top of the body (height is a guess)
-        translation 0 0 0.06
+      Pose {  # OMX-F mount on top of the body (armMount field, default height is a guess)
+        translation IS armMount
         children IS armSlot
       }
       # Base body visual mesh

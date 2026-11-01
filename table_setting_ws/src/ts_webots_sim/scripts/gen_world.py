@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Write a Webots world from config/environment.yaml, so changing the YAML changes the sim scene.
+
+Scene = worlds/limo_omx_two_seats.wbt (same floor, contact properties, LIMO + OMX-F, probe robot) with the
+table, holder(s), chopstick(s) and the arm mount taken from the config.
+
+usage: gen_world.py [--holders 1|2] [--out PATH]
+  --holders 1  (default) one holder + one chopstick (11/5 demo)  -> worlds/generated/limo_omx_env.wbt
+  --holders 2  two holders (holder.second_xy) for check_two_seats -> worlds/generated/limo_omx_env_two.wbt
+Another config: TS_ENV_CONFIG=/path/to/environment.yaml. Prints the output path.
+"""
+import argparse
+import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import env_config  # noqa: E402
+
+PKG = os.path.abspath(os.path.join(HERE, '..'))
+WALL = 0.005            # holder wall / floor plate thickness (sim model)
+GRAY = 'PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 }'
+WOOD = 'PBRAppearance { baseColor 0.8 0.6 0.35 roughness 1 metalness 0 }'
+
+
+def f(v):
+    return ('%.5f' % v).rstrip('0').rstrip('.') if abs(v) > 1e-12 else '0'
+
+
+def holder_solid(defn, name, x, y, c):
+    h = c['holder']
+    z0 = h['B2_base_height']
+    hole = h['B3_hole']
+    wall_h = h['B4_height'] - WALL
+    off = hole / 2 + WALL / 2
+    outer = hole + 2 * WALL
+    parts = [((0, 0, WALL / 2), (outer, outer, WALL)),
+             ((off, 0, WALL + wall_h / 2), (WALL, outer, wall_h)),
+             ((-off, 0, WALL + wall_h / 2), (WALL, outer, wall_h)),
+             ((0, off, WALL + wall_h / 2), (hole, WALL, wall_h)),
+             ((0, -off, WALL + wall_h / 2), (hole, WALL, wall_h))]
+    if z0 > 1e-4:   # holder on a stand: a box from the floor up to B2
+        parts.append(((0, 0, -z0 / 2), (0.06, 0.06, z0)))
+    vis = '\n'.join('    Pose { translation %s %s %s children [ Shape { appearance %s geometry Box { size %s %s %s } } ] }'
+                    % (f(p[0]), f(p[1]), f(p[2]), GRAY, f(s[0]), f(s[1]), f(s[2])) for p, s in parts)
+    col = '\n'.join('      Pose { translation %s %s %s children [ Box { size %s %s %s } ] }'
+                    % (f(p[0]), f(p[1]), f(p[2]), f(s[0]), f(s[1]), f(s[2])) for p, s in parts)
+    return ('DEF %s Solid {\n  translation %s %s %s\n  name "%s"\n  children [\n%s\n  ]\n'
+            '  boundingObject Group {\n    children [\n%s\n    ]\n  }\n}\n' % (defn, f(x), f(y), f(z0), name, vis, col))
+
+
+def chop_solid(defn, name, x, y, c, d):
+    s = c['chopstick']
+    w, L = s['C2_width'], s['C1_length']
+    return ('DEF %s Solid {\n  translation %s %s %s\n  name "%s"\n  contactMaterial "chopstick"\n'
+            '  children [ Shape { appearance %s geometry Box { size %s %s %s } } ]\n'
+            '  boundingObject Box { size %s %s %s }\n  physics Physics { density -1 mass %s }\n}\n'
+            % (defn, f(x), f(y), f(d['stick_center_z']), name, WOOD, f(w), f(w), f(L), f(w), f(w), f(L), f(s['C4_mass'])))
+
+
+def table_solid(c, d):
+    t = c['table']
+    top, th = t['A1_top_height'], t['A3_top_thickness']
+    dep, wid, r = t['A2_depth'], t['A2_width'], t['leg_radius']
+    leg_h = top - th
+    # collision top 4 cm thick (a 1 cm slab let the falling 6 mm stick tunnel through at 10 ms), never below the floor
+    ct = min(0.04, top - 0.005)
+    lx, ly = dep / 2 - r, wid / 2 - r
+    legs = [(sx * lx, sy * ly) for sx, sy in ((1, 1), (1, -1), (-1, 1), (-1, -1))]
+    leg_vis = ['    Pose { translation %s %s %s children [ %s ] }' % (
+        f(x), f(y), f(leg_h / 2), ('DEF LEG Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 }'
+                                     ' geometry Cylinder { radius %s height %s } }' % (f(r), f(leg_h))) if i == 0 else 'USE LEG')
+               for i, (x, y) in enumerate(legs)]
+    leg_col = ['      Pose { translation %s %s %s children [ Cylinder { radius %s height %s } ] }'
+               % (f(x), f(y), f(leg_h / 2), f(r), f(leg_h)) for x, y in legs]
+    return ('DEF TABLE Solid {\n  translation %s %s 0\n  rotation 0 0 1 %s\n  name "table"\n  children [\n'
+            '    Pose { translation 0 0 %s children [ Shape { appearance PBRAppearance { baseColor 0.05 0.05 0.05 roughness 1 metalness 0 }'
+            ' geometry Box { size %s %s %s } } ] }\n%s\n  ]\n'
+            '  boundingObject Group {\n    children [\n      Pose { translation 0 0 %s children [ Box { size %s %s %s } ] }\n%s\n    ]\n  }\n}\n'
+            % (f(d['table_x']), f(d['table_y']), f(math.radians(d['table_yaw_deg'])), f(top - th / 2), f(dep), f(wid), f(th),
+               '\n'.join(leg_vis), f(top - ct / 2), f(dep), f(wid), f(ct), '\n'.join(leg_col)))
+
+
+def world(c, holders, out):
+    d = c['d']
+    rel = os.path.relpath(os.path.join(PKG, 'protos'), os.path.dirname(os.path.abspath(out)))
+    hs = d['holders'][:holders]
+    if len(hs) < holders:
+        raise SystemExit('config has only %d holder position(s)' % len(hs))
+    parts = ['#VRML_SIM R2025a utf8\n'
+             '# GENERATED by scripts/gen_world.py from %s - do not edit, change the config and run it again.\n'
+             'EXTERNPROTO "%s/LimoOmx.proto"\nEXTERNPROTO "%s/OmxFArm.proto"\n' % (
+                 os.path.relpath(d['config_path'], PKG), rel, rel),
+             """WorldInfo {
+  # 10 ms like the original LIMO world: at 4 ms limo_sensors' /odom reported the wrong sign
+  basicTimeStep 10
+  contactProperties [
+    ContactProperties {
+      material1 "wheel"
+      material2 "default"
+      coulombFriction 1.0
+      forceDependentSlip 0.01
+      bounce 0
+    }
+    ContactProperties {
+      material1 "finger"
+      material2 "chopstick"
+      coulombFriction 2.0
+      bounce 0
+      softCFM 0.0001
+    }
+  ]
+}
+Viewpoint {
+  orientation -0.3 0.3 0.9 1.9
+  position 0.6 -1.2 0.9
+}
+Background { skyColor [0.4 0.6 0.8] }
+DirectionalLight { direction -0.5 -0.5 -1 }
+Solid {
+  children [ Shape { geometry Plane { size 5 5 } } ]
+  name "floor"
+  boundingObject Plane { size 5 5 }
+}
+""",
+             'DEF LIMO LimoOmx {\n  translation 0 0 %s\n  name "LIMO"\n  selfCollision TRUE\n  controller "<extern>"\n'
+             '  armMount %s %s %s   # config D1-D3\n  armSlot [ OmxFArm { } ]\n}\n' % (
+                 f(d['limo_z']), f(d['mount_x']), f(d['mount_y']), f(d['mount_z']))]
+    for i, (x, y) in enumerate(hs):
+        sfx = '' if i == 0 else str(i + 1)
+        parts.append(holder_solid('HOLDER' + sfx, 'chopstick_holder' + sfx, x, y, c))
+        parts.append(chop_solid('CHOP' + sfx, 'chopstick' + sfx, x, y, c, d))
+    parts.append(table_solid(c, d))
+    parts.append('Robot {\n  name "grasp_probe"\n  supervisor TRUE\n  controller "<extern>"  # started by the check scripts via webots-controller\n}\n')
+    return ''.join(parts)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--holders', type=int, default=1, choices=(1, 2))
+    ap.add_argument('--out')
+    a = ap.parse_args()
+    c = env_config.load()
+    out = a.out or os.path.join(PKG, 'worlds', 'generated', 'limo_omx_env%s.wbt' % ('' if a.holders == 1 else '_two'))
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    txt = world(c, a.holders, out)
+    with open(out, 'w') as fh:
+        fh.write(txt)
+    for w in c['d']['warnings']:
+        print('WARNING: ' + w, file=sys.stderr)
+    print(os.path.abspath(out))
+
+
+if __name__ == '__main__':
+    main()
