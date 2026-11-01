@@ -4,6 +4,7 @@ Webots LIMO(Jazzy 포팅본) 위에 OMX-F 팔을 단 시뮬. 2026-10-29 가능�
 
 ## 실행 (데스크탑, Jazzy)
 - 2자리 세팅(윗끝 집기 + 옆으로 서기 + 방향 맞춰 눕혀 놓기): `bash scripts/check_two_seats.sh` (약 9분, 한 자리만 `SEATS_RUN=1`). 닿는 깊이 계산: `python3 scripts/side_place.py depth 0.97 0 0`
+- **11/5 데모(젓가락 1개 → 자리 1):** `TRIALS=3 bash scripts/check_one_chopstick.sh` (설정 파일 `config/environment.yaml`로 월드를 만든다, 시도당 약 5분). 실물: `DRY_RUN=1 bash scripts/run_one_chopstick.sh` 먼저 (아래 "실물 모드")
 - IK로 여러 위치에서 집기: `bash scripts/check_ik_grasp.sh` (약 6분, 위치는 `TRIALS="x,y x,y"`로 바꿀 수 있음). IK만: `python3 scripts/omx_ik.py X Y Z [YAW]` (LIMO 기준 좌표)
 
 ```bash
@@ -15,6 +16,54 @@ WEBOTS_GUI=0 WEBOTS_MODE=fast ros2 launch table_setting_ws/src/ts_webots_sim/lau
 ```
 주행: `/diffdrive_controller/cmd_vel` (TwistStamped). 팔: `/arm_controller/joint_trajectory`. 그리퍼: `/gripper_controller/commands` (Float64MultiArray, [g1, g2]).
 LIMO 메시는 교수님 저장소(GitHub raw, Apache-2.0)에서 Webots가 내려받아 캐시하므로 **처음 실행할 때 인터넷이 필요**하다.
+
+## 환경 설정 한 곳 — `config/environment.yaml` (11-01)
+실물 치수는 이 파일 하나에만 적는다. 키 이름 = 측정표 번호(`docs/setup/real_measurements.md`, A1 상판 높이, A4 출발점→식탁 가장자리, B1 수저통 위치, B5 젓가락 윗끝 높이, C1 길이, D1 팔 받침 높이, D2/D3 joint1 축 위치 …). 단위는 **m** (측정표 cm ÷ 100). 지금 값 = 10-31 시뮬 값, 각 줄에 출처/"추정".
+1. 값을 바꾼다 (예: `A1_top_height: 0.12`).
+2. `python3 scripts/gen_world.py` → `worlds/generated/limo_omx_env.wbt` (수저통 1개, 11/5 데모) 다시 만들기. `--holders 2` → `limo_omx_env_two.wbt`. 둘 다 커밋한다.
+3. `TRIALS=3 bash scripts/check_one_chopstick.sh` 로 시뮬에서 확인 (아래).
+- 읽는 곳: `scripts/env_config.py` (PyYAML) → `omx_ik.py`(팔 받침 D1–D3), `seats.py`(식탁 A2, 자리), `side_place.py`·`base_pose.py`(상판 높이 A1, 젓가락 C1), check 스크립트(식탁 자세, 수저통 B1, 집는 높이 B5 − 2.5 cm, 그리퍼 D8). `protos/LimoOmx.proto`에 `armMount` 필드 추가(기본 0 0 0.06 → 예전 월드는 그대로).
+- 다른 파일로 시험: `TS_ENV_CONFIG=/path/other.yaml` (월드도 그 값으로 만들어진다). 값 확인: `python3 scripts/env_config.py show`.
+- `check_two_seats.sh`는 이제 기본으로 설정 파일에서 월드를 만들어 쓴다(`WEBOTS_WORLD=generated`). 예전 손으로 만든 월드: `WEBOTS_WORLD=limo_omx_two_seats.wbt`.
+- 주의: 수저통이 로봇에서 멀면 집은 뒤 운반 높이(base z 0.18)에서 팔이 안 닿는다. 지금 모델로 수저통 y ≤ 약 0.24 m (x −0.04 기준, 팔 받침 +1 cm면 0.247). 실물 배치 때 지킬 것.
+
+## 1개 젓가락 → 1자리 (11/5 데모) — `scripts/check_one_chopstick.sh`
+`TRIALS=3 bash scripts/check_one_chopstick.sh` (시도마다 Webots 새로 시작, 약 5분). 설정 파일로 수저통 1개 월드를 만들고 `check_two_seats.sh`(SEATS_RUN=1, HOLDERS_N=1)를 돌려 시도마다 `PASS/FAIL, 위치 오차(cm), 방향 오차(°), 팔 접촉`을 찍고 마지막에 `SUMMARY: n/N PASS` 한 줄.
+
+## 실물 모드 — `scripts/robot_io.py`, `config/robot_io.yaml`, `scripts/run_one_chopstick.sh`
+주행·odom·팔·그리퍼 명령은 모두 `robot_io.py` 한 곳을 지난다 (`drive_distance.py`, `turn_angle.py`, `go_to_pose.py`, `odom_pose.py`, 새 `arm_move.py`, `gripper_cmd.py`). `ROBOT_MODE=sim|real` 로 바꾼다. 순서 자체는 `scripts/lay_trip.sh` 하나를 시뮬 검사와 실물 실행이 같이 쓴다.
+
+| | sim | real (기본값, **확인 필요** 표시는 실물에서 `ros2 topic list/info`로 확인) |
+|---|---|---|
+| 주행 | `/diffdrive_controller/cmd_vel` TwistStamped | `/cmd_vel` Twist (확인 필요) |
+| odom | `/diffdrive_controller/odom` | `/odom` (확인 필요) |
+| 팔 | `/arm_controller/joint_trajectory` joint1..5 | 같음 (omx_f, omx_f_follower_ai 둘 다) |
+| 그리퍼 | `/gripper_controller/commands` [g1, −g1] | `gripper: action` → `/gripper_controller/gripper_cmd` GripperCommand (omx_f.launch.py) / `RIO_GRIPPER=arm_joint` → arm_controller 안의 gripper_joint_1 (omx_f_follower_ai) |
+| 속도 제한 | 0.5 m/s, 1.0 rad/s (사실상 없음) | **0.04 m/s, 0.25 rad/s**, 팔 시간 ×1.5 |
+
+**실물에서 안전하게 돌리기 (순서대로)**
+1. 측정값을 `config/environment.yaml`에 넣고 시뮬로 확인 (`check_one_chopstick.sh`).
+2. `ros2 topic list` 로 주행·odom 토픽 이름을 확인하고 다르면 `RIO_CMD_VEL_TOPIC=… RIO_ODOM_TOPIC=… RIO_CMD_VEL_STAMPED=true` 로 바꾼다.
+3. **`DRY_RUN=1 bash scripts/run_one_chopstick.sh`** — 아무것도 보내지 않고 모든 명령(팔 관절값, 그리퍼, 주행)을 출력한다. odom은 명령을 적분한 가짜 값.
+4. 로봇을 출발 표시(설정의 원점)에 두고 베이스 드라이버를 다시 켜서 odom을 0으로 (아니면 시작 거부). 팔 주변을 비우고 전원 스위치에 손.
+5. `bash scripts/run_one_chopstick.sh` — 첫 동작 전에 `yes` 입력. **Ctrl+C = 즉시 정지 명령(0 속도)**, 어느 단계든 실패하면 정지하고 끝. 관절 한계 밖 목표·그리퍼 0.70 초과는 거부.
+- 시뮬에서 실물 코드 경로 시험: `FAKE_REAL=1 SEATS_RUN=1 HOLDERS_N=1 bash scripts/check_two_seats.sh` (`scripts/fake_real_bridge.py`가 `/cmd_vel` Twist → TwistStamped, GripperCommand 액션 → 시뮬 그리퍼로 바꿔 준다. odom은 시뮬의 `/odom`).
+- **확인 필요:** ① 실물 토픽 이름·Twist 여부 ② 팔 컨테이너(Jazzy, RMW Zenoh, ROS_DOMAIN_ID 30)와 LIMO 베이스(Humble)가 한 노트북 프로그램에서 같이 보이는지 — 한 프로세스는 RMW 하나만 쓰므로 지금 설정 그대로는 둘 다 못 볼 수 있다 ③ 그리퍼 값: 시뮬과 실물 모두 URDF `gripper_joint_1`(rad, + = 벌림) 그대로라 같은 숫자를 쓰지만 손가락 벌림 폭이 같은지는 안 쟀다(실물 0.00 닫힘 ~ 1.91 벌림, 텔레오퍼레이션 0.02~0.70) ④ 실물 팔 관절 0 = URDF 0 (omx_ik 가정).
+
+### 11-01 결과 (화면 없이, ROS_DOMAIN_ID 110, 자리 1 목표 (0.850, 0.050) / 식탁 +5 cm면 (0.900, 0.050), 원본 숫자)
+| 실행 | 설정 | 결과 | 위치 오차 | 방향 오차 | 팔 접촉 |
+|---|---|---|---|---|---|
+| 기준 (바꾸기 전 코드, 손 월드 2자리, SEATS_RUN=1) ×3 | 10-31 값 | 1회 시작 실패(아래), PASS, PASS | 0.3 / 0.7 cm | 1.2 / 1.6° | 0 |
+| `check_one_chopstick.sh` 1회 + 3회 | 지금 값 (=10-31) | 4/4 PASS | 0.6, 0.2, 1.5, 0.6 cm | 1.5, 1.1, 2.5, 1.3° | 0 |
+| 식탁 +5 cm (A4 0.72) | 1회 | PASS | 0.3 cm | 0.9° | 0 |
+| 수저통 x +3 cm (B1_x −0.010) | 1회 | PASS | 0.5 cm | 0.7° | 0 |
+| 팔 받침 +1 cm (D1 0.215) | 1회 | PASS | 0.2 cm | 1.2° | 0 |
+| 위 3개 함께 | 2회 | 2/2 PASS | 1.0, 1.7 cm | 1.7, 2.8° | 0 |
+| 수저통 y +3 cm (B1_y 0.255) | 1회 | **FAIL: 움직이기 전 거부** ("IK failed (pick)", 운반 높이에서 팔이 안 닿음) | — | — | — |
+| `FAKE_REAL=1` (실물 모드 코드 + GripperCommand 액션, `/cmd_vel` Twist, `/odom`) | 지금 값 | PASS | 0.1 cm | 0.5° | 0 |
+| `FAKE_REAL=1 RIO_GRIPPER=arm_joint` (follower_ai 방식) | 지금 값 | PASS | 0.0 cm | 0.4° | 0 |
+- 모든 실행 경고 0 (requested-position, contact-points, errors). 바꾼 값은 만들어진 월드(`armMount 0 0 0.07`, TABLE x 1.02, HOLDER x −0.01)와 probe의 식탁 자세(x 1.0200)로 들어간 것을 확인.
+- 시작 실패의 원인: 다른 작업이 남긴 `ros2 launch test_launch.py` 3개(Webots 없이 ros2_supervisor만 계속 재시작)가 새 Webots의 Ros2Supervisor 자리를 빼앗음 → `/clock` 없음 → 컨트롤러 활성화 시간 초과. 그 프로세스를 끈 뒤로는 시작 실패 없음. **Webots가 이상하면 `ps -ef | grep test_launch` 로 남은 launch를 먼저 확인.**
 
 ## 10-30 수정 (화면 없이 측정, 명령 0.2 m/s × 3 s = 0.6 m)
 | | 수정 전 (10-29 상태) | 수정 후 |
