@@ -9,9 +9,16 @@
 # usage: DRY_RUN=1 bash scripts/run_one_chopstick.sh        first, always
 #        bash scripts/run_one_chopstick.sh                  real (ROS 2 sourced, LIMO + OMX controllers running)
 #        RIO_GRIPPER=arm_joint bash scripts/run_one_chopstick.sh   OMX started with omx_f_follower_ai.launch.py
+#          (then the arm topic defaults to /leader/joint_trajectory, the follower's remapped input)
+# Real mode on the LIMO: Fast DDS is forced to UDP (config/fastdds_udp.xml) so the Humble scripts reach the Jazzy
+# arm container (shared memory between the two Fast DDS versions passes no data).
 set +u
 PKG=$(cd "$(dirname "$0")/.." && pwd)
 export ROBOT_MODE=${ROBOT_MODE:-real}
+if [ "$ROBOT_MODE" = real ]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE=${FASTRTPS_DEFAULT_PROFILES_FILE:-$PKG/config/fastdds_udp.xml}
+  [ "${RIO_GRIPPER:-}" = arm_joint ] && export RIO_ARM_TOPIC=${RIO_ARM_TOPIC:-/leader/joint_trajectory}
+fi
 if ! command -v ros2 >/dev/null; then
   for d in /opt/ros/humble /opt/ros/jazzy; do [ -f $d/setup.bash ] && { source $d/setup.bash; break; }; done
 fi

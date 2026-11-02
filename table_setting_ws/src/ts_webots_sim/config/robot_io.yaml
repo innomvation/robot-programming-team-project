@@ -20,10 +20,11 @@ sim:                                   # Webots (test_launch.py, resource/ros2co
   confirm: false
 
 real:                                  # 실물 LIMO (Humble) + OMX-F (Jazzy Docker)
-  cmd_vel_topic: /cmd_vel              # 확인 필요 (AgileX limo_base 기본값으로 추정)
-  cmd_vel_stamped: false               # geometry_msgs/Twist. 확인 필요
-  odom_topic: /odom                    # 확인 필요
-  arm_topic: /arm_controller/joint_trajectory      # omx_f / omx_f_follower_ai 둘 다 JointTrajectoryController
+  cmd_vel_topic: /cmd_vel              # 확인됨 11-02 (wego_ws limo_base.launch.py)
+  cmd_vel_stamped: false               # geometry_msgs/Twist. 확인됨 11-02
+  odom_topic: /odom                    # 확인됨 11-02
+  arm_topic: /arm_controller/joint_trajectory      # omx_f.launch.py. omx_f_follower_ai 는 /leader/joint_trajectory 로 바뀌어 있음
+                                       # (launch remap) → RIO_GRIPPER=arm_joint 이면 run_one_chopstick.sh 가 그쪽으로 보냄
   gripper: action                      # action    = omx_f.launch.py: GripperActionController (control_msgs/action/GripperCommand)
                                        # arm_joint = omx_f_follower_ai.launch.py: gripper_joint_1 이 arm_controller 안에 있음
   gripper_action: /gripper_controller/gripper_cmd  # GripperActionController 기본 이름 (open_manipulator teleop 과 같음)

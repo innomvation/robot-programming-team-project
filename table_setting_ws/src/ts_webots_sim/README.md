@@ -35,9 +35,9 @@ LIMO 메시는 교수님 저장소(GitHub raw, Apache-2.0)에서 Webots가 내�
 
 | | sim | real (기본값, **확인 필요** 표시는 실물에서 `ros2 topic list/info`로 확인) |
 |---|---|---|
-| 주행 | `/diffdrive_controller/cmd_vel` TwistStamped | `/cmd_vel` Twist (확인 필요) |
-| odom | `/diffdrive_controller/odom` | `/odom` (확인 필요) |
-| 팔 | `/arm_controller/joint_trajectory` joint1..5 | 같음 (omx_f, omx_f_follower_ai 둘 다) |
+| 주행 | `/diffdrive_controller/cmd_vel` TwistStamped | `/cmd_vel` Twist (11-02 확인) |
+| odom | `/diffdrive_controller/odom` | `/odom` (11-02 확인) |
+| 팔 | `/arm_controller/joint_trajectory` joint1..5 | 같음 (omx_f). **omx_f_follower_ai 는 `/leader/joint_trajectory`** (launch remap) — `RIO_GRIPPER=arm_joint` 이면 `run_one_chopstick.sh` 가 자동으로 그쪽 |
 | 그리퍼 | `/gripper_controller/commands` [g1, −g1] | `gripper: action` → `/gripper_controller/gripper_cmd` GripperCommand (omx_f.launch.py) / `RIO_GRIPPER=arm_joint` → arm_controller 안의 gripper_joint_1 (omx_f_follower_ai) |
 | 속도 제한 | 0.5 m/s, 1.0 rad/s (사실상 없음) | **0.04 m/s, 0.25 rad/s**, 팔 시간 ×1.5 |
 
@@ -48,7 +48,20 @@ LIMO 메시는 교수님 저장소(GitHub raw, Apache-2.0)에서 Webots가 내�
 4. 로봇을 출발 표시(설정의 원점)에 두고 베이스 드라이버를 다시 켜서 odom을 0으로 (아니면 시작 거부). 팔 주변을 비우고 전원 스위치에 손.
 5. `bash scripts/run_one_chopstick.sh` — 첫 동작 전에 `yes` 입력. **Ctrl+C = 즉시 정지 명령(0 속도)**, 어느 단계든 실패하면 정지하고 끝. 관절 한계 밖 목표·그리퍼 0.70 초과는 거부.
 - 시뮬에서 실물 코드 경로 시험: `FAKE_REAL=1 SEATS_RUN=1 HOLDERS_N=1 bash scripts/check_two_seats.sh` (`scripts/fake_real_bridge.py`가 `/cmd_vel` Twist → TwistStamped, GripperCommand 액션 → 시뮬 그리퍼로 바꿔 준다. odom은 시뮬의 `/odom`).
-- **확인 필요:** ① 실물 토픽 이름·Twist 여부 ② 팔 컨테이너(Jazzy, RMW Zenoh, ROS_DOMAIN_ID 30)와 LIMO 베이스(Humble)가 한 노트북 프로그램에서 같이 보이는지 — 한 프로세스는 RMW 하나만 쓰므로 지금 설정 그대로는 둘 다 못 볼 수 있다 ③ 그리퍼 값: 시뮬과 실물 모두 URDF `gripper_joint_1`(rad, + = 벌림) 그대로라 같은 숫자를 쓰지만 손가락 벌림 폭이 같은지는 안 쟀다(실물 0.00 닫힘 ~ 1.91 벌림, 텔레오퍼레이션 0.02~0.70) ④ 실물 팔 관절 0 = URDF 0 (omx_ik 가정).
+- **확인 필요:** ~~① 실물 토픽 이름·Twist 여부~~ (11-02 확인) ② 노트북에서 돌릴 때 LIMO 베이스(Humble)와 팔 컨테이너(Jazzy)가 같이 보이는지 — 11-02 는 **LIMO 안에서** 실행해 확인 (아래). 노트북↔LIMO 는 같은 Wi‑Fi 필요, 확인 필요 ③ 그리퍼 값: 시뮬과 실물 모두 URDF `gripper_joint_1`(rad, + = 벌림) 그대로라 같은 숫자를 쓰지만 손가락 벌림 폭이 같은지는 안 쟀다(실물 0.00 닫힘 ~ 1.91 벌림, 텔레오퍼레이션 0.02~0.70) ④ 실물 팔 관절 0 = URDF 0 (omx_ik 가정).
+
+### 11-02 실물 LIMO 결과 (LIMO 안에서 Humble 로 실행, 바퀴 띄움, 팔로워만 켬)
+스크립트를 LIMO `/tmp/ts_sim` 에 복사해 `ROBOT_MODE=real` 로 실행. 실물 쪽: `limo_base.launch.py`(wego_ws, 실행만) + 컨테이너 `omx_f_follower_ai.launch.py`.
+| 시험 | 명령 | 결과 |
+|---|---|---|
+| `DRY_RUN=1 drive_distance.py 0.10` | 출력만 | 0.04 m/s 램프, 가짜 odom 0.0994 m |
+| `drive_distance.py 0.10` | `/cmd_vel` Twist | **odom 0.1055 m** (y 0.0016), 바퀴 회전 |
+| `arm_move.py "[0, -1.6, 1.6, 1.3, 0]" 6` (9 s) | `/leader/joint_trajectory` | 처음엔 **안 움직임** → UDP 설정 뒤 **[-0.01, -1.63, 1.61, 1.30, 0.01]** |
+| `gripper_cmd.py 0.5` → `0.0` | arm_controller 의 gripper_joint_1 | **0.50 → 0.01**, 팔 관절 변화 ≤ 0.01 rad, Overload 0 |
+- 팔이 처음에 안 움직인 이유 두 가지: ① follower_ai 는 팔 명령을 `/leader/joint_trajectory` 로 받는다 ② Humble(Fast DDS 2.6)과 Jazzy 컨테이너(같은 기기, network host)는 서로 토픽은 보이지만 **공유 메모리로는 데이터가 안 넘어감** (`ros2 topic echo /joint_states` 가 비어 있음). Humble 쪽을 UDP 로만 쓰게 하면(`config/fastdds_udp.xml`) 바로 됨. 컨테이너 쪽은 그대로.
+- 따라 할 때 (LIMO 에서 스크립트 하나씩): `export FASTRTPS_DEFAULT_PROFILES_FILE=$PWD/config/fastdds_udp.xml RIO_ARM_TOPIC=/leader/joint_trajectory RIO_GRIPPER=arm_joint`. `run_one_chopstick.sh` 는 real 모드에서 앞의 것을 자동으로, `RIO_GRIPPER=arm_joint` 면 팔 토픽도 자동으로 정한다.
+- 경고 `sequence size exceeds remaining buffer` 가 나옴 (Humble↔Jazzy 사이 다른 메시지 하나가 안 맞는 것으로 추정) — 동작에는 영향 없었음.
+- 아직: 그리퍼 값 ↔ 손가락 벌림 폭(mm), 실물 환경 측정값, 바닥 주행, 전체 시나리오.
 
 ### 11-01 결과 (화면 없이, ROS_DOMAIN_ID 110, 자리 1 목표 (0.850, 0.050) / 식탁 +5 cm면 (0.900, 0.050), 원본 숫자)
 | 실행 | 설정 | 결과 | 위치 오차 | 방향 오차 | 팔 접촉 |
