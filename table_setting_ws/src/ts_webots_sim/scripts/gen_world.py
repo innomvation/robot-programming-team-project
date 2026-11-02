@@ -13,7 +13,8 @@ Holder (config holder.B3_type):
        press the wide faces), B8 other sticks DEF NB1.. leaning on the far rim (physics, so the probe sees if they move).
        --holders 2 is not supported with the cup (two cups would overlap): it writes the old one-stick holders.
   hole (10-31) one stick per square tube holder.
-  tray (11-02 paper-cup demo) tray B3_tray_length x B3_tray_width x B4 (static, DEF HOLDER), 3 paper cups mouth down
+  stand / tray (11-02 paper-cup demo) solid stand (stand) or open box (tray) B3_tray_length x B3_tray_width x B4
+       (static, DEF HOLDER), 3 paper cups mouth down
        in a 2-tier pyramid (DEF CUP1 top, CUP2 bottom near the arm, CUP3 bottom far; positions from scripts/cups.py),
        each cup = 4 stacked cylinders following the taper (no hollow / frustum primitive). Table A6_type box = solid box.
 Another config: TS_ENV_CONFIG=/path/to/environment.yaml. Prints the output path.
@@ -178,9 +179,12 @@ def tray_solid(c, d):
     import cups as cp
     h = c['holder']
     L, W, hh, t, fl = h['B3_tray_length'], h['B3_tray_width'], h['B4_height'], h['B3_wall'], h['B3_floor']
-    parts = [((0, 0, fl / 2), (L, W, fl)),
-             ((L / 2 - t / 2, 0, hh / 2), (t, W, hh)), ((-(L / 2 - t / 2), 0, hh / 2), (t, W, hh)),
-             ((0, W / 2 - t / 2, hh / 2), (L - 2 * t, t, hh)), ((0, -(W / 2 - t / 2), hh / 2), (L - 2 * t, t, hh))]
+    if cp.STAND:   # 11-02 real 식기함: solid flat-topped stand, the cups stand on its top
+        parts = [((0, 0, hh / 2), (L, W, hh))]
+    else:
+        parts = [((0, 0, fl / 2), (L, W, fl)),
+                 ((L / 2 - t / 2, 0, hh / 2), (t, W, hh)), ((-(L / 2 - t / 2), 0, hh / 2), (t, W, hh)),
+                 ((0, W / 2 - t / 2, hh / 2), (L - 2 * t, t, hh)), ((0, -(W / 2 - t / 2), hh / 2), (L - 2 * t, t, hh))]
     vis = '\n'.join('    Pose { translation %s %s %s children [ Shape { appearance %s geometry Box { size %s %s %s } } ] }'
                     % (f(p[0]), f(p[1]), f(p[2]), GRAY, f(z[0]), f(z[1]), f(z[2])) for p, z in parts)
     col = '\n'.join('      Pose { translation %s %s %s children [ Box { size %s %s %s } ] }'
@@ -294,7 +298,7 @@ Solid {
              'DEF LIMO LimoOmx {\n  translation 0 0 %s\n  name "LIMO"\n  selfCollision TRUE\n  controller "<extern>"\n'
              '  armMount %s %s %s   # config D1-D3\n  armSlot [ OmxFArm { } ]\n}\n' % (
                  f(d['limo_z']), f(d['mount_x']), f(d['mount_y']), f(d['mount_z']))]
-    if d['holder_type'] == 'tray':
+    if d['holder_type'] in ('tray', 'stand'):
         parts.append(tray_solid(c, d))
         parts.extend(cup_solids(c, d))
     elif d['holder_type'] == 'cup' and holders == 1:

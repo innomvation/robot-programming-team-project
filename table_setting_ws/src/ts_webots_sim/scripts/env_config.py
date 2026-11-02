@@ -29,9 +29,10 @@ DEFAULTS = {
                # 11-02 paper-cup demo (B3_type tray): tray B3_tray_length x B3_tray_width x B4, long side yaw (None = towards joint1)
                'B3_tray_length': 0.155, 'B3_tray_width': 0.11, 'B3_tray_yaw_deg': None},
     # 11-02 paper cups, mouth down, 2-tier pyramid in the tray (scripts/cups.py)
-    'cups': {'E1_height': 0.092, 'E2_rim_diameter': 0.07, 'E3_base_diameter': 0.053, 'E4_mass': 0.005,
-             'grip_h_top': 0.082, 'grip_h_bottom': 0.082, 'pitch_deg': [90, 80, 70], 'open_cmd': 0.70,
-             'release_cmd': 0.60, 'squeeze': 0.005, 'lift_clear': 0.03, 'carry_rim_z': 0.165, 'place_drop': 0.004,
+    'setting': {'guest_edge': '-y', 'cup_left': 0.038, 'cup_inner': 0.039},
+    'cups': {'park_x': None, 'pyramid_offset': [0.0, 0.0], 'pyramid_yaw_deg': None, 'count': 1, 'E1_height': 0.092, 'E2_rim_diameter': 0.07, 'E3_base_diameter': 0.053, 'E4_mass': 0.005,
+             'grip_h_top': 0.082, 'grip_h_bottom': 0.082, 'pitch_deg': [90, 80, 70, 60], 'open_cmd': 0.70,
+             'release_cmd': 0.60, 'squeeze': 0.005, 'lift_clear': 0.03, 'carry_clear': 0.04, 'place_drop': 0.004,
              'targets': [[-0.038, 0.0385], [0.038, 0.0], [-0.038, -0.0385]]},
     'chopstick': {'C1_length': 0.21, 'C2_width': 0.006, 'C2_thickness': None, 'C3_shape': 'square', 'C4_mass': 0.008},
     # 11-02 side grasp (scripts/side_place.py pick): gripper tilted grasp_pitch_deg below horizontal, lift until the
@@ -93,7 +94,7 @@ def load(p=None):
     d['table_half_y'] = t['A2_width'] / 2
     # holders and chopstick
     cup = h.get('B3_type') == 'cup'
-    d['holder_type'] = h.get('B3_type') if h.get('B3_type') in ('cup', 'tray') else 'hole'
+    d['holder_type'] = h.get('B3_type') if h.get('B3_type') in ('cup', 'tray', 'stand') else 'hole'
     d['table_type'] = t.get('A6_type') or 'legs'
     d['cup_xy'] = (h['B1_x'], h['B1_y'])
     plate = h['B3_floor'] if cup else HOLDER_PLATE

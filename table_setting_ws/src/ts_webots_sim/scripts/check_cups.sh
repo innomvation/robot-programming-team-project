@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Paper-cup demo in the sim (2026-11-02, 11/5 demo): 3 cups mouth down in a 2-tier pyramid in the tray -> one at a time
-# onto the small table, still mouth down. World from config/environment.yaml (scripts/gen_world.py, holder B3_type tray),
+# Paper-cup demo in the sim (2026-11-02, 11/5 demo): 3 cups mouth down in a 2-tier pyramid in the tray. Default
+# (cups.count 1 / CUPS_N=1): only the top cup -> the cup spot of the one-person setting on the small table, mouth down;
+# the other two must stay in the tray. CUPS_N=3: all three, one at a time. World from config/environment.yaml (scripts/gen_world.py, holder B3_type tray),
 # sequence = scripts/cup_trip.sh (shared with the real runner scripts/run_cups.sh), plans = scripts/cups.py.
 # TRIALS times, a fresh Webots each (headless). Per trial and cup: PASS/FAIL (on the table top, upright <= 10 deg,
 # position error <= 2 cm to its target, inside the table, still), arm-link contacts, and how far the cups still in the
@@ -19,7 +20,7 @@ if [ -z "${CUP_TRIAL:-}" ]; then
       grep -q 'FAIL: controllers not active' "$D/run.txt" || break
       echo "trial $i: sim did not start, restart $try"; sleep 5
     done
-    grep -E '^(cup [0-9]: (PASS|FAIL)|arm-link contacts|TRIAL)' "$D/run.txt" | sed "s/^/trial $i: /" | tee -a "$BASE/summary.txt"
+    grep -E '^(cup [0-9]: (PASS|FAIL)|cups left in the tray|arm-link contacts|TRIAL)' "$D/run.txt" | sed "s/^/trial $i: /" | tee -a "$BASE/summary.txt"
   done
   python3 -I - "$BASE/summary.txt" <<'PY'
 import re, sys
@@ -42,7 +43,7 @@ source /opt/ros/jazzy/setup.bash; source ~/webots_ros2_ws/install/setup.bash; so
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-99} WEBOTS_GUI=${WEBOTS_GUI:-0} WEBOTS_MODE=realtime ROBOT_MODE=sim TS_CLOCK=sim
 export WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots}
 eval "$(python3 -I "$PKG/scripts/env_config.py" shell)" || { echo "FAIL: config"; exit 1; }
-[ "$HOLDER_TYPE" = tray ] || { echo "FAIL: config holder.B3_type is $HOLDER_TYPE, not tray"; exit 1; }
+case "$HOLDER_TYPE" in stand|tray) ;; *) echo "FAIL: config holder.B3_type is $HOLDER_TYPE, not stand/tray"; exit 1;; esac
 WEBOTS_WORLD=$(python3 -I "$PKG/scripts/gen_world.py" --out "$OUT/world/limo_omx_env.wbt") || { echo "FAIL: gen_world"; exit 1; }
 export WEBOTS_WORLD; echo "config: $ENV_CONFIG"; echo "world: $WEBOTS_WORLD"
 python3 -I "$PKG/scripts/cups.py" check > "$OUT/plan.txt" 2>&1 || { cat "$OUT/plan.txt"; echo "FAIL: cups.py check"; exit 1; }
@@ -73,6 +74,7 @@ tp = (float(sys.argv[3]), float(sys.argv[4]), math.radians(float(sys.argv[5])))
 t_end = float(sys.argv[6]); T = [float(v) for v in sys.argv[7:]]
 tg = cp.targets(tp); top = cp._D['table_top']
 n = cp.N_CUPS
+nw = cp.N_WORLD
 T += [0.0] * (4 * n - len(T))
 ref = at(1.0)
 allok = True
@@ -95,13 +97,19 @@ for kk in range(1, n + 1):
         for r in rows:
             if float(r['t']) > tl:
                 break
-            for j in range(kk + 1, n + 1):
+            for j in range(kk + 1, nw + 1):
                 cj = 'cup%d_' % j
                 dist = max(dist, math.dist((f(r, cj + 'x'), f(r, cj + 'y'), f(r, cj + 'z')), (f(ref, cj + 'x'), f(ref, cj + 'y'), f(ref, cj + 'z'))))
     ok = bool(tr) and on_top and inside and tilt <= 10.0 and err <= 0.02 and still
     allok &= ok
     print(f"cup {kk}: {'PASS' if ok else 'FAIL'}  target=({tg[kk][0]:.3f},{tg[kk][1]:.3f})  end x={x:.4f} y={y:.4f} z={z:.4f}  error={err*100:.1f} cm"
           f"  tilt={tilt:.1f} deg  on_table={on_top and inside}  still={still}  released={bool(tr)}  pyramid_moved_while_picking={dist*100:.1f} cm")
+if n < nw:   # cups that stay in the tray must not have moved by the end
+    end = at(t_end)
+    mv = max(math.dist((f(end, 'cup%d_x' % j), f(end, 'cup%d_y' % j), f(end, 'cup%d_z' % j)),
+                       (f(ref, 'cup%d_x' % j), f(ref, 'cup%d_y' % j), f(ref, 'cup%d_z' % j))) for j in range(n + 1, nw + 1))
+    print('cups left in the tray (%s): moved by the end %.1f cm -> %s' % (','.join(str(j) for j in range(n + 1, nw + 1)), mv * 100, 'OK' if mv < 0.005 else 'MOVED'))
+    allok &= mv < 0.005
 hit, desc = cs.arm_hits(rows, 0, t_end)
 print('arm-link contacts (LIMO, table, tray, cups, floor): %s' % ('YES ' + desc if hit else 'none'))
 allok &= not hit

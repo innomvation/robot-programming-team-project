@@ -2,7 +2,9 @@
 # Paper-cup demo on the REAL robot (or DRY_RUN=1: print every command, send nothing). No Webots. (2026-11-02)
 # Same sequence as the sim check (scripts/cup_trip.sh, plans from scripts/cups.py), numbers from config/environment.yaml:
 #   tray = holder B1 (B3_type tray), 3 cups mouth down in a 2-tier pyramid, table A1..A5 (later: camera).
-#   Each cup: pick from the tray (side grasp), drive straight forward beside the table, place mouth down, reverse home.
+#   Default (cups.count 1 / CUPS_N=1): only the top cup -> the cup spot of the one-person setting (config setting:);
+#   CUPS_N=3: all three. Each cup: pick from the tray (from above), drive straight forward beside the table, place
+#   mouth down, reverse home.
 # Robot I/O = scripts/robot_io.py, config/robot_io.yaml `real` (ROBOT_MODE=real by default here).
 # Safety (as run_one_chopstick.sh): asks 'yes' once before the first motion, Ctrl+C sends zero velocity and stops, any
 # failed or refused step stops the run, slow speed limits, arm targets outside the joint limits and gripper openings
@@ -23,7 +25,7 @@ if ! command -v ros2 >/dev/null; then
 fi
 [ "${DRY_RUN:-0}" = 1 ] && python3 "$PKG/scripts/robot_io.py" reset-dry
 eval "$(python3 -I "$PKG/scripts/env_config.py" shell)" || { echo "FAIL: config"; exit 1; }
-[ "$HOLDER_TYPE" = tray ] || { echo "FAIL: config holder.B3_type is $HOLDER_TYPE, not tray (paper-cup demo)"; exit 1; }
+case "$HOLDER_TYPE" in stand|tray) ;; *) echo "FAIL: config holder.B3_type is $HOLDER_TYPE, not stand/tray (paper-cup demo)"; exit 1;; esac
 echo "mode: $ROBOT_MODE  dry_run: ${DRY_RUN:-0}  config: $ENV_CONFIG"
 python3 "$PKG/scripts/robot_io.py" info | sed 's/^/robot_io: /'
 LIMO_Z=$LIMO_Z; OUT=""
@@ -45,4 +47,4 @@ if is_real && [ "${DRY_RUN:-0}" != 1 ]; then
   export REAL_CONFIRMED=1
 fi
 cup_task || { echo "STOPPED (cups placed: $CUP_DONE)"; exit 1; }
-echo "DONE: $CUP_DONE cups placed (check by eye: mouth down, on the table)"
+echo "DONE: $CUP_DONE cup(s) placed (check by eye: mouth down, on the table at the cup spot)"

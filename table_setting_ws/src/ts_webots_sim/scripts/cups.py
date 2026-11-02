@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
 """Paper-cup demo planner (2026-11-02, team lead: cups instead of chopsticks for the 11/5 demo).
 
-Scene (config/environment.yaml, holder.B3_type tray + cups + table):
-  tray (식기함) B3_tray_length x B3_tray_width x B4 at B1, long side towards the joint1 axis (B3_tray_yaw_deg null).
-  3 paper cups MOUTH DOWN, 2-tier pyramid: two on the tray floor along the long side (near = towards the arm, far),
+Scene (config/environment.yaml, holder.B3_type stand + cups + table):
+  식기함 B3_tray_length x B3_tray_width x B4 at B1: stand = solid flat-topped block (11-02 real one), tray = open box;
+  long side towards the parked joint1 axis (B3_tray_yaw_deg null).
+  3 paper cups MOUTH DOWN, 2-tier pyramid: two on the stand top / tray floor along the long side (near = towards the arm, far),
   rims 1 mm apart, one on top resting on their upturned bases. Cups are not nested.
   small table A1/A2 (15.8 x 15.6 x 4.5 cm box) on the robot's left, further forward (A4/A5).
-Task: pick the cups one at a time (top, near bottom, far bottom) and put each one mouth down on the table at
-cups.targets (far row first, so the gripper never reaches over a placed cup).
+Task (11-02, team lead): cups.count / CUPS_N = 1 (default): only the TOP cup, placed mouth down at the cup spot of
+the one-person setting on the small table (ADR-8 scaled: plate centre, utensils right, cup = guest's left + inner
+side; setting.guest_edge / cup_left / cup_inner). The two bottom cups stay in the tray.
+CUPS_N = 3: all three, one at a time (top, near bottom, far bottom), at cups.targets (far row first).
 
 Why the tray's long side points at the arm: the fingers close tangentially (q5 = 0, across the arm's radial
 direction). Two bottom cups side by side tangentially would leave no room for a finger between them; one behind
 the other (radially) leaves the far cup behind the fingertips, and the near one is picked first.
 
-Why no turning: the robot drives STRAIGHT forward until the joint1 axis is beside the table centre (base x =
-table x - joint1 x), places with the arm on the left side exactly as at the tray, and reverses home (odom). The
-table's robot-side edge stays 5 cm from the wheels. Fewer motions than the side-on chopstick approach
-(waypoint, leg, turns) and the same arm side at both ends.
+Layout (11-02, team lead): TRAY - LIMO - TABLE in a line. The LIMO starts at the config origin, drives STRAIGHT in
+to cups.park_x and parks between the tray (left, joint1 ~ +90 deg) and the table (right, joint1 ~ -90 deg); it does
+not drive while holding a cup. The arm swings from the tray to the table along an arc through the front at the carry
+height (arc(), joint1 never wrapped, real limit +-2.6047). Afterwards the robot backs out to the start.
 
 Grasp: side grasp, gripper tilted PITCH below horizontal (first of cups.pitch_deg that passes the real joint limits
 and the collision model), q5 = 0, pad centre on the cup axis. Open (open_cmd) above the cup, straight down in 3 cm
@@ -51,10 +54,13 @@ import side_place as sp  # noqa: E402
 E = lambda n, d: float(os.environ.get(n, d))
 _C = env_config.load()
 _D = _C['d']
-CU, H, T = _C['cups'], _C['holder'], _C['table']
+CU, H, T, SET = _C['cups'], _C['holder'], _C['table'], _C['setting']
 LIMO_Z = _D['limo_z']
 CUP_H, RIM_D, BASE_D = CU['E1_height'], CU['E2_rim_diameter'], CU['E3_base_diameter']
-N_CUPS = 3
+N_WORLD = 3                              # cups in the pyramid (the world always has 3)
+N_CUPS = int(os.environ.get('CUPS_N') or CU.get('count') or 1)   # cups to move: 1 = the top cup to the setting's cup spot
+if N_CUPS not in (1, 3):
+    raise SystemExit('CUPS_N / cups.count must be 1 or 3')
 NAMES = {1: 'top', 2: 'bottom near', 3: 'bottom far'}
 PAD_INSET = 0.0034                       # tool point beyond the pad centre (URDF)
 FINGER_HALF_H = E('FINGER_HALF_H', 0.0213)   # real finger mesh height +-21.3 mm (sim pad 9 mm)
@@ -64,15 +70,26 @@ FINGER_MARGIN = E('CUP_FINGER_MARGIN', 0.004)
 HELD_MARGIN = E('CUP_HELD_MARGIN', 0.005)
 WHEEL_Y = 0.11                           # LIMO wheel outer side (protos/LimoOmx.proto)
 
-# tray
+# tray / stand (식기함). 11-02 team lead: the real one is a solid flat-topped stand (B3_type stand), cups ON it.
+STAND = _D['holder_type'] == 'stand'
 TRAY_C = (H['B1_x'], H['B1_y'])
 TRAY_Z = H['B2_base_height']
-FLOOR_Z = TRAY_Z + H['B3_floor']
+FLOOR_Z = TRAY_Z + (H['B4_height'] if STAND else H['B3_floor'])   # what the bottom cups' rims stand on
 TRAY_WALL_TOP = TRAY_Z + H['B4_height']
 _ty = H.get('B3_tray_yaw_deg')
-TRAY_YAW = math.radians(_ty) if _ty is not None else math.atan2(TRAY_C[1] - k.J1_Y, TRAY_C[0] - k.J1[0])
+_PARK0 = CU['park_x'] if CU.get('park_x') is not None else 0.0     # joint1 world x at the parking pose (heading +x)
+TRAY_YAW = (math.radians(_ty) if _ty is not None
+            else math.atan2(TRAY_C[1] - k.J1_Y, TRAY_C[0] - (_PARK0 + k.J1[0])))
 TRAY_U = (math.cos(TRAY_YAW), math.sin(TRAY_YAW))      # long side (away from the arm when automatic)
 TRAY_V = (-TRAY_U[1], TRAY_U[0])
+# pyramid on the stand: its own centre (cups.pyramid_offset from the stand centre) and axis (bottom cups one behind the
+# other as seen from the parked joint1, so no finger has to go between two touching cups)
+_po = CU.get('pyramid_offset') or [0.0, 0.0]
+PYR_C = (TRAY_C[0] + _po[0], TRAY_C[1] + _po[1])
+_py = CU.get('pyramid_yaw_deg')
+PYR_YAW = (math.radians(_py) if _py is not None
+           else math.atan2(PYR_C[1] - k.J1_Y, PYR_C[0] - (_PARK0 + k.J1[0])))
+PYR_U = (math.cos(PYR_YAW), math.sin(PYR_YAW))
 CUP_GAP = 0.001
 
 
@@ -138,10 +155,10 @@ def close_cmd(kk, pitch):
 def initial_cups():
     """{k: (x, y, rim z)} world, k = pick order (1 top, 2 bottom near, 3 bottom far)."""
     s = (RIM_D + CUP_GAP) / 2
-    cx, cy = TRAY_C
+    cx, cy = PYR_C
     return {1: (cx, cy, FLOOR_Z + CUP_H),
-            2: (cx - s * TRAY_U[0], cy - s * TRAY_U[1], FLOOR_Z),
-            3: (cx + s * TRAY_U[0], cy + s * TRAY_U[1], FLOOR_Z)}
+            2: (cx - s * PYR_U[0], cy - s * PYR_U[1], FLOOR_Z),
+            3: (cx + s * PYR_U[0], cy + s * PYR_U[1], FLOOR_Z)}
 
 
 def table_pose(tx=None, ty=None, tyaw=None):
@@ -149,15 +166,31 @@ def table_pose(tx=None, ty=None, tyaw=None):
             math.radians(_D['table_yaw_deg'] if tyaw is None else tyaw))
 
 
+GUEST_EDGES = {'+x': (1.0, 0.0), '-x': (-1.0, 0.0), '+y': (0.0, 1.0), '-y': (0.0, -1.0)}
+
+
+def cup_spot_offset():
+    """Cup spot of the one-person setting (ADR-8 scaled to the small table), table frame: guest's left + inner side.
+    The guest sits at setting.guest_edge facing into the table; left = facing direction turned +90 deg."""
+    e = GUEST_EDGES[str(SET['guest_edge'])]
+    inner = (-e[0], -e[1])                 # away from the guest = the guest's facing direction
+    left = (-inner[1], inner[0])
+    return (SET['cup_left'] * left[0] + SET['cup_inner'] * inner[0], SET['cup_left'] * left[1] + SET['cup_inner'] * inner[1])
+
+
 def targets(tp):
     tx, ty, ta = tp
     c, s = math.cos(ta), math.sin(ta)
-    return {i + 1: (tx + c * dx - s * dy, ty + s * dx + c * dy, _D['table_top']) for i, (dx, dy) in enumerate(CU['targets'])}
+    offs = [cup_spot_offset()] if N_CUPS == 1 else CU['targets']
+    if N_CUPS != 1 and ty < 0:      # 3-cup layout is written for a table on the robot's left: mirror for the right
+        offs = [(dx, -dy) for dx, dy in offs]
+    return {i + 1: (tx + c * dx - s * dy, ty + s * dx + c * dy, _D['table_top']) for i, (dx, dy) in enumerate(offs)}
 
 
 def park_x(tp):
-    """Base x where the joint1 axis is beside the table centre (straight drive along +x from home)."""
-    return tp[0] - k.J1[0]
+    """Base x of the parking pose (straight drive along +x from the start = config origin). cups.park_x, else the
+    joint1 axis beside the table centre."""
+    return CU['park_x'] if CU.get('park_x') is not None else tp[0] - k.J1[0]
 
 
 def to_base(x, y, pose):
@@ -228,6 +261,8 @@ def _in_tray_wall(w, m):
     a, b = abs(dx * TRAY_U[0] + dy * TRAY_U[1]), abs(dx * TRAY_V[0] + dy * TRAY_V[1])
     L2, W2, t = H['B3_tray_length'] / 2, H['B3_tray_width'] / 2, H['B3_wall']
     inside_outer = a <= L2 + m and b <= W2 + m
+    if STAND:   # solid block
+        return inside_outer
     inside_inner = a <= L2 - t - m and b <= W2 - t - m
     return inside_outer and (not inside_inner or w[2] <= FLOOR_Z + m)
 
@@ -284,8 +319,17 @@ def _steps(z0, z1):
     return [z0 + (z1 - z0) * i / n for i in range(1, n + 1)]
 
 
+def carry_rim():
+    """Rim height while carrying / swinging: carry_clear above the highest top (lower tier of the pyramid, the table
+    top plus a placed cup when several cups are moved). cups.carry_rim_z (old key) overrides."""
+    if CU.get('carry_rim_z') is not None:
+        return CU['carry_rim_z']
+    tops = [FLOOR_Z + CUP_H, TRAY_WALL_TOP, _D['table_top'] + (CUP_H if N_CUPS > 1 else 0.0)]
+    return max(tops) + CU['carry_clear']
+
+
 def carry_zw(kk):
-    return CU['carry_rim_z'] + grip_h(kk)
+    return carry_rim() + grip_h(kk)
 
 
 def _tool(bx, by, zw, pitch, kk):
@@ -295,6 +339,24 @@ def _tool(bx, by, zw, pitch, kk):
     return bx - b * math.cos(pitch) * math.cos(q1), by - b * math.cos(pitch) * math.sin(q1), zw + b * math.sin(pitch)
 
 
+ARC_STEP = 0.35                         # rad of joint1 per waypoint when the arm swings (left tray <-> right table)
+
+
+def arc(q_start, tx, ty, z, pitch, g, held, prefix):
+    """Cartesian waypoints at height z (world) along an arc around joint1 from the tool point of q_start to above
+    (tx, ty): the arm swings through the FRONT (joint1 angles are not wrapped, so it never passes behind)."""
+    x0, y0, _ = k.fk(q_start)
+    a0, a1 = math.atan2(y0 - k.J1_Y, x0 - k.J1[0]), math.atan2(ty - k.J1_Y, tx - k.J1[0])
+    r0, r1 = math.hypot(x0 - k.J1[0], y0 - k.J1_Y), math.hypot(tx - k.J1[0], ty - k.J1_Y)
+    n = max(3, int(math.ceil(abs(a1 - a0) / ARC_STEP)))
+    out = []
+    for i in range(1, n + 1):
+        f = i / n
+        a, r = a0 + (a1 - a0) * f, r0 + (r1 - r0) * f
+        out.append(('%s%d' % (prefix, i), k.ik_q5(k.J1[0] + r * math.cos(a), k.J1_Y + r * math.sin(a), z - LIMO_Z, 0.0, pitch), g, held))
+    return out
+
+
 def pick_seq(kk, pose, pitch, q_start=None):
     c = initial_cups()[kk]
     bx, by = to_base(c[0], c[1], pose)
@@ -302,11 +364,15 @@ def pick_seq(kk, pose, pitch, q_start=None):
     tx, ty, dz = _tool(bx, by, 0.0, pitch, kk)
     zg = c[2] + gh                                         # world, pad contact height
     zabove = max(carry_zw(kk), c[2] + CUP_H + FINGER_HALF_H + 0.015)
-    below = (FLOOR_Z + CUP_H) if kk == 1 else TRAY_WALL_TOP  # what the rim must clear when lifting
+    # what the rim must clear on the straight lift: the lower tier's tops (the top cup sits on them; a bottom cup stands
+    # 1 mm from its neighbour), and the tray wall
+    below = max(FLOOR_Z + CUP_H, TRAY_WALL_TOP) if (kk == 1 or kk < N_WORLD) else TRAY_WALL_TOP
     zlift = max(zg, below + CU['lift_clear'] + gh)
     ik = lambda z: k.ik_q5(tx, ty, z + dz - LIMO_Z, 0.0, pitch)
     go, gc = CU['open_cmd'], close_cmd(kk, pitch)
     seq = [('START', q_start, go, None)] if q_start else []
+    if q_start:     # coming back from the table side: swing through the front at the approach height
+        seq += arc(q_start, tx, ty, zabove + dz, pitch, go, None, 'PK_A')[:-1]
     seq.append(('PK_HIGH', ik(zabove), go, None))
     for i, z in enumerate(_steps(zabove, zg)[:-1]):
         seq.append(('PK_D%d' % (i + 1), ik(z), go, None))
@@ -335,14 +401,12 @@ def place_seq(kk, pose, tp, pitch, q_start):
     gc, gr = close_cmd(kk, pitch), CU['release_cmd']
     ik = lambda x, y, z: k.ik_q5(x, y, z + dz - LIMO_Z, 0.0, pitch)
     seq = [('START', q_start, gc, kk)]
-    # across at the carry height (Cartesian waypoints from the current tool point)
-    x0, y0, _ = k.fk(q_start)    # (tool point; the carry pose came from the same pitch family)
-    for i, f in enumerate((1 / 3, 2 / 3, 1.0)):
-        seq.append(('PL_M%d' % (i + 1), ik(x0 + (tx - x0) * f, y0 + (ty - y0) * f, zc), gc, kk))
+    # swing at the carry height along an arc through the front to above the target (the pick pose is on the left)
+    seq += arc(q_start, tx, ty, zc + dz, pitch, gc, kk, 'PL_M')
     for i, z in enumerate(_steps(zc, zp)[:-1]):
         seq.append(('PL_D%d' % (i + 1), ik(tx, ty, z), gc, kk))
     seq.append(('PL_PLACE', ik(tx, ty, zp), gc, kk))
-    zu = max(zc, _D['table_top'] + CUP_H + FINGER_HALF_H + 0.015 + 0.0)
+    zu = max(zc, _D['table_top'] + CUP_H + FINGER_HALF_H + 0.015)
     ups = _steps(zp, zu)
     for i, z in enumerate(ups[:-1]):
         seq.append(('PL_U%d' % (i + 1), ik(tx, ty, z), gr, None))
@@ -354,7 +418,7 @@ def standing(kk, phase):
     """Cups that are obstacles: phase 'pick' -> the ones still in the tray (k..3) + placed (<k) on the table;
     'place' -> placed (<k) on the table + still in the tray (>k)."""
     ic = initial_cups()
-    out = {j: ic[j] for j in range(kk + (0 if phase == 'pick' else 1), N_CUPS + 1)}
+    out = {j: ic[j] for j in range(kk + (0 if phase == 'pick' else 1), N_WORLD + 1)}
     return out
 
 
@@ -455,13 +519,17 @@ def scene_lines(tp):
     ic, tg = initial_cups(), targets(tp)
     out.append('CUP_N=%d' % N_CUPS)
     out.append('TRAY_X=%.4f\nTRAY_Y=%.4f\nTRAY_YAW_DEG=%.2f' % (TRAY_C[0], TRAY_C[1], math.degrees(TRAY_YAW)))
+    out.append('PYR_X=%.4f\nPYR_Y=%.4f\nPYR_YAW_DEG=%.2f' % (PYR_C[0], PYR_C[1], math.degrees(PYR_YAW)))
+    out.append('CUP_SPOT_DX=%.4f\nCUP_SPOT_DY=%.4f' % cup_spot_offset())
     for kk in range(1, N_CUPS + 1):
         out.append('CUP%d_X=%.4f\nCUP%d_Y=%.4f\nCUP%d_Z=%.4f' % (kk, ic[kk][0], kk, ic[kk][1], kk, ic[kk][2]))
         out.append('TGT%d_X=%.4f\nTGT%d_Y=%.4f' % (kk, tg[kk][0], kk, tg[kk][1]))
         out.append('CLOSE%d=%.3f' % (kk, close_cmd(kk, math.radians(CU['pitch_deg'][0]))))
     out.append('PARK_X=%.4f' % park_x(tp))
     out.append('GRIP_OPEN_CUP=%.2f\nGRIP_RELEASE_CUP=%.2f' % (CU['open_cmd'], CU['release_cmd']))
-    out.append('TABLE_WHEEL_CLEAR=%.4f' % (tp[1] - _D['table_width'] / 2 - WHEEL_Y))
+    out.append('TABLE_WHEEL_CLEAR=%.4f' % (abs(tp[1]) - _D['table_width'] / 2 - WHEEL_Y))
+    half_y = abs(H['B3_tray_length'] / 2 * TRAY_U[1]) + abs(H['B3_tray_width'] / 2 * TRAY_V[1])
+    out.append('TRAY_WHEEL_CLEAR=%.4f' % (abs(TRAY_C[1]) - half_y - WHEEL_Y))
     return out
 
 
@@ -502,7 +570,8 @@ def main(a):
     if cmd == 'check':
         tp = table_pose()
         print('\n'.join(scene_lines(tp)))
-        home, park = (0.0, 0.0, 0.0), (park_x(tp), 0.0, 0.0)
+        park = (park_x(tp), 0.0, 0.0)          # picks and places both from the parking pose (no driving while holding)
+        home = park
         allseq, q_last, ok = [], None, True
         for kk in range(1, N_CUPS + 1):
             seq, info, why = plan_pick(kk, home, q_last, tp)
