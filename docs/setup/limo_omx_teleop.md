@@ -67,7 +67,9 @@ ros2 launch open_manipulator_bringup omx_ai.launch.py
 | ID 11~13 위치 게인 P/D | 1000/1000 | **800/0** (XL430 공장값) | D 1000 이 세서 떨며 출력이 한계에 붙는 것으로 추정 |
 | ID 14·15 위치 게인 P/D | 1000/1000 | **400/0** (XL330 공장값) | 위와 같음 |
 | `initial_positions.yaml` step2 joint4 / duration | 1.57 / 5.0 | **0.0 / 10.0** | 손목이 막혀 시작이 안 끝나던 것 + 천천히 시작 |
+| ID 11 몸통 Operating Mode / 범위 | 4 (여러 바퀴, 한계 없음) / 0~4095 | **3 (위치 모드) / 353~3743 (±2.60 rad, ±149°)** | 리더 몸통이 ±180° 근처에서 값이 튀자 팔로워가 바퀴 단위로 쫓아가 줄이 감김 |
 
+- **켜기 전 점검 (`omx_tools/omx_soft_start.py`, 컨테이너에서, 텔레오퍼레이션 끈 상태):** ① Hardware Error 난 팔로워 모터 재부팅 ② 한계 밖으로 처진 관절(어깨 등)을 3 s 동안 천천히 한계 안으로 ③ 리더 ID 1 / 팔로워 ID 11 몸통 각도 비교 — |각| > 2.4 rad 또는 차이 > 0.6 rad 면 **거부 (exit 2)**. 리더 몸통이 정면인데 −6.4 rad 처럼 읽히면 바퀴 수 기억 → 리더 ID 1 만 재부팅하면 풀림.
 - 주의: 드라이버가 켤 때 `omx_f.ros2_control.xacro` 의 Min/Max Position Limit·게인을 **모터에 다시 써 넣는다**. 모터에 직접 쓴 한계는 덮어써지므로 한계는 xacro 에서 바꾼다. Homing Offset 은 xacro 에 없어서 모터 값이 유지된다.
 - xacro 에 XML 주석을 줄 끝에 붙이면 `robot_description` 파싱이 실패했다 (launch 에러). 값만 바꾼다.
 - 다시 적용: `cd ~/open_manipulator && patch -p1 < follower_fixes_1102.patch` (LIMO 호스트) + 컨테이너에서 `python3 dxl_wrist_home.py 860`.
