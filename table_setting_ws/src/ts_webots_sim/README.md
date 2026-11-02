@@ -16,7 +16,7 @@ ros2 launch table_setting_ws/src/ts_webots_sim/launch/test_launch.py      # 화�
 WEBOTS_GUI=0 WEBOTS_MODE=fast ros2 launch table_setting_ws/src/ts_webots_sim/launch/test_launch.py   # 화면 없이
 ```
 주행: `/diffdrive_controller/cmd_vel` (TwistStamped). 팔: `/arm_controller/joint_trajectory`. 그리퍼: `/gripper_controller/commands` (Float64MultiArray, [g1, g2]).
-LIMO 메시는 교수님 저장소(GitHub raw, Apache-2.0)에서 Webots가 내려받아 캐시하므로 **처음 실행할 때 인터넷이 필요**하다.
+LIMO 메시(`limo_base.dae`, `limo_wheel.dae`)는 교수님 저장소(Apache-2.0)에서 복사해 `protos/meshes/`에 넣어 두었다 → **인터넷 없이 실행된다** (11-02, 전에는 첫 실행 때 GitHub raw 에서 내려받음).
 
 ## 환경 설정 한 곳 — `config/environment.yaml` (11-01)
 실물 치수는 이 파일 하나에만 적는다. 키 이름 = 측정표 번호(`docs/setup/real_measurements.md`, A1 상판 높이, A4 출발점→식탁 가장자리, B1 수저통 위치, B5 젓가락 윗끝 높이, C1 길이, D1 팔 받침 높이, D2/D3 joint1 축 위치 …). 단위는 **m** (측정표 cm ÷ 100). 지금 값 = 10-31 시뮬 값, 각 줄에 출처/"추정".
