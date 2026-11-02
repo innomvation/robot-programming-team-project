@@ -47,11 +47,12 @@ SHOULDER_Z = MOUNT_Z + J1[1] + J2_Z
 #   joint1 ID11: Operating Mode 4 (extended position) -> no register limit. ASSUMPTION: +-pi (cables).
 # The MoveIt joint_limits.yaml of omx_f has no position limits. Assumes the motor zero equals the URDF zero
 # (no Homing Offset in the xacro, state_following_offset 0.0).
+# 11-02 our follower: see docs/setup/limo_omx_teleop.md "11-02" (ID12 min 950, ID14 homing +860 and 860..3040).
 LIMITS = {
     'joint1': (-3.1416, 3.1416),   # assumption (extended position mode has no register limit)
-    'joint2': (-1.8684, 1.6582),
+    'joint2': (-1.6843, 1.6582),   # 11-02: min register 830 -> 950 (shoulder overload when folded back)
     'joint3': (-1.5708, 1.6751),
-    'joint4': (-3.1416, 3.1401),
+    'joint4': (-1.8224, 1.5217),   # 11-02: wrist ID14 Homing Offset +860, limits 860..3040 (mechanical end ~ -1.94 / +1.65)
     'joint5': (-3.1416, 3.1401),
 }
 
