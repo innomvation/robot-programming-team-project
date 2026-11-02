@@ -122,7 +122,7 @@ DEF CUP3 Solid {
   physics Physics { density -1 mass 0.005 }
 }
 DEF TABLE Solid {
-  translation 1.2468 -0.3405 0
+  translation 1.2038 -0.3405 0
   rotation 0 0 1 0
   name "table"
   children [
