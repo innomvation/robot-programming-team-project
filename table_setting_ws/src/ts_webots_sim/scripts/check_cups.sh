@@ -20,7 +20,7 @@ if [ -z "${CUP_TRIAL:-}" ]; then
       grep -q 'FAIL: controllers not active' "$D/run.txt" || break
       echo "trial $i: sim did not start, restart $try"; sleep 5
     done
-    grep -E '^(cup [0-9]: (PASS|FAIL)|cups left in the tray|arm-link contacts|TRIAL)' "$D/run.txt" | sed "s/^/trial $i: /" | tee -a "$BASE/summary.txt"
+    grep -E '^(cup [0-9]: (PASS|FAIL)|cups left in the tray|arm-link contacts|TIMING|TRIAL|.*GRASP CHECK FAILED)' "$D/run.txt" | sed "s/^/trial $i: /" | tee -a "$BASE/summary.txt"
   done
   python3 -I - "$BASE/summary.txt" <<'PY'
 import re, sys
@@ -63,8 +63,8 @@ import csv; r=[x for x in csv.DictReader(open('$OUT/probe.csv')) if x.get('table
 print(r['table_x'], r['table_y'], r['table_yaw_deg'])")"
 echo "table pose (probe): x=$TX y=$TY yaw=$TYAW deg"
 cup_task
-sleep 3; T_END=$(clk)
-python3 -I - "$OUT/probe.csv" "$PKG/scripts" "$TX" "$TY" "$TYAW" "$T_END" $CUP_TIMES <<'PY' | tee "$OUT/result.txt"
+sleep 2; T_END=$(clk)
+CUP_MARKS="$CUP_MARKS" python3 -I - "$OUT/probe.csv" "$PKG/scripts" "$TX" "$TY" "$TYAW" "$T_END" $CUP_TIMES <<'PY' | tee "$OUT/result.txt"
 import csv, math, sys
 sys.path.insert(0, sys.argv[2]); import cups as cp; import contact_summary as cs
 rows = list(csv.DictReader(open(sys.argv[1])))
@@ -72,6 +72,13 @@ f = lambda r, c: float(r[c])
 at = lambda t: min(rows, key=lambda r: abs(float(r['t']) - float(t)))
 tp = (float(sys.argv[3]), float(sys.argv[4]), math.radians(float(sys.argv[5])))
 t_end = float(sys.argv[6]); T = [float(v) for v in sys.argv[7:]]
+# 11-02 GUI run: /clock was gone at the end (Ros2Supervisor shut down) -> clk printed 0.000 and the check judged the
+# FIRST probe sample (cup still on the stand, "error 42.8 cm") although the cup was on the cup spot. Use the last
+# probe sample when the end time is missing or earlier than the task's own marks.
+last_t = float(rows[-1]['t'])
+if t_end <= 0 or t_end < max(T + [0.0]) or t_end > last_t + 1:
+    print('note: end time %.3f unusable (no /clock?) -> last probe sample t=%.3f' % (t_end, last_t))
+    t_end = last_t
 tg = cp.targets(tp); top = cp._D['table_top']
 n = cp.N_CUPS
 nw = cp.N_WORLD
@@ -110,6 +117,22 @@ if n < nw:   # cups that stay in the tray must not have moved by the end
                        (f(ref, 'cup%d_x' % j), f(ref, 'cup%d_y' % j), f(ref, 'cup%d_z' % j))) for j in range(n + 1, nw + 1))
     print('cups left in the tray (%s): moved by the end %.1f cm -> %s' % (','.join(str(j) for j in range(n + 1, nw + 1)), mv * 100, 'OK' if mv < 0.005 else 'MOVED'))
     allok &= mv < 0.005
+import os
+mk = {}
+for x in os.environ.get('CUP_MARKS', '').split():
+    kk_, _, v = x.partition('=')
+    try:
+        mk[kk_] = float(v)      # a retried pick keeps its last marks
+    except ValueError:
+        pass
+if 'start' in mk:
+    e = mk.get('end', t_end) if mk.get('end', 0) > 0 else t_end
+    seq = [('drive_in', 'start', 'pick1'), ('pick', 'pick1', 'carry1'), ('swing', 'carry1', 'swung1'),
+           ('carry_drive', 'swung1', 'place1'), ('place', 'place1', 'up1')]
+    parts = ['%s=%.1f' % (n, mk[b_] - mk[a_]) for n, a_, b_ in seq if a_ in mk and b_ in mk]
+    if 'up1' in mk:
+        parts.append('return=%.1f' % (e - mk['up%d' % n]) if ('up%d' % n) in mk else 'return=?')
+    print('TIMING (sim s): total=%.1f  %s' % (e - mk['start'], '  '.join(parts)))
 hit, desc = cs.arm_hits(rows, 0, t_end)
 print('arm-link contacts (LIMO, table, tray, cups, floor): %s' % ('YES ' + desc if hit else 'none'))
 allok &= not hit

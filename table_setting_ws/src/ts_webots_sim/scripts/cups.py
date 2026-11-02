@@ -64,7 +64,8 @@ if N_CUPS not in (1, 3):
 NAMES = {1: 'top', 2: 'bottom near', 3: 'bottom far'}
 PAD_INSET = 0.0034                       # tool point beyond the pad centre (URDF)
 FINGER_HALF_H = E('FINGER_HALF_H', 0.0213)   # real finger mesh height +-21.3 mm (sim pad 9 mm)
-STEP = 0.03
+STEP = float(os.environ.get('CUP_STEP') or CU.get('step') or 0.03)   # Cartesian step of straight moves (m)
+CHECK_LIFT = 0.02                        # small lift before the grasp check
 LINK_MARGIN = E('CUP_LINK_MARGIN', 0.010)
 FINGER_MARGIN = E('CUP_FINGER_MARGIN', 0.004)
 HELD_MARGIN = E('CUP_HELD_MARGIN', 0.005)
@@ -188,9 +189,17 @@ def targets(tp):
 
 
 def park_x(tp):
-    """Base x of the parking pose (straight drive along +x from the start = config origin). cups.park_x, else the
+    """Base x of the PICK spot (straight drive along +x from the start = config origin). cups.park_x, else the
     joint1 axis beside the table centre."""
     return CU['park_x'] if CU.get('park_x') is not None else tp[0] - k.J1[0]
+
+
+PLACE_DX = float(CU.get('place_dx') or 0.0)   # 11-02: drive this far (forward) holding the cup, pick spot -> place spot
+
+
+def place_pose(pick_pose):
+    x, y, yaw = pick_pose
+    return (x + PLACE_DX * math.cos(yaw), y + PLACE_DX * math.sin(yaw), yaw)
 
 
 def to_base(x, y, pose):
@@ -377,9 +386,10 @@ def pick_seq(kk, pose, pitch, q_start=None):
     for i, z in enumerate(_steps(zabove, zg)[:-1]):
         seq.append(('PK_D%d' % (i + 1), ik(z), go, None))
     seq.append(('PK_GRASP', ik(zg), go, None))
-    ups = _steps(zg, zlift)
+    seq.append(('PK_CHECK', ik(zg + CHECK_LIFT), gc, kk + 100))   # +100: lifting straight out (collisions())
+    ups = _steps(zg + CHECK_LIFT, zlift)
     for i, z in enumerate(ups[:-1]):
-        seq.append(('PK_L%d' % (i + 1), ik(z), gc, kk + 100))     # +100: lifting straight out (collisions())
+        seq.append(('PK_L%d' % (i + 1), ik(z), gc, kk + 100))
     seq.append(('PK_LIFT', ik(zlift), gc, kk + 100))
     zc = carry_zw(kk)
     if zc > zlift + 1e-6:
@@ -470,21 +480,64 @@ def _try_place(kk, pose, tp, pd, q_start):
     return seq, info, ''
 
 
+def carry_seq(kk, pose, tp, pitch, q_start):
+    """At the pick spot: swing (arc through the front, carry height) from the carry pose to above where the target
+    will be once the robot has driven PLACE_DX; returns (seq, info). The drive itself is checked by drive_hits()."""
+    t = targets(tp)[kk]
+    pp = place_pose(pose)
+    bx, by = to_base(t[0], t[1], pp)
+    tx, ty, dz = _tool(bx, by, 0.0, pitch, kk)
+    gc = close_cmd(kk, pitch)
+    seq = [('START', q_start, gc, kk)] + arc(q_start, tx, ty, carry_zw(kk) + dz, pitch, gc, kk, 'CA_')
+    return seq, dict(tool=(tx, ty))
+
+
+def drive_hits(q, kk, pose, tp, cups, n=8):
+    """Arm + held cup fixed in the base frame while the robot drives pick spot -> place spot."""
+    pp = place_pose(pose)
+    g = close_cmd(kk, math.radians(60))
+    for i in range(n + 1):
+        f = i / n
+        p = (pose[0] + (pp[0] - pose[0]) * f, pose[1] + (pp[1] - pose[1]) * f, pose[2])
+        h = collisions(q, g, kk, p, tp, cups)
+        if h:
+            return 'drive %.0f%%: %s' % (f * 100, ','.join(h))
+    return ''
+
+
+def _try_carry(kk, pose, tp, pd, q_start):
+    try:
+        seq, info = carry_seq(kk, pose, tp, math.radians(pd), q_start)
+    except ValueError as e:
+        return None, None, 'pitch %g: IK %s' % (pd, e)
+    cups = dict(standing(kk, 'place')); cups.update(placed_obstacles(kk, tp))
+    h = path_hits(seq, pose, tp, cups) or drive_hits(seq[-1][1], kk, pose, tp, cups)
+    if h:
+        return None, None, 'pitch %g: %s' % (pd, h)
+    return seq, info, ''
+
+
 def plan_pick(kk, pose, q_start=None, tp=None):
     """One pitch per cup for the pick AND the place (the cup stays upright in the fingers): every candidate in
     cups.pitch_deg whose pick (from `pose`) and place (from the nominal park pose) pass; the first with joint margins
     >= MARGIN_MIN, else the one with the largest margin."""
     tp = tp or table_pose()
-    park = (park_x(tp), pose[1], pose[2])
     why, best = [], None
     for pd in CU['pitch_deg']:
         seq, info, w = _try_pick(kk, pose, pd, q_start, tp)
         if not seq:
             why.append(w); continue
-        s2, i2, w = _try_place(kk, park, tp, pd, seq[-1][1])
+        q_from = seq[-1][1]
+        sc = []
+        if PLACE_DX:
+            sc, _, w = _try_carry(kk, pose, tp, pd, q_from)
+            if not sc:
+                why.append('carry ' + w); continue
+            q_from = sc[-1][1]
+        s2, i2, w = _try_place(kk, place_pose(pose), tp, pd, q_from)
         if not s2:
             why.append('place ' + w); continue
-        m = seq_margin([seq, s2])
+        m = seq_margin([seq, sc, s2])
         info['margin'] = m
         if m >= MARGIN_MIN:
             return seq, info, ''
@@ -525,7 +578,7 @@ def scene_lines(tp):
         out.append('CUP%d_X=%.4f\nCUP%d_Y=%.4f\nCUP%d_Z=%.4f' % (kk, ic[kk][0], kk, ic[kk][1], kk, ic[kk][2]))
         out.append('TGT%d_X=%.4f\nTGT%d_Y=%.4f' % (kk, tg[kk][0], kk, tg[kk][1]))
         out.append('CLOSE%d=%.3f' % (kk, close_cmd(kk, math.radians(CU['pitch_deg'][0]))))
-    out.append('PARK_X=%.4f' % park_x(tp))
+    out.append('PARK_X=%.4f\nPLACE_DX=%.4f' % (park_x(tp), PLACE_DX))
     out.append('GRIP_OPEN_CUP=%.2f\nGRIP_RELEASE_CUP=%.2f' % (CU['open_cmd'], CU['release_cmd']))
     out.append('TABLE_WHEEL_CLEAR=%.4f' % (abs(tp[1]) - _D['table_width'] / 2 - WHEEL_Y))
     half_y = abs(H['B3_tray_length'] / 2 * TRAY_U[1]) + abs(H['B3_tray_width'] / 2 * TRAY_V[1])
@@ -545,13 +598,28 @@ def main(a):
         seq, info, why = plan_pick(kk, pose, q0)
         if not seq:
             print('OK=0\nREASON=%s' % shlex.quote('pick cup %d: %s' % (kk, why))); return 0
-        print('OK=1\nPITCH=%g\nGRIP_CLOSE_K=%.3f\nGRASP_ZW=%.4f\nLIFT_ZW=%.4f\nCARRY_ZW=%.4f\nMARGIN=%.3f' % (
-            info['pitch_deg'], info['close'], info['grasp_zw'], info['lift_zw'], info['carry_zw'], info['margin']))
+        g_c = contact_geom(kk, math.radians(info['pitch_deg']))[0]
+        print('OK=1\nPITCH=%g\nGRIP_CLOSE_K=%.3f\nGRASP_MIN=%.3f\nGRASP_ZW=%.4f\nLIFT_ZW=%.4f\nCARRY_ZW=%.4f\nMARGIN=%.3f' % (
+            info['pitch_deg'], info['close'], g_c - CU.get('grasp_check_below', 0.025), info['grasp_zw'], info['lift_zw'],
+            info['carry_zw'], info['margin']))
         names = [n for n, *_ in seq if n != 'START']
         for n, q, _, _ in seq:
             if n != 'START':
                 print('%s="%s"' % (n, qs(q)))
         print('PK_SEQ=%s' % shlex.quote(' '.join(names)))
+        return 0
+    if cmd == 'carry':
+        kk = int(a[1]); pose = (float(a[2]), float(a[3]), math.radians(float(a[4])))
+        tp = table_pose(float(a[5]), float(a[6]), float(a[7]))
+        seq, info, why = _try_carry(kk, pose, tp, float(a[9]), eval(a[8]))
+        if not seq:
+            print('OK=0\nREASON=%s' % shlex.quote('carry cup %d: %s' % (kk, why))); return 0
+        names = [n for n, *_ in seq if n != 'START']
+        print('OK=1\nPLACE_DX=%.4f' % PLACE_DX)
+        for n, q, _, _ in seq:
+            if n != 'START':
+                print('%s="%s"' % (n, qs(q)))
+        print('CA_SEQ=%s' % shlex.quote(' '.join(names)))
         return 0
     if cmd == 'place':
         kk = int(a[1]); pose = (float(a[2]), float(a[3]), math.radians(float(a[4])))
@@ -570,7 +638,7 @@ def main(a):
     if cmd == 'check':
         tp = table_pose()
         print('\n'.join(scene_lines(tp)))
-        park = (park_x(tp), 0.0, 0.0)          # picks and places both from the parking pose (no driving while holding)
+        park = (park_x(tp), 0.0, 0.0)          # pick spot; the place spot is PLACE_DX further (driving with the cup)
         home = park
         allseq, q_last, ok = [], None, True
         for kk in range(1, N_CUPS + 1):
@@ -581,7 +649,14 @@ def main(a):
                 kk, NAMES[kk], info['pitch_deg'], info['margin'], info['grasp_zw'], info['lift_zw'], info['carry_zw'], info['close'],
                 qs(dict((n, q) for n, q, _, _ in seq)['PK_GRASP'])))
             allseq.append(seq)
-            seq2, info2, why = plan_place(kk, park, tp, seq[-1][1], info['pitch_deg'])
+            q_from = seq[-1][1]
+            if PLACE_DX:
+                sc, _, why = _try_carry(kk, park, tp, info['pitch_deg'], q_from)
+                if not sc:
+                    print('cup %d carry: REFUSED %s' % (kk, why)); ok = False; break
+                print('cup %d carry: swing %d points, then drive %.3f m holding the cup' % (kk, len(sc) - 1, PLACE_DX))
+                allseq.append(sc); q_from = sc[-1][1]
+            seq2, info2, why = plan_place(kk, place_pose(park), tp, q_from, info['pitch_deg'])
             if not seq2:
                 print('cup %d place: REFUSED %s' % (kk, why)); ok = False; break
             print('cup %d place: pitch %g, target (%.3f, %.3f), place z %.3f, place q %s' % (

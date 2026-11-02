@@ -30,7 +30,9 @@ DEFAULTS = {
                'B3_tray_length': 0.155, 'B3_tray_width': 0.11, 'B3_tray_yaw_deg': None},
     # 11-02 paper cups, mouth down, 2-tier pyramid in the tray (scripts/cups.py)
     'setting': {'guest_edge': '-y', 'cup_left': 0.038, 'cup_inner': 0.039},
-    'cups': {'park_x': None, 'pyramid_offset': [0.0, 0.0], 'pyramid_yaw_deg': None, 'count': 1, 'E1_height': 0.092, 'E2_rim_diameter': 0.07, 'E3_base_diameter': 0.053, 'E4_mass': 0.005,
+    'cups': {'park_x': None, 'place_dx': 0.0, 'drive_speed': 0.05, 'carry_speed': 0.05, 'drive_acc': 0.05,
+             'carry_acc': 0.05, 'step': 0.03, 'seg_time': 2.0, 'swing_time': 4.0, 'close_time': 3.0,
+             'grasp_check_below': 0.025, 'pyramid_offset': [0.0, 0.0], 'pyramid_yaw_deg': None, 'count': 1, 'E1_height': 0.092, 'E2_rim_diameter': 0.07, 'E3_base_diameter': 0.053, 'E4_mass': 0.005,
              'grip_h_top': 0.082, 'grip_h_bottom': 0.082, 'pitch_deg': [90, 80, 70, 60], 'open_cmd': 0.70,
              'release_cmd': 0.60, 'squeeze': 0.005, 'lift_clear': 0.03, 'carry_clear': 0.04, 'place_drop': 0.004,
              'targets': [[-0.038, 0.0385], [0.038, 0.0], [-0.038, -0.0385]]},

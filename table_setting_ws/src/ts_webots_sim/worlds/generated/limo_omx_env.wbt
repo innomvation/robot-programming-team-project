@@ -49,7 +49,7 @@ DEF LIMO LimoOmx {
   armSlot [ OmxFArm { } ]
 }
 DEF HOLDER Solid {
-  translation 0.9888 0.2795 0
+  translation 0.5888 0.2795 0
   rotation 0 0 1 0
   name "tray"
   children [
@@ -62,7 +62,7 @@ DEF HOLDER Solid {
   }
 }
 DEF CUP1 Solid {
-  translation 0.9888 0.2205 0.2065
+  translation 0.5888 0.2205 0.2065
   name "paper_cup1"
   contactMaterial "cup"
   children [
@@ -82,7 +82,7 @@ DEF CUP1 Solid {
   physics Physics { density -1 mass 0.005 }
 }
 DEF CUP2 Solid {
-  translation 0.98879 0.185 0.1145
+  translation 0.58879 0.185 0.1145
   name "paper_cup2"
   contactMaterial "cup"
   children [
@@ -102,7 +102,7 @@ DEF CUP2 Solid {
   physics Physics { density -1 mass 0.005 }
 }
 DEF CUP3 Solid {
-  translation 0.98881 0.256 0.1145
+  translation 0.58881 0.256 0.1145
   name "paper_cup3"
   contactMaterial "cup"
   children [
@@ -122,7 +122,7 @@ DEF CUP3 Solid {
   physics Physics { density -1 mass 0.005 }
 }
 DEF TABLE Solid {
-  translation 1.1468 -0.3405 0
+  translation 1.2468 -0.3405 0
   rotation 0 0 1 0
   name "table"
   children [

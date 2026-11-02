@@ -14,7 +14,7 @@ from robot_io import RobotIO  # noqa: E402
 
 target = float(sys.argv[1])
 vmax = float(sys.argv[2]) if len(sys.argv) > 2 else 0.05
-ACC = 0.05            # m/s^2, gentle ramp
+ACC = float(os.environ.get('DRIVE_ACC', 0.05))   # m/s^2, gentle ramp (11-02 cups: 0.10-0.15 in the sim)
 rio = RobotIO('drive_distance')
 pose = rio.pose
 if not rio.wait_odom():

@@ -43,6 +43,13 @@ def settings():
     if mode not in ('sim', 'real'):
         raise SystemExit('ROBOT_MODE must be sim or real, not %r' % mode)
     s = dict(c[mode])
+    prof = os.environ.get('ROBOT_PROFILE')
+    if prof:   # 11-02: e.g. ROBOT_PROFILE=fast -> the keys of `real_fast` override `real` (proposal, not the default)
+        key = '%s_%s' % (mode, prof)
+        if key not in c:
+            raise SystemExit('ROBOT_PROFILE=%s: no section %r in robot_io.yaml' % (prof, key))
+        s.update(c[key])
+        s['profile'] = key
     for k, v in list(s.items()):
         e = os.environ.get('RIO_' + k.upper())
         if e is not None:
@@ -50,6 +57,11 @@ def settings():
     s['mode'] = mode
     s['dry'] = os.environ.get('DRY_RUN', '0') == '1'
     return s
+
+
+def rclpy_qos_best_effort():
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
+    return QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 
 def dry_state_path():
@@ -236,6 +248,62 @@ class RobotIO:
             pub.publish(msg)
         if wait:
             time.sleep(t)
+
+    def arm_path(self, qs, t=2.0, wait=True):
+        """Move joint1..5 through the poses qs (one trajectory, points evenly spaced over t, scaled by arm_time_scale),
+        published once (the subscriber is confirmed first). 11-02: replaces one process + 3 re-publishes per pose."""
+        import omx_ik
+        qs = [[float(v) for v in q] for q in qs]
+        for q in qs:
+            if len(q) != 5:
+                raise ValueError('arm needs 5 joint values, got %d' % len(q))
+            omx_ik.check_limits(q)
+        t = float(t) * float(self.s['arm_time_scale'])
+        self.log('arm %s %d point(s) in %.2f s -> [%s]' % (self.s['arm_topic'], len(qs), t, ', '.join('%.4f' % v for v in qs[-1])))
+        if self.dry:
+            return
+        self.confirm()
+        from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+        msg = JointTrajectory()
+        msg.joint_names = list(ARM_JOINTS)
+        for i, q in enumerate(qs):
+            p = JointTrajectoryPoint()
+            p.positions = q
+            tt = t * (i + 1) / len(qs)
+            p.time_from_start.sec = int(tt)
+            p.time_from_start.nanosec = int(round((tt - int(tt)) * 1e9))
+            msg.points.append(p)
+        self._arm_pub().publish(msg)
+        if wait:
+            time.sleep(t)
+
+    def joint_position(self, name, timeout=3.0):
+        """Latest position of one joint from joint_states_topic (default /joint_states), None if none arrives."""
+        if self.dry:
+            return None
+        from sensor_msgs.msg import JointState
+        box = {}
+        sub = self.node.create_subscription(JointState, self.s.get('joint_states_topic', '/joint_states'),
+                                            lambda m: box.update(zip(m.name, m.position)), 10)
+        t_end = time.time() + timeout
+        while name not in box and time.time() < t_end:
+            self.rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.node.destroy_subscription(sub)
+        return box.get(name)
+
+    def now(self):
+        """Sim time from /clock when TS_CLOCK=sim (check scripts), else wall time."""
+        if os.environ.get('TS_CLOCK') != 'sim' or self.dry:
+            return time.time()
+        from rosgraph_msgs.msg import Clock
+        box = {}
+        sub = self.node.create_subscription(Clock, '/clock', lambda m: box.update(t=m.clock.sec + m.clock.nanosec * 1e-9),
+                                            rclpy_qos_best_effort())
+        t_end = time.time() + 3.0
+        while 't' not in box and time.time() < t_end:
+            self.rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.node.destroy_subscription(sub)
+        return box.get('t', 0.0)
 
     # ---------------- gripper
     def gripper(self, g1, g2=None, ramp=0.0, g_from=None):
