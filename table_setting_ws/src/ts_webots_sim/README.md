@@ -4,7 +4,8 @@ Webots LIMO(Jazzy 포팅본) 위에 OMX-F 팔을 단 시뮬. 2026-10-29 가능�
 
 ## 실행 (데스크탑, Jazzy)
 - 2자리 세팅(윗끝 집기 + 옆으로 서기 + 방향 맞춰 눕혀 놓기): `bash scripts/check_two_seats.sh` (약 9분, 한 자리만 `SEATS_RUN=1`). 닿는 깊이 계산: `python3 scripts/side_place.py depth 0.97 0 0`
-- **11/5 데모(젓가락 1개 → 자리 1):** `TRIALS=3 bash scripts/check_one_chopstick.sh` (설정 파일 `config/environment.yaml`로 월드를 만든다, 시도당 약 5분). 실물: `DRY_RUN=1 bash scripts/run_one_chopstick.sh` 먼저 (아래 "실물 모드"). 11-02부터 **둥근 컵 + 옆 집기** (아래 "11-02 둥근 컵")
+- **11/5 데모(종이컵 3개, 11-02 변경):** `TRIALS=3 bash scripts/check_cups.sh` (시도당 약 7분). 실물: `DRY_RUN=1 bash scripts/run_cups.sh` 먼저, 계획만: `python3 scripts/cups.py check` (아래 "11-02 종이컵 데모")
+- (중단) 젓가락 1개 → 자리 1: `TRIALS=3 bash scripts/check_one_chopstick.sh` (설정 파일 `config/environment.yaml`로 월드를 만든다, 시도당 약 5분). 실물: `DRY_RUN=1 bash scripts/run_one_chopstick.sh` 먼저 (아래 "실물 모드"). 11-02부터 **둥근 컵 + 옆 집기** (아래 "11-02 둥근 컵")
 - IK로 여러 위치에서 집기: `bash scripts/check_ik_grasp.sh` (약 6분, 위치는 `TRIALS="x,y x,y"`로 바꿀 수 있음). IK만: `python3 scripts/omx_ik.py X Y Z [YAW]` (LIMO 기준 좌표)
 
 ```bash
@@ -20,7 +21,7 @@ LIMO 메시는 교수님 저장소(GitHub raw, Apache-2.0)에서 Webots가 내�
 ## 환경 설정 한 곳 — `config/environment.yaml` (11-01)
 실물 치수는 이 파일 하나에만 적는다. 키 이름 = 측정표 번호(`docs/setup/real_measurements.md`, A1 상판 높이, A4 출발점→식탁 가장자리, B1 수저통 위치, B5 젓가락 윗끝 높이, C1 길이, D1 팔 받침 높이, D2/D3 joint1 축 위치 …). 단위는 **m** (측정표 cm ÷ 100). 지금 값 = 10-31 시뮬 값, 각 줄에 출처/"추정".
 1. 값을 바꾼다 (예: `A1_top_height: 0.12`).
-2. `python3 scripts/gen_world.py` → `worlds/generated/limo_omx_env.wbt` (둥근 컵 1개 + 젓가락 여러 개, 11/5 데모) 다시 만들기. `--holders 2` → `limo_omx_env_two.wbt` (예전 1개용 수저통 2개, 컵은 아직 지원 안 함). 둘 다 커밋한다.
+2. `python3 scripts/gen_world.py` → `worlds/generated/limo_omx_env.wbt` (`holder.B3_type`: tray = 식기함 + 종이컵 피라미드 + 작은 식탁(11/5 데모), cup = 둥근 수저통 + 젓가락) 다시 만들기. `--holders 2` → `limo_omx_env_two.wbt` (예전 1개용 수저통 2개, 컵은 아직 지원 안 함). 둘 다 커밋한다.
 3. `TRIALS=3 bash scripts/check_one_chopstick.sh` 로 시뮬에서 확인 (아래).
 - 읽는 곳: `scripts/env_config.py` (PyYAML) → `omx_ik.py`(팔 받침 D1–D3), `seats.py`(식탁 A2, 자리), `side_place.py`·`base_pose.py`(상판 높이 A1, 젓가락 C1), check 스크립트(식탁 자세, 수저통 B1, 집는 높이 B5 − 2.5 cm, 그리퍼 D8). `protos/LimoOmx.proto`에 `armMount` 필드 추가(기본 0 0 0.06 → 예전 월드는 그대로).
 - 다른 파일로 시험: `TS_ENV_CONFIG=/path/other.yaml` (월드도 그 값으로 만들어진다). 값 확인: `python3 scripts/env_config.py show`.
@@ -79,6 +80,48 @@ LIMO 메시는 교수님 저장소(GitHub raw, Apache-2.0)에서 Webots가 내�
 | `FAKE_REAL=1 RIO_GRIPPER=arm_joint` (follower_ai 방식) | 지금 값 | PASS | 0.0 cm | 0.4° | 0 |
 - 모든 실행 경고 0 (requested-position, contact-points, errors). 바꾼 값은 만들어진 월드(`armMount 0 0 0.07`, TABLE x 1.02, HOLDER x −0.01)와 probe의 식탁 자세(x 1.0200)로 들어간 것을 확인.
 - 시작 실패의 원인: 다른 작업이 남긴 `ros2 launch test_launch.py` 3개(Webots 없이 ros2_supervisor만 계속 재시작)가 새 Webots의 Ros2Supervisor 자리를 빼앗음 → `/clock` 없음 → 컨트롤러 활성화 시간 초과. 그 프로세스를 끈 뒤로는 시작 실패 없음. **Webots가 이상하면 `ps -ef | grep test_launch` 로 남은 launch를 먼저 확인.**
+
+## 11-02 종이컵 데모 (11/5) — `scripts/check_cups.sh`, `scripts/run_cups.sh`, `scripts/cups.py`, `scripts/cup_trip.sh`
+팀장 결정(11-02): 젓가락 대신 **종이컵 3개**. 식기함 안에 엎어 놓은(입구가 아래) 2단 피라미드(아래 2개 + 위 1개, 겹쳐 끼우지 않음)에서 하나씩(위 → 아래 가까운 것 → 아래 먼 것) 집어 작은 식탁에 **엎은 그대로** 놓는다.
+
+**실물 치수 → 설정 (`config/environment.yaml`)**
+| | 값 | 키 |
+|---|---|---|
+| 종이컵 | 높이 9.2 cm, 입구 7 cm, 밑면 5.3 cm (팀장 확인), 5 g (추정) | `cups: E1–E4` |
+| 식기함 | 15.5 × 11 × 4.5 cm, 벽·바닥 3 mm (추정) | `holder: B3_type tray`, `B3_tray_*`, `B4_height` |
+| 식탁 | 15.8 (y) × 15.6 (x) × 4.5 cm 상자 | `table: A1 0.045, A2, A6_type box` |
+| 식기함 위치 | 중심 (−0.0113, 0.225), 긴 변이 팔(joint1) 쪽 → 아래 두 컵이 팔에서 앞뒤로 (y 0.1895 / 0.2605), 로봇 쪽 벽이 바퀴에서 3.75 cm | `B1_x/y`, `B3_tray_yaw_deg: null` (확인 필요) |
+| 식탁 위치 | 가까운 x 변 0.45, 중심 y 0.24 (중심 (0.528, 0.240)) → 로봇 쪽 변이 바퀴에서 5.1 cm | `A4`, `A5` (확인 필요) |
+| 놓을 자리 (식탁 중심 기준) | 1 (−3.8, +3.85) 왼쪽 먼 쪽, 2 (+3.8, 0) 오른쪽 가운데, 3 (−3.8, −3.85) 왼쪽 가까운 쪽 cm | `cups.targets` |
+- 15.8 × 15.6 에 7 cm 컵 3개는 크기상 1 cm 간격이 안 된다: 테두리 사이 1–3 0.7 cm, 1–2·2–3 1.5 cm, 가장자리 0.5 cm 이상. 손가락이 닫히는 방향(팔에 수직, 대략 x)으로 바로 옆에 컵을 두지 않았다 (처음 배치 2×2 비슷한 것은 계획 단계에서 손가락–옆 컵 충돌로 거부).
+
+**동작**
+- 이동: 집기 → **곧게 전진**(joint1이 식탁 중심 옆에 올 때까지, base x 0.5393) → 놓기 → **곧게 후진**(x 0) → 다음 컵. 제자리 회전이 없어 odom 오차가 작고, 식기함과 식탁이 모두 로봇 왼쪽(팔 joint1 약 +90°)이라 팔 자세가 비슷하다. 젓가락 때의 옆으로 서기(경유점·회전)는 쓰지 않는다.
+- 집기 = **위에서 집기**(그리퍼 아래로 80~90°, `cups.pitch_deg [90, 80, 70]` 중 실물 관절 한계 여유 ≥ 0.15 rad인 첫 값, 같은 컵은 집기·놓기 같은 각도): 컵 위 1.5 cm에서 벌리고(0.70, 시뮬 패드 사이 8.1 cm) 3 cm씩 수직으로 내려가 손가락 패드 안쪽 모서리가 컵 윗면 1 cm 아래(테두리에서 8.2 cm, 지름 5.48 cm)에 오게 → 3초에 걸쳐 천천히 닫음(0.474 = 닿는 각도 0.516 − 0.042) → 곧게 들기(위 컵: 테두리가 아래 컵 윗면 +3 cm, 아래 컵: 식기함 벽 +3 cm) → 운반 높이(테두리 z 0.165).
+- 놓기: 운반 높이에서 놓을 점 위로 → 3 cm씩 내려 테두리가 상판 +4 mm → 0.60으로 벌림(패드 사이 7.0 cm) → 곧게 올림.
+- 손목 회전·기울이기 없음. 컵은 처음부터 끝까지 똑바로.
+- **처음 시도한 옆 집기(그리퍼 30° 아래, 손가락이 컵 옆을 감쌈)는 시뮬 3회 모두 실패:** OMX 손가락은 경첩으로 돌아서 6 cm 컵에는 약 26° 기운 채 닿고, 닫히는 동안 패드가 바깥쪽으로도 움직여 5 g 컵을 밀어냈다(1.2 / 1.2 / 0.6 cm, 한 번도 안 들림, 3초에 걸쳐 천천히 닫아도 같음). 위에서 집으면 컵 축이 손가락 방향과 같아 패드가 수평으로만 누르고, 닫는 동안 컵이 아래(바닥/아래 컵)에 받쳐 있다.
+- 계획 단계 검사(`cups.py`): 실물 관절 한계, 팔 링크 + **실물 높이(±21.3 mm) 손가락**(벌림 각도 반영) + 들고 있는 컵이 LIMO·식탁·식기함 벽·다른 컵에 닿는지(모든 관절 보간 12등분). `cups.py check`로 전체를 미리 계산 (실물 실행도 시작 전에 이것부터).
+
+**관절값 (계획, 집 위치·주차 위치)** — 집기(위 컵, 80°) `[1.5781, 0.4108, 0.2990, 0.6865, 0]`, 집기(아래 가까운 컵, 90°) `[1.5795, 0.9226, 0.1721, 0.4760, 0]`, 집기(아래 먼 컵, 80°) `[1.5771, 1.2428, −0.5166, 0.6700, 0]`, 놓기 1/2/3 `[1.7121, 1.1121, −0.6146, 0.8988, 0]` / `[1.4204, 0.9123, −0.2535, 0.9120, 0]` / `[1.7649, 0.5886, 0.4018, 0.4058, 0]`. 전체 범위와 한계까지 여유: joint2 −0.040~1.243 (위 0.415), joint3 −0.615~0.508 (아래 0.956), **joint4 0.406~1.367 (위 0.155, 운반 높이)**, joint5 0. 컵마다 각도 선택 기준 여유 ≥ 0.15 rad.
+
+### 11-02 종이컵 결과 (화면 없이, ROS_DOMAIN_ID 111, 원본 숫자)
+| 실행 | 컵 1 (위 → 왼쪽 먼 쪽) | 컵 2 (아래 가까운 → 오른쪽 가운데) | 컵 3 (아래 먼 → 왼쪽 가까운 쪽) | 팔 링크 접촉 | 결과 |
+|---|---|---|---|---|---|
+| 1 | PASS 0.0 cm, 기울기 0.1° | PASS 0.0 cm, 0.0° | PASS 0.0 cm, 0.1° | 0 | PASS |
+| 2 | PASS 0.0 cm, 0.3° | PASS 0.0 cm, 0.0° | PASS 0.1 cm, 0.1° | 0 | PASS |
+| 3 | PASS 0.0 cm, 0.1° | PASS 0.0 cm, 0.3° | PASS 0.0 cm, 0.1° | 0 | PASS |
+- `TRIALS=3 bash scripts/check_cups.sh` → **SUMMARY: 3/3 trials all cups PASS, cups 9/9 PASS, 위치 오차 0.0~0.1 cm.** 판정 = 상판 위(±1 cm), 기울기 ≤ 10°, 목표까지 ≤ 2 cm, 식탁 안, 놓은 뒤 3초 정지, 팔 링크 접촉 0. (이 3회 전에 같은 설정 1회도 3/3 PASS)
+- 집는 동안 식기함에 남은 컵의 이동(피라미드 흔들림): 9번 모두 **0.0 cm**. 경고 requested-position·contact-points·errors 모두 0.
+- odom: 식탁 옆 정지 x 0.5524~0.5537 (목표 0.5393, 1.3~1.4 cm 더 감) → 놓기는 실제 odom 자세로 다시 계산하므로 위치 오차에 안 들어감. 실물은 바퀴 미끄럼을 odom이 모름 (확인 필요).
+- **실물 모드 `DRY_RUN=1 ROBOT_MODE=real RIO_GRIPPER=arm_joint bash scripts/run_cups.sh`:** 전체 순서 출력, REFUSED 0, 팔 명령 66개·그리퍼 9개, "DONE: 3 cups placed". 시작 전에 `cups.py check`로 전체 계획을 먼저 확인한다.
+- 시도 순서(원본): 옆 집기 30° — 컵 1이 1.2 cm 밀려남(못 듦) / 손가락 접촉 모델 반영 후 1.2 cm / 3초 천천히 닫기 후 0.6 cm(컵 2도 0.75 cm) → 위에서 집기로 바꾼 뒤 4번 연속(1 + 3회) 모두 PASS. 계획 단계에서: 처음 놓을 자리(먼 줄 2개 나란히)는 손가락–옆 컵 충돌로 거부 → 지금 배치. 위 컵을 90°로 집고 80°로 놓는 계획(컵이 10° 기움)과 관절 여유 0.045 rad가 나와 컵마다 각도 하나 + 여유 기준을 넣음.
+
+**확인 필요**
+- 실물 그리퍼: 0.70 rad에서 손가락 사이가 몇 cm인지(시뮬 모델은 8.1 cm, 팀 칸반 "최대 15 cm"), 닫기 0.474가 종이컵을 찌그러뜨리지 않는지(실물은 전류 제한 위치 제어), 손가락–종이 마찰
+- 식기함·식탁의 실제 위치(지금 값은 시뮬에서 정한 값), 식기함 벽·바닥 두께, 컵 무게
+- 놓을 자리 간격(0.7 cm)이 실물 위치 오차에 충분한지 — odom 직진만으로 식탁 옆에 서므로 출발 위치를 정확히
+- joint1 ±π 가정, joint5 미사용(0)
 
 ## 11-02 둥근 컵 + 옆 집기 (실물 관절 한계) — **WIP, 중단** (팀장 결정: 데모 물체를 종이컵으로 바꿈) — `scripts/side_place.py pick`, `scripts/gen_world.py`
 **왜 바꿨나:** 11-02 실측으로 ① 수저통 = 둥근 컵(높이 10.5 cm, 안지름 약 9 cm)에 젓가락 여러 개를 같이 세워 담음 ② 젓가락 18 cm, 단면 1.0 × 0.2 cm 납작 ③ 실물 팔 관절 한계 joint2 ≥ −1.6843, **joint4 −1.8224 ~ +1.5217** (`omx_ik.py` LIMITS).
