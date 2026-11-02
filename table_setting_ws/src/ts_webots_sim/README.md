@@ -50,6 +50,8 @@ LIMO 메시는 교수님 저장소(GitHub raw, Apache-2.0)에서 Webots가 내�
 - 시뮬에서 실물 코드 경로 시험: `FAKE_REAL=1 SEATS_RUN=1 HOLDERS_N=1 bash scripts/check_two_seats.sh` (`scripts/fake_real_bridge.py`가 `/cmd_vel` Twist → TwistStamped, GripperCommand 액션 → 시뮬 그리퍼로 바꿔 준다. odom은 시뮬의 `/odom`).
 - **확인 필요:** ~~① 실물 토픽 이름·Twist 여부~~ (11-02 확인) ② 노트북에서 돌릴 때 LIMO 베이스(Humble)와 팔 컨테이너(Jazzy)가 같이 보이는지 — 11-02 는 **LIMO 안에서** 실행해 확인 (아래). 노트북↔LIMO 는 같은 Wi‑Fi 필요, 확인 필요 ③ 그리퍼 값: 시뮬과 실물 모두 URDF `gripper_joint_1`(rad, + = 벌림) 그대로라 같은 숫자를 쓰지만 손가락 벌림 폭이 같은지는 안 쟀다(실물 0.00 닫힘 ~ 1.91 벌림, 텔레오퍼레이션 0.02~0.70) ④ 실물 팔 관절 0 = URDF 0 (omx_ik 가정).
 
+> **따라 하기:** `docs/setup/sim_code_on_real_limo.md` (준비 → 환경 설정 → 하나씩 시험 → 실물·시뮬 같이 → 전체)
+
 ### 11-02 실물 LIMO 결과 (LIMO 안에서 Humble 로 실행, 바퀴 띄움, 팔로워만 켬)
 스크립트를 LIMO `/tmp/ts_sim` 에 복사해 `ROBOT_MODE=real` 로 실행. 실물 쪽: `limo_base.launch.py`(wego_ws, 실행만) + 컨테이너 `omx_f_follower_ai.launch.py`.
 | 시험 | 명령 | 결과 |

@@ -20,6 +20,7 @@
 | [docs/design/evaluation.md](docs/design/evaluation.md) | 교수님 평가 기준 요약 |
 | [docs/adr/README.md](docs/adr/README.md) | 설계 결정 기록 (ADR-1~7) |
 | [docs/status/](docs/status/) | 날짜별 진행 기록 |
+| [docs/setup/sim_code_on_real_limo.md](docs/setup/sim_code_on_real_limo.md) | 시뮬 코드로 실물 LIMO(바퀴·팔·그리퍼) 움직이기, 따라 하기 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 협업 규칙: 브랜치(`dev`), 커밋, PR |
 
 ## 폴더
