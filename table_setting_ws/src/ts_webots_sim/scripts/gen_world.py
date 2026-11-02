@@ -13,6 +13,9 @@ Holder (config holder.B3_type):
        press the wide faces), B8 other sticks DEF NB1.. leaning on the far rim (physics, so the probe sees if they move).
        --holders 2 is not supported with the cup (two cups would overlap): it writes the old one-stick holders.
   hole (10-31) one stick per square tube holder.
+  tray (11-02 paper-cup demo) tray B3_tray_length x B3_tray_width x B4 (static, DEF HOLDER), 3 paper cups mouth down
+       in a 2-tier pyramid (DEF CUP1 top, CUP2 bottom near the arm, CUP3 bottom far; positions from scripts/cups.py),
+       each cup = 4 stacked cylinders following the taper (no hollow / frustum primitive). Table A6_type box = solid box.
 Another config: TS_ENV_CONFIG=/path/to/environment.yaml. Prints the output path.
 """
 import argparse
@@ -167,8 +170,57 @@ def cup_sticks(c, d):
     return out
 
 
+CUP_SEGMENTS_Z = 4
+CUP_LOOK = 'PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 }'
+
+
+def tray_solid(c, d):
+    import cups as cp
+    h = c['holder']
+    L, W, hh, t, fl = h['B3_tray_length'], h['B3_tray_width'], h['B4_height'], h['B3_wall'], h['B3_floor']
+    parts = [((0, 0, fl / 2), (L, W, fl)),
+             ((L / 2 - t / 2, 0, hh / 2), (t, W, hh)), ((-(L / 2 - t / 2), 0, hh / 2), (t, W, hh)),
+             ((0, W / 2 - t / 2, hh / 2), (L - 2 * t, t, hh)), ((0, -(W / 2 - t / 2), hh / 2), (L - 2 * t, t, hh))]
+    vis = '\n'.join('    Pose { translation %s %s %s children [ Shape { appearance %s geometry Box { size %s %s %s } } ] }'
+                    % (f(p[0]), f(p[1]), f(p[2]), GRAY, f(z[0]), f(z[1]), f(z[2])) for p, z in parts)
+    col = '\n'.join('      Pose { translation %s %s %s children [ Box { size %s %s %s } ] }'
+                    % (f(p[0]), f(p[1]), f(p[2]), f(z[0]), f(z[1]), f(z[2])) for p, z in parts)
+    x, y = cp.TRAY_C
+    return ('DEF HOLDER Solid {\n  translation %s %s %s\n  rotation 0 0 1 %s\n  name "tray"\n  children [\n%s\n  ]\n'
+            '  boundingObject Group {\n    children [\n%s\n    ]\n  }\n}\n' % (f(x), f(y), f(h['B2_base_height']), f(cp.TRAY_YAW), vis, col))
+
+
+def cup_solids(c, d):
+    """Paper cups mouth down; Solid origin = centre of the rim (lowest) plane."""
+    import cups as cp
+    cu = c['cups']
+    out = []
+    seg = cp.CUP_H / CUP_SEGMENTS_Z
+    for kk, (x, y, z) in cp.initial_cups().items():
+        geo = []
+        for i in range(CUP_SEGMENTS_Z):
+            r = cp.cup_d((i + 0.5) * seg) / 2
+            geo.append((f((i + 0.5) * seg), f(r), f(seg)))
+        vis = '\n'.join('    Pose { translation 0 0 %s rotation 1 0 0 1.5708 children [ Shape { appearance %s geometry Cylinder { radius %s height %s } } ] }'
+                        % (zz, CUP_LOOK, r, hgt) for zz, r, hgt in geo)
+        vis = vis.replace(' rotation 1 0 0 1.5708', '')
+        col = '\n'.join('      Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] }' % (zz, r, hgt) for zz, r, hgt in geo)
+        out.append('DEF CUP%d Solid {\n  translation %s %s %s\n  name "paper_cup%d"\n  contactMaterial "cup"\n  children [\n%s\n  ]\n'
+                   '  boundingObject Group {\n    children [\n%s\n    ]\n  }\n  physics Physics { density -1 mass %s }\n}\n'
+                   % (kk, f(x), f(y), f(z + 0.0005), kk, vis, col, f(cu['E4_mass'])))
+    return out
+
+
 def table_solid(c, d):
     t = c['table']
+    if d.get('table_type') == 'box':   # 11-02 demo table: a solid box
+        return ('DEF TABLE Solid {\n  translation %s %s 0\n  rotation 0 0 1 %s\n  name "table"\n  children [\n'
+                '    Pose { translation 0 0 %s children [ Shape { appearance PBRAppearance { baseColor 0.55 0.4 0.25 roughness 1 metalness 0 }'
+                ' geometry Box { size %s %s %s } } ] }\n  ]\n'
+                '  boundingObject Pose { translation 0 0 %s children [ Box { size %s %s %s } ] }\n}\n'
+                % (f(d['table_x']), f(d['table_y']), f(math.radians(d['table_yaw_deg'])), f(t['A1_top_height'] / 2),
+                   f(t['A2_depth']), f(t['A2_width']), f(t['A1_top_height']), f(t['A1_top_height'] / 2),
+                   f(t['A2_depth']), f(t['A2_width']), f(t['A1_top_height'])))
     top, th = t['A1_top_height'], t['A3_top_thickness']
     dep, wid, r = t['A2_depth'], t['A2_width'], t['leg_radius']
     leg_h = top - th
@@ -213,6 +265,13 @@ def world(c, holders, out):
     }
     ContactProperties {
       material1 "finger"
+      material2 "cup"
+      coulombFriction 1.5
+      bounce 0
+      softCFM 0.0001
+    }
+    ContactProperties {
+      material1 "finger"
       material2 "chopstick"
       coulombFriction 2.0
       bounce 0
@@ -235,7 +294,10 @@ Solid {
              'DEF LIMO LimoOmx {\n  translation 0 0 %s\n  name "LIMO"\n  selfCollision TRUE\n  controller "<extern>"\n'
              '  armMount %s %s %s   # config D1-D3\n  armSlot [ OmxFArm { } ]\n}\n' % (
                  f(d['limo_z']), f(d['mount_x']), f(d['mount_y']), f(d['mount_z']))]
-    if d['holder_type'] == 'cup' and holders == 1:
+    if d['holder_type'] == 'tray':
+        parts.append(tray_solid(c, d))
+        parts.extend(cup_solids(c, d))
+    elif d['holder_type'] == 'cup' and holders == 1:
         parts.append(cup_solid(c, d))
         parts.extend(cup_sticks(c, d))
     else:

@@ -20,12 +20,19 @@ DEFAULT_PATH = os.path.join(HERE, '..', 'config', 'environment.yaml')
 # 10-31 sim values (same as config/environment.yaml when it was created)
 DEFAULTS = {
     'table': {'A1_top_height': 0.09, 'A2_depth': 0.60, 'A2_width': 0.80, 'A3_top_thickness': 0.01,
-              'A4_near_edge_x': 0.67, 'A5_center_y': 0.0, 'yaw_deg': 0.0, 'leg_radius': 0.03},
+              'A4_near_edge_x': 0.67, 'A5_center_y': 0.0, 'yaw_deg': 0.0, 'leg_radius': 0.03, 'A6_type': 'legs'},
     'holder': {'B1_x': -0.040, 'B1_y': 0.225, 'B2_base_height': 0.0, 'B3_hole': 0.014, 'B4_height': 0.055,
                'B5_stick_top_height': 0.2151, 'B6_tilt_deg': 0.0, 'second_xy': [0.030, 0.230],
                # 11-02 round cup (B3_type cup): B1 = cup centre, target stick B7 towards the robot, B8 other sticks
                'B3_type': 'hole', 'B3_inner_diameter': 0.09, 'B3_wall': 0.003, 'B3_floor': 0.003,
-               'B7_target_offset': 0.025, 'B8_other_sticks': 4},
+               'B7_target_offset': 0.025, 'B8_other_sticks': 4,
+               # 11-02 paper-cup demo (B3_type tray): tray B3_tray_length x B3_tray_width x B4, long side yaw (None = towards joint1)
+               'B3_tray_length': 0.155, 'B3_tray_width': 0.11, 'B3_tray_yaw_deg': None},
+    # 11-02 paper cups, mouth down, 2-tier pyramid in the tray (scripts/cups.py)
+    'cups': {'E1_height': 0.092, 'E2_rim_diameter': 0.07, 'E3_base_diameter': 0.053, 'E4_mass': 0.005,
+             'grip_h_top': 0.082, 'grip_h_bottom': 0.082, 'pitch_deg': [90, 80, 70], 'open_cmd': 0.70,
+             'release_cmd': 0.60, 'squeeze': 0.005, 'lift_clear': 0.03, 'carry_rim_z': 0.165, 'place_drop': 0.004,
+             'targets': [[-0.038, 0.0385], [0.038, 0.0], [-0.038, -0.0385]]},
     'chopstick': {'C1_length': 0.21, 'C2_width': 0.006, 'C2_thickness': None, 'C3_shape': 'square', 'C4_mass': 0.008},
     # 11-02 side grasp (scripts/side_place.py pick): gripper tilted grasp_pitch_deg below horizontal, lift until the
     # stick bottom is rim_clear above the holder rim. top_down = the 10-31 grasp (gripper vertical, pitch 90).
@@ -86,7 +93,8 @@ def load(p=None):
     d['table_half_y'] = t['A2_width'] / 2
     # holders and chopstick
     cup = h.get('B3_type') == 'cup'
-    d['holder_type'] = 'cup' if cup else 'hole'
+    d['holder_type'] = h.get('B3_type') if h.get('B3_type') in ('cup', 'tray') else 'hole'
+    d['table_type'] = t.get('A6_type') or 'legs'
     d['cup_xy'] = (h['B1_x'], h['B1_y'])
     plate = h['B3_floor'] if cup else HOLDER_PLATE
     if cup:

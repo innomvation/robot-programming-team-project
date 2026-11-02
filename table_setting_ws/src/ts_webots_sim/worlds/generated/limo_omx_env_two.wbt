@@ -15,6 +15,13 @@ WorldInfo {
     }
     ContactProperties {
       material1 "finger"
+      material2 "cup"
+      coulombFriction 1.5
+      bounce 0
+      softCFM 0.0001
+    }
+    ContactProperties {
+      material1 "finger"
       material2 "chopstick"
       coulombFriction 2.0
       bounce 0
@@ -42,83 +49,94 @@ DEF LIMO LimoOmx {
   armSlot [ OmxFArm { } ]
 }
 DEF HOLDER Solid {
-  translation -0.03683 0.2002 0
-  name "chopstick_holder"
+  translation -0.0113 0.225 0
+  rotation 0 0 1 1.57102
+  name "tray"
   children [
-    Pose { translation 0 0 0.0025 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.024 0.024 0.005 } } ] }
-    Pose { translation 0.0095 0 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.1 } } ] }
-    Pose { translation -0.0095 0 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.1 } } ] }
-    Pose { translation 0 0.0095 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.1 } } ] }
-    Pose { translation 0 -0.0095 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.1 } } ] }
+    Pose { translation 0 0 0.0015 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.155 0.11 0.003 } } ] }
+    Pose { translation 0.076 0 0.0225 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.003 0.11 0.045 } } ] }
+    Pose { translation -0.076 0 0.0225 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.003 0.11 0.045 } } ] }
+    Pose { translation 0 0.0535 0.0225 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.149 0.003 0.045 } } ] }
+    Pose { translation 0 -0.0535 0.0225 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.149 0.003 0.045 } } ] }
   ]
   boundingObject Group {
     children [
-      Pose { translation 0 0 0.0025 children [ Box { size 0.024 0.024 0.005 } ] }
-      Pose { translation 0.0095 0 0.055 children [ Box { size 0.005 0.024 0.1 } ] }
-      Pose { translation -0.0095 0 0.055 children [ Box { size 0.005 0.024 0.1 } ] }
-      Pose { translation 0 0.0095 0.055 children [ Box { size 0.014 0.005 0.1 } ] }
-      Pose { translation 0 -0.0095 0.055 children [ Box { size 0.014 0.005 0.1 } ] }
+      Pose { translation 0 0 0.0015 children [ Box { size 0.155 0.11 0.003 } ] }
+      Pose { translation 0.076 0 0.0225 children [ Box { size 0.003 0.11 0.045 } ] }
+      Pose { translation -0.076 0 0.0225 children [ Box { size 0.003 0.11 0.045 } ] }
+      Pose { translation 0 0.0535 0.0225 children [ Box { size 0.149 0.003 0.045 } ] }
+      Pose { translation 0 -0.0535 0.0225 children [ Box { size 0.149 0.003 0.045 } ] }
     ]
   }
 }
-DEF CHOP Solid {
-  translation -0.03683 0.2002 0.09
-  rotation 0 0 1 0
-  name "chopstick"
-  contactMaterial "chopstick"
-  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.6 0.35 roughness 1 metalness 0 } geometry Box { size 0.01 0.01 0.18 } } ]
-  boundingObject Box { size 0.01 0.01 0.18 }
-  physics Physics { density -1 mass 0.008 }
-}
-DEF HOLDER2 Solid {
-  translation 0.03 0.23 0
-  name "chopstick_holder2"
+DEF CUP1 Solid {
+  translation -0.0113 0.225 0.0955
+  name "paper_cup1"
+  contactMaterial "cup"
   children [
-    Pose { translation 0 0 0.0025 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.024 0.024 0.005 } } ] }
-    Pose { translation 0.0095 0 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.1 } } ] }
-    Pose { translation -0.0095 0 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.1 } } ] }
-    Pose { translation 0 0.0095 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.1 } } ] }
-    Pose { translation 0 -0.0095 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.1 } } ] }
+    Pose { translation 0 0 0.0115 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.03394 height 0.023 } } ] }
+    Pose { translation 0 0 0.0345 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.03181 height 0.023 } } ] }
+    Pose { translation 0 0 0.0575 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.02969 height 0.023 } } ] }
+    Pose { translation 0 0 0.0805 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.02756 height 0.023 } } ] }
   ]
   boundingObject Group {
     children [
-      Pose { translation 0 0 0.0025 children [ Box { size 0.024 0.024 0.005 } ] }
-      Pose { translation 0.0095 0 0.055 children [ Box { size 0.005 0.024 0.1 } ] }
-      Pose { translation -0.0095 0 0.055 children [ Box { size 0.005 0.024 0.1 } ] }
-      Pose { translation 0 0.0095 0.055 children [ Box { size 0.014 0.005 0.1 } ] }
-      Pose { translation 0 -0.0095 0.055 children [ Box { size 0.014 0.005 0.1 } ] }
+      Pose { translation 0 0 0.0115 children [ Cylinder { radius 0.03394 height 0.023 } ] }
+      Pose { translation 0 0 0.0345 children [ Cylinder { radius 0.03181 height 0.023 } ] }
+      Pose { translation 0 0 0.0575 children [ Cylinder { radius 0.02969 height 0.023 } ] }
+      Pose { translation 0 0 0.0805 children [ Cylinder { radius 0.02756 height 0.023 } ] }
     ]
   }
+  physics Physics { density -1 mass 0.005 }
 }
-DEF CHOP2 Solid {
-  translation 0.03 0.23 0.09
-  rotation 0 0 1 0
-  name "chopstick2"
-  contactMaterial "chopstick"
-  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.6 0.35 roughness 1 metalness 0 } geometry Box { size 0.01 0.01 0.18 } } ]
-  boundingObject Box { size 0.01 0.01 0.18 }
-  physics Physics { density -1 mass 0.008 }
+DEF CUP2 Solid {
+  translation -0.01129 0.1895 0.0035
+  name "paper_cup2"
+  contactMaterial "cup"
+  children [
+    Pose { translation 0 0 0.0115 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.03394 height 0.023 } } ] }
+    Pose { translation 0 0 0.0345 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.03181 height 0.023 } } ] }
+    Pose { translation 0 0 0.0575 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.02969 height 0.023 } } ] }
+    Pose { translation 0 0 0.0805 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.02756 height 0.023 } } ] }
+  ]
+  boundingObject Group {
+    children [
+      Pose { translation 0 0 0.0115 children [ Cylinder { radius 0.03394 height 0.023 } ] }
+      Pose { translation 0 0 0.0345 children [ Cylinder { radius 0.03181 height 0.023 } ] }
+      Pose { translation 0 0 0.0575 children [ Cylinder { radius 0.02969 height 0.023 } ] }
+      Pose { translation 0 0 0.0805 children [ Cylinder { radius 0.02756 height 0.023 } ] }
+    ]
+  }
+  physics Physics { density -1 mass 0.005 }
+}
+DEF CUP3 Solid {
+  translation -0.01131 0.2605 0.0035
+  name "paper_cup3"
+  contactMaterial "cup"
+  children [
+    Pose { translation 0 0 0.0115 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.03394 height 0.023 } } ] }
+    Pose { translation 0 0 0.0345 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.03181 height 0.023 } } ] }
+    Pose { translation 0 0 0.0575 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.02969 height 0.023 } } ] }
+    Pose { translation 0 0 0.0805 children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.92 roughness 1 metalness 0 } geometry Cylinder { radius 0.02756 height 0.023 } } ] }
+  ]
+  boundingObject Group {
+    children [
+      Pose { translation 0 0 0.0115 children [ Cylinder { radius 0.03394 height 0.023 } ] }
+      Pose { translation 0 0 0.0345 children [ Cylinder { radius 0.03181 height 0.023 } ] }
+      Pose { translation 0 0 0.0575 children [ Cylinder { radius 0.02969 height 0.023 } ] }
+      Pose { translation 0 0 0.0805 children [ Cylinder { radius 0.02756 height 0.023 } ] }
+    ]
+  }
+  physics Physics { density -1 mass 0.005 }
 }
 DEF TABLE Solid {
-  translation 0.97 0 0
+  translation 0.528 0.24 0
   rotation 0 0 1 0
   name "table"
   children [
-    Pose { translation 0 0 0.085 children [ Shape { appearance PBRAppearance { baseColor 0.05 0.05 0.05 roughness 1 metalness 0 } geometry Box { size 0.6 0.8 0.01 } } ] }
-    Pose { translation 0.27 0.37 0.04 children [ DEF LEG Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.03 height 0.08 } } ] }
-    Pose { translation 0.27 -0.37 0.04 children [ USE LEG ] }
-    Pose { translation -0.27 0.37 0.04 children [ USE LEG ] }
-    Pose { translation -0.27 -0.37 0.04 children [ USE LEG ] }
+    Pose { translation 0 0 0.0225 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.4 0.25 roughness 1 metalness 0 } geometry Box { size 0.156 0.158 0.045 } } ] }
   ]
-  boundingObject Group {
-    children [
-      Pose { translation 0 0 0.07 children [ Box { size 0.6 0.8 0.04 } ] }
-      Pose { translation 0.27 0.37 0.04 children [ Cylinder { radius 0.03 height 0.08 } ] }
-      Pose { translation 0.27 -0.37 0.04 children [ Cylinder { radius 0.03 height 0.08 } ] }
-      Pose { translation -0.27 0.37 0.04 children [ Cylinder { radius 0.03 height 0.08 } ] }
-      Pose { translation -0.27 -0.37 0.04 children [ Cylinder { radius 0.03 height 0.08 } ] }
-    ]
-  }
+  boundingObject Pose { translation 0 0 0.0225 children [ Box { size 0.156 0.158 0.045 } ] }
 }
 Robot {
   name "grasp_probe"

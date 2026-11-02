@@ -238,10 +238,13 @@ class RobotIO:
             time.sleep(t)
 
     # ---------------- gripper
-    def gripper(self, g1, g2=None):
-        """gripper_joint_1 position (rad; + = open). g2 only for the sim forward controller (default -g1)."""
+    def gripper(self, g1, g2=None, ramp=0.0, g_from=None):
+        """gripper_joint_1 position (rad; + = open). g2 only for the sim forward controller (default -g1).
+        ramp > 0 (s): move slowly from g_from (11-02 paper cups: a fast close kicked the 5 g cup out of the fingers);
+        forward controller = interpolated targets at 20 Hz, arm_joint = trajectory time, action = final target only."""
         g1 = float(g1)
         g2 = -g1 if g2 is None else float(g2)
+        ramp = float(ramp or 0.0)
         cap = float(self.s['gripper_open_max'])
         if g1 > cap + 1e-9:
             raise ValueError('gripper %.3f above gripper_open_max %.3f (refused)' % (g1, cap))
@@ -252,7 +255,7 @@ class RobotIO:
             self.log('gripper action %s position=%.3f max_effort=%.1f' % (
                 self.s['gripper_action'], g1, float(self.s['gripper_max_effort'])))
         elif kind == 'arm_joint':
-            self.log('gripper %s gripper_joint_1=%.3f in %.1f s' % (self.s['arm_topic'], g1, float(self.s['gripper_time'])))
+            self.log('gripper %s gripper_joint_1=%.3f in %.1f s' % (self.s['arm_topic'], g1, max(ramp, float(self.s['gripper_time']))))
         else:
             raise ValueError('unknown gripper type %r (forward | action | arm_joint)' % kind)
         if self.dry:
@@ -263,6 +266,12 @@ class RobotIO:
             if self._pub_grip is None:
                 self._pub_grip = self.node.create_publisher(Float64MultiArray, self.s['gripper_topic'], 10)
                 self._wait_sub(self._pub_grip, self.s['gripper_topic'])
+            if ramp > 0 and g_from is not None:
+                n = max(1, int(ramp * 20))
+                for i in range(1, n + 1):
+                    a = float(g_from) + (g1 - float(g_from)) * i / n
+                    self._pub_grip.publish(Float64MultiArray(data=[a, -a if g2 == -g1 else g2]))
+                    time.sleep(ramp / n)
             m = Float64MultiArray(data=[g1, g2])
             for i in range(int(self.s['gripper_repeat'])):
                 if i:
@@ -271,7 +280,7 @@ class RobotIO:
         elif kind == 'action':
             self._gripper_action(g1)
         else:   # follower_ai: partial goal with only gripper_joint_1 (allow_partial_joints_goal: true)
-            t = float(self.s['gripper_time'])
+            t = max(ramp, float(self.s['gripper_time']))
             self._arm_pub().publish(self._traj(['gripper_joint_1'], [g1], t))
             time.sleep(t)
 
