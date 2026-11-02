@@ -112,6 +112,18 @@ def ik(x, y, z, yaw=0.0, pitch=math.pi / 2):
     return check_limits([q1, q2, q3, q4, q5])
 
 
+def ik_q5(x, y, z, q5, pitch):
+    """IK with the wrist roll fixed to q5 (no wrapping), any pitch. Used by the side grasp (q5 = 0) and the
+    lay-down after rolling the held stick over (q5 near -pi). The tool y offset follows the finger yaw q1 - q5,
+    exact for q5 = 0 or +-pi at any pitch (the offset stays horizontal)."""
+    q1 = q1_of(x, y)
+    for _ in range(3):
+        q = ik(x, y, z, yaw=q1 - q5, pitch=pitch)
+        q1 = q[0]
+    q[4] = q5
+    return check_limits(q)
+
+
 def _selftest():
     ok = True
     for name, q in (('GRASP', [0.0, 0.665, -0.123, 1.028, 0.0]), ('LIFT', [0.0, 0.414, -0.183, 1.339, 0.0])):

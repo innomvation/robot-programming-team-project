@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # 11/5 demo in the sim: ONE chopstick from the holder -> seat 1 (lay-down, side-on), with the scene made from
 # config/environment.yaml (one holder). Runs TRIALS times (a fresh Webots each time, headless by default) and prints
-# per trial: PASS/FAIL, placement error (cm), yaw error (deg), arm-link contacts; then a summary line.
+# per trial: PASS/FAIL, placement error (cm), yaw error (deg), arm-link contacts, how far the other sticks in the cup
+# moved (11-02 round cup, DEF NB1..) and finger contacts with the cup / other sticks; then a summary line.
+# 11-02: side grasp from the round cup + roll-over lay-down (scripts/side_place.py pick / lay).
 # Each trial = scripts/check_two_seats.sh with SEATS_RUN=1 HOLDERS_N=1 (about 4-5 min).
 # usage: TRIALS=3 bash scripts/check_one_chopstick.sh
 #        TS_ENV_CONFIG=/path/other.yaml TRIALS=1 bash scripts/check_one_chopstick.sh   (changed measurements)
@@ -28,8 +30,10 @@ yaw = g(r'yaw_error=([\d.]+)deg')
 arm = g(r'arm-link contacts in the trip=(none|YES[^\n]*)')
 tgt = g(r'seat 1: target=\(([^)]*)\)')
 pick = g(r'chopstick after release x=([-\d.]+ y=[-\d.]+ z=[-\d.]+)')
-print('trial %s: %s  target=(%s)  placed %s  error=%s cm (end %s cm)  yaw_error=%s deg  arm_contacts=%s' % (
-    sys.argv[2], res, tgt, pick, err, err_end, yaw, arm))
+nb = g(r'other sticks in the cup: max displacement until the grasp closed=([\d.]+ cm, whole run=[\d.]+ cm)', '-')
+fh = g(r'finger contact with cup/other sticks: (\d+) samples', '-')
+print('trial %s: %s  target=(%s)  placed %s  error=%s cm (end %s cm)  yaw_error=%s deg  arm_contacts=%s  others_moved=%s  finger_cup_others=%s' % (
+    sys.argv[2], res, tgt, pick, err, err_end, yaw, arm, nb, fh))
 PY
 done
 python3 -I - "$BASE/summary.txt" <<'PY'

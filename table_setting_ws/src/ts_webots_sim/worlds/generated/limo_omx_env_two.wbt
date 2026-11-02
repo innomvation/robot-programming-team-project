@@ -42,31 +42,32 @@ DEF LIMO LimoOmx {
   armSlot [ OmxFArm { } ]
 }
 DEF HOLDER Solid {
-  translation -0.04 0.225 0
+  translation -0.03683 0.2002 0
   name "chopstick_holder"
   children [
     Pose { translation 0 0 0.0025 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.024 0.024 0.005 } } ] }
-    Pose { translation 0.0095 0 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.05 } } ] }
-    Pose { translation -0.0095 0 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.05 } } ] }
-    Pose { translation 0 0.0095 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.05 } } ] }
-    Pose { translation 0 -0.0095 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.05 } } ] }
+    Pose { translation 0.0095 0 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.1 } } ] }
+    Pose { translation -0.0095 0 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.1 } } ] }
+    Pose { translation 0 0.0095 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.1 } } ] }
+    Pose { translation 0 -0.0095 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.1 } } ] }
   ]
   boundingObject Group {
     children [
       Pose { translation 0 0 0.0025 children [ Box { size 0.024 0.024 0.005 } ] }
-      Pose { translation 0.0095 0 0.03 children [ Box { size 0.005 0.024 0.05 } ] }
-      Pose { translation -0.0095 0 0.03 children [ Box { size 0.005 0.024 0.05 } ] }
-      Pose { translation 0 0.0095 0.03 children [ Box { size 0.014 0.005 0.05 } ] }
-      Pose { translation 0 -0.0095 0.03 children [ Box { size 0.014 0.005 0.05 } ] }
+      Pose { translation 0.0095 0 0.055 children [ Box { size 0.005 0.024 0.1 } ] }
+      Pose { translation -0.0095 0 0.055 children [ Box { size 0.005 0.024 0.1 } ] }
+      Pose { translation 0 0.0095 0.055 children [ Box { size 0.014 0.005 0.1 } ] }
+      Pose { translation 0 -0.0095 0.055 children [ Box { size 0.014 0.005 0.1 } ] }
     ]
   }
 }
 DEF CHOP Solid {
-  translation -0.04 0.225 0.1101
+  translation -0.03683 0.2002 0.09
+  rotation 0 0 1 0
   name "chopstick"
   contactMaterial "chopstick"
-  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.6 0.35 roughness 1 metalness 0 } geometry Box { size 0.006 0.006 0.21 } } ]
-  boundingObject Box { size 0.006 0.006 0.21 }
+  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.6 0.35 roughness 1 metalness 0 } geometry Box { size 0.01 0.01 0.18 } } ]
+  boundingObject Box { size 0.01 0.01 0.18 }
   physics Physics { density -1 mass 0.008 }
 }
 DEF HOLDER2 Solid {
@@ -74,27 +75,28 @@ DEF HOLDER2 Solid {
   name "chopstick_holder2"
   children [
     Pose { translation 0 0 0.0025 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.024 0.024 0.005 } } ] }
-    Pose { translation 0.0095 0 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.05 } } ] }
-    Pose { translation -0.0095 0 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.05 } } ] }
-    Pose { translation 0 0.0095 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.05 } } ] }
-    Pose { translation 0 -0.0095 0.03 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.05 } } ] }
+    Pose { translation 0.0095 0 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.1 } } ] }
+    Pose { translation -0.0095 0 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.005 0.024 0.1 } } ] }
+    Pose { translation 0 0.0095 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.1 } } ] }
+    Pose { translation 0 -0.0095 0.055 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.014 0.005 0.1 } } ] }
   ]
   boundingObject Group {
     children [
       Pose { translation 0 0 0.0025 children [ Box { size 0.024 0.024 0.005 } ] }
-      Pose { translation 0.0095 0 0.03 children [ Box { size 0.005 0.024 0.05 } ] }
-      Pose { translation -0.0095 0 0.03 children [ Box { size 0.005 0.024 0.05 } ] }
-      Pose { translation 0 0.0095 0.03 children [ Box { size 0.014 0.005 0.05 } ] }
-      Pose { translation 0 -0.0095 0.03 children [ Box { size 0.014 0.005 0.05 } ] }
+      Pose { translation 0.0095 0 0.055 children [ Box { size 0.005 0.024 0.1 } ] }
+      Pose { translation -0.0095 0 0.055 children [ Box { size 0.005 0.024 0.1 } ] }
+      Pose { translation 0 0.0095 0.055 children [ Box { size 0.014 0.005 0.1 } ] }
+      Pose { translation 0 -0.0095 0.055 children [ Box { size 0.014 0.005 0.1 } ] }
     ]
   }
 }
 DEF CHOP2 Solid {
-  translation 0.03 0.23 0.1101
+  translation 0.03 0.23 0.09
+  rotation 0 0 1 0
   name "chopstick2"
   contactMaterial "chopstick"
-  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.6 0.35 roughness 1 metalness 0 } geometry Box { size 0.006 0.006 0.21 } } ]
-  boundingObject Box { size 0.006 0.006 0.21 }
+  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.6 0.35 roughness 1 metalness 0 } geometry Box { size 0.01 0.01 0.18 } } ]
+  boundingObject Box { size 0.01 0.01 0.18 }
   physics Physics { density -1 mass 0.008 }
 }
 DEF TABLE Solid {

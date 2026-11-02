@@ -12,6 +12,9 @@ then contact counts at that sample (2026-10-30, simple arm colliders):
   arm_limo arm_table arm_holder arm_chop arm_self arm_floor arm_unknown = contact points of arm links LINK1..LINK5
   with the LIMO body / table / holder / chopstick / another arm link / floor / not identified (LIMO body or arm);
   fing_table fing_holder fing_chop fing_floor fing_unknown = the same for the fingertip pads (FINGER1, FINGER2).
+2026-11-02 (round cup, generated world): last column nb_disp_max = largest displacement (m) of the other sticks in the
+cup (DEF NB1.., NaN when there are none) from their positions 1 s after the start (after settling); their contact
+points count as "holder" (an arm link touching them is a collision, fingers touching them show in fing_holder).
 LIMO contact points are attributed to an arm link geometrically (point on the link's simple collider); the other
 body is found by the same point (within 3 mm) in the table / holder / chopstick lists or another LIMO part.
 """
@@ -29,6 +32,10 @@ chop = sup.getFromDef('CHOP')
 holder = sup.getFromDef('HOLDER')
 chop2 = sup.getFromDef('CHOP2')
 holder2 = sup.getFromDef('HOLDER2')
+NB = []
+while sup.getFromDef('NB%d' % (len(NB) + 1)):
+    NB.append(sup.getFromDef('NB%d' % (len(NB) + 1)))
+nb_ref = None
 link5 = None
 try:
     arm = limo.getField('armSlot').getMFNode(0)
@@ -63,7 +70,7 @@ except NameError:
     pass
 table = sup.getFromDef('TABLE')
 PERIOD = dt * 5
-for n in [x for x in (table, holder, chop, holder2, chop2) if x]:
+for n in [x for x in (table, holder, chop, holder2, chop2) if x] + NB:
     n.enableContactPointsTracking(PERIOD)
 if limo:
     limo.enableContactPointsTracking(PERIOD, True)
@@ -128,6 +135,7 @@ def contacts():
     """Returns arm-link and fingertip contact counts by the other body (see module docstring)."""
     tp = [c.getPoint() for c in _pts(table)]
     hp = [c.getPoint() for c in _pts(holder)] + [c.getPoint() for c in _pts(holder2)]
+    hp += [c.getPoint() for n in NB for c in _pts(n)]
     cp_ = [c.getPoint() for c in _pts(chop)] + [c.getPoint() for c in _pts(chop2)]
     allp = [(c.getPoint(), c.getNodeId()) for c in _pts(limo, True)]
     own = [(p, nid, _owner(p)) for p, nid in allp]
@@ -158,7 +166,7 @@ f = open(path, 'w')
 f.write('t,limo_x,limo_y,limo_z,chop_x,chop_y,chop_z,chop_tilt_deg,tool_x,tool_y,tool_z,chop_yaw_deg,'
         'arm_limo,arm_table,arm_holder,arm_chop,arm_self,arm_floor,arm_unknown,'
         'fing_table,fing_holder,fing_chop,fing_floor,fing_unknown,limo_yaw_deg,'
-        'chop2_x,chop2_y,chop2_z,chop2_tilt_deg,chop2_yaw_deg,table_x,table_y,table_yaw_deg\n')
+        'chop2_x,chop2_y,chop2_z,chop2_tilt_deg,chop2_yaw_deg,table_x,table_y,table_yaw_deg,nb_disp_max\n')
 k = 0
 while sup.step(dt) != -1:
     k += 1
@@ -181,6 +189,13 @@ while sup.step(dt) != -1:
         lm = limo.getOrientation()
         limo_yaw = math.degrees(math.atan2(lm[3], lm[0]))   # heading of the LIMO body x axis in the world
     ac, fc = contacts()
+    nbd = float('nan')
+    if NB:
+        pos = [n.getPosition() for n in NB]
+        if nb_ref is None and sup.getTime() >= 1.0:
+            nb_ref = pos
+        if nb_ref is not None:
+            nbd = max(math.dist(a, b) for a, b in zip(pos, nb_ref))
     c2p, tilt2, yaw2 = nan3, float('nan'), float('nan')
     if chop2:
         c2p = chop2.getPosition(); m2 = chop2.getOrientation()
@@ -193,5 +208,5 @@ while sup.step(dt) != -1:
             + ','.join(str(ac[k]) for k in ('limo', 'table', 'holder', 'chop', 'self', 'floor', 'unknown')) + ','
             + ','.join(str(fc[k]) for k in ('table', 'holder', 'chop', 'floor', 'unknown'))
             + ',%.2f,' % limo_yaw + ','.join('%.4f' % v for v in c2p) + ',%.1f,%.1f,' % (tilt2, yaw2)
-            + '%.4f,%.4f,%.2f\n' % (*tbp, tyaw))
+            + '%.4f,%.4f,%.2f,' % (*tbp, tyaw) + '%.4f\n' % nbd)
     f.flush()
