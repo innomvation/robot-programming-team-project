@@ -1,32 +1,33 @@
-From 50a404ab871c599f63bc79f89e7bf09eeb0d8535 Mon Sep 17 00:00:00 2001
+From b6fe29c907482849402b0151ebb036e7b34c8b3a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?=EC=9C=A0=ED=95=98=EB=AF=BC?=
  <342350833+galaxyeyes2222-lgtm@users.noreply.github.com>
 Date: Sat, 31 Oct 2026 01:24:38 +0900
 Subject: [PATCH] Add table-setting demo world and map obstacle tool
 
 - worlds/table_setting_demo.wbt: 2.2 x 4.2 m room, 3 low tables on the right wall,
-  open-top utensil box (60 x 40 x 15 cm) with 2 pairs of chopsticks (0.5 x 0.5 x 15 cm),
-  small chairs at seats 1/2 of every table, floor tape A/B/start
-- add_map_obstacles: paint the tables (below the lidar) into a saved SLAM map for Nav2
-- resource/table_setting_demo_obstacles.yaml: table rectangles in the map frame
+  open-top utensil box (60 x 40 x 5 cm) holding a chopstick cup (dia 15 x 20 cm cylinder)
+  with 4 upright chopsticks (0.6 x 0.6 x 21 cm), floor tape A/B/start.
+  No chairs for now (they block the LIMO from coming alongside the table).
+- add_map_obstacles: paint the tables and the box (below the lidar) into a saved SLAM map for Nav2
+- resource/table_setting_demo_obstacles.yaml: table and utensil box rectangles in the map frame
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- resource/table_setting_demo_obstacles.yaml |  15 +
+ resource/table_setting_demo_obstacles.yaml |  18 +
  setup.py                                   |   3 +
- webots_ros2_limo/add_map_obstacles.py      | 112 +++++
- worlds/table_setting_demo.wbt              | 558 +++++++++++++++++++++
- 4 files changed, 688 insertions(+)
+ webots_ros2_limo/add_map_obstacles.py      | 112 +++
+ worlds/table_setting_demo.wbt              | 757 +++++++++++++++++++++
+ 4 files changed, 890 insertions(+)
  create mode 100644 resource/table_setting_demo_obstacles.yaml
  create mode 100644 webots_ros2_limo/add_map_obstacles.py
  create mode 100644 worlds/table_setting_demo.wbt
 
 diff --git a/resource/table_setting_demo_obstacles.yaml b/resource/table_setting_demo_obstacles.yaml
 new file mode 100644
-index 0000000..25a31fa
+index 0000000..97252d9
 --- /dev/null
 +++ b/resource/table_setting_demo_obstacles.yaml
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,18 @@
 +# Obstacles the lidar cannot see in worlds/table_setting_demo.wbt, for add_map_obstacles.
 +#
 +# Map frame = LIMO start pose (centre of the start tape, facing along the table row,
@@ -42,6 +43,9 @@ index 0000000..25a31fa
 +  - name: table 3
 +    center: [0.3, -0.8]
 +    size: [0.8, 0.6]
++  - name: utensil box
++    center: [1.6, 0.8]
++    size: [0.4, 0.6]
 diff --git a/setup.py b/setup.py
 index 72146ca..06a0463 100644
 --- a/setup.py
@@ -189,10 +193,10 @@ index 0000000..de6b044
 +    main()
 diff --git a/worlds/table_setting_demo.wbt b/worlds/table_setting_demo.wbt
 new file mode 100644
-index 0000000..16ab0f2
+index 0000000..f743b5d
 --- /dev/null
 +++ b/worlds/table_setting_demo.wbt
-@@ -0,0 +1,558 @@
+@@ -0,0 +1,757 @@
 +#VRML_SIM R2025a utf8
 +
 +EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/develop/projects/objects/backgrounds/protos/TexturedBackground.proto"
@@ -210,11 +214,12 @@ index 0000000..16ab0f2
 +#   room (inside)  2.2 x 4.2 m       x in [-1.1, 1.1], y in [-2.1, 2.1]
 +#   tables 1/2/3   80 x 60 cm        80 side on the right wall, centres (0.8, 1.3 / 0 / -1.3)
 +#                                    50 cm between tables; seats 1/2 = robot side, top/bottom half
-+#   chairs         20 x 20 cm        one per seat 1/2, aisle side, centre x 0.38, facing the table
-+#   utensil box    60 x 40 cm        40 side on the left wall, centre (-0.8, 0), opposite table 2
++#   chairs         none for now (they block the LIMO from coming alongside the table)
++#   utensil box    60 x 40 x 5 cm    40 side on the left wall, centre (-0.8, 0), opposite table 2
 +#                                    1 m free between box and the table row
 +#                                    open top, 1 cm floor/walls
-+#   chopsticks     0.5 x 0.5 x 15 cm 2 pairs lying on the box floor along x
++#   chopstick cup  dia 15 x 20 cm    open-top cylinder in the box near its +y wall, centre (-0.8, 0.105)
++#   chopsticks     0.6 x 0.6 x 21 cm 4, upright inside the cup on a 3 cm circle (floor sockets)
 +#   tape (yellow)  A (-0.8, -0.5) plates, B (-0.8, 0.5) cups/spoons, start (0, -1.6)
 +# Table height 0.105 m (2 x 5 mm foam top on 9.5 cm paper cups) is a guess until the
 +# arm is measured (ADR-1). It is below the LIMO lidar (0.111 m), so only the camera
@@ -233,6 +238,13 @@ index 0000000..16ab0f2
 +      coulombFriction 1.0
 +      forceDependentSlip 0.01
 +      bounce 0
++    }
++    ContactProperties {
++      material1 "finger"
++      material2 "chopstick"
++      coulombFriction 2.0
++      bounce 0
++      softCFM 0.0001
 +    }
 +  ]
 +}
@@ -452,142 +464,11 @@ index 0000000..16ab0f2
 +  }
 +}
 +
-+# Small chairs scaled to the low tables: seat 0.2 x 0.2, seat top 0.06 m, back top 0.14 m
-+# (above the lidar at 0.111 m). One per seat 1/2 (y +0.2 / -0.2 of the table centre),
-+# on the aisle side 2 cm from the table edge (x 0.5), facing the table (+x).
-+DEF CHAIR_T1_S1 Solid {
-+  translation 0.38 1.5 0
-+  name "chair table1 seat1"
-+  model "chair"
-+  recognitionColors [
-+    0.55 0.35 0.2
-+  ]
-+  children [
-+    DEF CHAIR_BODY Group {
-+      children [
-+        DEF CHAIR_SEAT Pose {
-+          translation 0 0 0.055
-+          children [
-+            Shape {
-+              appearance DEF CHAIR_APP PBRAppearance {
-+                baseColor 0.55 0.35 0.2
-+                roughness 0.7
-+                metalness 0
-+              }
-+              geometry Box {
-+                size 0.2 0.2 0.01
-+              }
-+            }
-+          ]
-+        }
-+        DEF CHAIR_BACK Pose {
-+          translation -0.095 0 0.1
-+          children [
-+            Shape {
-+              appearance USE CHAIR_APP
-+              geometry Box {
-+                size 0.01 0.2 0.08
-+              }
-+            }
-+          ]
-+        }
-+        DEF CHAIR_LEG_1 Pose {
-+          translation 0.0925 0.0925 0.025
-+          children [
-+            DEF CHAIR_LEG Shape {
-+              appearance USE CHAIR_APP
-+              geometry Box {
-+                size 0.015 0.015 0.05
-+              }
-+            }
-+          ]
-+        }
-+        DEF CHAIR_LEG_2 Pose {
-+          translation 0.0925 -0.0925 0.025
-+          children [
-+            USE CHAIR_LEG
-+          ]
-+        }
-+        DEF CHAIR_LEG_3 Pose {
-+          translation -0.0925 0.0925 0.025
-+          children [
-+            USE CHAIR_LEG
-+          ]
-+        }
-+        DEF CHAIR_LEG_4 Pose {
-+          translation -0.0925 -0.0925 0.025
-+          children [
-+            USE CHAIR_LEG
-+          ]
-+        }
-+      ]
-+    }
-+  ]
-+  boundingObject USE CHAIR_BODY
-+}
-+DEF CHAIR_T1_S2 Solid {
-+  translation 0.38 1.1 0
-+  name "chair table1 seat2"
-+  model "chair"
-+  recognitionColors [
-+    0.55 0.35 0.2
-+  ]
-+  children [
-+    USE CHAIR_BODY
-+  ]
-+  boundingObject USE CHAIR_BODY
-+}
-+DEF CHAIR_T2_S1 Solid {
-+  translation 0.38 0.2 0
-+  name "chair table2 seat1"
-+  model "chair"
-+  recognitionColors [
-+    0.55 0.35 0.2
-+  ]
-+  children [
-+    USE CHAIR_BODY
-+  ]
-+  boundingObject USE CHAIR_BODY
-+}
-+DEF CHAIR_T2_S2 Solid {
-+  translation 0.38 -0.2 0
-+  name "chair table2 seat2"
-+  model "chair"
-+  recognitionColors [
-+    0.55 0.35 0.2
-+  ]
-+  children [
-+    USE CHAIR_BODY
-+  ]
-+  boundingObject USE CHAIR_BODY
-+}
-+DEF CHAIR_T3_S1 Solid {
-+  translation 0.38 -1.1 0
-+  name "chair table3 seat1"
-+  model "chair"
-+  recognitionColors [
-+    0.55 0.35 0.2
-+  ]
-+  children [
-+    USE CHAIR_BODY
-+  ]
-+  boundingObject USE CHAIR_BODY
-+}
-+DEF CHAIR_T3_S2 Solid {
-+  translation 0.38 -1.5 0
-+  name "chair table3 seat2"
-+  model "chair"
-+  recognitionColors [
-+    0.55 0.35 0.2
-+  ]
-+  children [
-+    USE CHAIR_BODY
-+  ]
-+  boundingObject USE CHAIR_BODY
-+}
++# No chairs for now: a chair 2 cm off the aisle edge keeps the LIMO from coming
++# alongside the table, and the arm only reaches 14-25 cm in from the table edge.
 +
-+# Utensil box 0.6 (x) x 0.4 (y); height 0.15 m is a guess
-+# Open-top tray: 1 cm floor and walls, inside 0.58 x 0.38 x 0.14
++# Utensil box 0.6 (x) x 0.4 (y): open-top tray, 1 cm floor and walls, walls 5 cm high
++# (was 15 cm, a guess; a deep tray blocks the arm). Inside 0.58 x 0.38.
 +Solid {
 +  translation -0.8 0 0
 +  name "utensil box"
@@ -612,35 +493,35 @@ index 0000000..16ab0f2
 +      ]
 +    }
 +    DEF BOX_WALL_TOP Pose {
-+      translation 0 0.195 0.075
++      translation 0 0.195 0.025
 +      children [
 +        DEF BOX_SHAPE_LONG Shape {
 +          appearance USE BOX_APP
 +          geometry Box {
-+            size 0.6 0.01 0.15
++            size 0.6 0.01 0.05
 +          }
 +        }
 +      ]
 +    }
 +    DEF BOX_WALL_BOTTOM Pose {
-+      translation 0 -0.195 0.075
++      translation 0 -0.195 0.025
 +      children [
 +        USE BOX_SHAPE_LONG
 +      ]
 +    }
 +    DEF BOX_WALL_LEFT Pose {
-+      translation -0.295 0 0.075
++      translation -0.295 0 0.025
 +      children [
 +        DEF BOX_SHAPE_SHORT Shape {
 +          appearance USE BOX_APP
 +          geometry Box {
-+            size 0.01 0.38 0.15
++            size 0.01 0.38 0.05
 +          }
 +        }
 +      ]
 +    }
 +    DEF BOX_WALL_RIGHT Pose {
-+      translation 0.295 0 0.075
++      translation 0.295 0 0.025
 +      children [
 +        USE BOX_SHAPE_SHORT
 +      ]
@@ -657,38 +538,358 @@ index 0000000..16ab0f2
 +  }
 +}
 +
-+# Chopsticks 0.5 x 0.5 x 15 cm (wood, ~3 g), 2 pairs lying on the box floor along x
++# Chopstick cup (수저통): open-top cylinder, outer diameter 15 cm, height 20 cm, standing
++# on the utensil box floor near the +y wall (tape B side). Wall and floor 3 mm (guess),
++# wall = 24 static boxes like the team sim round cup (ts_webots_sim gen_world.py, B3_type cup).
++# Rim at z 0.210 m - above the lidar (0.111 m), so SLAM sees the cup.
++# 4 chopsticks 0.6 x 0.6 x 21 cm (8 g) stand upright on a 3 cm circle around the cup axis,
++# each in a 2 cm floor socket (0.4 mm gap) - a sim stand-in like the team sim's floor groove
++# so they do not fall over. Top end at z 0.223 m, 1.3 cm above the rim.
++# Change L / C here once the real chopstick is measured (real_measurements.md C1/C2).
++DEF CHOPSTICK_CUP Solid {
++  translation -0.8 0.105 0.01
++  name "chopstick cup"
++  model "chopstick cup"
++  recognitionColors [
++    0.85 0.85 0.88
++  ]
++  children [
++    DEF CUP_BODY Group {
++      children [
++        Pose {
++          translation 0 0 0.0015
++          children [
++            Shape {
++              appearance DEF CUP_APP PBRAppearance {
++                baseColor 0.85 0.85 0.88
++                roughness 0.6
++                metalness 0
++              }
++              geometry Cylinder {
++                height 0.003
++                radius 0.075
++              }
++            }
++          ]
++        }
++        Pose {
++          translation 0.0735 0 0.1015
++          rotation 0 0 1 0
++          children [
++            DEF CUP_WALL Shape {
++              appearance USE CUP_APP
++              geometry Box {
++                size 0.003 0.0206 0.197
++              }
++            }
++          ]
++        }
++        Pose {
++          translation 0.071 0.019 0.1015
++          rotation 0 0 1 0.2618
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.0637 0.0367 0.1015
++          rotation 0 0 1 0.5236
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.052 0.052 0.1015
++          rotation 0 0 1 0.7854
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.0368 0.0637 0.1015
++          rotation 0 0 1 1.0472
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.019 0.071 0.1015
++          rotation 0 0 1 1.309
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0 0.0735 0.1015
++          rotation 0 0 1 1.5708
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.019 0.071 0.1015
++          rotation 0 0 1 1.8326
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.0367 0.0637 0.1015
++          rotation 0 0 1 2.0944
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.052 0.052 0.1015
++          rotation 0 0 1 2.3562
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.0637 0.0367 0.1015
++          rotation 0 0 1 2.618
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.071 0.019 0.1015
++          rotation 0 0 1 2.8798
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.0735 0 0.1015
++          rotation 0 0 1 3.1416
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.071 -0.019 0.1015
++          rotation 0 0 1 3.4034
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.0637 -0.0367 0.1015
++          rotation 0 0 1 3.6652
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.052 -0.052 0.1015
++          rotation 0 0 1 3.927
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.0368 -0.0637 0.1015
++          rotation 0 0 1 4.1888
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation -0.019 -0.071 0.1015
++          rotation 0 0 1 4.4506
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0 -0.0735 0.1015
++          rotation 0 0 1 4.7124
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.019 -0.071 0.1015
++          rotation 0 0 1 4.9742
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.0368 -0.0637 0.1015
++          rotation 0 0 1 5.236
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.052 -0.052 0.1015
++          rotation 0 0 1 5.4978
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.0637 -0.0368 0.1015
++          rotation 0 0 1 5.7596
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.071 -0.019 0.1015
++          rotation 0 0 1 6.0214
++          children [
++            USE CUP_WALL
++          ]
++        }
++        Pose {
++          translation 0.0256 0.0212 0.013
++          children [
++            DEF SOCKET_WALL_X Shape {
++              appearance USE CUP_APP
++              geometry Box {
++                size 0.002 0.0108 0.02
++              }
++            }
++          ]
++        }
++        Pose {
++          translation 0.0168 0.0212 0.013
++          children [
++            USE SOCKET_WALL_X
++          ]
++        }
++        Pose {
++          translation 0.0212 0.0256 0.013
++          children [
++            DEF SOCKET_WALL_Y Shape {
++              appearance USE CUP_APP
++              geometry Box {
++                size 0.0068 0.002 0.02
++              }
++            }
++          ]
++        }
++        Pose {
++          translation 0.0212 0.0168 0.013
++          children [
++            USE SOCKET_WALL_Y
++          ]
++        }
++        Pose {
++          translation -0.0168 0.0212 0.013
++          children [
++            USE SOCKET_WALL_X
++          ]
++        }
++        Pose {
++          translation -0.0256 0.0212 0.013
++          children [
++            USE SOCKET_WALL_X
++          ]
++        }
++        Pose {
++          translation -0.0212 0.0256 0.013
++          children [
++            USE SOCKET_WALL_Y
++          ]
++        }
++        Pose {
++          translation -0.0212 0.0168 0.013
++          children [
++            USE SOCKET_WALL_Y
++          ]
++        }
++        Pose {
++          translation -0.0168 -0.0212 0.013
++          children [
++            USE SOCKET_WALL_X
++          ]
++        }
++        Pose {
++          translation -0.0256 -0.0212 0.013
++          children [
++            USE SOCKET_WALL_X
++          ]
++        }
++        Pose {
++          translation -0.0212 -0.0168 0.013
++          children [
++            USE SOCKET_WALL_Y
++          ]
++        }
++        Pose {
++          translation -0.0212 -0.0256 0.013
++          children [
++            USE SOCKET_WALL_Y
++          ]
++        }
++        Pose {
++          translation 0.0256 -0.0212 0.013
++          children [
++            USE SOCKET_WALL_X
++          ]
++        }
++        Pose {
++          translation 0.0168 -0.0212 0.013
++          children [
++            USE SOCKET_WALL_X
++          ]
++        }
++        Pose {
++          translation 0.0212 -0.0168 0.013
++          children [
++            USE SOCKET_WALL_Y
++          ]
++        }
++        Pose {
++          translation 0.0212 -0.0256 0.013
++          children [
++            USE SOCKET_WALL_Y
++          ]
++        }
++      ]
++    }
++  ]
++  boundingObject USE CUP_BODY
++}
++
 +DEF CHOPSTICK1 Solid {
-+  translation -0.8 0.1 0.0126
++  translation -0.7788 0.1262 0.1181
 +  name "chopstick 1"
 +  model "chopstick"
++  contactMaterial "chopstick"
 +  recognitionColors [
-+    0.75 0.55 0.3
++    0.8 0.6 0.35
 +  ]
 +  children [
 +    DEF CHOPSTICK_SHAPE Shape {
 +      appearance PBRAppearance {
-+        baseColor 0.75 0.55 0.3
-+        roughness 0.8
++        baseColor 0.8 0.6 0.35
++        roughness 1
 +        metalness 0
 +      }
 +      geometry DEF CHOPSTICK_GEOM Box {
-+        size 0.15 0.005 0.005
++        size 0.006 0.006 0.21
 +      }
 +    }
 +  ]
 +  boundingObject USE CHOPSTICK_GEOM
 +  physics DEF CHOPSTICK_PHYSICS Physics {
 +    density -1
-+    mass 0.003
++    mass 0.008
 +  }
 +}
 +DEF CHOPSTICK2 Solid {
-+  translation -0.8 0.115 0.0126
++  translation -0.8212 0.1262 0.1181
 +  name "chopstick 2"
 +  model "chopstick"
++  contactMaterial "chopstick"
 +  recognitionColors [
-+    0.75 0.55 0.3
++    0.8 0.6 0.35
 +  ]
 +  children [
 +    USE CHOPSTICK_SHAPE
@@ -697,11 +898,12 @@ index 0000000..16ab0f2
 +  physics USE CHOPSTICK_PHYSICS
 +}
 +DEF CHOPSTICK3 Solid {
-+  translation -0.8 0.05 0.0126
++  translation -0.8212 0.0838 0.1181
 +  name "chopstick 3"
 +  model "chopstick"
++  contactMaterial "chopstick"
 +  recognitionColors [
-+    0.75 0.55 0.3
++    0.8 0.6 0.35
 +  ]
 +  children [
 +    USE CHOPSTICK_SHAPE
@@ -710,11 +912,12 @@ index 0000000..16ab0f2
 +  physics USE CHOPSTICK_PHYSICS
 +}
 +DEF CHOPSTICK4 Solid {
-+  translation -0.8 0.065 0.0126
++  translation -0.7788 0.0838 0.1181
 +  name "chopstick 4"
 +  model "chopstick"
++  contactMaterial "chopstick"
 +  recognitionColors [
-+    0.75 0.55 0.3
++    0.8 0.6 0.35
 +  ]
 +  children [
 +    USE CHOPSTICK_SHAPE
