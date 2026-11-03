@@ -1,0 +1,86 @@
+--- a/open_manipulator_description/ros2_control/omx_f.ros2_control.xacro
++++ b/open_manipulator_description/ros2_control/omx_f.ros2_control.xacro
+@@ -81,9 +81,11 @@
+         <param name="Drive Mode">4</param>
+-        <param name="Operating Mode">4</param>
++        <param name="Operating Mode">3</param>
+         <param name="Return Delay Time">0</param>
++        <param name="Min Position Limit">353</param>
++        <param name="Max Position Limit">3743</param>
+-        <param name="Position P Gain">1000</param>
++        <param name="Position P Gain">800</param>
+         <param name="Position I Gain">0</param>
+-        <param name="Position D Gain">1000</param>
++        <param name="Position D Gain">0</param>
+         <param name="Profile Velocity">50</param>
+         <param name="Profile Acceleration">25</param>
+       </gpio>
+@@ -96,11 +98,11 @@
+         <param name="Drive Mode">4</param>
+         <param name="Operating Mode">3</param>
+         <param name="Return Delay Time">0</param>
+-        <param name="Min Position Limit">830</param>
++        <param name="Min Position Limit">950</param>
+         <param name="Max Position Limit">3129</param>
+-        <param name="Position P Gain">1000</param>
++        <param name="Position P Gain">800</param>
+         <param name="Position I Gain">0</param>
+-        <param name="Position D Gain">1000</param>
++        <param name="Position D Gain">0</param>
+         <param name="Profile Velocity">50</param>
+         <param name="Profile Acceleration">25</param>
+       </gpio>
+@@ -115,9 +117,9 @@
+         <param name="Return Delay Time">0</param>
+         <param name="Min Position Limit">1024</param>
+         <param name="Max Position Limit">3140</param>
+-        <param name="Position P Gain">1000</param>
++        <param name="Position P Gain">800</param>
+         <param name="Position I Gain">0</param>
+-        <param name="Position D Gain">1000</param>
++        <param name="Position D Gain">0</param>
+         <param name="Profile Velocity">50</param>
+         <param name="Profile Acceleration">25</param>
+       </gpio>
+@@ -130,11 +132,11 @@
+         <param name="Drive Mode">4</param>
+         <param name="Operating Mode">3</param>
+         <param name="Return Delay Time">0</param>
+-        <param name="Min Position Limit">0</param>
+-        <param name="Max Position Limit">4095</param>
+-        <param name="Position P Gain">1000</param>
++        <param name="Min Position Limit">860</param>
++        <param name="Max Position Limit">3040</param>
++        <param name="Position P Gain">400</param>
+         <param name="Position I Gain">0</param>
+-        <param name="Position D Gain">1000</param>
++        <param name="Position D Gain">0</param>
+         <param name="Profile Velocity">50</param>
+         <param name="Profile Acceleration">25</param>
+       </gpio>
+@@ -149,9 +151,9 @@
+         <param name="Return Delay Time">0</param>
+         <param name="Min Position Limit">0</param>
+         <param name="Max Position Limit">4095</param>
+-        <param name="Position P Gain">1000</param>
++        <param name="Position P Gain">400</param>
+         <param name="Position I Gain">0</param>
+-        <param name="Position D Gain">1000</param>
++        <param name="Position D Gain">0</param>
+         <param name="Profile Velocity">50</param>
+         <param name="Profile Acceleration">25</param>
+       </gpio>
+--- a/open_manipulator_bringup/config/omx_f_follower_ai/initial_positions.yaml
++++ b/open_manipulator_bringup/config/omx_f_follower_ai/initial_positions.yaml
+@@ -11,9 +11,9 @@
+     step_names: [step1, step2]  # Names of the steps
+ 
+     step1: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+-    step2: [0.0, -1.57, 1.57, 1.57, 0.0, 0.0]
++    step2: [0.0, -1.57, 1.57, 0.0, 0.0, 0.0]  # 11-02: joint4 1.57 -> 0.0 (wrist blocked ~0.2)
+ 
+-    duration: 5.0
++    duration: 10.0  # 11-02: 5.0 -> 10.0 (slower start)
+     epsilon: 0.15
+     action_topic: '/arm_controller/follow_joint_trajectory'
+     joint_states_topic: '/joint_states'
