@@ -1,0 +1,756 @@
+From 50a404ab871c599f63bc79f89e7bf09eeb0d8535 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=EC=9C=A0=ED=95=98=EB=AF=BC?=
+ <342350833+galaxyeyes2222-lgtm@users.noreply.github.com>
+Date: Sat, 31 Oct 2026 01:24:38 +0900
+Subject: [PATCH] Add table-setting demo world and map obstacle tool
+
+- worlds/table_setting_demo.wbt: 2.2 x 4.2 m room, 3 low tables on the right wall,
+  open-top utensil box (60 x 40 x 15 cm) with 2 pairs of chopsticks (0.5 x 0.5 x 15 cm),
+  small chairs at seats 1/2 of every table, floor tape A/B/start
+- add_map_obstacles: paint the tables (below the lidar) into a saved SLAM map for Nav2
+- resource/table_setting_demo_obstacles.yaml: table rectangles in the map frame
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ resource/table_setting_demo_obstacles.yaml |  15 +
+ setup.py                                   |   3 +
+ webots_ros2_limo/add_map_obstacles.py      | 112 +++++
+ worlds/table_setting_demo.wbt              | 558 +++++++++++++++++++++
+ 4 files changed, 688 insertions(+)
+ create mode 100644 resource/table_setting_demo_obstacles.yaml
+ create mode 100644 webots_ros2_limo/add_map_obstacles.py
+ create mode 100644 worlds/table_setting_demo.wbt
+
+diff --git a/resource/table_setting_demo_obstacles.yaml b/resource/table_setting_demo_obstacles.yaml
+new file mode 100644
+index 0000000..25a31fa
+--- /dev/null
++++ b/resource/table_setting_demo_obstacles.yaml
+@@ -0,0 +1,15 @@
++# Obstacles the lidar cannot see in worlds/table_setting_demo.wbt, for add_map_obstacles.
++#
++# Map frame = LIMO start pose (centre of the start tape, facing along the table row,
++# towards table 1): x forward, y left [m]. size = [along x, along y] [m], yaw [rad].
++# On the real robot, measure the tables from the start tape the same way.
++obstacles:
++  - name: table 1
++    center: [2.9, -0.8]
++    size: [0.8, 0.6]
++  - name: table 2
++    center: [1.6, -0.8]
++    size: [0.8, 0.6]
++  - name: table 3
++    center: [0.3, -0.8]
++    size: [0.8, 0.6]
+diff --git a/setup.py b/setup.py
+index 72146ca..06a0463 100644
+--- a/setup.py
++++ b/setup.py
+@@ -14,12 +14,14 @@ data_files.append(('share/' + package_name + '/protos/meshes', [
+ data_files.append(('share/' + package_name + '/worlds', [
+     'worlds/limo_world.wbt',
+     'worlds/limo_world_mecanum.wbt',
++    'worlds/table_setting_demo.wbt',
+ ]))
+ data_files.append(('share/' + package_name + '/resource', [
+     'resource/limo.urdf',
+     'resource/limo_lds_2d.lua',
+     'resource/limo_world_map.yaml',
+     'resource/limo_world_map.pgm',
++    'resource/table_setting_demo_obstacles.yaml',
+ ]))
+ for drive in ('diff', 'mecanum'):
+     data_files.append(('share/' + package_name + '/resource/' + drive, [
+@@ -49,6 +51,7 @@ setup(
+     extras_require={'test': ['pytest']},
+     entry_points={
+         'console_scripts': [
++            'add_map_obstacles = webots_ros2_limo.add_map_obstacles:main',
+         ],
+     },
+ )
+diff --git a/webots_ros2_limo/add_map_obstacles.py b/webots_ros2_limo/add_map_obstacles.py
+new file mode 100644
+index 0000000..de6b044
+--- /dev/null
++++ b/webots_ros2_limo/add_map_obstacles.py
+@@ -0,0 +1,112 @@
++#!/usr/bin/env python
++"""Paint obstacles the lidar cannot see into a saved occupancy-grid map.
++
++The demo tables (about 0.105 m high) are lower than the LIMO lidar (0.111 m),
++so the laser passes over them and SLAM maps only walls. Nav2 would then plan
++straight through the tables. Their positions are fixed (tape on the floor), so
++this tool marks them as occupied cells in a copy of the map; Nav2's static
++layer then keeps paths off them in both the global and the local costmap.
++
++Obstacles are rectangles in the map frame. With cartographer the map frame is
++the pose where SLAM started, so always start mapping from the same spot (the
++start tape) and measure the tables from there: x forward, y left, in metres.
++
++    ros2 run webots_ros2_limo add_map_obstacles \
++        --map table_setting_demo.yaml \
++        --obstacles $(ros2 pkg prefix webots_ros2_limo)/share/webots_ros2_limo/resource/table_setting_demo_obstacles.yaml \
++        --out table_setting_demo_nav
++    # -> table_setting_demo_nav.yaml / .pgm, for nav2_launch.py map:=...
++"""
++
++import argparse
++import math
++import os
++
++import numpy as np
++import yaml
++
++
++def read_pgm(path):
++    with open(path, 'rb') as f:
++        data = f.read()
++    # Header: magic, width, height, maxval, separated by whitespace (comments start with '#')
++    fields = []
++    pos = 0
++    while len(fields) < 4:
++        while data[pos:pos + 1].isspace():
++            pos += 1
++        if data[pos:pos + 1] == b'#':
++            pos = data.index(b'\n', pos) + 1
++            continue
++        end = pos
++        while not data[end:end + 1].isspace():
++            end += 1
++        fields.append(data[pos:end])
++        pos = end
++    if fields[0] != b'P5' or int(fields[3]) > 255:
++        raise RuntimeError(f'{path}: only 8-bit binary PGM (P5) is supported')
++    width, height = int(fields[1]), int(fields[2])
++    pixels = np.frombuffer(data[pos + 1:pos + 1 + width * height], dtype=np.uint8)
++    return pixels.reshape(height, width).copy()
++
++
++def write_pgm(path, image):
++    height, width = image.shape
++    with open(path, 'wb') as f:
++        f.write(b'P5\n%d %d\n255\n' % (width, height))
++        f.write(image.tobytes())
++
++
++def paint(image, map_info, obstacles):
++    resolution = map_info['resolution']
++    origin_x, origin_y, origin_yaw = map_info['origin']
++    if abs(origin_yaw) > 1e-6:
++        raise RuntimeError('maps with a rotated origin are not supported')
++    # Occupied pixel value: black unless the map is negated
++    occupied = 255 if map_info.get('negate', 0) else 0
++
++    height, width = image.shape
++    cols, rows = np.meshgrid(np.arange(width), np.arange(height))
++    # Cell centres in the map frame; image row 0 is the top (largest y)
++    x = origin_x + (cols + 0.5) * resolution
++    y = origin_y + (height - rows - 0.5) * resolution
++
++    for obstacle in obstacles:
++        cx, cy = obstacle['center']
++        size_x, size_y = obstacle['size']
++        yaw = obstacle.get('yaw', 0.0)
++        # Cell centres in the obstacle's own frame
++        dx, dy = x - cx, y - cy
++        local_x = math.cos(yaw) * dx + math.sin(yaw) * dy
++        local_y = -math.sin(yaw) * dx + math.cos(yaw) * dy
++        inside = (np.abs(local_x) <= size_x / 2) & (np.abs(local_y) <= size_y / 2)
++        image[inside] = occupied
++        print(f"{obstacle.get('name', 'obstacle')}: {int(inside.sum())} cells")
++    return image
++
++
++def main(args=None):
++    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
++    parser.add_argument('--map', required=True, help='map yaml saved by map_saver_cli')
++    parser.add_argument('--obstacles', required=True, help='yaml with an `obstacles` list')
++    parser.add_argument('--out', required=True, help='output map name, without extension')
++    parsed = parser.parse_args(args)
++
++    with open(parsed.map) as f:
++        map_info = yaml.safe_load(f)
++    with open(parsed.obstacles) as f:
++        obstacles = yaml.safe_load(f)['obstacles']
++
++    image_path = os.path.join(os.path.dirname(os.path.abspath(parsed.map)), map_info['image'])
++    image = paint(read_pgm(image_path), map_info, obstacles)
++
++    out_image = parsed.out + '.pgm'
++    write_pgm(out_image, image)
++    map_info['image'] = os.path.basename(out_image)
++    with open(parsed.out + '.yaml', 'w') as f:
++        yaml.safe_dump(map_info, f, default_flow_style=None, sort_keys=False)
++    print(f'Saved {parsed.out}.yaml / {out_image}')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/worlds/table_setting_demo.wbt b/worlds/table_setting_demo.wbt
+new file mode 100644
+index 0000000..16ab0f2
+--- /dev/null
++++ b/worlds/table_setting_demo.wbt
+@@ -0,0 +1,558 @@
++#VRML_SIM R2025a utf8
++
++EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/develop/projects/objects/backgrounds/protos/TexturedBackground.proto"
++EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/develop/projects/objects/backgrounds/protos/TexturedBackgroundLight.proto"
++EXTERNPROTO "../protos/LimoFourDiff.proto"
++EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/develop/projects/objects/floors/protos/Floor.proto"
++EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/develop/projects/appearances/protos/CementTiles.proto"
++EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/develop/projects/objects/apartment_structure/protos/Wall.proto"
++EXTERNPROTO "https://raw.githubusercontent.com/cyberbotics/webots/develop/projects/appearances/protos/Roughcast.proto"
++
++# Table-setting robot demo area (README "2. 시연 환경").
++#
++# Frame: origin = room centre, +x = towards the right wall (tables),
++# +y = "top" of the README sketch (table 1 side).
++#   room (inside)  2.2 x 4.2 m       x in [-1.1, 1.1], y in [-2.1, 2.1]
++#   tables 1/2/3   80 x 60 cm        80 side on the right wall, centres (0.8, 1.3 / 0 / -1.3)
++#                                    50 cm between tables; seats 1/2 = robot side, top/bottom half
++#   chairs         20 x 20 cm        one per seat 1/2, aisle side, centre x 0.38, facing the table
++#   utensil box    60 x 40 cm        40 side on the left wall, centre (-0.8, 0), opposite table 2
++#                                    1 m free between box and the table row
++#                                    open top, 1 cm floor/walls
++#   chopsticks     0.5 x 0.5 x 15 cm 2 pairs lying on the box floor along x
++#   tape (yellow)  A (-0.8, -0.5) plates, B (-0.8, 0.5) cups/spoons, start (0, -1.6)
++# Table height 0.105 m (2 x 5 mm foam top on 9.5 cm paper cups) is a guess until the
++# arm is measured (ADR-1). It is below the LIMO lidar (0.111 m), so only the camera
++# sees the tables - same as on the real robot.
++
++WorldInfo {
++  info [
++    "Table-setting robot demo area: 3 low tables on the right wall, utensil box on the left wall."
++  ]
++  title "Table setting demo"
++  basicTimeStep 10
++  contactProperties [
++    ContactProperties {
++      material1 "wheel"
++      material2 "default"
++      coulombFriction 1.0
++      forceDependentSlip 0.01
++      bounce 0
++    }
++  ]
++}
++Viewpoint {
++  orientation -0.5773 0.5773 0.5774 2.0944
++  position 0 0 7
++}
++TexturedBackground {
++  texture "empty_office"
++  skybox FALSE
++}
++TexturedBackgroundLight {
++  texture "empty_office"
++}
++Floor {
++  size 6 8
++  tileSize 1 1
++  appearance CementTiles {
++    textureTransform TextureTransform {
++      scale 0.6 0.6
++    }
++  }
++}
++LimoFourDiff {
++  translation 0 -1.6 0.145
++  rotation 0 0 1 1.5708
++  name "LIMO"
++  controller "<extern>"
++}
++
++# Walls (0.2 m thick, outside the 2.2 x 4.2 m room)
++Wall {
++  translation 1.2 0 0
++  rotation 0 0 1 1.5708
++  name "wall right"
++  size 4.6 0.2 1
++  appearance Roughcast {
++    textureTransform TextureTransform {
++      scale 4 1
++    }
++  }
++}
++Wall {
++  translation -1.2 0 0
++  rotation 0 0 1 1.5708
++  name "wall left"
++  size 4.6 0.2 1
++  appearance Roughcast {
++    textureTransform TextureTransform {
++      scale 4 1
++    }
++  }
++}
++Wall {
++  translation 0 2.2 0
++  name "wall top"
++  size 2.2 0.2 1
++  appearance Roughcast {
++    textureTransform TextureTransform {
++      scale 2 1
++    }
++  }
++}
++Wall {
++  translation 0 -2.2 0
++  name "wall bottom"
++  size 2.2 0.2 1
++  appearance Roughcast {
++    textureTransform TextureTransform {
++      scale 2 1
++    }
++  }
++}
++
++# Low tables: black foam top 0.6 (x) x 0.8 (y) x 0.01 on four paper-cup legs
++DEF TABLE1 Solid {
++  translation 0.8 1.3 0
++  name "table 1"
++  model "dining table"
++  recognitionColors [
++    0 0 0
++  ]
++  children [
++    DEF TABLE_TOP Pose {
++      translation 0 0 0.1
++      children [
++        Shape {
++          appearance PBRAppearance {
++            baseColor 0.05 0.05 0.05
++            roughness 0.8
++            metalness 0
++          }
++          geometry Box {
++            size 0.6 0.8 0.01
++          }
++        }
++      ]
++    }
++    DEF CUP_LEG_1 Pose {
++      translation 0.25 0.35 0.0475
++      children [
++        DEF CUP Shape {
++          appearance PBRAppearance {
++            baseColor 0.95 0.95 0.95
++            roughness 0.6
++            metalness 0
++          }
++          geometry Cylinder {
++            height 0.095
++            radius 0.035
++          }
++        }
++      ]
++    }
++    Pose {
++      translation 0.25 -0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++    Pose {
++      translation -0.25 0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++    Pose {
++      translation -0.25 -0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++  ]
++  boundingObject Pose {
++    translation 0 0 0.0525
++    children [
++      Box {
++        size 0.6 0.8 0.105
++      }
++    ]
++  }
++}
++Solid {
++  translation 0.8 0 0
++  name "table 2"
++  model "dining table"
++  recognitionColors [
++    0 0 0
++  ]
++  children [
++    USE TABLE_TOP
++    USE CUP_LEG_1
++    Pose {
++      translation 0.25 -0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++    Pose {
++      translation -0.25 0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++    Pose {
++      translation -0.25 -0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++  ]
++  boundingObject Pose {
++    translation 0 0 0.0525
++    children [
++      Box {
++        size 0.6 0.8 0.105
++      }
++    ]
++  }
++}
++Solid {
++  translation 0.8 -1.3 0
++  name "table 3"
++  model "dining table"
++  recognitionColors [
++    0 0 0
++  ]
++  children [
++    USE TABLE_TOP
++    USE CUP_LEG_1
++    Pose {
++      translation 0.25 -0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++    Pose {
++      translation -0.25 0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++    Pose {
++      translation -0.25 -0.35 0.0475
++      children [
++        USE CUP
++      ]
++    }
++  ]
++  boundingObject Pose {
++    translation 0 0 0.0525
++    children [
++      Box {
++        size 0.6 0.8 0.105
++      }
++    ]
++  }
++}
++
++# Small chairs scaled to the low tables: seat 0.2 x 0.2, seat top 0.06 m, back top 0.14 m
++# (above the lidar at 0.111 m). One per seat 1/2 (y +0.2 / -0.2 of the table centre),
++# on the aisle side 2 cm from the table edge (x 0.5), facing the table (+x).
++DEF CHAIR_T1_S1 Solid {
++  translation 0.38 1.5 0
++  name "chair table1 seat1"
++  model "chair"
++  recognitionColors [
++    0.55 0.35 0.2
++  ]
++  children [
++    DEF CHAIR_BODY Group {
++      children [
++        DEF CHAIR_SEAT Pose {
++          translation 0 0 0.055
++          children [
++            Shape {
++              appearance DEF CHAIR_APP PBRAppearance {
++                baseColor 0.55 0.35 0.2
++                roughness 0.7
++                metalness 0
++              }
++              geometry Box {
++                size 0.2 0.2 0.01
++              }
++            }
++          ]
++        }
++        DEF CHAIR_BACK Pose {
++          translation -0.095 0 0.1
++          children [
++            Shape {
++              appearance USE CHAIR_APP
++              geometry Box {
++                size 0.01 0.2 0.08
++              }
++            }
++          ]
++        }
++        DEF CHAIR_LEG_1 Pose {
++          translation 0.0925 0.0925 0.025
++          children [
++            DEF CHAIR_LEG Shape {
++              appearance USE CHAIR_APP
++              geometry Box {
++                size 0.015 0.015 0.05
++              }
++            }
++          ]
++        }
++        DEF CHAIR_LEG_2 Pose {
++          translation 0.0925 -0.0925 0.025
++          children [
++            USE CHAIR_LEG
++          ]
++        }
++        DEF CHAIR_LEG_3 Pose {
++          translation -0.0925 0.0925 0.025
++          children [
++            USE CHAIR_LEG
++          ]
++        }
++        DEF CHAIR_LEG_4 Pose {
++          translation -0.0925 -0.0925 0.025
++          children [
++            USE CHAIR_LEG
++          ]
++        }
++      ]
++    }
++  ]
++  boundingObject USE CHAIR_BODY
++}
++DEF CHAIR_T1_S2 Solid {
++  translation 0.38 1.1 0
++  name "chair table1 seat2"
++  model "chair"
++  recognitionColors [
++    0.55 0.35 0.2
++  ]
++  children [
++    USE CHAIR_BODY
++  ]
++  boundingObject USE CHAIR_BODY
++}
++DEF CHAIR_T2_S1 Solid {
++  translation 0.38 0.2 0
++  name "chair table2 seat1"
++  model "chair"
++  recognitionColors [
++    0.55 0.35 0.2
++  ]
++  children [
++    USE CHAIR_BODY
++  ]
++  boundingObject USE CHAIR_BODY
++}
++DEF CHAIR_T2_S2 Solid {
++  translation 0.38 -0.2 0
++  name "chair table2 seat2"
++  model "chair"
++  recognitionColors [
++    0.55 0.35 0.2
++  ]
++  children [
++    USE CHAIR_BODY
++  ]
++  boundingObject USE CHAIR_BODY
++}
++DEF CHAIR_T3_S1 Solid {
++  translation 0.38 -1.1 0
++  name "chair table3 seat1"
++  model "chair"
++  recognitionColors [
++    0.55 0.35 0.2
++  ]
++  children [
++    USE CHAIR_BODY
++  ]
++  boundingObject USE CHAIR_BODY
++}
++DEF CHAIR_T3_S2 Solid {
++  translation 0.38 -1.5 0
++  name "chair table3 seat2"
++  model "chair"
++  recognitionColors [
++    0.55 0.35 0.2
++  ]
++  children [
++    USE CHAIR_BODY
++  ]
++  boundingObject USE CHAIR_BODY
++}
++
++# Utensil box 0.6 (x) x 0.4 (y); height 0.15 m is a guess
++# Open-top tray: 1 cm floor and walls, inside 0.58 x 0.38 x 0.14
++Solid {
++  translation -0.8 0 0
++  name "utensil box"
++  model "utensil box"
++  recognitionColors [
++    0.2 0.4 0.8
++  ]
++  children [
++    DEF BOX_FLOOR Pose {
++      translation 0 0 0.005
++      children [
++        DEF BOX_SHAPE_FLOOR Shape {
++          appearance DEF BOX_APP PBRAppearance {
++            baseColor 0.2 0.4 0.8
++            roughness 0.7
++            metalness 0
++          }
++          geometry Box {
++            size 0.6 0.4 0.01
++          }
++        }
++      ]
++    }
++    DEF BOX_WALL_TOP Pose {
++      translation 0 0.195 0.075
++      children [
++        DEF BOX_SHAPE_LONG Shape {
++          appearance USE BOX_APP
++          geometry Box {
++            size 0.6 0.01 0.15
++          }
++        }
++      ]
++    }
++    DEF BOX_WALL_BOTTOM Pose {
++      translation 0 -0.195 0.075
++      children [
++        USE BOX_SHAPE_LONG
++      ]
++    }
++    DEF BOX_WALL_LEFT Pose {
++      translation -0.295 0 0.075
++      children [
++        DEF BOX_SHAPE_SHORT Shape {
++          appearance USE BOX_APP
++          geometry Box {
++            size 0.01 0.38 0.15
++          }
++        }
++      ]
++    }
++    DEF BOX_WALL_RIGHT Pose {
++      translation 0.295 0 0.075
++      children [
++        USE BOX_SHAPE_SHORT
++      ]
++    }
++  ]
++  boundingObject Group {
++    children [
++      USE BOX_FLOOR
++      USE BOX_WALL_TOP
++      USE BOX_WALL_BOTTOM
++      USE BOX_WALL_LEFT
++      USE BOX_WALL_RIGHT
++    ]
++  }
++}
++
++# Chopsticks 0.5 x 0.5 x 15 cm (wood, ~3 g), 2 pairs lying on the box floor along x
++DEF CHOPSTICK1 Solid {
++  translation -0.8 0.1 0.0126
++  name "chopstick 1"
++  model "chopstick"
++  recognitionColors [
++    0.75 0.55 0.3
++  ]
++  children [
++    DEF CHOPSTICK_SHAPE Shape {
++      appearance PBRAppearance {
++        baseColor 0.75 0.55 0.3
++        roughness 0.8
++        metalness 0
++      }
++      geometry DEF CHOPSTICK_GEOM Box {
++        size 0.15 0.005 0.005
++      }
++    }
++  ]
++  boundingObject USE CHOPSTICK_GEOM
++  physics DEF CHOPSTICK_PHYSICS Physics {
++    density -1
++    mass 0.003
++  }
++}
++DEF CHOPSTICK2 Solid {
++  translation -0.8 0.115 0.0126
++  name "chopstick 2"
++  model "chopstick"
++  recognitionColors [
++    0.75 0.55 0.3
++  ]
++  children [
++    USE CHOPSTICK_SHAPE
++  ]
++  boundingObject USE CHOPSTICK_GEOM
++  physics USE CHOPSTICK_PHYSICS
++}
++DEF CHOPSTICK3 Solid {
++  translation -0.8 0.05 0.0126
++  name "chopstick 3"
++  model "chopstick"
++  recognitionColors [
++    0.75 0.55 0.3
++  ]
++  children [
++    USE CHOPSTICK_SHAPE
++  ]
++  boundingObject USE CHOPSTICK_GEOM
++  physics USE CHOPSTICK_PHYSICS
++}
++DEF CHOPSTICK4 Solid {
++  translation -0.8 0.065 0.0126
++  name "chopstick 4"
++  model "chopstick"
++  recognitionColors [
++    0.75 0.55 0.3
++  ]
++  children [
++    USE CHOPSTICK_SHAPE
++  ]
++  boundingObject USE CHOPSTICK_GEOM
++  physics USE CHOPSTICK_PHYSICS
++}
++
++# Yellow floor tape: robot stand positions A (plates), B (cups/spoons), start
++DEF TAPE_A Pose {
++  translation -0.8 -0.5 0.001
++  children [
++    DEF TAPE Shape {
++      appearance PBRAppearance {
++        baseColor 1 0.85 0
++        roughness 1
++        metalness 0
++      }
++      geometry Box {
++        size 0.35 0.35 0.001
++      }
++    }
++  ]
++}
++DEF TAPE_B Pose {
++  translation -0.8 0.5 0.001
++  children [
++    USE TAPE
++  ]
++}
++DEF TAPE_START Pose {
++  translation 0 -1.6 0.001
++  children [
++    USE TAPE
++  ]
++}
+-- 
+2.43.0
+
