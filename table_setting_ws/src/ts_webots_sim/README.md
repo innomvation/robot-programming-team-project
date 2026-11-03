@@ -10,7 +10,7 @@ Webots LIMO(Jazzy 포팅본) 위에 OMX-F 팔을 단 시뮬. 2026-10-29 가능�
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-source ~/webots_ros2_ws/install/setup.bash   # webots_ros2_driver / webots_ros2_control
+source ~/webots_ros2_ws/install/setup.bash   # webots_ros2_driver / webots_ros2_control  (설치: 저장소 README "시뮬 설치")
 source ~/limo_ws/install/setup.bash          # webots_ros2_limo (Jazzy 패치, table_setting_ws/patches)
 ros2 launch table_setting_ws/src/ts_webots_sim/launch/test_launch.py      # 화면 있음, realtime
 WEBOTS_GUI=0 WEBOTS_MODE=fast ros2 launch table_setting_ws/src/ts_webots_sim/launch/test_launch.py   # 화면 없이
