@@ -13,6 +13,14 @@
 #   sim-time marks (MARK lines) give the phase times. Sets CUP_TIMES="T_start T_lifted T_released T_up" per cup, CUP_DONE,
 #   CUP_MARKS ("name=time ...").
 
+# Real robot (11-03 floor test, wheels on the floor): 60 cm -> 62 cm, 50 cm -> 52 cm (straight, odom said 60.5 / 50.5),
+# and the odom y/yaw drifted (+14 cm "sideways" in 50 cm while the robot went straight). So in real mode:
+# each straight drive is shortened by REAL_DRIVE_TRIM, odom x is scaled by REAL_ODOM_SCALE (actual/odom), and the
+# plan assumes the robot stayed on the start line (y 0, yaw 0) unless REAL_STRAIGHT=0.
+REAL_DRIVE_TRIM=${REAL_DRIVE_TRIM:-0.02}; REAL_ODOM_SCALE=${REAL_ODOM_SCALE:-1.025}; REAL_STRAIGHT=${REAL_STRAIGHT:-1}
+trim(){ if is_real; then python3 -I -c "d=$1; t=$REAL_DRIVE_TRIM; print('%.4f' % ((d-t) if d>t else (d+t) if d<-t else 0.0))"; else echo "$1"; fi; }
+plan_pose(){ odom_read; if is_real && [ "$REAL_STRAIGHT" = 1 ]; then OX=$(python3 -I -c "print('%.4f' % ($OX*$REAL_ODOM_SCALE))"); OY=0.0000; OYAW=0.000; fi; }
+
 # run one arm_seq spec, echo its output, keep the MARK times; returns arm_seq's exit code (3 = grasp check failed)
 seq_run(){
   local out rc
@@ -39,11 +47,11 @@ print('SEG=%s SWING=%s CLOSE_T=%s V_DRIVE=%s V_CARRY=%s A_DRIVE=%s A_CARRY=%s' %
   CUP_TIMES=""; CUP_DONE=0; CUP_MARKS=""; local Q_LAST="" D
   T_TASK0=$(clk); CUP_MARKS="start=$T_TASK0"
   for kk in $(seq 1 $CUP_N); do
-    odom_read
+    plan_pose
     D=$(python3 -I -c "print('%.4f' % ($PARK_X - $OX))")
     echo "=== cup $kk: drive straight $D m to the pick spot (base x $PARK_X), stand on the left"
-    DRIVE_ACC=$A_DRIVE must python3 "$PKG/scripts/drive_distance.py" $D $V_DRIVE
-    odom_read; echo "cup $kk: odom at pick x=$OX y=$OY yaw=$OYAW"
+    DRIVE_ACC=$A_DRIVE must python3 "$PKG/scripts/drive_distance.py" $(trim $D) $V_DRIVE
+    plan_pose; echo "cup $kk: odom at pick x=$OX y=$OY yaw=$OYAW"
     local try ok=0 PK
     for try in 1 2; do
       OK=0; REASON=""; PK=$(python3 -I "$PKG/scripts/cups.py" pick $kk $OX $OY $OYAW "$Q_LAST"); eval "$PK"
@@ -76,8 +84,8 @@ print('SEG=%s SWING=%s CLOSE_T=%s V_DRIVE=%s V_CARRY=%s A_DRIVE=%s A_CARRY=%s' %
     local PICK_PITCH=$PITCH Q_CARRY
     eval "Q_CARRY=\$$(echo $CA_SEQ | awk '{print $NF}')"
     echo "cup $kk: drive $PLACE_DX m holding the cup (max $V_CARRY m/s)"
-    DRIVE_ACC=$A_CARRY must python3 "$PKG/scripts/drive_distance.py" $PLACE_DX $V_CARRY
-    odom_read; echo "cup $kk: odom at place x=$OX y=$OY yaw=$OYAW"
+    DRIVE_ACC=$A_CARRY must python3 "$PKG/scripts/drive_distance.py" $(trim $PLACE_DX) $V_CARRY
+    plan_pose; echo "cup $kk: odom at place x=$OX y=$OY yaw=$OYAW"
     OK=0; REASON=""; eval "$(python3 -I "$PKG/scripts/cups.py" place $kk $OX $OY $OYAW $TX $TY $TYAW "$Q_CARRY" $PICK_PITCH)"
     local TR=0 TU=0
     if [ "$OK" = 1 ]; then
@@ -92,10 +100,10 @@ print('SEG=%s SWING=%s CLOSE_T=%s V_DRIVE=%s V_CARRY=%s A_DRIVE=%s A_CARRY=%s' %
     CUP_TIMES="$CUP_TIMES $T0 $TL $TR $TU"
   done
   if [ "${CUP_RETURN:-1}" = 1 ]; then   # back out to the start (straight reverse)
-    odom_read
+    plan_pose
     D=$(python3 -I -c "print('%.4f' % (-$OX))")
     echo "back out $D m to the start"
-    DRIVE_ACC=$A_DRIVE must python3 "$PKG/scripts/drive_distance.py" $D $V_DRIVE
+    DRIVE_ACC=$A_DRIVE must python3 "$PKG/scripts/drive_distance.py" $(trim $D) $V_DRIVE
   fi
   T_TASK1=$(clk); CUP_MARKS="$CUP_MARKS end=$T_TASK1"
   odom_read; echo "odom at the end x=$OX y=$OY yaw=$OYAW"
