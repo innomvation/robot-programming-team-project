@@ -20,7 +20,7 @@ Humble(노트북)에서는 패치 없이 원본을 그대로 쓴다. 맵(`.wbt`)
 
 ## webots_ros2_limo-table-setting-map.patch — 시연 식당 맵 (유하민)
 `webots_ros2_limo`에 시연 배치 월드와 지도 장애물 도구를 더한다 (원본 `68d4fc0` 기준, Jazzy 패치 위에도 적용됨).
-- `worlds/table_setting_demo.wbt`: 방 2.2×4.2 m, 오른쪽 벽에 낮은 식탁 3개(80×60, 높이 10.5 cm), 왼쪽 벽에 식기함(60×40×5 cm, 위가 열린 통) + 수저통 4개(2.4×2.4×5 cm, 팀 시뮬과 같음)에 세워 꽂은 젓가락 4개(0.6×0.6×21 cm), 바닥 테이프 A·B·출발. 의자는 당분간 없음
+- `worlds/table_setting_demo.wbt`: 방 2.2×4.2 m, 오른쪽 벽에 낮은 식탁 3개(80×60, 높이 10.5 cm), 왼쪽 벽에 식기함(60×40×5 cm, 위가 열린 통) + 원통 수저통(지름 15 cm, 높이 20 cm) 안에 세운 젓가락 4개(0.6×0.6×21 cm), 바닥 테이프 A·B·출발. 의자는 당분간 없음
 - `add_map_obstacles` + `resource/table_setting_demo_obstacles.yaml`: 라이다보다 낮은 식탁·식기함을 저장한 SLAM 지도에 장애물로 그려 넣는다 (Nav2용)
 
 ```bash
