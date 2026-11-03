@@ -47,11 +47,12 @@ SHOULDER_Z = MOUNT_Z + J1[1] + J2_Z
 #   joint1 ID11: Operating Mode 4 (extended position) -> no register limit. ASSUMPTION: +-pi (cables).
 # The MoveIt joint_limits.yaml of omx_f has no position limits. Assumes the motor zero equals the URDF zero
 # (no Homing Offset in the xacro, state_following_offset 0.0).
+# 11-02 our follower: see docs/setup/limo_omx_teleop.md "11-02" (ID12 min 950, ID14 homing +860 and 860..3040).
 LIMITS = {
-    'joint1': (-3.1416, 3.1416),   # assumption (extended position mode has no register limit)
-    'joint2': (-1.8684, 1.6582),
+    'joint1': (-2.6047, 2.6047),   # 11-02: ID11 switched to position mode 3, limits 353..3743 (cable wound in extended mode)
+    'joint2': (-1.6843, 1.6582),   # 11-02: min register 830 -> 950 (shoulder overload when folded back)
     'joint3': (-1.5708, 1.6751),
-    'joint4': (-3.1416, 3.1401),
+    'joint4': (-1.8224, 1.5217),   # 11-02: wrist ID14 Homing Offset +860, limits 860..3040 (mechanical end ~ -1.94 / +1.65)
     'joint5': (-3.1416, 3.1401),
 }
 
@@ -109,6 +110,18 @@ def ik(x, y, z, yaw=0.0, pitch=math.pi / 2):
     q5 = q1 - yaw
     q5 = math.atan2(math.sin(q5), math.cos(q5))   # same wrist roll, wrapped into the motor's +-pi range
     return check_limits([q1, q2, q3, q4, q5])
+
+
+def ik_q5(x, y, z, q5, pitch):
+    """IK with the wrist roll fixed to q5 (no wrapping), any pitch. Used by the side grasp (q5 = 0) and the
+    lay-down after rolling the held stick over (q5 near -pi). The tool y offset follows the finger yaw q1 - q5,
+    exact for q5 = 0 or +-pi at any pitch (the offset stays horizontal)."""
+    q1 = q1_of(x, y)
+    for _ in range(3):
+        q = ik(x, y, z, yaw=q1 - q5, pitch=pitch)
+        q1 = q[0]
+    q[4] = q5
+    return check_limits(q)
 
 
 def _selftest():
