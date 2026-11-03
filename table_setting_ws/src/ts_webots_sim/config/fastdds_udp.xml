@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Fast DDS 를 UDP 로만 통신하게 한다 (공유 메모리 끔).
+     LIMO 안에서 Humble(본체, 우리 스크립트)과 Jazzy(OMX 팔 Docker, network host)가 같이 돌 때
+     공유 메모리 방식은 Fast DDS 버전이 달라 데이터가 안 넘어간다 (토픽은 보이는데 echo 가 비어 있음, 11-02 확인).
+     사용: export FASTRTPS_DEFAULT_PROFILES_FILE=<이 파일>  (run_one_chopstick.sh 는 real 모드에서 자동) -->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>udp_only</transport_id>
+      <type>UDPv4</type>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="udp_participant" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>udp_only</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>

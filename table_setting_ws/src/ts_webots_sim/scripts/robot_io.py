@@ -43,6 +43,13 @@ def settings():
     if mode not in ('sim', 'real'):
         raise SystemExit('ROBOT_MODE must be sim or real, not %r' % mode)
     s = dict(c[mode])
+    prof = os.environ.get('ROBOT_PROFILE')
+    if prof:   # 11-02: e.g. ROBOT_PROFILE=fast -> the keys of `real_fast` override `real` (proposal, not the default)
+        key = '%s_%s' % (mode, prof)
+        if key not in c:
+            raise SystemExit('ROBOT_PROFILE=%s: no section %r in robot_io.yaml' % (prof, key))
+        s.update(c[key])
+        s['profile'] = key
     for k, v in list(s.items()):
         e = os.environ.get('RIO_' + k.upper())
         if e is not None:
@@ -50,6 +57,11 @@ def settings():
     s['mode'] = mode
     s['dry'] = os.environ.get('DRY_RUN', '0') == '1'
     return s
+
+
+def rclpy_qos_best_effort():
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
+    return QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 
 def dry_state_path():
@@ -237,11 +249,70 @@ class RobotIO:
         if wait:
             time.sleep(t)
 
+    def arm_path(self, qs, t=2.0, wait=True):
+        """Move joint1..5 through the poses qs (one trajectory, points evenly spaced over t, scaled by arm_time_scale),
+        published once (the subscriber is confirmed first). 11-02: replaces one process + 3 re-publishes per pose."""
+        import omx_ik
+        qs = [[float(v) for v in q] for q in qs]
+        for q in qs:
+            if len(q) != 5:
+                raise ValueError('arm needs 5 joint values, got %d' % len(q))
+            omx_ik.check_limits(q)
+        t = float(t) * float(self.s['arm_time_scale'])
+        self.log('arm %s %d point(s) in %.2f s -> [%s]' % (self.s['arm_topic'], len(qs), t, ', '.join('%.4f' % v for v in qs[-1])))
+        if self.dry:
+            return
+        self.confirm()
+        from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+        msg = JointTrajectory()
+        msg.joint_names = list(ARM_JOINTS)
+        for i, q in enumerate(qs):
+            p = JointTrajectoryPoint()
+            p.positions = q
+            tt = t * (i + 1) / len(qs)
+            p.time_from_start.sec = int(tt)
+            p.time_from_start.nanosec = int(round((tt - int(tt)) * 1e9))
+            msg.points.append(p)
+        self._arm_pub().publish(msg)
+        if wait:
+            time.sleep(t)
+
+    def joint_position(self, name, timeout=3.0):
+        """Latest position of one joint from joint_states_topic (default /joint_states), None if none arrives."""
+        if self.dry:
+            return None
+        from sensor_msgs.msg import JointState
+        box = {}
+        sub = self.node.create_subscription(JointState, self.s.get('joint_states_topic', '/joint_states'),
+                                            lambda m: box.update(zip(m.name, m.position)), 10)
+        t_end = time.time() + timeout
+        while name not in box and time.time() < t_end:
+            self.rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.node.destroy_subscription(sub)
+        return box.get(name)
+
+    def now(self):
+        """Sim time from /clock when TS_CLOCK=sim (check scripts), else wall time."""
+        if os.environ.get('TS_CLOCK') != 'sim' or self.dry:
+            return time.time()
+        from rosgraph_msgs.msg import Clock
+        box = {}
+        sub = self.node.create_subscription(Clock, '/clock', lambda m: box.update(t=m.clock.sec + m.clock.nanosec * 1e-9),
+                                            rclpy_qos_best_effort())
+        t_end = time.time() + 3.0
+        while 't' not in box and time.time() < t_end:
+            self.rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.node.destroy_subscription(sub)
+        return box.get('t', 0.0)
+
     # ---------------- gripper
-    def gripper(self, g1, g2=None):
-        """gripper_joint_1 position (rad; + = open). g2 only for the sim forward controller (default -g1)."""
+    def gripper(self, g1, g2=None, ramp=0.0, g_from=None):
+        """gripper_joint_1 position (rad; + = open). g2 only for the sim forward controller (default -g1).
+        ramp > 0 (s): move slowly from g_from (11-02 paper cups: a fast close kicked the 5 g cup out of the fingers);
+        forward controller = interpolated targets at 20 Hz, arm_joint = trajectory time, action = final target only."""
         g1 = float(g1)
         g2 = -g1 if g2 is None else float(g2)
+        ramp = float(ramp or 0.0)
         cap = float(self.s['gripper_open_max'])
         if g1 > cap + 1e-9:
             raise ValueError('gripper %.3f above gripper_open_max %.3f (refused)' % (g1, cap))
@@ -252,7 +323,7 @@ class RobotIO:
             self.log('gripper action %s position=%.3f max_effort=%.1f' % (
                 self.s['gripper_action'], g1, float(self.s['gripper_max_effort'])))
         elif kind == 'arm_joint':
-            self.log('gripper %s gripper_joint_1=%.3f in %.1f s' % (self.s['arm_topic'], g1, float(self.s['gripper_time'])))
+            self.log('gripper %s gripper_joint_1=%.3f in %.1f s' % (self.s['arm_topic'], g1, max(ramp, float(self.s['gripper_time']))))
         else:
             raise ValueError('unknown gripper type %r (forward | action | arm_joint)' % kind)
         if self.dry:
@@ -263,6 +334,12 @@ class RobotIO:
             if self._pub_grip is None:
                 self._pub_grip = self.node.create_publisher(Float64MultiArray, self.s['gripper_topic'], 10)
                 self._wait_sub(self._pub_grip, self.s['gripper_topic'])
+            if ramp > 0 and g_from is not None:
+                n = max(1, int(ramp * 20))
+                for i in range(1, n + 1):
+                    a = float(g_from) + (g1 - float(g_from)) * i / n
+                    self._pub_grip.publish(Float64MultiArray(data=[a, -a if g2 == -g1 else g2]))
+                    time.sleep(ramp / n)
             m = Float64MultiArray(data=[g1, g2])
             for i in range(int(self.s['gripper_repeat'])):
                 if i:
@@ -271,7 +348,7 @@ class RobotIO:
         elif kind == 'action':
             self._gripper_action(g1)
         else:   # follower_ai: partial goal with only gripper_joint_1 (allow_partial_joints_goal: true)
-            t = float(self.s['gripper_time'])
+            t = max(ramp, float(self.s['gripper_time']))
             self._arm_pub().publish(self._traj(['gripper_joint_1'], [g1], t))
             time.sleep(t)
 

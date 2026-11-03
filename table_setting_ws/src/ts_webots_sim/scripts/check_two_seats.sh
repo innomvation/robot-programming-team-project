@@ -178,6 +178,13 @@ for k in (1, 2):
     ax, ay, ayaw = f(r, 'limo_x'), f(r, 'limo_y'), f(r, 'limo_yaw_deg')
     print(f"drift at home after trip {k}: odom x={ox:+.4f} y={oy:+.4f} yaw={oyaw:+.2f}deg | actual x={ax:+.4f} y={ay:+.4f} yaw={ayaw:+.2f}deg"
           f" | error {math.hypot(ax-ox, ay-oy)*100:.1f} cm, {((ayaw-oyaw+180)%360)-180:+.2f} deg")
+nb = [float(r['nb_disp_max']) for r in rows if r.get('nb_disp_max') not in (None, '', 'nan')]
+if nb:
+    tc1 = T[1] if T[1] else t_end
+    at_close = [float(r['nb_disp_max']) for r in rows if float(r['t']) <= tc1 and r.get('nb_disp_max') not in (None, '', 'nan')]
+    fh = sum(1 for r in rows if int(r.get('fing_holder') or 0))
+    print(f"other sticks in the cup: max displacement until the grasp closed={max(at_close or [0])*100:.1f} cm, whole run={max(nb)*100:.1f} cm,"
+          f" at the end={nb[-1]*100:.1f} cm  (finger contact with cup/other sticks: {fh} samples; the cup is static)")
 crit = ('inside the seat, error <= 2 cm, yaw error <= 10 deg, still, no arm-link contact' if lay else
         'inside the seat, error <= 3 cm, still after release and at the end')
 print('RESULT ->', 'PASS' if allok else 'FAIL', '(every run seat: ' + crit + ')')
