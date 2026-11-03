@@ -180,6 +180,23 @@ PROTO OmxFArm [
                                     endPoint DEF LINK5 Solid {  # DEF lets the supervisor probe read the wrist pose (IK check)
                                       translation 0.028700 0.000000 0.000000
                                       children [
+                                        # USB camera on the wrist bracket (no depth). Placed on the lens cylinder that is already
+                                        # in follower_06_pan_Revised.stl: lens front centre (49.1, -0.3, 36.1) mm in this link,
+                                        # axis (0.8, 0, -0.6) = pitched 36.9 deg down, radius 6.5 mm (fitted from the mesh).
+                                        # Webots cameras look along +x (FLU). Resolution/FOV: 확인 필요 (placeholder 640x480, ~70 deg).
+                                        Pose {
+                                          translation 0.0491 -0.0003 0.0361
+                                          rotation 0 1 0 0.6435
+                                          children [
+                                            Camera {
+                                              name "wrist_camera"
+                                              fieldOfView 1.22
+                                              width 640
+                                              height 480
+                                              near 0.01
+                                            }
+                                          ]
+                                        }
                                         Transform {
                                           scale 0.001000 0.001000 0.001000
                                           children [
