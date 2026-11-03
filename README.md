@@ -18,7 +18,8 @@
 | [CLAUDE.md](CLAUDE.md) | 팀·AI 공용 요약: 확정 결정, 환경, 규칙 |
 | [docs/design/overview.md](docs/design/overview.md) | 시나리오, 시스템 구조, 기술 스택, 일정 |
 | [docs/design/evaluation.md](docs/design/evaluation.md) | 교수님 평가 기준 요약 |
-| [docs/adr/README.md](docs/adr/README.md) | 설계 결정 기록 (ADR-1~7) |
+| [docs/adr/README.md](docs/adr/README.md) | 설계 결정 기록 (ADR-1~8) |
+| [docs/setup/real_measurements.md](docs/setup/real_measurements.md) | 실물 환경 측정표 (시뮬과 실물 치수 맞추기) |
 | [docs/status/](docs/status/) | 날짜별 진행 기록 |
 | [docs/setup/sim_code_on_real_limo.md](docs/setup/sim_code_on_real_limo.md) | 시뮬 코드로 실물 LIMO(바퀴·팔·그리퍼) 움직이기, 따라 하기 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 협업 규칙: 브랜치(`dev`), 커밋, PR |
