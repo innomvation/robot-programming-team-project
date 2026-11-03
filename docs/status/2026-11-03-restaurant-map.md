@@ -9,9 +9,10 @@
 - 지도 장애물 파일에 식기함 추가 (아래 참고).
 - 식탁 높이 10.5 cm는 실물에서 맞출 예정이라 그대로 뒀다.
 - Webots R2025a에서 3초 돌려 젓가락 4개가 모두 똑바로 서 있는 것 확인 (z 0.120 m, 기울기 0). 패치는 원본 `68d4fc0` 위, Jazzy 패치 위 둘 다 `git am` 되는 것 확인.
+- SLAM 지도 다시 만듦 (Webots + cartographer, Jazzy): 출발 테이프에서 통로 가운데로 3 m 갔다가 돌아온 뒤 `map_saver_cli`로 저장 → `add_map_obstacles`로 식탁 3개·식기함을 그려 넣음. 결과 `~/maps/table_setting_demo.yaml`(방 벽만), `~/maps/table_setting_demo_nav.yaml`(Nav2용, 98×58 칸, 0.05 m). 예전 10-29 지도는 `~/maps/old_2026-10-29/`로 옮겨 둠. 지도 파일은 저장소에 없고 각자 PC에서 만든다.
 
 ## 확인 필요
 - 실물 젓가락 C1·C2(길이·굵기)를 재면 월드의 `CHOPSTICK_GEOM` 크기를 그 값으로 바꾼다 (지금은 팀 시뮬 값 21 cm × 0.6 cm).
 - 수저통이 식기함 바닥(1 cm) 위에 있어서 젓가락 윗끝이 22.5 cm다 (팀 시뮬은 바닥에 두어 21.5 cm).
 - 11-02 팀장 결정으로 팀 시뮬의 데모 물체가 젓가락 → 종이컵으로 바뀐 기록이 있다 (`docs/status/2026-11-02-sim-bulk-holder.md`). 이 맵은 요청대로 세워 꽂은 젓가락으로 맞췄으니, 맵에 종이컵도 필요한지 팀에 확인.
-- 식기함 벽이 15 cm → 5 cm로 낮아져 라이다(11.1 cm)에 더 이상 안 잡힌다. 그래서 `table_setting_demo_obstacles.yaml`에 식기함(지도 좌표 중심 (1.6, 0.8), 0.4×0.6 m)을 추가했다. `~/maps/table_setting_demo*.pgm`(10-29 SLAM 지도)은 다시 만들고 `add_map_obstacles`로 식탁·식기함을 그려 넣어야 한다.
+- 식기함 벽이 15 cm → 5 cm로 낮아져 라이다(11.1 cm)에 더 이상 안 잡힌다. 그래서 `table_setting_demo_obstacles.yaml`에 식기함(지도 좌표 중심 (1.6, 0.8), 0.4×0.6 m)을 추가했다. SLAM 지도는 아래처럼 다시 만들었다.
