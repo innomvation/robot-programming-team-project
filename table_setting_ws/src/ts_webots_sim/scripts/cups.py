@@ -150,7 +150,20 @@ def contact_geom(kk, pitch):
 def close_cmd(kk, pitch):
     """Close a little past the contact angle (squeeze in m of pad travel, ~0.12 m/rad): gentle in a current-limited
     real gripper (확인 필요), full stall torque in the sim."""
+    if _real() and CU.get('real_close_cmd') is not None:
+        return CU['real_close_cmd']          # measured on the real gripper (11-03)
     return contact_geom(kk, pitch)[0] - CU['squeeze'] / 0.12
+
+
+def _real():
+    return os.environ.get('ROBOT_MODE', '') == 'real'
+
+
+def grasp_min(kk, pitch):
+    """gripper_joint_1 at/above this after closing = the cup is between the pads (blocked)."""
+    if _real() and CU.get('real_grasp_min') is not None:
+        return CU['real_grasp_min']
+    return contact_geom(kk, pitch)[0] - CU.get('grasp_check_below', 0.025)
 
 
 def initial_cups():
@@ -600,7 +613,7 @@ def main(a):
             print('OK=0\nREASON=%s' % shlex.quote('pick cup %d: %s' % (kk, why))); return 0
         g_c = contact_geom(kk, math.radians(info['pitch_deg']))[0]
         print('OK=1\nPITCH=%g\nGRIP_CLOSE_K=%.3f\nGRASP_MIN=%.3f\nGRASP_ZW=%.4f\nLIFT_ZW=%.4f\nCARRY_ZW=%.4f\nMARGIN=%.3f' % (
-            info['pitch_deg'], info['close'], g_c - CU.get('grasp_check_below', 0.025), info['grasp_zw'], info['lift_zw'],
+            info['pitch_deg'], info['close'], grasp_min(kk, math.radians(info['pitch_deg'])), info['grasp_zw'], info['lift_zw'],
             info['carry_zw'], info['margin']))
         names = [n for n, *_ in seq if n != 'START']
         for n, q, _, _ in seq:
