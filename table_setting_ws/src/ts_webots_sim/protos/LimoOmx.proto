@@ -7,6 +7,7 @@
 
 PROTO LimoOmx [
   field  MFNode      armSlot         []
+  field  SFVec3f     armMount        0 0 0.06        # OMX-F base on the body (config/environment.yaml D1-D3; 0.06 is a guess)
   field  SFVec3f     translation     0 0 0
   field  SFRotation  rotation        0 0 1 0
   field  SFString    name            "LimoFourDiff"  # Is `Robot.name`.
@@ -28,8 +29,8 @@ PROTO LimoOmx [
     synchronization IS synchronization
     selfCollision IS selfCollision
     children [
-      Pose {  # OMX-F mount on top of the body (height is a guess)
-        translation 0 0 0.06
+      Pose {  # OMX-F mount on top of the body (armMount field, default height is a guess)
+        translation IS armMount
         children IS armSlot
       }
       # Base body visual mesh
@@ -38,7 +39,7 @@ PROTO LimoOmx [
         rotation 0.000000 0.000000 1.000000 1.570000
         children [
           DEF limo_base_visual CadShape {
-            url "https://raw.githubusercontent.com/inmo-jang/webots_ros2_limo/main/protos/meshes/limo_base.dae"
+            url "meshes/limo_base.dae"
           }
         ]
       }
@@ -215,7 +216,7 @@ PROTO LimoOmx [
           translation 0.100000 0.065000 -0.100000
           children [
             DEF limo_wheel_visual CadShape {
-              url "https://raw.githubusercontent.com/inmo-jang/webots_ros2_limo/main/protos/meshes/limo_wheel.dae"
+              url "meshes/limo_wheel.dae"
             }
           ]
           name "front_left_wheel_link"

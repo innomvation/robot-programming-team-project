@@ -26,7 +26,21 @@ finger pads) and the held stick are sampled as points and checked against the LI
 lidar, wheels; ARM_MARGIN) and the table top (TABLE_MARGIN), along every joint-space segment the controller
 interpolates (12 samples per move).
 
+2026-11-02 (real arm limits, round cup with several sticks): SIDE GRASP. The 10-31 top-down grasp still reaches the
+grasp height, but lifting the stick out of the 10.5 cm cup (tool 0.285) needs joint4 1.55 > 1.5217 and the pitch-0
+lay-down needs joint4 ~ -1.85 < -1.8224 (omx_ik LIMITS). Now:
+  pick: gripper tilted GRASP_PITCH (10 deg) below horizontal, fingers closing across the stick's thin side (q5 = 0),
+        opened above the target stick, straight down to grasp_zw, close, straight up until the stick bottom is
+        rim_clear above the cup rim, on up to the carry height (`side_place.py pick`, cup checked as an obstacle).
+  lay:  at the side-high pose roll the wrist 90 deg (q5 0 -> LAY_ROLL/2, the stick lies along the table edge), tilt
+        to LAY_PITCH = 90 - GRASP_PITCH (gripper nearly vertical) while moving over the release point, roll the last
+        90 deg (q5 -> LAY_ROLL ~ -pi): the stick is horizontal along the arm's radial direction, top end towards the
+        robot, centre CENTER_AHEAD (0.065) beyond the tool point. Never upside down (see lay_sequence_side). Lower in
+        steps, open with the fingertips LAY_TIP_CLEAR above the table.
+GRASP_PITCH_DEG=90 (env or config grasp.grasp_pitch_deg) = the 10-31 behaviour (top-down grasp, pitch-0 lay-down).
+
 usage:
+  side_place.py pick BX BY OX OY OYAW         side-grasp pick poses for the stick at base (BX, BY), odom pose (cup check)
   side_place.py depth TX TY TYAW              reachable stick-centre depth (from the table edge) per mode, seats 1/2
   side_place.py points TX TY TYAW             seat 1/2 cutlery points (right of the plate, as deep as reachable)
   side_place.py approach PX PY TX TY TYAW     side-on plan: SIGMA, waypoint S, final pose F, leg length
@@ -47,18 +61,43 @@ import omx_ik as k  # noqa: E402
 import lay_place as lp  # noqa: E402
 import seats as st  # noqa: E402
 import base_pose as bp  # noqa: E402
+import env_config  # noqa: E402
 
 E = lambda n, d: float(os.environ.get(n, d))
-LIMO_Z = 0.145
-TABLE_TOP = 0.09
-STICK_LEN = 0.21
-GRIP_FROM_TOP = E('GRIP_FROM_TOP', 0.025)          # tool point below the stick's top end (team lead: grasp near the top)
+_D = env_config.derived()
+LIMO_Z = _D['limo_z']                              # LIMO body origin height (LIMO model)
+TABLE_TOP = _D['table_top']                        # config A1 (sim 0.09)
+STICK_LEN = _D['stick_len']                        # config C1 (sim 0.21)
+GRIP_FROM_TOP = E('GRIP_FROM_TOP', _D['grip_from_top'])   # tool point below the stick's top end (team lead: grasp near the top)
 GRIP_TO_BOTTOM = STICK_LEN - GRIP_FROM_TOP         # 0.185
 CENTER_AHEAD = GRIP_TO_BOTTOM - STICK_LEN / 2      # 0.080
 LAY_AXIS_CLEAR = E('LAY_AXIS_CLEAR', 0.024)        # stick axis above the table top at release (real finger mesh 21.3 mm)
-ZL = TABLE_TOP + LAY_AXIS_CLEAR - LIMO_Z           # tool z at release (base frame)
+ZL = TABLE_TOP + LAY_AXIS_CLEAR - LIMO_Z           # tool z at release (base frame), top-down grasp (side grasp: below)
 HIGH_ZB = E('HIGH_ZB', 0.18)                       # carry height (base frame): stick bottom at world 0.14
-HIGH_R = 0.2096 - k.J1[0]                          # carry radius from the joint1 axis (= the front carry pose)
+FRONT_CARRY = (k.J1[0] + 0.22085, k.J1_Y - 0.0016)   # front carry tool point (base frame; sim (0.2096, -0.0016))
+# 11-02 side grasp (module docstring). GRASP_PITCH 90 deg = the 10-31 top-down grasp.
+GRASP_PITCH = math.radians(E('GRASP_PITCH_DEG', _D['grasp_pitch_deg']))
+SIDE_GRASP = GRASP_PITCH < math.radians(45)
+TOOL_PT = (0.09193, -0.0016, 0.0)                  # end_effector_link in the link5 frame (between the fingertips)
+# held stick in the link5 frame: vertical in the world at the grasp (q5 = 0) -> direction of its TOP end
+STICK_DIR_L = (-math.sin(GRASP_PITCH), 0.0, math.cos(GRASP_PITCH))
+PAD_INSET = E('PAD_INSET', _D['pad_inset']) if SIDE_GRASP else 0.0   # tool beyond the stick axis (pad centre on the stick)
+STICK_OFF_L = (-PAD_INSET * math.cos(GRASP_PITCH), 0.0, -PAD_INSET * math.sin(GRASP_PITCH))
+STICK_R = max(_D['stick_width'], _D['stick_thick']) / 2 if SIDE_GRASP else 0.003
+# lay-down: roll the wrist over (side grasp) and tilt so the stick is horizontal. joint5 limit -3.1416..3.1401:
+# keep LAY_ROLL_MARGIN (0.02 rad, ~1.1 deg stick yaw) inside the -pi end
+LAY_ROLL = -(math.pi - E('LAY_ROLL_MARGIN', 0.02)) if SIDE_GRASP else 0.0
+LAY_PITCH = (math.pi / 2 - GRASP_PITCH) if SIDE_GRASP else (GRASP_PITCH - math.pi / 2)
+LAY_TIP_CLEAR = E('LAY_TIP_CLEAR', 0.013)          # side grasp: tool point above the table at release (pads 8 mm above)
+LAY_HIGH_ZB = E('LAY_HIGH_ZB', 0.10)               # side grasp: tool z (base) where the tilt ends, then straight down
+STEP = 0.03                                        # Cartesian steps (keep the joint-space moves near straight lines)
+CUP_MARGIN = E('CUP_MARGIN', 0.010)
+GRASP_ZW = E('GRASP_ZW', _D['grasp_zw'])           # tool height (world) at the grasp: config B5 - grip_from_top
+LIFT_ZW = E('LIFT_ZW', _D['lift_zw'])              # stick bottom rim_clear above the cup rim
+ABOVE_DZ = E('PICK_ABOVE_DZ', _D['above_dz'])
+if SIDE_GRASP:
+    ZL = TABLE_TOP + LAY_TIP_CLEAR - LIMO_Z        # tool z at release (base frame), side grasp
+HIGH_R = FRONT_CARRY[0] - k.J1[0]                  # carry radius from the joint1 axis (= the front carry pose)
 HALF_L, HALF_W = 0.145, 0.110                      # wheel footprint (protos/LimoOmx.proto: wheels x +-0.1 r 0.045, y to +-0.11)
 R_TURN = math.hypot(HALF_L, HALF_W)
 CLEAR = E('SIDE_CLEAR', 0.010)                     # wheels to table edge at the final pose (drive clearance + leg error)
@@ -93,7 +132,7 @@ def _R(axis, a):
 
 def frames(q):
     q1, q2, q3, q4, q5 = q
-    f1 = _T(0, 0, k.MOUNT_Z) @ _T(k.J1[0], 0, k.J1[1]) @ _R('z', q1)
+    f1 = _T(0, 0, k.MOUNT_Z) @ _T(k.J1[0], k.J1_Y, k.J1[1]) @ _R('z', q1)
     f2 = f1 @ _T(0, 0, k.J2_Z) @ _R('y', q2)
     f3 = f2 @ _T(k.A[0], 0, k.A[1]) @ _R('y', q3)
     f4 = f3 @ _T(k.L2, 0, 0) @ _R('y', q4)
@@ -130,20 +169,37 @@ def arm_points(q, holding):
         for p in pts:
             out.append((m[:3, :3] @ np.array(p) + m[:3, 3], r, tag))
     if holding:
-        m = fr[4]
-        tool = m[:3, :3] @ np.array([0.09193, 0, 0]) + m[:3, 3]
-        ax = m[:3, 0]
-        for t in np.linspace(-GRIP_FROM_TOP, GRIP_TO_BOTTOM, 23):
-            out.append((tool + t * ax, 0.003, 'stick'))
+        a0, d = held_stick(q, fr)
+        for t in np.linspace(-GRIP_TO_BOTTOM, GRIP_FROM_TOP, 23):
+            out.append((a0 + t * d, STICK_R, 'stick'))
     return out
 
 
-def collisions(q, holding, pose, g, release=False):
-    """List of 'tag-obstacle' hits for one joint vector. pose = base (x, y, yaw) in the world."""
+def held_stick(q, fr=None):
+    """(point on the held stick's axis at the grip, unit vector to its TOP end), base frame."""
+    m = (fr or frames(q))[4]
+    R = m[:3, :3]
+    tool = R @ np.array(TOOL_PT) + m[:3, 3]
+    return tool + R @ np.array(STICK_OFF_L), R @ np.array(STICK_DIR_L)
+
+
+def stick_centre(q):
+    a0, d = held_stick(q)
+    return a0 - (STICK_LEN / 2 - GRIP_FROM_TOP) * d, d
+
+
+def collisions(q, holding, pose, g, release=False, cup=False):
+    """List of 'tag-obstacle' hits for one joint vector. pose = base (x, y, yaw) in the world.
+    cup=True: also the holder cup (config B1, B3, B4) for the arm links and pads (the held stick starts inside it)."""
     hits = set()
     x0, y0, yaw = pose
     c, s = math.cos(yaw), math.sin(yaw)
     for p, r, tag in arm_points(q, holding):
+        if cup and tag != 'stick':
+            wx, wy, wz = x0 + c * p[0] - s * p[1], y0 + s * p[0] + c * p[1], p[2] + LIMO_Z
+            if (math.hypot(wx - _D['cup_xy'][0], wy - _D['cup_xy'][1]) <= _D['cup_outer_r'] + r + CUP_MARGIN
+                    and wz <= _D['rim_z'] + r + CUP_MARGIN):
+                hits.add('%s-cup' % tag)
         for name, bc, bh in LIMO_BOXES:
             if tag in ('link2',) and name == 'body':
                 continue   # link2 sits on top of the body (mount), it can only touch the body by folding back
@@ -158,19 +214,89 @@ def collisions(q, holding, pose, g, release=False):
     return sorted(hits)
 
 
-def path_hits(seq, pose, g, n=12):
+def path_hits(seq, pose, g, n=12, cup=False):
     """seq = [(name, q, holding)]; joint-space interpolation between consecutive poses (the trajectory controller)."""
     for (n0, a, _), (n1, b, h) in zip(seq, seq[1:]):
         for t in np.linspace(0, 1, n + 1)[1:]:
             q = [a[i] + (b[i] - a[i]) * t for i in range(5)]
-            hit = collisions(q, h, pose, g, release=(n1 == 'PLACE' and t == 1.0))
+            hit = collisions(q, h, pose, g, release=(n1 == 'PLACE' and t == 1.0), cup=cup)
             if hit:
                 return '%s->%s (t=%.2f): %s' % (n0, n1, t, ','.join(hit))
     return ''
 
 
 def q_high_front():
-    return k.ik(0.2096, -0.0016, HIGH_ZB, yaw=0.0)
+    if SIDE_GRASP:
+        return k.ik_q5(FRONT_CARRY[0], FRONT_CARRY[1], HIGH_ZB, 0.0, GRASP_PITCH)
+    return k.ik(FRONT_CARRY[0], FRONT_CARRY[1], HIGH_ZB, yaw=0.0)
+
+
+def _steps(z0, z1):
+    """Heights from z0 towards z1 in STEP increments, ending exactly at z1 (z0 excluded)."""
+    n = max(1, int(math.ceil(abs(z1 - z0) / STEP - 1e-9)))
+    return [z0 + (z1 - z0) * i / n for i in range(1, n + 1)]
+
+
+def pick_sequence(bx, by):
+    """Side grasp of the standing stick at base (bx, by): [(name, q, holding)], gripper GRASP_PITCH below horizontal,
+    q5 = 0 (fingers close across the thin side, tangential to joint1). Open at PK_HIGH, close at PK_GRASP."""
+    q1 = k.q1_of(bx, by)
+    tx, ty = bx + PAD_INSET * math.cos(q1), by + PAD_INSET * math.sin(q1)
+    zg, zl = GRASP_ZW - LIMO_Z, LIFT_ZW - LIMO_Z
+    za = zg + ABOVE_DZ
+    ik = lambda z: k.ik_q5(tx, ty, z, 0.0, GRASP_PITCH)
+    seq = [('PK_HIGH', ik(HIGH_ZB), False)]
+    for i, z in enumerate(_steps(HIGH_ZB, za)[:-1]):
+        seq.append(('PK_D%d' % (i + 1), ik(z), False))
+    seq.append(('PK_ABOVE', ik(za), False))
+    for i, z in enumerate(_steps(za, zg)[:-1]):
+        seq.append(('PK_DN%d' % (i + 1), ik(z), False))
+    seq.append(('PK_GRASP', ik(zg), True))
+    for i, z in enumerate(_steps(zg, zl)[:-1]):
+        seq.append(('PK_L%d' % (i + 1), ik(z), True))
+    seq.append(('PK_LIFT', ik(zl), True))
+    for i, z in enumerate(_steps(zl, HIGH_ZB)):
+        seq.append(('PK_UP%d' % (i + 1), ik(z), True))
+    seq.append(('PK_FRONT', q_high_front(), True))
+    return seq, dict(tool=(tx, ty), q1_deg=math.degrees(q1))
+
+
+def lay_pose(cx, cy, zt, q5, pitch):
+    """Joint vector that puts the held stick's centre over base (cx, cy) with the tool point at height zt."""
+    q1 = k.q1_of(cx, cy)
+    tx, ty = cx - CENTER_AHEAD * math.cos(q1), cy - CENTER_AHEAD * math.sin(q1)
+    for _ in range(5):
+        q = k.ik_q5(tx, ty, zt, q5, pitch)
+        c, _ = stick_centre(q)
+        tx, ty = tx + cx - c[0], ty + cy - c[1]
+    q = k.ik_q5(tx, ty, zt, q5, pitch)
+    return q, tx, ty
+
+
+def lay_sequence_side(cx, cy, hx, hy):
+    """Side-grasp lay-down (module docstring): roll over at the side-high pose, tilt to LAY_PITCH while moving over
+    the release point, straight down, release, straight up, roll back."""
+    qs = k.ik_q5(hx, hy, HIGH_ZB, 0.0, GRASP_PITCH)
+    _, tx, ty = lay_pose(cx, cy, ZL, LAY_ROLL, LAY_PITCH)
+    ik = lambda z: k.ik_q5(tx, ty, z, LAY_ROLL, LAY_PITCH)
+    # Never turn the held stick upside down (11-02 run 3 trial 2: rolled 180 deg at the side-high pose, the stick stood
+    # inverted above the fingers - an inverted pendulum about the closing axis - tipped over and the physics exploded).
+    # Roll 90 deg first (stick horizontal along the table edge, lying on the lower finger), tilt down with that roll,
+    # then the last 90 deg over the release point. Any slip in the fingers then lets the long end droop (stable).
+    r1 = LAY_ROLL / 2
+    seq = [('SIDE_HIGH', qs, True), ('ROLL1', k.ik_q5(hx, hy, HIGH_ZB, r1, GRASP_PITCH), True)]
+    for i, f in enumerate((1 / 3, 2 / 3, 1.0)):
+        x, y, z = hx + (tx - hx) * f, hy + (ty - hy) * f, HIGH_ZB + (LAY_HIGH_ZB - HIGH_ZB) * f
+        seq.append(('TILT%d' % (i + 1), k.ik_q5(x, y, z, r1, GRASP_PITCH + (LAY_PITCH - GRASP_PITCH) * f), True))
+    seq.append(('ROLL2', ik(LAY_HIGH_ZB), True))
+    zs = [z for z in _steps(LAY_HIGH_ZB, ZL + lp.PRE_DZ)[:-1]]
+    for i, z in enumerate(zs):
+        seq.append(('DOWN%d' % (i + 1), ik(z), True))
+    seq += [('PRE', ik(ZL + lp.PRE_DZ), True), ('PLACE', ik(ZL), True), ('UP', ik(ZL + lp.UP_DZ), False)]
+    for i, z in enumerate(_steps(ZL + lp.UP_DZ, LAY_HIGH_ZB)):
+        seq.append(('RAISE%d' % (i + 1), ik(z), False))
+    seq.append(('SIDE_HIGH_EMPTY', qs, False))
+    return seq, (tx, ty)
 
 
 def to_base(px, py, pose):
@@ -184,13 +310,23 @@ def lay_sequence(px, py, pose, center_ahead=None, side=True):
     """Arm poses for laying the stick (centre at world px, py) down from a base pose. Returns (seq, info) or raises."""
     ca = CENTER_AHEAD if center_ahead is None else center_ahead
     cx, cy = to_base(px, py, pose)
-    q1 = math.atan2(cy, cx - k.J1[0])
+    q1 = k.q1_of(cx, cy)
     qf = q_high_front()
+    if SIDE_GRASP:
+        if not side:
+            raise ValueError('side grasp: head-on lay-down not implemented')
+        hx, hy = k.J1[0] + HIGH_R * math.cos(q1), k.J1_Y + HIGH_R * math.sin(q1)
+        body, (tx, ty) = lay_sequence_side(cx, cy, hx, hy)
+        seq = [('HIGH_FRONT', qf, True)] + body + [('HIGH_FRONT_EMPTY', qf, False)]
+        qp = dict((n, q) for n, q, _ in seq)['PLACE']
+        c, d = stick_centre(qp)
+        yaw_w = math.degrees(pose[2] + math.atan2(-d[1], -d[0]))   # stick heading from the top end to the bottom end
+        return seq, dict(q1_deg=math.degrees(q1), tool=(tx, ty), yaw_w=yaw_w)
     if side:
-        hx, hy = k.J1[0] + HIGH_R * math.cos(q1), HIGH_R * math.sin(q1)
+        hx, hy = k.J1[0] + HIGH_R * math.cos(q1), k.J1_Y + HIGH_R * math.sin(q1)
         qs = k.ik(hx, hy, HIGH_ZB, yaw=q1)
     else:
-        hx, hy, qs = 0.2096, -0.0016, qf
+        hx, hy, qs = FRONT_CARRY[0], FRONT_CARRY[1], qf
     _, tx, ty, ps = lp.poses(cx, cy, ZL, hx, hy, HIGH_ZB, center_ahead=ca)
     seq = [('HIGH_FRONT', qf, True)]
     if side:
@@ -343,9 +479,12 @@ def main(a):
             for kk, ut in cols.items():
                 wx, wy = st.to_world(g, ut, 0)
                 print('seat %d column u=%.3f (world y=%.3f):' % (kk, ut, wy))
-                for label, mode, ca in (('side-on lay-down, near-top grasp', 'side', None),
-                                        ('head-on lay-down, near-top grasp', 'front', None),
-                                        ('head-on lay-down, old grasp (5.3 cm below top)', 'front', 0.1567 - STICK_LEN / 2)):
+                modes = (('side-on lay-down, near-top grasp', 'side', None),
+                         ('head-on lay-down, near-top grasp', 'front', None),
+                         ('head-on lay-down, old grasp (5.3 cm below top)', 'front', 0.1567 - STICK_LEN / 2))
+                if SIDE_GRASP:
+                    modes = (('side-on lay-down, side grasp (11-02)', 'side', None),)
+                for label, mode, ca in modes:
                     vs, why = depth_range(ut, g, mode, ca)
                     iv = intervals(vs)
                     print('  %-48s centre depth %s' % (label, fmt(iv)))
@@ -423,9 +562,30 @@ def main(a):
             print('LQ_%s="[%s]"' % (nm, ', '.join('%.4f' % v for v in q)))
         print('L_SEQ=%s' % shlex.quote(' '.join(names)))
         return
+    if cmd == 'pick':
+        bx, by, ox, oy, oyaw = map(float, a[1:6])
+        pose = (ox, oy, math.radians(oyaw))
+        g = st.geometry(_D['table_x'], _D['table_y'], _D['table_yaw_deg'])
+        try:
+            seq, info = pick_sequence(bx, by)
+        except ValueError as e:
+            print('OK=0'); print('REASON=%s' % shlex.quote('IK (pick): %s' % e)); return
+        # the pick happens beside the cup; the table is far away but checked too
+        h = path_hits(seq, pose, g, cup=True)
+        print('OK=%d' % (0 if h else 1))
+        if h:
+            print('REASON=%s' % shlex.quote('collision (pick): ' + h))
+        names = []
+        for name, q, _ in seq:
+            names.append(name)
+            print('%s="[%s]"' % (name, ', '.join('%.4f' % v for v in q)))
+        print('PK_SEQ=%s' % shlex.quote(' '.join(names)))
+        print('PK_TOOL="%.4f %.4f"\nPK_GRASP_ZW=%.4f\nPK_LIFT_ZW=%.4f\nPK_PITCH_DEG=%.1f' % (
+            info['tool'][0], info['tool'][1], GRASP_ZW, LIFT_ZW, math.degrees(GRASP_PITCH)))
+        return
     if cmd == 'check':
         q = list(map(float, a[1:6]))
-        g = st.geometry(0.97, 0, 0)
+        g = st.geometry(_D['table_x'], _D['table_y'], _D['table_yaw_deg'])
         print(collisions(q, True, (0, 0, 0), g))
         return
     print(__doc__)

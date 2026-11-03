@@ -36,13 +36,13 @@ DOWN_STEP = 0.03                                    # Cartesian steps keep the I
 
 def poses(cx, cy, ztool, hx, hy, hz, center_ahead=None):
     ca = CENTER_AHEAD if center_ahead is None else center_ahead
-    q1 = math.atan2(cy, cx - k.J1[0])                 # radial direction of the stick centre
+    q1 = k.q1_of(cx, cy)                 # radial direction of the stick centre
     tx, ty = cx - ca * math.cos(q1), cy - ca * math.sin(q1)
     out = []
     # tilt at the carry height, moving the tool from the carry point to above the release point
     for name, frac, pitch in (('TILT60', 1 / 3, math.radians(60)), ('TILT30', 2 / 3, math.radians(30)), ('TILT0', 1.0, 0.0)):
         x, y = hx + (tx - hx) * frac, hy + (ty - hy) * frac
-        yaw = math.atan2(y, x - k.J1[0])             # q5 = 0: fingers close horizontally across the stick
+        yaw = k.q1_of(x, y)             # q5 = 0: fingers close horizontally across the stick
         out.append((name, k.ik(x, y, hz, yaw=yaw, pitch=pitch)))
     zs, z = [], hz - DOWN_STEP
     while z > ztool + PRE_DZ + 1e-9:

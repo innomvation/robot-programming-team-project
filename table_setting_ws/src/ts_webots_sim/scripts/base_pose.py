@@ -21,10 +21,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import omx_ik as k  # noqa: E402
+import env_config  # noqa: E402
 
 E = lambda n, d: float(os.environ.get(n, d))
-LIMO_Z = 0.145
-TABLE_TOP, TX0, TX1, TY = 0.09, 0.67, 1.27, 0.40
+_D = env_config.derived()
+LIMO_Z = _D['limo_z']
+# table box (config A1, A2, A4; axis-aligned, sim 0.09 / 0.67 / 1.27 / 0.40)
+TABLE_TOP, TX0, TX1, TY = _D['table_top'], _D['table_x0'], _D['table_x1'], _D['table_half_y']
 ZP = E('TABLE_TOP', TABLE_TOP) + 0.1567 + E('PLACE_MARGIN', 0.005) - LIMO_Z   # tool z at release (base frame)
 ZPRE, ZUP = ZP + 0.05, ZP + 0.043
 # Standing-release fall offsets (end - release point, base frame), measured 2026-10-30 with the gripper opening
@@ -49,7 +52,7 @@ MARGIN_GOOD = 0.010
 
 
 def ikq(x, y, z):
-    q1 = math.atan2(y, x - k.J1[0])
+    q1 = k.q1_of(x, y)
     yaw = round(q1 / (math.pi / 2)) * (math.pi / 2)
     return k.ik(x, y, z, yaw=yaw)
 
@@ -64,7 +67,7 @@ def rmax(z):
         for _ in range(40):
             m = (lo + hi) / 2
             try:
-                k.ik(k.J1[0] + m, 0.0, z)
+                k.ik(k.J1[0] + m, k.J1_Y, z)
                 lo = m
             except ValueError:
                 hi = m
@@ -78,7 +81,7 @@ def release(rx, ry, s):
         return rx - FALL_DX_POS, ry - FALL_DY
     by = ry + FALL_DY_NEG
     bx0 = rx - FALL_DX_NEG
-    q1 = math.atan2(by, bx0 - k.J1[0])
+    q1 = k.q1_of(bx0, by)
     return bx0 + KX_NEG * q1, by
 
 
@@ -86,7 +89,7 @@ def poses(bx, by, s):
     """IK for pre / place / up / nudge; returns (dict, margin) or raises ValueError."""
     pts = {'PRE': (bx, by, ZPRE), 'PLACE': (bx, by, ZP), 'UP': (bx, by, ZUP), 'NUDGE': (bx, by + s * NUDGE_DY, ZP)}
     q = {n: ikq(*p) for n, p in pts.items()}
-    margin = min(rmax(p[2]) - math.hypot(p[0] - k.J1[0], p[1]) for p in pts.values())
+    margin = min(rmax(p[2]) - math.hypot(p[0] - k.J1[0], p[1] - k.J1_Y) for p in pts.values())
     return q, margin
 
 

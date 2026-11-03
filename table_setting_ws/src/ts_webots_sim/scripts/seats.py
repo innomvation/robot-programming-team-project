@@ -31,15 +31,17 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import base_pose as bp  # noqa: E402
+import env_config  # noqa: E402
 
 E = lambda n, d: float(os.environ.get(n, d))
-DEPTH, WIDTH = 0.60, 0.80          # table top: 60 cm (table x axis) x 80 cm (table y axis), worlds/*.wbt DEF TABLE
-SEAT_W, SEAT_D = 0.40, 0.30
-RIGHT_IN = E('SEAT_RIGHT_IN', 0.05)   # chopstick point: this far from the seat's right edge
-DEPTH_IN = E('SEAT_DEPTH_IN', 0.05)   # ... and this far in from the table edge (0.06 left only 1.4 cm reach margin for
-                                      # seat 2 and the stick was dragged off the table, run 3)
+_C = env_config.load()
+DEPTH, WIDTH = _C['table']['A2_depth'], _C['table']['A2_width']   # table top (config A2): 60 cm (table x) x 80 cm (y)
+SEAT_W, SEAT_D = _C['seats']['seat_width'], _C['seats']['seat_depth']
+RIGHT_IN = E('SEAT_RIGHT_IN', _C['seats']['right_in'])   # chopstick point: this far from the seat's right edge
+DEPTH_IN = E('SEAT_DEPTH_IN', _C['seats']['depth_in'])   # ... and this far in from the table edge (0.06 left only 1.4 cm
+                                      # reach margin for seat 2 and the stick was dragged off the table, run 3)
 LANE_MIN = E('LANE_MIN', 0.10)        # move sideways to the seat's y only when it is this far off the start line
-INSET = 0.02
+INSET = _C['seats']['inset']
 RELEASE_MARGIN = E('RELEASE_MARGIN', 0.03)
 REACH_MARGIN = E('REACH_MARGIN', 0.02)   # a point counts as reachable only with this much IK reach left
 
