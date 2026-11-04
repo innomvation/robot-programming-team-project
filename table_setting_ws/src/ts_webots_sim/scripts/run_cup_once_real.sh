@@ -14,6 +14,8 @@ python3 scripts/arm_seq.py "A 3.0 [1.5777, -0.6, 0.2, 1.0, 0.0] | A 2.0 $H | G 0
 rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || { echo "STOP: grasp check failed (rc=$rc)"; exit 3; }
 echo "== drive"
 python3 scripts/drive_distance.py 0.48 0.04 2>&1 | tail -1
+rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || { echo "STOP: drive failed (rc=$rc)"; exit 4; }
 echo "== place"
 python3 scripts/arm_seq.py "A 2.5 [-1.5645, 0.1950, 0.0499, 0.9768, 0.0000];[-1.5645, 0.4124, 0.1571, 0.6522, 0.0000] | G 0.60 0 | A 1.5 [-1.5645, 0.1950, 0.0499, 0.9768, 0.0000];[-1.5645, 0.1640, -0.3054, 1.3631, 0.0000] | A 2.0 [-1.5645, -0.6, 0.2, 1.0, 0.0] | A 2.5 [0.0, -1.0, 1.3, 0.6, 0.0]" 2>&1 | grep -v buffer | tail -1
+rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || { echo "STOP: place failed (rc=$rc)"; exit 5; }
 echo "DONE in $(python3 -c "import time;print(round(time.time()-$T0,1))") s"

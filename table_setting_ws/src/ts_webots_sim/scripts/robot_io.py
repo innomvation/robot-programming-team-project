@@ -78,6 +78,7 @@ class RobotIO:
         self.mode, self.dry = self.s['mode'], self.s['dry']
         self.tag = '[%s%s]' % ('DRY ' if self.dry else '', self.mode)
         self.pose = {}
+        self.last_odom_at = None
         self._moved = False
         self._confirmed = os.environ.get('REAL_CONFIRMED') == '1' or not self.s.get('confirm') or self.dry
         self._last_print = 0.0
@@ -113,6 +114,7 @@ class RobotIO:
     def _on_odom(self, m):
         p = m.pose.pose
         self.pose.update(x=p.position.x, y=p.position.y, yaw=_yaw(p.orientation))
+        self.last_odom_at = time.monotonic()
 
     def _load_dry(self):
         try:
