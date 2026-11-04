@@ -25,8 +25,12 @@ dist = 0.0
 v = 0.0
 dt = 0.05
 deadline = time.time() + abs(target) / max(vmax, 1e-3) * 3 + 10
+failure = None
 while time.time() < deadline:
     rio.spin_once(0.0)
+    if not rio.dry and (rio.last_odom_at is None or time.monotonic() - rio.last_odom_at > 1.0):
+        failure = 'odom updates stopped during drive'
+        break
     dist = math.hypot(pose['x'] - x0, pose['y'] - y0)
     remaining = abs(target) - dist
     if remaining <= 0.002:
@@ -40,4 +44,9 @@ for _ in range(20):
     rio.spin_once(0.05)
 dist = math.hypot(pose['x'] - x0, pose['y'] - y0)
 print('drive: target=%+.3f m  odom_distance=%.4f m  odom_end x=%.4f y=%.4f' % (target, dist, pose['x'], pose['y']))
+if failure is None and dist < abs(target) - 0.01:
+    failure = 'drive stopped before target (timeout or insufficient progress)'
 rio.close()
+if failure:
+    print('drive: FAIL: ' + failure, file=sys.stderr)
+    sys.exit(2)
