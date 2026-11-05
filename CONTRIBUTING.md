@@ -96,7 +96,8 @@ Co-Authored-By: Claude ...       ← AI 기여자 표시 금지
 
 ## AI(Claude Code 등)로 작업할 때
 
-- 규칙은 사람과 같다. 특히 **3번**(AI 기여자 표시 금지)을 AI에게 꼭 알려 준다. `CLAUDE.md`에도 적어 두었다.
+- 규칙은 사람과 같다. 특히 **3번**(AI 기여자 표시 금지)을 AI에게 꼭 알려 준다. `CLAUDE.md`(Claude Code용)와 `AGENTS.md`(Codex용)에도 적어 두었다.
+- Claude Code는 기본으로 커밋·PR에 AI 표시를 붙인다. 그래서 저장소의 `.claude/settings.json`에서 `attribution`을 빈 값으로 꺼 두었다. 이 파일은 지우지 않는다.
 - 커밋하기 전에 `git log -1`로 메시지 끝에 `Co-Authored-By`나 `Generated with` 줄이 없는지 확인한다.
 - AI가 만든 커밋이라도 작성자는 작업을 맡은 팀원 본인이다.
 
