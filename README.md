@@ -15,7 +15,8 @@
 
 | 문서 | 내용 |
 |---|---|
-| [CLAUDE.md](CLAUDE.md) | 팀·AI 공용 요약: 확정 결정, 환경, 규칙 |
+| [CLAUDE.md](CLAUDE.md) | 팀·AI 공용 요약: 확정 결정, 환경, 규칙, AI 작업 순서 |
+| [AGENTS.md](AGENTS.md) | Codex 등 다른 AI용 입구 (CLAUDE.md를 따르라는 안내 + Git 규칙 요약) |
 | [docs/design/overview.md](docs/design/overview.md) | 시나리오, 시스템 구조, 기술 스택, 일정 |
 | [docs/design/evaluation.md](docs/design/evaluation.md) | 교수님 평가 기준 요약 |
 | [docs/adr/README.md](docs/adr/README.md) | 설계 결정 기록 (ADR-1~8) |

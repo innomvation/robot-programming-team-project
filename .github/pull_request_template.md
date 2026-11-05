@@ -16,6 +16,8 @@ Closes #
 - [ ] 팀이 함께 쓰는 이름(토픽, 서비스, 노드)이 `docs/`의 설계와 같다
 - [ ] 결정이 바뀌었다면 `docs/adr/`도 고쳤다
 - [ ] `build/`, `install/`, `log/`, 사진 파일이 포함되지 않았다
+- [ ] 커밋 메시지가 한국어이고, `Co-Authored-By: Claude`·`Generated with Claude Code` 같은 AI 표시가 없다
+- [ ] 이 PR 설명에도 AI 표시가 없다
 
 ## Lead에게 전달할 것
 
