@@ -36,7 +36,11 @@ Notion은 **칸반·일정·일일 기록**용이고, **설계 문서와 결정 
 ## 저장소 규칙
 - 브랜치: `main`(항상 실행되는 상태) ← `dev`(통합) ← `feature/...`, `docs/...`
 - 작업 브랜치는 **`dev`에서** 만들고 PR도 `dev`로 연다. `dev` → `main`은 Lead가 스프린트 끝에 합친다.
-- 커밋 메시지는 Conventional Commits (`feat(scope): ...`). 자세한 것은 `CONTRIBUTING.md`
+- **Git 규칙 4개 (반드시 지킨다, 자세한 것은 `CONTRIBUTING.md`)**
+  1. 작업 시작 전에 항상 `git pull`. 다른 사람이 올린 변경을 덮어쓰지 않는다.
+  2. 큰 작업 단위 하나가 끝나면 커밋 하나로 묶어 바로 `git push`. 파일마다 커밋하지 않고, 여러 작업을 한 커밋에 섞지 않는다.
+  3. **커밋·PR에 AI를 기여자로 넣지 않는다.** `Co-Authored-By: Claude …`, `Generated with Claude Code` 같은 줄을 절대 쓰지 않는다. 작성자는 작업한 팀원 본인만.
+  4. 커밋 메시지는 한국어로, 무엇을 왜 바꿨는지 쓴다. 형식: `종류(범위): 한국어 요약` + 빈 줄 + 이유
 - `archive/bt-homework/`: 제출 끝난 BT 과제(보관). 새 작업은 여기에 하지 않는다
 - 폴더: `table_setting_ws/src/`(ROS 패키지), `docs/adr/`(결정), `docs/design/`(설계·평가), `docs/status/`(날짜별 진행)
 
