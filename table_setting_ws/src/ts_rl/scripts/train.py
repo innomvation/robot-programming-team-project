@@ -53,6 +53,11 @@ def main():
     ap.add_argument('--shake', type=float, default=0.0, help='cup: random base acceleration (m/s^2) after lifting, training only')
     ap.add_argument('--pyramid', type=float, default=0.0, help='cup: chance of a demo-pyramid episode (pick the top cup)')
     ap.add_argument('--est-sigma', type=float, default=0.015, help='residual: cup position estimate error sigma (m)')
+    ap.add_argument('--fast', action='store_true', help='cup: end at the BT handoff with the hold value (earlier = better)')
+    ap.add_argument('--dq', type=float, default=0.05, help='cup: max joint change per step (rad)')
+    ap.add_argument('--kmax', type=float, default=10.0, help='cup: servo stiffness randomisation 1..kmax (with --dr)')
+    ap.add_argument('--torsion-dr', action='store_true', help='cup: torsional friction x U(0,1) per episode')
+    ap.add_argument('--grip-z', type=float, default=0.0, help='cup: reward for pinching at the centre-of-mass height')
     ap.add_argument('--smooth', type=float, default=0.0, help='cup: weight of the action-change penalty')
     ap.add_argument('--caps-t', type=float, default=0.0, help='CAPS temporal smoothness weight (Mysore et al. ICRA 2021)')
     ap.add_argument('--caps-s', type=float, default=0.0, help='CAPS spatial smoothness weight')
@@ -63,7 +68,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     torch.set_num_threads(2)
     venv = make_vec_env({'reach': ReachEnv, 'cup': CupLiftEnv, 'residual': ResidualCupEnv}[a.task], n_envs=a.envs, seed=a.seed, vec_env_cls=SubprocVecEnv,
-        env_kwargs=dict(torque_penalty=not a.no_torque, dr=a.dr, **({'version': a.cup_version, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, **({'x_range': tuple(a.cup_x)} if a.cup_x else {}), **({'y_range': tuple(a.cup_y)} if a.cup_y else {}),
+        env_kwargs=dict(torque_penalty=not a.no_torque, dr=a.dr, **({'version': a.cup_version, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, 'fast': a.fast, 'dq': a.dq, 'kmax': a.kmax, 'torsion_dr': a.torsion_dr, 'grip_z': a.grip_z, **({'x_range': tuple(a.cup_x)} if a.cup_x else {}), **({'y_range': tuple(a.cup_y)} if a.cup_y else {}),
                                                                          **({'est_sigma': a.est_sigma} if a.task == 'residual' else {})} if a.task != 'reach' else {})))
     Algo = CapsPPO if (a.caps_t > 0 or a.caps_s > 0) else PPO
     if a.init:
@@ -84,7 +89,7 @@ def main():
     dt = time.time() - t0
     model.save(os.path.join(a.out, 'model'))
     venv.save(os.path.join(a.out, 'vecnorm.pkl'))
-    json.dump({'init': a.init, 'task': a.task, 'steps': a.steps, 'envs': a.envs, 'torque_penalty': not a.no_torque, 'ent_coef': a.ent, 'dr': a.dr, 'cup_version': a.cup_version, 'cup_x': a.cup_x, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, 'est_sigma': a.est_sigma if a.task == 'residual' else None, 'caps': [a.caps_t, a.caps_s, a.caps_sigma], 'cup_y': a.cup_y, 'seed': a.seed,
+    json.dump({'init': a.init, 'task': a.task, 'steps': a.steps, 'envs': a.envs, 'torque_penalty': not a.no_torque, 'ent_coef': a.ent, 'dr': a.dr, 'cup_version': a.cup_version, 'cup_x': a.cup_x, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, 'fast': a.fast, 'dq': a.dq, 'kmax': a.kmax, 'torsion_dr': a.torsion_dr, 'grip_z': a.grip_z, 'est_sigma': a.est_sigma if a.task == 'residual' else None, 'caps': [a.caps_t, a.caps_s, a.caps_sigma], 'cup_y': a.cup_y, 'seed': a.seed,
                'device': a.device, 'train_seconds': dt}, open(os.path.join(a.out, 'train_info.json'), 'w'), indent=1)
     print('done %.1f s -> %s' % (dt, a.out))
 

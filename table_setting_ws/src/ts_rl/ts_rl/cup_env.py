@@ -31,7 +31,7 @@ CUP_H = 0.092
 class CupLiftEnv(gym.Env):
     metadata = {'render_modes': []}
 
-    def __init__(self, torque_penalty=True, version=3, dr=False, x_range=X_RANGE, y_range=Y_RANGE, shake=0.0, pyramid=0.0, smooth=0.0):
+    def __init__(self, torque_penalty=True, version=3, dr=False, x_range=X_RANGE, y_range=Y_RANGE, shake=0.0, pyramid=0.0, smooth=0.0, fast=False, dq=DQ, kmax=10.0, torsion_dr=False, grip_z=0.0):
         self.m = M.load(cup=True)
         self.d = mujoco.MjData(self.m)
         self.tool = mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_SITE, 'tool')
@@ -54,6 +54,16 @@ class CupLiftEnv(gym.Env):
         # > 2 cm or > 20 deg ends the episode). smooth: weight of |a - a_prev|^2 (less jerky commands, a 'hand tremor'
         # in Webots).
         self.pyramid, self.smooth = pyramid, smooth
+        # fast: end the episode at the BT handoff (cup >= 3 cm and < 15 deg for 10 steps, as webots_cup.py HANDOFF=1)
+        # with r / (1 - gamma) = the value of holding there forever, so ending early costs nothing and the discount
+        # alone makes an earlier handoff worth more. dq: max joint change per step (rad), 0.05 = 1 rad/s.
+        self.fast, self.dq = fast, dq
+        # Webots 11-07: the same policy pinched the top cup 1-2 cm lower than in MuJoCo (below the centre of mass) and
+        # the cup turned up to 45 deg between the fingers. kmax: servo stiffness randomisation up to kmax x (Webots
+        # servos are very stiff). torsion_dr: torsional friction of the pads / cup x U(0, 1) per episode (Webots' ODE
+        # has none). grip_z: reward while both pads touch, for the pad centre near the cup's centre of mass height.
+        self.kmax, self.torsion_dr, self.grip_z = kmax, torsion_dr, grip_z
+        self.cup_com_h = float(self.m.body_ipos[self.m.body('cup').id][2])
         self.bot = [self.m.body(n).id for n in ('cupA', 'cupB')]
         self.bot_q = [self.m.joint(n).qposadr[0] for n in ('cupA', 'cupB')]
         self.g0 = self.m.opt.gravity.copy()
@@ -94,10 +104,14 @@ class CupLiftEnv(gym.Env):
         super().reset(seed=seed)
         mujoco.mj_resetData(self.m, self.d)
         if self.dr:
-            k = math.exp(self.np_random.uniform(0.0, math.log(10.0)))
+            k = math.exp(self.np_random.uniform(0.0, math.log(self.kmax)))
             self.m.actuator_gainprm[:7, 0] = self.kp0 * k
             self.m.actuator_biasprm[:7, 1] = -self.kp0 * k
             self.m.actuator_biasprm[:7, 2] = self.kv0 * math.sqrt(k)
+        if self.torsion_dr:
+            if not hasattr(self, 'tors0'):
+                self.tors0 = self.m.geom_friction[:, 1].copy()
+            self.m.geom_friction[:, 1] = self.tors0 * self.np_random.uniform(0.0, 1.0)
         opt = options or {}
         self.pyr = bool(opt.get('pyramid', self.np_random.random() < self.pyramid))
         x = opt.get('cup_xy')
@@ -129,6 +143,7 @@ class CupLiftEnv(gym.Env):
         self.z0 = self.cup_pos()[2]
         self.bot0 = [self.d.xpos[b].copy() for b in self.bot]
         self.a_prev = np.zeros(5)
+        self.up_n = 0
         self.t = 0
         self.held = 0
         self.success = False
@@ -140,7 +155,7 @@ class CupLiftEnv(gym.Env):
 
     def _apply(self, a):
         # action -> joint / gripper command (the residual env overrides this)
-        self.cmd[:4] = np.clip(self.cmd[:4] + DQ * a[:4], LO[:4], HI[:4])
+        self.cmd[:4] = np.clip(self.cmd[:4] + self.dq * a[:4], LO[:4], HI[:4])
         self.g = 0.35 + 0.4 * a[4]
 
     def step(self, a):
@@ -188,6 +203,9 @@ class CupLiftEnv(gym.Env):
             r = (1 - math.tanh(10 * dist)) + 1.0 * near * close + 2.0 * both * up \
                 + 5.0 * both * up * float(np.clip(dz / 0.03, 0, 1.5)) + 5.0 * lifted * up - tilt / 30.0
         r -= 0.01 * float(a[:4] @ a[:4]) + self.w_t * (tau2 / 1.5) ** 2 + 0.2 * (arm_cup > 0)
+        if self.grip_z > 0 and both:
+            h = float((tool - self.cup_pos()) @ self.cup_up())          # pad centre height along the cup axis
+            r += self.grip_z * (1.0 - min(abs(h - self.cup_com_h) / 0.02, 1.0))
         r -= self.smooth * float((a - self.a_prev) @ (a - self.a_prev))
         self.a_prev = a.copy()
         term = False
@@ -200,6 +218,11 @@ class CupLiftEnv(gym.Env):
             if bdisp > 0.02 or btilt > 20:
                 r -= 5.0
                 term = True
+        self.up_n = self.up_n + 1 if (lifted and tilt < 15) else 0
+        if self.fast and self.up_n >= 10 and not term:
+            self.success = True
+            r = r / (1 - 0.99)
+            term = True
         if tilt > (45 if self.version < 3 else 30):
             r -= 5.0
             term = True

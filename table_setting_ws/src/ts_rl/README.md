@@ -44,6 +44,7 @@ $PY scripts/train.py --task cup --cup-version 3 --dr --init runs/cup_v3/ckpt/060
 $PY scripts/export_policy.py runs/cup_v3_drft/ckpt/05000000
 $PY scripts/train.py --task cup --cup-version 3 --dr --pyramid 0.7 --smooth 0.1 --init runs/cup_v3_drft/ckpt/05000000 --steps 12000000 --envs 16 --ckpt 2000000 --ent 0.002 --out runs/cup_pyr   # 탑 맨 위 컵 + 부드럽게(벌점). --smooth 대신 --caps-t 0.2 --caps-s 0.1 이면 CAPS
 $PY scripts/eval_cup.py runs/cup_pyr/ckpt/12000000 --n 100 --pyramid 1                   # 아래 컵을 건드린 횟수·행동 변화량도 출력
+$PY scripts/train.py --task cup --cup-version 3 --dr --kmax 30 --torsion-dr --grip-z 1.0 --pyramid 0.7 --caps-t 0.2 --caps-s 0.1 --init runs/cup_pyr_caps/ckpt/12000000 --steps 8000000 --envs 32 --ckpt 1000000 --ent 0.002 --out runs/cup_grip   # 무게중심 높이에서 잡기(보고서 4-6절), 약 1시간
 $PY scripts/eval_cup.py ik --residual --n 100 --pyramid 1                            # 잔차 RL의 기준: IK 집기만(행동 0), 위치 오차 σ 1.5 cm
 $PY scripts/train.py --task residual --pyramid 0.7 --dr --steps 6000000 --envs 16 --out runs/res_pyr   # 잔차 RL 학습 (eval은 --residual)
 MODES="lower2 lower3 top" WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # Webots 종이컵 데모 월드
