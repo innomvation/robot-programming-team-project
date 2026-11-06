@@ -13,7 +13,7 @@ import os
 
 import rclpy
 from controller import Supervisor
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Empty, Float64MultiArray
 
 TOOL = (0.09193, -0.0016, 0.0)
 HALF = 0.046
@@ -44,8 +44,20 @@ if mode != 'top':
             node.getField('translation').setSFVec3f([2.0, 1.0 + 0.3 * i, 0.0])
             node.resetPhysics()
 cup = cups[target]
+home_t = cup.getField('translation').getSFVec3f()
+home_r = cup.getField('rotation').getSFRotation()
 rclpy.init()
 ros = rclpy.create_node('cup_probe')
+
+
+def put_back(_msg):
+    # /rl_cup/reset (LOOP=1 replay): the target cup goes back on the holder where it started
+    cup.getField('translation').setSFVec3f(home_t)
+    cup.getField('rotation').setSFRotation(home_r)
+    cup.resetPhysics()
+
+
+ros.create_subscription(Empty, '/rl_cup/reset', put_back, 10)
 pub = ros.create_publisher(Float64MultiArray, '/rl_cup/state', 10)
 f = open(os.environ.get('CUP_LOG', '/tmp/cup_probe.csv'), 'w')
 f.write('t,cx,cy,cz,ux,uy,uz,tx,ty,tz,tilt_deg,mode\n')
@@ -71,5 +83,6 @@ while sup.step(dt) != -1:
     spot = to_base([tp[0] + SPOT[0], tp[1] + SPOT[1], tp[2] + TABLE_TOP], lp, lm)
     msg.data = [sup.getTime(), *c, *u, *t, *spot, *lp]        # + cup spot on the table (x, y, table-top z), base frame
     pub.publish(msg)
+    rclpy.spin_once(ros, timeout_sec=0)
     f.write('%.3f,%s,%.2f,%s\n' % (sup.getTime(), ','.join('%.5f' % v for v in c + u + t), tilt, mode))
     f.flush()

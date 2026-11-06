@@ -20,7 +20,7 @@ from builtin_interfaces.msg import Duration
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Empty, Float64MultiArray
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
@@ -28,6 +28,7 @@ from ts_rl import model as M  # noqa: E402
 from ts_rl.np_policy import NpPolicy  # noqa: E402
 
 DQ, PERIOD, N_STEPS = 0.05, 0.05, 150
+LEAD = float(os.environ.get('LEAD', '0.05'))  # policy command horizon (s). 0.1 looked smoother but lost cups (11-06: 2/5)
 HOME = [0.0, -1.0, 0.7, 0.9, 0.0]
 LO = np.array([l for l, _ in M.LIMITS])
 HI = np.array([h for _, h in M.LIMITS])
@@ -43,6 +44,7 @@ class Runner(Node):
         self.R = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])     # base frame -> policy frame
         self.arm = self.create_publisher(JointTrajectory, '/arm_controller/joint_trajectory', 10)
         self.grip = self.create_publisher(Float64MultiArray, '/gripper_controller/commands', 10)
+        self.reset_pub = self.create_publisher(Empty, '/rl_cup/reset', 10)
         self.create_subscription(JointState, '/joint_states', self.js, 10)
         self.create_subscription(Float64MultiArray, '/rl_cup/state', self.cs, 10)
         self.q = self.g = self.state = self.prev = None
@@ -122,7 +124,7 @@ class Runner(Node):
                 g = 0.35 + 0.4 * float(a[4])
                 if handoff and grip_lock:
                     g = min(g, g_min)          # cup is off the holder: the gripper may close more but never open again
-                self.send(cmd, PERIOD, g)
+                self.send(cmd, LEAD, g)        # LEAD > PERIOD: the next command arrives before the arm stops
             st = self.state
             tilt = math.degrees(math.acos(max(-1.0, min(1.0, st[6]))))
             g_min = min(g_min, g)
@@ -150,16 +152,31 @@ class Runner(Node):
         print('RESULT max_dz %.1f cm, longest >=3 cm %.2f s, final dz %.1f cm, max tilt %.0f deg -> %s' % (
             100 * dz.max(), best * PERIOD, 100 * dz[-1], max(r[3] for r in rows), 'PASS' if best >= 20 else 'FAIL'))
         if place:
-            print(self.place_result)
+            print(self.place_result, flush=True)
+
+    def send_traj(self, seq, g):
+        """The whole move as ONE trajectory (a point every PERIOD): the controller blends through the points instead
+        of stopping at each 50 ms command (that stop-and-go looked like a hand tremor)."""
+        msg = JointTrajectory()
+        msg.joint_names = NAMES
+        for i, q in enumerate(seq):
+            M.omx_ik.check_limits(list(q))
+            p = JointTrajectoryPoint()
+            p.positions = [float(v) for v in q]
+            t = PERIOD * (i + 1)
+            p.time_from_start = Duration(sec=int(t), nanosec=int(round((t % 1) * 1e9)))
+            msg.points.append(p)
+        self.arm.publish(msg)
+        self.grip.publish(Float64MultiArray(data=[float(g), -float(g)]))
 
     def play(self, seq, g, z0, rows, k):
-        """Send joint poses at 20 Hz with gripper g, log like the policy loop. Returns the next step index."""
+        """Play joint poses at 20 Hz (one trajectory) with gripper g, log like the policy loop. Returns the next step."""
+        self.send_traj(seq, g)
         nxt = self.now()
         for q in seq:
             while rclpy.ok() and self.now() < nxt:
                 rclpy.spin_once(self, timeout_sec=0.005)
             nxt += PERIOD
-            self.send(q, PERIOD, g)
             st = self.state
             tilt = math.degrees(math.acos(max(-1.0, min(1.0, st[6]))))
             rows.append([k, round(self.now(), 3), round(st[3] - z0, 4), round(tilt, 1), round(self.g, 3), round(g, 3),
@@ -182,9 +199,11 @@ class Runner(Node):
         P = lambda x, y, z: np.array(K.ik_q5(x, y, z, 0.0, pitch))  # noqa: E731
         lin = lambda a, b, n: [a + (b - a) * (i + 1) / n for i in range(n)]  # noqa: E731
         try:
-            q_up = P(tool[0], tool[1], zc)
-            k = self.play(lin(np.array(cmd), q_up, 30), g_hold, z0, rows, k)
+            # the policy sometimes swings joint1 far after lifting (up to the 2.6 rad limit): lift at joint1 <= 2.4
             r0 = math.hypot(tool[0] - K.J1[0], tool[1] - K.J1_Y)
+            a0 = min(max(math.atan2(tool[1] - K.J1_Y, tool[0] - K.J1[0]), -2.4), 2.4)
+            q_up = P(K.J1[0] + r0 * math.cos(a0), K.J1_Y + r0 * math.sin(a0), zc)
+            k = self.play(lin(np.array(cmd), q_up, 30), g_hold, z0, rows, k)
             arc = [P(K.J1[0] + r0 * math.cos(a), K.J1_Y + r0 * math.sin(a), zc) for a in np.linspace(q_up[0], -math.pi / 2, 80)]
             k = self.play(arc, g_hold, z0, rows, k)
             self.wait(0.5)
@@ -232,7 +251,34 @@ def main():
     rclpy.init()
     node = Runner(NpPolicy(sys.argv[1]), sys.argv[2], rot)
     try:
-        node.run()
+        if os.environ.get('LOOP', '0') == '1':
+            # endless replay in one Webots session: run, arm home, drive back 0.5 m, cup back on the holder, again
+            base_out, i, x_start = node.out, 0, None
+            while rclpy.ok():
+                i += 1
+                node.out = base_out.replace('.csv', '_%03d.csv' % i)
+                print('=== round %d' % i, flush=True)
+                while rclpy.ok() and node.state is None:
+                    rclpy.spin_once(node, timeout_sec=0.1)
+                x_start = node.state[13] if x_start is None else x_start
+                node.run()
+                home = list(HOME)
+                home[0] += node.rot
+                node.send(home, 3.0, 0.7)
+                node.wait(3.5)
+                node.state = None
+                while rclpy.ok() and node.state is None:
+                    rclpy.spin_once(node, timeout_sec=0.1)
+                back = x_start - node.state[13]          # drive back only as far as the LIMO actually went
+                if abs(back) > 0.01:
+                    subprocess.run([sys.executable, os.path.join(os.path.dirname(M.omx_ik.__file__), 'drive_distance.py'),
+                                    '%.3f' % back, '0.10'], env=dict(os.environ, DRIVE_ACC='0.10', ROBOT_MODE='sim'),
+                                   capture_output=True, timeout=60)
+                node.reset_pub.publish(Empty())
+                node.state = None
+                node.wait(2.0)
+        else:
+            node.run()
     finally:
         node.destroy_node()
         rclpy.shutdown()

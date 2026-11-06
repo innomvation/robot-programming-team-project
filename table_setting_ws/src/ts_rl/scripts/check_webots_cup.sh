@@ -10,6 +10,8 @@ export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-113} WEBOTS_GUI=${WEBOTS_GUI:-0} WEBOTS_MO
 export WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots} WEBOTS_WORLD="$PKG/worlds/limo_omx_cup_demo.wbt"
 python3 "$PKG/scripts/make_cup_world.py" > /dev/null
 n=0; pass=0
+# REPEAT=forever: run the MODES list again and again (a fresh Webots each trial, so nothing drifts)
+while :; do
 for M in ${MODES:-lower2 lower3 top}; do
   n=$((n+1)); D="$OUT/trial${n}_$M"; mkdir -p "$D"
   setsid ros2 launch "$SIM/launch/test_launch.py" > "$D/launch.log" 2>&1 & LPID=$!
@@ -18,10 +20,13 @@ for M in ${MODES:-lower2 lower3 top}; do
   for i in $(seq 1 60); do c=$(timeout 8 ros2 control list_controllers 2>/dev/null | grep -c active); [ "$c" -ge 4 ] && break; sleep 3; done
   if [ "$c" -lt 4 ]; then echo "trial $n $M: controllers not active -> FAIL"; tail -5 "$D/launch.log"
   else
-    r=$(timeout 240 python3 "$PKG/scripts/webots_cup.py" "$CK/policy_np.npz" "$D/run.csv" 2>&1 | tee "$D/runner.log" | grep -E "RESULT|PLACE|drive:|place:|rror|refused" | tail -5)
+    r=$(timeout ${RUN_TIMEOUT:-240} python3 "$PKG/scripts/webots_cup.py" "$CK/policy_np.npz" "$D/run.csv" 2>&1 | tee "$D/runner.log" | grep -E "RESULT|PLACE|drive:|place:|rror|refused" | tail -5)
     echo "trial $n $M: $r"; case "$r" in *PASS*) pass=$((pass+1));; esac
+    echo "trial $n $M: $r" >> "$OUT/summary.txt"
   fi
   sleep ${KEEP_S:-0}   # WEBOTS_GUI=1 로 볼 때 창을 잠시 남겨 둠
   kill -TERM -- -$PPID_PROBE 2>/dev/null; kill -TERM -- -$LPID 2>/dev/null; sleep 3; kill -KILL -- -$PPID_PROBE 2>/dev/null; kill -KILL -- -$LPID 2>/dev/null; sleep 2
+done
+[ "${REPEAT:-once}" = forever ] || break
 done
 echo "SUMMARY: $pass / $n PASS (>= 3 cm for 1 s)   logs: $OUT"

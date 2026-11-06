@@ -41,6 +41,9 @@ $PY scripts/eval_cup.py runs/cup_v3/ckpt/06000000 --n 100                       
 $PY scripts/train.py --task cup --cup-version 3 --dr --init runs/cup_v3/ckpt/06000000 --steps 6000000 --envs 32 --ckpt 1000000 --out runs/cup_v3_drft   # 서보 무작위화로 이어 학습, 약 18분
 $PY scripts/export_policy.py runs/cup_v3_drft/ckpt/05000000
 MODES="lower2 lower3 top" WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # Webots 종이컵 데모 월드
+REPEAT=forever MODES=top WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # 끝없이 반복(시험마다 Webots 새로), 결과는 summary.txt. 멈출 때는 Ctrl+C
+# webots_cup.py 환경 변수: LOOP=1 이면 Webots 하나에서 집기 → 팔 원위치 → 0.5 m 되돌아가기 → 컵 원위치를 반복,
+#   LEAD=0.05 는 정책 명령 하나를 몇 초 동안 따라가게 할지(0.1은 더 부드러웠지만 컵을 놓침, 11-06 2/5)
 ~/rl-tutorial/bin/tensorboard --logdir runs                                             # 학습 곡선 (브라우저 localhost:6006)
 ```
 학습 결과물(`runs/`, 모델·로그)은 커밋하지 않는다(`.gitignore`).
