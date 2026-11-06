@@ -223,7 +223,10 @@ class Runner(Node):
         pitch = float(cmd[1] + cmd[2] + cmd[3])
         tool, cen, up = st[7:10].copy(), st[1:4].copy(), st[4:7].copy()
         off = tool[2] - (cen[2] - 0.046 * up[2])           # tool height above the cup rim, as grasped
-        d0, q1h = cen[:2] - tool[:2], float(cmd[0])          # cup centre from the tool (horizontal) at the handoff
+        # where the cup will touch the table (rim centre) from the tool, horizontally. The rim, not the centre: a cup
+        # held tilted (~20 deg) has its centre ~1.5 cm to the side of its rim (11-07: placed 16-17 mm off every time)
+        ref = cen - 0.046 * up if os.environ.get('PLACE_REF', 'rim') == 'rim' else cen
+        d0, q1h = ref[:2] - tool[:2], float(cmd[0])
         zc = float(os.environ.get('PLACE_RIM_CARRY', '0.03')) + off
         # the top cup of the pyramid starts ~9 cm higher: never carry it LOWER than where it was grasped (+2 cm),
         # or the swing hits the two bottom cups (11-07: tilted 34 deg)
