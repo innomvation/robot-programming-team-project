@@ -9,6 +9,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import torch  # noqa: E402
 from stable_baselines3 import PPO  # noqa: E402
+from ts_rl.caps_ppo import CapsPPO  # noqa: E402
 from stable_baselines3.common.callbacks import BaseCallback  # noqa: E402
 from stable_baselines3.common.env_util import make_vec_env  # noqa: E402
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize  # noqa: E402
@@ -49,30 +50,38 @@ def main():
     ap.add_argument('--cup-x', type=float, nargs=2, default=None, help='cup x range (m), default 0.18 0.26')
     ap.add_argument('--cup-y', type=float, nargs=2, default=None, help='cup y range (m), default -0.08 0.08')
     ap.add_argument('--shake', type=float, default=0.0, help='cup: random base acceleration (m/s^2) after lifting, training only')
+    ap.add_argument('--pyramid', type=float, default=0.0, help='cup: chance of a demo-pyramid episode (pick the top cup)')
+    ap.add_argument('--smooth', type=float, default=0.0, help='cup: weight of the action-change penalty')
+    ap.add_argument('--caps-t', type=float, default=0.0, help='CAPS temporal smoothness weight (Mysore et al. ICRA 2021)')
+    ap.add_argument('--caps-s', type=float, default=0.0, help='CAPS spatial smoothness weight')
+    ap.add_argument('--caps-sigma', type=float, default=0.05, help='CAPS spatial noise (normalised obs units)')
     ap.add_argument('--init', default=None, help='fine-tune from a checkpoint dir (model.zip + vecnorm.pkl)')
     ap.add_argument('--out', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'runs', 'reach'))
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     torch.set_num_threads(2)
     venv = make_vec_env(ReachEnv if a.task == 'reach' else CupLiftEnv, n_envs=a.envs, seed=a.seed, vec_env_cls=SubprocVecEnv,
-        env_kwargs=dict(torque_penalty=not a.no_torque, dr=a.dr, **({'version': a.cup_version, 'shake': a.shake, **({'x_range': tuple(a.cup_x)} if a.cup_x else {}), **({'y_range': tuple(a.cup_y)} if a.cup_y else {})} if a.task == 'cup' else {})))
+        env_kwargs=dict(torque_penalty=not a.no_torque, dr=a.dr, **({'version': a.cup_version, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, **({'x_range': tuple(a.cup_x)} if a.cup_x else {}), **({'y_range': tuple(a.cup_y)} if a.cup_y else {})} if a.task == 'cup' else {})))
+    Algo = CapsPPO if (a.caps_t > 0 or a.caps_s > 0) else PPO
     if a.init:
         venv = VecNormalize.load(os.path.join(a.init, 'vecnorm.pkl'), venv)
         venv.training = True
-        model = PPO.load(os.path.join(a.init, 'model'), env=venv, device=a.device, ent_coef=a.ent,
+        model = Algo.load(os.path.join(a.init, 'model'), env=venv, device=a.device, ent_coef=a.ent,
                          tensorboard_log=os.path.join(a.out, 'tb'))
     else:
         venv = VecNormalize(venv, norm_obs=True, norm_reward=True, gamma=0.99)
-        model = PPO('MlpPolicy', venv, n_steps=256, batch_size=2048, n_epochs=10, learning_rate=3e-4, gamma=0.99,
+        model = Algo('MlpPolicy', venv, n_steps=256, batch_size=2048, n_epochs=10, learning_rate=3e-4, gamma=0.99,
                     gae_lambda=0.95, clip_range=0.2, ent_coef=a.ent, vf_coef=0.5, max_grad_norm=0.5,
                     policy_kwargs=dict(net_arch=dict(pi=[256, 256], vf=[256, 256]), log_std_init=-0.5),
                     tensorboard_log=os.path.join(a.out, 'tb'), seed=a.seed, device=a.device, verbose=0)
+    if Algo is CapsPPO:
+        model.caps_t, model.caps_s, model.caps_sigma = a.caps_t, a.caps_s, a.caps_sigma
     t0 = time.time()
     model.learn(total_timesteps=a.steps, progress_bar=False, callback=Ckpt(a.out, a.ckpt))
     dt = time.time() - t0
     model.save(os.path.join(a.out, 'model'))
     venv.save(os.path.join(a.out, 'vecnorm.pkl'))
-    json.dump({'init': a.init, 'task': a.task, 'steps': a.steps, 'envs': a.envs, 'torque_penalty': not a.no_torque, 'ent_coef': a.ent, 'dr': a.dr, 'cup_version': a.cup_version, 'cup_x': a.cup_x, 'shake': a.shake, 'cup_y': a.cup_y, 'seed': a.seed,
+    json.dump({'init': a.init, 'task': a.task, 'steps': a.steps, 'envs': a.envs, 'torque_penalty': not a.no_torque, 'ent_coef': a.ent, 'dr': a.dr, 'cup_version': a.cup_version, 'cup_x': a.cup_x, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, 'caps': [a.caps_t, a.caps_s, a.caps_sigma], 'cup_y': a.cup_y, 'seed': a.seed,
                'device': a.device, 'train_seconds': dt}, open(os.path.join(a.out, 'train_info.json'), 'w'), indent=1)
     print('done %.1f s -> %s' % (dt, a.out))
 

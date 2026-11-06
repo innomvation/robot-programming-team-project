@@ -22,12 +22,16 @@ STAND_TOP = -0.031
 CUP_HALF = 0.046
 GRIP_BELOW_TOP = 0.016        # grasp point: pad centre 1.6 cm below the (inverted) cup's top (base)
 X_RANGE, Y_RANGE = (0.18, 0.26), (-0.08, 0.08)
+# demo pyramid (cups.py): two bottom cups one behind the other along the arm's radial direction, rims 1 mm apart
+# (centres 7.1 cm apart), the top cup resting on their upturned bases. Top cup centre range (policy frame):
+PYR_X, PYR_Y, PYR_GAP = (0.20, 0.24), (-0.05, 0.05), 0.071
+CUP_H = 0.092
 
 
 class CupLiftEnv(gym.Env):
     metadata = {'render_modes': []}
 
-    def __init__(self, torque_penalty=True, version=3, dr=False, x_range=X_RANGE, y_range=Y_RANGE, shake=0.0):
+    def __init__(self, torque_penalty=True, version=3, dr=False, x_range=X_RANGE, y_range=Y_RANGE, shake=0.0, pyramid=0.0, smooth=0.0):
         self.m = M.load(cup=True)
         self.d = mujoco.MjData(self.m)
         self.tool = mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_SITE, 'tool')
@@ -46,6 +50,12 @@ class CupLiftEnv(gym.Env):
         # changing acceleration up to this size (as if the LIMO moved / bumped while the cup is held). A base
         # acceleration a is the same as gravity g - a, so only the gravity vector changes. Episodes run 250 steps.
         self.shake = shake
+        # pyramid: chance that an episode is the demo pyramid (pick the TOP cup; moving / tipping a bottom cup costs,
+        # > 2 cm or > 20 deg ends the episode). smooth: weight of |a - a_prev|^2 (less jerky commands, a 'hand tremor'
+        # in Webots).
+        self.pyramid, self.smooth = pyramid, smooth
+        self.bot = [self.m.body(n).id for n in ('cupA', 'cupB')]
+        self.bot_q = [self.m.joint(n).qposadr[0] for n in ('cupA', 'cupB')]
         self.g0 = self.m.opt.gravity.copy()
         self.ep_len = 250 if shake else EP_LEN
         self.kp0 = self.m.actuator_gainprm[:7, 0].copy()
@@ -88,8 +98,12 @@ class CupLiftEnv(gym.Env):
             self.m.actuator_gainprm[:7, 0] = self.kp0 * k
             self.m.actuator_biasprm[:7, 1] = -self.kp0 * k
             self.m.actuator_biasprm[:7, 2] = self.kv0 * math.sqrt(k)
-        x = (options or {}).get('cup_xy')
-        x = x if x is not None else (self.np_random.uniform(*self.x_range), self.np_random.uniform(*self.y_range))
+        opt = options or {}
+        self.pyr = bool(opt.get('pyramid', self.np_random.random() < self.pyramid))
+        x = opt.get('cup_xy')
+        if x is None:
+            x = (self.np_random.uniform(*PYR_X), self.np_random.uniform(*PYR_Y)) if self.pyr else \
+                (self.np_random.uniform(*self.x_range), self.np_random.uniform(*self.y_range))
         self.m.body('stand').pos[:] = [x[0], x[1], STAND_TOP]
         q0 = HOME.copy()
         q0[:4] += self.np_random.uniform(-0.1, 0.1, 4)
@@ -101,11 +115,20 @@ class CupLiftEnv(gym.Env):
         self.d.ctrl[5], self.d.ctrl[6] = self.g, -self.g
         self.d.qpos[self.m.joint('gripper_joint_1').qposadr[0]] = self.g
         self.d.qpos[self.m.joint('gripper_joint_2').qposadr[0]] = -self.g
-        self.d.qpos[self.ci:self.ci + 7] = [x[0], x[1], STAND_TOP + CUP_HALF + 0.0007, 1, 0, 0, 0]
+        if self.pyr:
+            for j, qa in enumerate(self.bot_q):
+                self.d.qpos[qa:qa + 7] = [x[0] + (j - 0.5) * PYR_GAP, x[1], STAND_TOP + CUP_HALF + 0.0007, 1, 0, 0, 0]
+            self.d.qpos[self.ci:self.ci + 7] = [x[0], x[1], STAND_TOP + CUP_H + CUP_HALF + 0.002, 1, 0, 0, 0]
+        else:
+            for j, qa in enumerate(self.bot_q):         # unused: on the floor, far away
+                self.d.qpos[qa:qa + 7] = [0.8 + 0.2 * j, 0.6, -0.145 + CUP_HALF + 0.001, 1, 0, 0, 0]
+            self.d.qpos[self.ci:self.ci + 7] = [x[0], x[1], STAND_TOP + CUP_HALF + 0.0007, 1, 0, 0, 0]
         mujoco.mj_forward(self.m, self.d)
-        for _ in range(50):                       # let the cup settle on the stand
+        for _ in range(100 if self.pyr else 50):                       # let the cup settle on the stand
             mujoco.mj_step(self.m, self.d)
         self.z0 = self.cup_pos()[2]
+        self.bot0 = [self.d.xpos[b].copy() for b in self.bot]
+        self.a_prev = np.zeros(5)
         self.t = 0
         self.held = 0
         self.success = False
@@ -115,10 +138,14 @@ class CupLiftEnv(gym.Env):
         self.shaking = False
         return self._obs(), {}
 
-    def step(self, a):
-        a = np.clip(np.asarray(a, dtype=float), -1, 1)
+    def _apply(self, a):
+        # action -> joint / gripper command (the residual env overrides this)
         self.cmd[:4] = np.clip(self.cmd[:4] + DQ * a[:4], LO[:4], HI[:4])
         self.g = 0.35 + 0.4 * a[4]
+
+    def step(self, a):
+        a = np.clip(np.asarray(a, dtype=float), -1, 1)
+        self._apply(a)
         self.d.ctrl[:5] = self.cmd
         self.d.ctrl[5], self.d.ctrl[6] = self.g, -self.g
         if self.shaking:
@@ -161,9 +188,20 @@ class CupLiftEnv(gym.Env):
             r = (1 - math.tanh(10 * dist)) + 1.0 * near * close + 2.0 * both * up \
                 + 5.0 * both * up * float(np.clip(dz / 0.03, 0, 1.5)) + 5.0 * lifted * up - tilt / 30.0
         r -= 0.01 * float(a[:4] @ a[:4]) + self.w_t * (tau2 / 1.5) ** 2 + 0.2 * (arm_cup > 0)
+        r -= self.smooth * float((a - self.a_prev) @ (a - self.a_prev))
+        self.a_prev = a.copy()
         term = False
+        bdisp, btilt = 0.0, 0.0
+        if self.pyr:
+            for b, p0 in zip(self.bot, self.bot0):
+                bdisp = max(bdisp, float(np.linalg.norm(self.d.xpos[b] - p0)))
+                btilt = max(btilt, math.degrees(math.acos(np.clip(self.d.xmat[b][8], -1, 1))))
+            r -= 2.0 * min(bdisp / 0.01, 1.0) + btilt / 10.0
+            if bdisp > 0.02 or btilt > 20:
+                r -= 5.0
+                term = True
         if tilt > (45 if self.version < 3 else 30):
             r -= 5.0
             term = True
-        info = {'dist': dist, 'dz': dz, 'both': both, 'tilt': tilt, 'tau2': tau2, 'is_success': self.success, 'shaking': self.shaking}
+        info = {'dist': dist, 'dz': dz, 'both': both, 'tilt': tilt, 'tau2': tau2, 'is_success': self.success, 'shaking': self.shaking, 'pyramid': self.pyr, 'bottom_disp': bdisp, 'bottom_tilt': btilt}
         return self._obs(), r, term, self.t >= self.ep_len, info

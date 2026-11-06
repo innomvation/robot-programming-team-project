@@ -18,26 +18,30 @@ ap.add_argument('ckpt')
 ap.add_argument('--n', type=int, default=50)
 ap.add_argument('--x', type=float, nargs=2, default=None, help='cup x range for the test')
 ap.add_argument('--shake', type=float, default=0.0, help='random base acceleration after lifting (m/s^2), 250-step episodes')
+ap.add_argument('--pyramid', type=int, default=0, help='1 = demo pyramid, pick the top cup')
 ap.add_argument('--k', type=float, default=1.0, help='fixed servo stiffness scale (arm + gripper), 1 = nominal')
 a = ap.parse_args()
 model = PPO.load(os.path.join(a.ckpt, 'model.zip'), device='cpu')
 vn = pickle.load(open(os.path.join(a.ckpt, 'vecnorm.pkl'), 'rb'))
-env = CupLiftEnv(shake=a.shake, **({'x_range': tuple(a.x)} if a.x else {}))
+env = CupLiftEnv(shake=a.shake, pyramid=float(a.pyramid), **({'x_range': tuple(a.x)} if a.x else {}))
 env.m.actuator_gainprm[:7, 0] = env.kp0 * a.k
 env.m.actuator_biasprm[:7, 1] = -env.kp0 * a.k
 env.m.actuator_biasprm[:7, 2] = env.kv0 * np.sqrt(a.k)
-held_end, succ, dzmax, both, dmin, tilted, gmin, tl, t3 = [], [], [], [], [], [], [], [], []
+bot_bad, jerk, held_end, succ, dzmax, both, dmin, tilted, gmin, tl, t3 = [], [], [], [], [], [], [], [], [], [], []
 for i in range(a.n):
     obs, _ = env.reset(seed=10_000 + i)
-    done, best, nb, dm, gm, tmax, first = False, 0.0, 0, 1.0, 1.0, 0.0, None
+    done, best, nb, dm, gm, tmax, first, jk, ap = False, 0.0, 0, 1.0, 1.0, 0.0, None, 0.0, np.zeros(5)
     while not done:
         act, _ = model.predict(vn.normalize_obs(obs), deterministic=True)
         obs, _, te, tr, info = env.step(act)
+        jk, ap = jk + float(np.sum((np.clip(act, -1, 1) - ap) ** 2)), np.clip(act, -1, 1)
         done = te or tr
         best, nb, dm, gm = max(best, info['dz']), nb + info['both'], min(dm, info['dist']), min(gm, env.g)
         if info['dz'] >= 0.03:
             tmax = max(tmax, info['tilt'])
             first = first if first is not None else env.t * 0.05
+    bot_bad.append(info['bottom_disp'] > 0.02 or info['bottom_tilt'] > 20)
+    jerk.append(jk / max(env.t, 1))
     held_end.append(info['dz'] >= 0.03 and info['tilt'] < 30)
     succ.append(info['is_success'])
     dzmax.append(best)
@@ -47,7 +51,7 @@ for i in range(a.n):
     gmin.append(gm)
     tl.append(tmax)
     t3.append(first)
-out = {'ckpt': a.ckpt, 'n': a.n, 'k': a.k, 'shake': a.shake, 'held_at_end': float(np.mean(held_end)), 'x': a.x, 'success': float(np.mean(succ)), 'best_lift_cm_mean': float(np.mean(dzmax) * 100),
+out = {'ckpt': a.ckpt, 'n': a.n, 'k': a.k, 'shake': a.shake, 'held_at_end': float(np.mean(held_end)), 'pyramid': a.pyramid, 'bottom_knocked': int(sum(bot_bad)), 'action_change_mean': float(np.mean(jerk)), 'x': a.x, 'success': float(np.mean(succ)), 'best_lift_cm_mean': float(np.mean(dzmax) * 100),
        'episodes_both_pads': int(sum(b > 0 for b in both)), 'both_pad_steps_mean': float(np.mean(both)),
        'closest_tool_to_grasp_mm_mean': float(np.mean(dmin) * 1e3), 'knocked_over': int(sum(tilted)),
        'min_gripper_cmd_mean': float(np.mean(gmin)),

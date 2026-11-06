@@ -37,16 +37,18 @@ def mjcf(cup=False, mount_z=None):
             walls.append('<geom type="box" size="0.0085 0.0465 0.0006" pos="%.4f %.4f 0" xyaxes="%.4f %.4f 0 %.4f %.4f %.4f" '
                          'mass="0.00033" class="cupg"/>' % (rm * math.cos(a), rm * math.sin(a), -math.sin(a), math.cos(a),
                                                           -math.sin(tilt) * math.cos(a), -math.sin(tilt) * math.sin(a), math.cos(tilt)))
-        cup_xml = '''
-    <body name="cup" pos="0.25 0 0.1">
-      <freejoint name="cup"/>
+        body = lambda name, x: '''
+    <body name="%s" pos="%.3f 0 0.1">
+      <freejoint name="%s"/>
       %s
       <geom type="cylinder" size="0.0265 0.0006" pos="0 0 0.046" mass="0.001" class="cupg"/>
-      <site name="cup_c" pos="0 0 0" size="0.003"/>
-    </body>
+      <site name="%s_c" pos="0 0 0" size="0.003"/>
+    </body>''' % (name, x, name, '\n      '.join(walls), name)
+        # cup = the one to pick; cupA / cupB = the two bottom cups of the demo pyramid (parked far away when unused)
+        cup_xml = body('cup', 0.25) + body('cupA', 1.0) + body('cupB', 1.2) + '''
     <body name="stand" pos="0.25 0 0.0">
       <geom name="stand" type="box" size="0.08 0.08 0.004" pos="0 0 -0.004" rgba=".6 .5 .4 1"/>
-    </body>''' % '\n      '.join(walls)
+    </body>'''
     return f'''<mujoco model="limo_omx">
   <compiler angle="radian" autolimits="true"/>
   <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10"/>
