@@ -11,6 +11,7 @@ usage: webots_cup.py POLICY_NPZ OUT_CSV [ROT_DEG]"""
 import csv
 import math
 import os
+import subprocess
 import sys
 
 import numpy as np
@@ -104,6 +105,7 @@ class Runner(Node):
         # HANDOFF=1: what a BT would do. Once the cup is up (>= 3 cm, upright < 15 deg) for 10 steps, stop the policy,
         # keep the gripper at its tightest command so far, and do a slow 'carry' move with joint1 (CARRY rad over 3 s).
         handoff, carry = os.environ.get('HANDOFF', '0') == '1', float(os.environ.get('CARRY', '-0.6'))
+        place = handoff and os.environ.get('PLACE', '0') == '1'      # PLACE=1: after the handoff run place() instead
         up_n, k_hand, g_min, g, grip_lock = 0, None, 1.0, 0.7, False
         for k in range(N_STEPS + (80 if handoff else 10)):
             while rclpy.ok() and self.now() < nxt:
@@ -132,6 +134,10 @@ class Runner(Node):
                 print('HANDOFF at step %d (policy stopped, gripper held at %.3f, carry joint1 %+.2f rad)' % (k, g_min, carry))
             rows.append([k, round(self.now(), 3), round(st[3] - z0, 4), round(tilt, 1), round(self.g, 3), round(g, 3),
                          *np.round(self.q, 3)])
+            if place and k_hand is not None:
+                break
+        if place:
+            self.place_result = 'PLACE skipped (no handoff)' if k_hand is None else self.place(cmd, g_min, z0, rows, k + 1)
         with open(self.out, 'w', newline='') as f:
             w = csv.writer(f)
             w.writerow(['k', 't', 'dz', 'tilt_deg', 'grip', 'grip_cmd', 'q1', 'q2', 'q3', 'q4', 'q5'])
@@ -143,6 +149,82 @@ class Runner(Node):
             best = max(best, run_)
         print('RESULT max_dz %.1f cm, longest >=3 cm %.2f s, final dz %.1f cm, max tilt %.0f deg -> %s' % (
             100 * dz.max(), best * PERIOD, 100 * dz[-1], max(r[3] for r in rows), 'PASS' if best >= 20 else 'FAIL'))
+        if place:
+            print(self.place_result)
+
+    def play(self, seq, g, z0, rows, k):
+        """Send joint poses at 20 Hz with gripper g, log like the policy loop. Returns the next step index."""
+        nxt = self.now()
+        for q in seq:
+            while rclpy.ok() and self.now() < nxt:
+                rclpy.spin_once(self, timeout_sec=0.005)
+            nxt += PERIOD
+            self.send(q, PERIOD, g)
+            st = self.state
+            tilt = math.degrees(math.acos(max(-1.0, min(1.0, st[6]))))
+            rows.append([k, round(self.now(), 3), round(st[3] - z0, 4), round(tilt, 1), round(self.g, 3), round(g, 3),
+                         *np.round(self.q, 3)])
+            k += 1
+        return k
+
+    def place(self, cmd, g_hold, z0, rows, k):
+        """BT part after the RL lift (the same steps as the cup demo, cups.py): raise the cup to the carry height, swing
+        to the right (joint1 -90 deg) along an arc, drive place_dx 0.5 m (drive_distance.py 0.10 m/s, 0.10 m/s^2),
+        go above the cup spot on the table, down until the rim is place_drop 4 mm above the top, open to release_cmd
+        0.60, back up. The gripper keeps the RL pitch (q2+q3+q4) and q5 = 0; every pose goes through omx_ik (limits)."""
+        K = M.omx_ik
+        st = self.state
+        pitch = float(cmd[1] + cmd[2] + cmd[3])
+        tool, cen, up = st[7:10].copy(), st[1:4].copy(), st[4:7].copy()
+        off = tool[2] - (cen[2] - 0.046 * up[2])           # tool height above the cup rim, as grasped
+        d0, q1h = cen[:2] - tool[:2], float(cmd[0])          # cup centre from the tool (horizontal) at the handoff
+        zc = float(os.environ.get('PLACE_RIM_CARRY', '0.03')) + off
+        P = lambda x, y, z: np.array(K.ik_q5(x, y, z, 0.0, pitch))  # noqa: E731
+        lin = lambda a, b, n: [a + (b - a) * (i + 1) / n for i in range(n)]  # noqa: E731
+        try:
+            q_up = P(tool[0], tool[1], zc)
+            k = self.play(lin(np.array(cmd), q_up, 30), g_hold, z0, rows, k)
+            r0 = math.hypot(tool[0] - K.J1[0], tool[1] - K.J1_Y)
+            arc = [P(K.J1[0] + r0 * math.cos(a), K.J1_Y + r0 * math.sin(a), zc) for a in np.linspace(q_up[0], -math.pi / 2, 80)]
+            k = self.play(arc, g_hold, z0, rows, k)
+            self.wait(0.5)
+            print('place: before drive LIMO world %s, cup dz %.3f' % (np.round(self.state[13:16], 3), self.state[3] - z0))
+            env = dict(os.environ, DRIVE_ACC='0.10', ROBOT_MODE='sim')   # never the real robot from this test
+            drv = subprocess.run([sys.executable, os.path.join(os.path.dirname(K.__file__), 'drive_distance.py'), '0.5', '0.10'],
+                                 env=env, capture_output=True, text=True, timeout=60)
+            print('drive:', (drv.stdout.strip().splitlines() or ['?'])[-1])
+            self.state = None
+            while rclpy.ok() and self.state is None:
+                rclpy.spin_once(self, timeout_sec=0.1)
+            self.wait(1.0)
+            st = self.state
+            print('place: after drive LIMO world %s, cup dz %.3f' % (np.round(st[13:16], 3), st[3] - z0))
+            spot = st[10:13].copy()
+            a = float(arc[-1][0]) - q1h
+            d = np.array([math.cos(a) * d0[0] - math.sin(a) * d0[1], math.sin(a) * d0[0] + math.cos(a) * d0[1]])
+            tx, ty = spot[0] - d[0], spot[1] - d[1]
+            print('place: pitch %.3f off %.3f zc %.3f spot %s tool %s d %s -> tool target %.3f %.3f' % (
+                pitch, off, zc, np.round(spot, 3), np.round(st[7:10], 3), np.round(d, 3), tx, ty))
+            print('place: LIMO world %s' % np.round(st[13:16], 3))
+            t_now = st[7:10]
+            over = [P(t_now[0] + (tx - t_now[0]) * f, t_now[1] + (ty - t_now[1]) * f, zc) for f in np.linspace(0, 1, 40)[1:]]
+            k = self.play(over, g_hold, z0, rows, k)
+            zp = spot[2] + 0.004 + off
+            down = [P(tx, ty, zc + (zp - zc) * f) for f in np.linspace(0, 1, 40)[1:]]
+            k = self.play(down, g_hold, z0, rows, k)
+            k = self.play([down[-1]] * 20, 0.60, z0, rows, k)
+            k = self.play(list(reversed(down)), 0.60, z0, rows, k)
+        except ValueError as e:
+            return 'PLACE FAIL (IK / joint limit: %s)' % e
+        self.wait(2.0)
+        st = self.state
+        cen, up, spot = st[1:4], st[4:7], st[10:13]
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, up[2]))))
+        rim_gap = (cen[2] - 0.046 * up[2]) - spot[2]
+        err = 1000 * math.hypot(cen[0] - spot[0], cen[1] - spot[1])
+        ok = tilt < 10 and abs(rim_gap) < 0.01 and err < 20
+        return 'PLACE %s: cup centre %.0f mm from the cup spot, tilt %.0f deg, rim %.0f mm above the table top' % (
+            'PASS' if ok else 'FAIL', err, tilt, 1000 * rim_gap)
 
 
 def main():

@@ -27,6 +27,13 @@ link5 = limo.getField('armSlot').getMFNode(0).getFromProtoDef('LINK5')
 cups = {k: sup.getFromDef(k) for k in ('CUP1', 'CUP2', 'CUP3')}
 target = {'lower2': 'CUP2', 'lower3': 'CUP3', 'top': 'CUP1'}[mode]
 holder = sup.getFromDef('HOLDER')
+table = sup.getFromDef('TABLE')
+# the small table moves by DX too (the demo picks at park_x 0.6, then drives place_dx 0.5 to the table), not by DY.
+# Cup spot on the table = table centre + (-0.115, +0.0835) (cups.py plan CUP_SPOT_DX/DY), top 0.114 m above its origin.
+tt = table.getField('translation').getSFVec3f()
+table.getField('translation').setSFVec3f([tt[0] + dx, tt[1], tt[2]])
+table.resetPhysics()
+SPOT, TABLE_TOP = (-0.115, 0.0835), 0.114
 for node in [holder] + list(cups.values()):
     t = node.getField('translation').getSFVec3f()
     node.getField('translation').setSFVec3f([t[0] + dx, t[1] + dy, t[2]])
@@ -60,7 +67,9 @@ while sup.step(dt) != -1:
     u = [sum(lm[3 * i + j] * up_w[i] for i in range(3)) for j in range(3)]
     tilt = math.degrees(math.acos(max(-1.0, min(1.0, up_w[2]))))
     msg = Float64MultiArray()
-    msg.data = [sup.getTime(), *c, *u, *t]
+    tp = table.getPosition()
+    spot = to_base([tp[0] + SPOT[0], tp[1] + SPOT[1], tp[2] + TABLE_TOP], lp, lm)
+    msg.data = [sup.getTime(), *c, *u, *t, *spot, *lp]        # + cup spot on the table (x, y, table-top z), base frame
     pub.publish(msg)
     f.write('%.3f,%s,%.2f,%s\n' % (sup.getTime(), ','.join('%.5f' % v for v in c + u + t), tilt, mode))
     f.flush()

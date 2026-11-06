@@ -48,13 +48,14 @@ def main():
     ap.add_argument('--cup-version', type=int, default=3)
     ap.add_argument('--cup-x', type=float, nargs=2, default=None, help='cup x range (m), default 0.18 0.26')
     ap.add_argument('--cup-y', type=float, nargs=2, default=None, help='cup y range (m), default -0.08 0.08')
+    ap.add_argument('--shake', type=float, default=0.0, help='cup: random base acceleration (m/s^2) after lifting, training only')
     ap.add_argument('--init', default=None, help='fine-tune from a checkpoint dir (model.zip + vecnorm.pkl)')
     ap.add_argument('--out', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'runs', 'reach'))
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     torch.set_num_threads(2)
     venv = make_vec_env(ReachEnv if a.task == 'reach' else CupLiftEnv, n_envs=a.envs, seed=a.seed, vec_env_cls=SubprocVecEnv,
-        env_kwargs=dict(torque_penalty=not a.no_torque, dr=a.dr, **({'version': a.cup_version, **({'x_range': tuple(a.cup_x)} if a.cup_x else {}), **({'y_range': tuple(a.cup_y)} if a.cup_y else {})} if a.task == 'cup' else {})))
+        env_kwargs=dict(torque_penalty=not a.no_torque, dr=a.dr, **({'version': a.cup_version, 'shake': a.shake, **({'x_range': tuple(a.cup_x)} if a.cup_x else {}), **({'y_range': tuple(a.cup_y)} if a.cup_y else {})} if a.task == 'cup' else {})))
     if a.init:
         venv = VecNormalize.load(os.path.join(a.init, 'vecnorm.pkl'), venv)
         venv.training = True
@@ -71,7 +72,7 @@ def main():
     dt = time.time() - t0
     model.save(os.path.join(a.out, 'model'))
     venv.save(os.path.join(a.out, 'vecnorm.pkl'))
-    json.dump({'init': a.init, 'task': a.task, 'steps': a.steps, 'envs': a.envs, 'torque_penalty': not a.no_torque, 'ent_coef': a.ent, 'dr': a.dr, 'cup_version': a.cup_version, 'cup_x': a.cup_x, 'cup_y': a.cup_y, 'seed': a.seed,
+    json.dump({'init': a.init, 'task': a.task, 'steps': a.steps, 'envs': a.envs, 'torque_penalty': not a.no_torque, 'ent_coef': a.ent, 'dr': a.dr, 'cup_version': a.cup_version, 'cup_x': a.cup_x, 'shake': a.shake, 'cup_y': a.cup_y, 'seed': a.seed,
                'device': a.device, 'train_seconds': dt}, open(os.path.join(a.out, 'train_info.json'), 'w'), indent=1)
     print('done %.1f s -> %s' % (dt, a.out))
 

@@ -27,7 +27,7 @@ X_RANGE, Y_RANGE = (0.18, 0.26), (-0.08, 0.08)
 class CupLiftEnv(gym.Env):
     metadata = {'render_modes': []}
 
-    def __init__(self, torque_penalty=True, version=3, dr=False, x_range=X_RANGE, y_range=Y_RANGE):
+    def __init__(self, torque_penalty=True, version=3, dr=False, x_range=X_RANGE, y_range=Y_RANGE, shake=0.0):
         self.m = M.load(cup=True)
         self.d = mujoco.MjData(self.m)
         self.tool = mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_SITE, 'tool')
@@ -42,6 +42,12 @@ class CupLiftEnv(gym.Env):
         # command exactly) and knocked the cup over. Each episode draws arm + gripper servo stiffness 1-10x (log-uniform).
         self.dr = dr
         self.x_range, self.y_range = x_range, y_range
+        # shake (training only, m/s^2): once the cup has been up for 0.5 s, the base 'drives' with a random, smoothly
+        # changing acceleration up to this size (as if the LIMO moved / bumped while the cup is held). A base
+        # acceleration a is the same as gravity g - a, so only the gravity vector changes. Episodes run 250 steps.
+        self.shake = shake
+        self.g0 = self.m.opt.gravity.copy()
+        self.ep_len = 250 if shake else EP_LEN
         self.kp0 = self.m.actuator_gainprm[:7, 0].copy()
         self.kv0 = self.m.actuator_biasprm[:7, 2].copy()
         self.observation_space = gym.spaces.Box(-np.inf, np.inf, (21,), np.float32)
@@ -103,6 +109,10 @@ class CupLiftEnv(gym.Env):
         self.t = 0
         self.held = 0
         self.success = False
+        self.m.opt.gravity[:] = self.g0
+        self.acc = np.zeros(3)
+        self.amp = self.np_random.uniform(0.3, 1.0) * self.shake
+        self.shaking = False
         return self._obs(), {}
 
     def step(self, a):
@@ -111,6 +121,11 @@ class CupLiftEnv(gym.Env):
         self.g = 0.35 + 0.4 * a[4]
         self.d.ctrl[:5] = self.cmd
         self.d.ctrl[5], self.d.ctrl[6] = self.g, -self.g
+        if self.shaking:
+            # smooth random acceleration (about 0.5 s correlation), vertical part half as large
+            self.acc += -0.1 * self.acc + self.np_random.normal(0, 0.45 * self.amp, 3) * np.array([1, 1, 0.5])
+            self.acc = np.clip(self.acc, -self.amp, self.amp)
+            self.m.opt.gravity[:] = self.g0 - self.acc
         for _ in range(SUBSTEPS):
             mujoco.mj_step(self.m, self.d)
         self.t += 1
@@ -124,6 +139,8 @@ class CupLiftEnv(gym.Env):
         self.held = self.held + 1 if lifted else 0
         if self.held >= 20:
             self.success = True
+        if self.shake and self.held >= 10:
+            self.shaking = True
         tau2 = float(self.d.actuator_force[1])
         if self.version == 1:
             r = (1 - math.tanh(10 * dist)) + 0.5 * both + 2.0 * both * float(np.clip(dz / 0.03, 0, 1.5)) + 2.0 * lifted
@@ -148,5 +165,5 @@ class CupLiftEnv(gym.Env):
         if tilt > (45 if self.version < 3 else 30):
             r -= 5.0
             term = True
-        info = {'dist': dist, 'dz': dz, 'both': both, 'tilt': tilt, 'tau2': tau2, 'is_success': self.success}
-        return self._obs(), r, term, self.t >= EP_LEN, info
+        info = {'dist': dist, 'dz': dz, 'both': both, 'tilt': tilt, 'tau2': tau2, 'is_success': self.success, 'shaking': self.shaking}
+        return self._obs(), r, term, self.t >= self.ep_len, info

@@ -18,7 +18,7 @@ for M in ${MODES:-lower2 lower3 top}; do
   for i in $(seq 1 60); do c=$(timeout 8 ros2 control list_controllers 2>/dev/null | grep -c active); [ "$c" -ge 4 ] && break; sleep 3; done
   if [ "$c" -lt 4 ]; then echo "trial $n $M: controllers not active -> FAIL"; tail -5 "$D/launch.log"
   else
-    r=$(timeout 120 python3 "$PKG/scripts/webots_cup.py" "$CK/policy_np.npz" "$D/run.csv" 2>&1 | tee "$D/runner.log" | grep -E "RESULT|rror|refused" | tail -2)
+    r=$(timeout 240 python3 "$PKG/scripts/webots_cup.py" "$CK/policy_np.npz" "$D/run.csv" 2>&1 | tee "$D/runner.log" | grep -E "RESULT|PLACE|drive:|place:|rror|refused" | tail -5)
     echo "trial $n $M: $r"; case "$r" in *PASS*) pass=$((pass+1));; esac
   fi
   sleep ${KEEP_S:-0}   # WEBOTS_GUI=1 로 볼 때 창을 잠시 남겨 둠
