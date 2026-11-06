@@ -22,6 +22,8 @@
 | `worlds/limo_omx_reach.wbt`, `controllers/reach_probe/` | Webots 월드(LIMO + 팔만) + 도구점 측정용 감독 컨트롤러 |
 | `scripts/servo_test.py` | 같은 정책을 서보 모델만 바꿔(학습용 / 10배 강성 / 명령 그대로) MuJoCo에서 다시 돌림 — Webots 차이 원인 확인용 |
 | `scripts/run_reach_real.sh`, `real_reach.py` | 실물 확인(계획). `robot_io.py` 경유, **먼저 `DRY_RUN=1`**, 실물은 팀장과 함께 |
+| `scripts/make_cup_world.py`, `worlds/limo_omx_cup_demo.wbt`, `controllers/cup_probe/` | 종이컵 데모 월드 복사본(컵을 로봇 쪽으로 옮김) + 컵 상태를 내는 감독 컨트롤러 |
+| `scripts/check_webots_cup.sh`, `webots_cup.py` | Webots 종이컵 시험(관측을 −90° 돌려 왼쪽 컵을 앞쪽처럼 보이게) |
 | `scripts/plots.py` | 보고서 그래프 |
 | `scripts/watch.py` | (선택) 학습 중 최신 체크포인트를 MuJoCo 창으로 보기. 창이 뜨므로 평소에는 TensorBoard 사용 |
 
@@ -35,7 +37,10 @@ WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_reach.sh runs/reach_dr 
 $PY scripts/webots_reach_report.py runs/reach_dr
 source /opt/ros/jazzy/setup.bash && DRY_RUN=1 bash scripts/run_reach_real.sh runs/reach_dr 10   # 실물 명령 출력만
 $PY scripts/train.py --task cup --cup-version 3 --steps 6000000 --envs 24 --ent 0.005 --out runs/cup_v3   # 약 30분
-$PY scripts/eval_cup.py runs/cup_v3/ckpt/06000000 --n 100
+$PY scripts/eval_cup.py runs/cup_v3/ckpt/06000000 --n 100                                # --k 10 이면 서보 강성 10배
+$PY scripts/train.py --task cup --cup-version 3 --dr --init runs/cup_v3/ckpt/06000000 --steps 6000000 --envs 32 --ckpt 1000000 --out runs/cup_v3_drft   # 서보 무작위화로 이어 학습, 약 18분
+$PY scripts/export_policy.py runs/cup_v3_drft/ckpt/05000000
+MODES="lower2 lower3 top" WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # Webots 종이컵 데모 월드
 ~/rl-tutorial/bin/tensorboard --logdir runs                                             # 학습 곡선 (브라우저 localhost:6006)
 ```
 학습 결과물(`runs/`, 모델·로그)은 커밋하지 않는다(`.gitignore`).
