@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Evaluate a cup-lift checkpoint (deterministic) on fixed cup positions. usage: eval_cup.py CKPT_DIR [--n 50]
+Prints success rate (>= 3 cm for 1 s), best lift, how often both pads touched the cup, closest tool distance."""
+import argparse
+import json
+import os
+import pickle
+import sys
+
+import numpy as np
+from stable_baselines3 import PPO
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from ts_rl.cup_env import CupLiftEnv  # noqa: E402
+
+ap = argparse.ArgumentParser()
+ap.add_argument('ckpt')
+ap.add_argument('--n', type=int, default=50)
+a = ap.parse_args()
+model = PPO.load(os.path.join(a.ckpt, 'model.zip'), device='cpu')
+vn = pickle.load(open(os.path.join(a.ckpt, 'vecnorm.pkl'), 'rb'))
+env = CupLiftEnv()
+succ, dzmax, both, dmin, tilted, gmin, tl, t3 = [], [], [], [], [], [], [], []
+for i in range(a.n):
+    obs, _ = env.reset(seed=10_000 + i)
+    done, best, nb, dm, gm, tmax, first = False, 0.0, 0, 1.0, 1.0, 0.0, None
+    while not done:
+        act, _ = model.predict(vn.normalize_obs(obs), deterministic=True)
+        obs, _, te, tr, info = env.step(act)
+        done = te or tr
+        best, nb, dm, gm = max(best, info['dz']), nb + info['both'], min(dm, info['dist']), min(gm, env.g)
+        if info['dz'] >= 0.03:
+            tmax = max(tmax, info['tilt'])
+            first = first if first is not None else env.t * 0.05
+    succ.append(info['is_success'])
+    dzmax.append(best)
+    both.append(nb)
+    dmin.append(dm)
+    tilted.append(te)
+    gmin.append(gm)
+    tl.append(tmax)
+    t3.append(first)
+out = {'ckpt': a.ckpt, 'n': a.n, 'success': float(np.mean(succ)), 'best_lift_cm_mean': float(np.mean(dzmax) * 100),
+       'episodes_both_pads': int(sum(b > 0 for b in both)), 'both_pad_steps_mean': float(np.mean(both)),
+       'closest_tool_to_grasp_mm_mean': float(np.mean(dmin) * 1e3), 'knocked_over': int(sum(tilted)),
+       'min_gripper_cmd_mean': float(np.mean(gmin)),
+       'max_tilt_while_lifted_deg_mean': float(np.mean(tl)), 'max_tilt_while_lifted_deg_max': float(np.max(tl)),
+       'time_to_3cm_s_mean': float(np.mean([t for t in t3 if t is not None])) if any(t is not None for t in t3) else None}
+print(json.dumps(out, indent=1))

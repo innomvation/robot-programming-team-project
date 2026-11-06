@@ -1,0 +1,46 @@
+# ts_rl — OMX-F 강화학습(PPO) 선택 실험 (MuJoCo → Webots)
+
+본 시연은 모방학습이고, 이 패키지는 **선택 실험**이다. MuJoCo에서 PPO로 팔을 처음부터 학습하고, 학습한 Reach 정책을 Webots 통합 시뮬(`ts_webots_sim`)에서 그대로 돌려 오차를 비교한다. 결과: `docs/status/2026-11-06-rl-ppo-experiment.md`.
+
+## 준비 (한 번)
+`~/rl-tutorial` 가상환경(Python 3.12)에 설치. 시스템 파이썬은 건드리지 않는다.
+```bash
+~/rl-tutorial/bin/python -m pip install mujoco "stable-baselines3[extra]" tensorboard pyyaml
+```
+
+## 파일
+| 파일 | 내용 |
+|---|---|
+| `ts_rl/model.py` | MuJoCo 모델(MJCF). 관절 위치·질량은 OMX-F URDF, 충돌 도형·모터 토크 한계는 Webots `OmxFArm.proto`, 관절 한계·팔 받침 높이는 `omx_ik.py` 그대로 |
+| `ts_rl/reach_env.py` | Reach 환경(도구점을 목표점에) |
+| `ts_rl/cup_env.py` | 종이컵 들기 환경(엎어 놓은 컵, 3 cm 이상 1초) |
+| `ts_rl/np_policy.py` | 학습한 정책을 numpy만으로 실행(결정적, Webots 쪽은 torch 없이 시스템 ROS 파이썬) |
+| `scripts/train.py` | PPO 학습 (`--task reach|cup`) |
+| `scripts/eval_reach.py`, `eval_ckpts.py`, `eval_cup.py` | MuJoCo 평가(IK 기준과 같은 목표 100개) |
+| `scripts/export_policy.py` | 정책 → `policy_np.npz` |
+| `scripts/check_webots_reach.sh`, `webots_reach.py`, `webots_reach_report.py` | Webots에서 목표 10개 실행·비교 |
+| `worlds/limo_omx_reach.wbt`, `controllers/reach_probe/` | Webots 월드(LIMO + 팔만) + 도구점 측정용 감독 컨트롤러 |
+| `scripts/servo_test.py` | 같은 정책을 서보 모델만 바꿔(학습용 / 10배 강성 / 명령 그대로) MuJoCo에서 다시 돌림 — Webots 차이 원인 확인용 |
+| `scripts/run_reach_real.sh`, `real_reach.py` | 실물 확인(계획). `robot_io.py` 경유, **먼저 `DRY_RUN=1`**, 실물은 팀장과 함께 |
+| `scripts/plots.py` | 보고서 그래프 |
+| `scripts/watch.py` | (선택) 학습 중 최신 체크포인트를 MuJoCo 창으로 보기. 창이 뜨므로 평소에는 TensorBoard 사용 |
+
+## 실행 (이 폴더에서)
+```bash
+PY=~/rl-tutorial/bin/python
+$PY scripts/train.py --task reach --dr --steps 15000000 --envs 24 --out runs/reach_dr     # 약 40분 (CPU 12코어). --dr 없으면 Webots에서 실패 (보고서 3절)
+$PY scripts/export_policy.py runs/reach_dr && $PY scripts/eval_reach.py runs/reach_dr
+$PY scripts/eval_ckpts.py runs/reach_dr                                                 # 학습 곡선용
+WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_reach.sh runs/reach_dr 10       # Webots, 목표 10개 (끝에 ik 를 붙이면 IK 기준)
+$PY scripts/webots_reach_report.py runs/reach_dr
+source /opt/ros/jazzy/setup.bash && DRY_RUN=1 bash scripts/run_reach_real.sh runs/reach_dr 10   # 실물 명령 출력만
+$PY scripts/train.py --task cup --cup-version 3 --steps 6000000 --envs 24 --ent 0.005 --out runs/cup_v3   # 약 30분
+$PY scripts/eval_cup.py runs/cup_v3/ckpt/06000000 --n 100
+~/rl-tutorial/bin/tensorboard --logdir runs                                             # 학습 곡선 (브라우저 localhost:6006)
+```
+학습 결과물(`runs/`, 모델·로그)은 커밋하지 않는다(`.gitignore`).
+
+## 정해 둔 것
+- 좌표: LIMO 기준(`omx_ik.py`와 같음), 단위 m. 목표 범위: joint1 축에서 반경 0.12~0.30 m, 앞쪽 ±90°, 높이 −0.02~0.20 m, **IK 기준이 닿는 점만**.
+- 제어 20 Hz, 행동 = 관절 위치 변화(한 번에 최대 0.05 rad), 실물 관절 한계로 자름. joint5는 0 고정(Reach에서 손목 회전은 도구점에 거의 영향 없음).
+- Webots에서는 모든 명령이 `omx_ik.check_limits`를 지나야 보낸다(거부되면 그 목표 중단).
