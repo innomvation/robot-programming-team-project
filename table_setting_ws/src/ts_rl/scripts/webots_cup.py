@@ -101,17 +101,35 @@ class Runner(Node):
         cmd = np.array(home)
         z0 = self.state[3]
         rows, nxt = [], self.now()
-        for k in range(N_STEPS + 10):
+        # HANDOFF=1: what a BT would do. Once the cup is up (>= 3 cm, upright < 15 deg) for 10 steps, stop the policy,
+        # keep the gripper at its tightest command so far, and do a slow 'carry' move with joint1 (CARRY rad over 3 s).
+        handoff, carry = os.environ.get('HANDOFF', '0') == '1', float(os.environ.get('CARRY', '-0.6'))
+        up_n, k_hand, g_min, g, grip_lock = 0, None, 1.0, 0.7, False
+        for k in range(N_STEPS + (80 if handoff else 10)):
             while rclpy.ok() and self.now() < nxt:
                 rclpy.spin_once(self, timeout_sec=0.005)
             nxt += PERIOD
-            if k < N_STEPS:
+            if k_hand is not None:
+                c = cmd.copy()
+                c[0] += carry * min(1.0, (k - k_hand) / 60.0)
+                self.send(c, PERIOD, g_min)
+                g = g_min
+            elif k < N_STEPS:
                 a = self.pol(self.obs())
                 cmd[:4] = np.clip(cmd[:4] + DQ * a[:4], LO[:4], HI[:4])
                 g = 0.35 + 0.4 * float(a[4])
+                if handoff and grip_lock:
+                    g = min(g, g_min)          # cup is off the holder: the gripper may close more but never open again
                 self.send(cmd, PERIOD, g)
             st = self.state
             tilt = math.degrees(math.acos(max(-1.0, min(1.0, st[6]))))
+            g_min = min(g_min, g)
+            # lock only on a real grasp: cup 1 cm up AND the fingers are blocked by the cup (actual > command by 0.15 rad)
+            grip_lock = grip_lock or (st[3] - z0 >= 0.01 and self.g - g > 0.15)
+            up_n = up_n + 1 if (st[3] - z0 >= 0.03 and tilt < 15) else 0
+            if handoff and k_hand is None and up_n >= 10:
+                k_hand = k
+                print('HANDOFF at step %d (policy stopped, gripper held at %.3f, carry joint1 %+.2f rad)' % (k, g_min, carry))
             rows.append([k, round(self.now(), 3), round(st[3] - z0, 4), round(tilt, 1), round(self.g, 3), round(g, 3),
                          *np.round(self.q, 3)])
         with open(self.out, 'w', newline='') as f:
