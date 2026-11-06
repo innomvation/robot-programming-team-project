@@ -16,6 +16,7 @@ from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize  # noqa
 
 from ts_rl.cup_env import CupLiftEnv  # noqa: E402
 from ts_rl.reach_env import ReachEnv  # noqa: E402
+from ts_rl.residual_env import ResidualCupEnv  # noqa: E402
 
 
 
@@ -37,7 +38,7 @@ class Ckpt(BaseCallback):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--task', choices=['reach', 'cup'], default='reach')
+    ap.add_argument('--task', choices=['reach', 'cup', 'residual'], default='reach')
     ap.add_argument('--steps', type=int, default=10_000_000)
     ap.add_argument('--envs', type=int, default=32)
     ap.add_argument('--no-torque', action='store_true')
@@ -51,6 +52,7 @@ def main():
     ap.add_argument('--cup-y', type=float, nargs=2, default=None, help='cup y range (m), default -0.08 0.08')
     ap.add_argument('--shake', type=float, default=0.0, help='cup: random base acceleration (m/s^2) after lifting, training only')
     ap.add_argument('--pyramid', type=float, default=0.0, help='cup: chance of a demo-pyramid episode (pick the top cup)')
+    ap.add_argument('--est-sigma', type=float, default=0.015, help='residual: cup position estimate error sigma (m)')
     ap.add_argument('--smooth', type=float, default=0.0, help='cup: weight of the action-change penalty')
     ap.add_argument('--caps-t', type=float, default=0.0, help='CAPS temporal smoothness weight (Mysore et al. ICRA 2021)')
     ap.add_argument('--caps-s', type=float, default=0.0, help='CAPS spatial smoothness weight')
@@ -60,8 +62,9 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     torch.set_num_threads(2)
-    venv = make_vec_env(ReachEnv if a.task == 'reach' else CupLiftEnv, n_envs=a.envs, seed=a.seed, vec_env_cls=SubprocVecEnv,
-        env_kwargs=dict(torque_penalty=not a.no_torque, dr=a.dr, **({'version': a.cup_version, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, **({'x_range': tuple(a.cup_x)} if a.cup_x else {}), **({'y_range': tuple(a.cup_y)} if a.cup_y else {})} if a.task == 'cup' else {})))
+    venv = make_vec_env({'reach': ReachEnv, 'cup': CupLiftEnv, 'residual': ResidualCupEnv}[a.task], n_envs=a.envs, seed=a.seed, vec_env_cls=SubprocVecEnv,
+        env_kwargs=dict(torque_penalty=not a.no_torque, dr=a.dr, **({'version': a.cup_version, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, **({'x_range': tuple(a.cup_x)} if a.cup_x else {}), **({'y_range': tuple(a.cup_y)} if a.cup_y else {}),
+                                                                         **({'est_sigma': a.est_sigma} if a.task == 'residual' else {})} if a.task != 'reach' else {})))
     Algo = CapsPPO if (a.caps_t > 0 or a.caps_s > 0) else PPO
     if a.init:
         venv = VecNormalize.load(os.path.join(a.init, 'vecnorm.pkl'), venv)
@@ -81,7 +84,7 @@ def main():
     dt = time.time() - t0
     model.save(os.path.join(a.out, 'model'))
     venv.save(os.path.join(a.out, 'vecnorm.pkl'))
-    json.dump({'init': a.init, 'task': a.task, 'steps': a.steps, 'envs': a.envs, 'torque_penalty': not a.no_torque, 'ent_coef': a.ent, 'dr': a.dr, 'cup_version': a.cup_version, 'cup_x': a.cup_x, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, 'caps': [a.caps_t, a.caps_s, a.caps_sigma], 'cup_y': a.cup_y, 'seed': a.seed,
+    json.dump({'init': a.init, 'task': a.task, 'steps': a.steps, 'envs': a.envs, 'torque_penalty': not a.no_torque, 'ent_coef': a.ent, 'dr': a.dr, 'cup_version': a.cup_version, 'cup_x': a.cup_x, 'shake': a.shake, 'pyramid': a.pyramid, 'smooth': a.smooth, 'est_sigma': a.est_sigma if a.task == 'residual' else None, 'caps': [a.caps_t, a.caps_s, a.caps_sigma], 'cup_y': a.cup_y, 'seed': a.seed,
                'device': a.device, 'train_seconds': dt}, open(os.path.join(a.out, 'train_info.json'), 'w'), indent=1)
     print('done %.1f s -> %s' % (dt, a.out))
 

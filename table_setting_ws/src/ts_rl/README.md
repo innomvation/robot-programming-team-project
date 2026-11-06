@@ -14,9 +14,10 @@
 | `ts_rl/model.py` | MuJoCo 모델(MJCF). 관절 위치·질량은 OMX-F URDF, 충돌 도형·모터 토크 한계는 Webots `OmxFArm.proto`, 관절 한계·팔 받침 높이는 `omx_ik.py` 그대로 |
 | `ts_rl/reach_env.py` | Reach 환경(도구점을 목표점에) |
 | `ts_rl/cup_env.py` | 종이컵 들기 환경(엎어 놓은 컵, 3 cm 이상 1초). `--pyramid 0.7` = 70% 에피소드를 데모 탑(아래 컵 2개 위의 컵) 맨 위 컵 집기로, `--smooth` = 행동 변화 벌점 |
+| `ts_rl/residual_env.py` | 잔차 RL 종이컵 집기(Johannink et al. ICRA 2019): IK로 짠 집기 동작 + 강화학습의 작은 보정(관절 ±0.06 rad). 컵 위치는 카메라 추정처럼 오차(σ 1.5 cm)를 넣어 준다. 행동 0 = IK만 |
 | `ts_rl/caps_ppo.py` | PPO + CAPS(정책 출력이 갑자기 바뀌지 않게 하는 손실 항, Mysore et al. ICRA 2021). `--caps-t`/`--caps-s`를 주면 사용 |
 | `ts_rl/np_policy.py` | 학습한 정책을 numpy만으로 실행(결정적, Webots 쪽은 torch 없이 시스템 ROS 파이썬) |
-| `scripts/train.py` | PPO 학습 (`--task reach|cup`) |
+| `scripts/train.py` | PPO 학습 (`--task reach|cup|residual`) |
 | `scripts/eval_reach.py`, `eval_ckpts.py`, `eval_cup.py` | MuJoCo 평가(IK 기준과 같은 목표 100개) |
 | `scripts/export_policy.py` | 정책 → `policy_np.npz` |
 | `scripts/check_webots_reach.sh`, `webots_reach.py`, `webots_reach_report.py` | Webots에서 목표 10개 실행·비교 |
@@ -43,6 +44,8 @@ $PY scripts/train.py --task cup --cup-version 3 --dr --init runs/cup_v3/ckpt/060
 $PY scripts/export_policy.py runs/cup_v3_drft/ckpt/05000000
 $PY scripts/train.py --task cup --cup-version 3 --dr --pyramid 0.7 --smooth 0.1 --init runs/cup_v3_drft/ckpt/05000000 --steps 12000000 --envs 16 --ckpt 2000000 --ent 0.002 --out runs/cup_pyr   # 탑 맨 위 컵 + 부드럽게(벌점). --smooth 대신 --caps-t 0.2 --caps-s 0.1 이면 CAPS
 $PY scripts/eval_cup.py runs/cup_pyr/ckpt/12000000 --n 100 --pyramid 1                   # 아래 컵을 건드린 횟수·행동 변화량도 출력
+$PY scripts/eval_cup.py ik --residual --n 100 --pyramid 1                            # 잔차 RL의 기준: IK 집기만(행동 0), 위치 오차 σ 1.5 cm
+$PY scripts/train.py --task residual --pyramid 0.7 --dr --steps 6000000 --envs 16 --out runs/res_pyr   # 잔차 RL 학습 (eval은 --residual)
 MODES="lower2 lower3 top" WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # Webots 종이컵 데모 월드
 REPEAT=forever MODES=top WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # 끝없이 반복(시험마다 Webots 새로), 결과는 summary.txt. 멈출 때는 Ctrl+C
 # webots_cup.py 환경 변수: LOOP=1 이면 Webots 하나에서 집기 → 팔 원위치 → 0.5 m 되돌아가기 → 컵 원위치를 반복,
