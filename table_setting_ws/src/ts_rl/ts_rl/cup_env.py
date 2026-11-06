@@ -27,7 +27,7 @@ X_RANGE, Y_RANGE = (0.18, 0.26), (-0.08, 0.08)
 class CupLiftEnv(gym.Env):
     metadata = {'render_modes': []}
 
-    def __init__(self, torque_penalty=True, version=3, dr=False):
+    def __init__(self, torque_penalty=True, version=3, dr=False, x_range=X_RANGE, y_range=Y_RANGE):
         self.m = M.load(cup=True)
         self.d = mujoco.MjData(self.m)
         self.tool = mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_SITE, 'tool')
@@ -41,6 +41,7 @@ class CupLiftEnv(gym.Env):
         # dr: the v3 policy closed the gripper on time in MuJoCo (slow servos) but overshot in Webots (servos follow the
         # command exactly) and knocked the cup over. Each episode draws arm + gripper servo stiffness 1-10x (log-uniform).
         self.dr = dr
+        self.x_range, self.y_range = x_range, y_range
         self.kp0 = self.m.actuator_gainprm[:7, 0].copy()
         self.kv0 = self.m.actuator_biasprm[:7, 2].copy()
         self.observation_space = gym.spaces.Box(-np.inf, np.inf, (21,), np.float32)
@@ -82,7 +83,7 @@ class CupLiftEnv(gym.Env):
             self.m.actuator_biasprm[:7, 1] = -self.kp0 * k
             self.m.actuator_biasprm[:7, 2] = self.kv0 * math.sqrt(k)
         x = (options or {}).get('cup_xy')
-        x = x if x is not None else (self.np_random.uniform(*X_RANGE), self.np_random.uniform(*Y_RANGE))
+        x = x if x is not None else (self.np_random.uniform(*self.x_range), self.np_random.uniform(*self.y_range))
         self.m.body('stand').pos[:] = [x[0], x[1], STAND_TOP]
         q0 = HOME.copy()
         q0[:4] += self.np_random.uniform(-0.1, 0.1, 4)

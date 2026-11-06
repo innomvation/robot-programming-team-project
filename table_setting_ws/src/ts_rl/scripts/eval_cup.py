@@ -16,11 +16,12 @@ from ts_rl.cup_env import CupLiftEnv  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument('ckpt')
 ap.add_argument('--n', type=int, default=50)
+ap.add_argument('--x', type=float, nargs=2, default=None, help='cup x range for the test')
 ap.add_argument('--k', type=float, default=1.0, help='fixed servo stiffness scale (arm + gripper), 1 = nominal')
 a = ap.parse_args()
 model = PPO.load(os.path.join(a.ckpt, 'model.zip'), device='cpu')
 vn = pickle.load(open(os.path.join(a.ckpt, 'vecnorm.pkl'), 'rb'))
-env = CupLiftEnv()
+env = CupLiftEnv(**({'x_range': tuple(a.x)} if a.x else {}))
 env.m.actuator_gainprm[:7, 0] = env.kp0 * a.k
 env.m.actuator_biasprm[:7, 1] = -env.kp0 * a.k
 env.m.actuator_biasprm[:7, 2] = env.kv0 * np.sqrt(a.k)
@@ -44,7 +45,7 @@ for i in range(a.n):
     gmin.append(gm)
     tl.append(tmax)
     t3.append(first)
-out = {'ckpt': a.ckpt, 'n': a.n, 'k': a.k, 'success': float(np.mean(succ)), 'best_lift_cm_mean': float(np.mean(dzmax) * 100),
+out = {'ckpt': a.ckpt, 'n': a.n, 'k': a.k, 'x': a.x, 'success': float(np.mean(succ)), 'best_lift_cm_mean': float(np.mean(dzmax) * 100),
        'episodes_both_pads': int(sum(b > 0 for b in both)), 'both_pad_steps_mean': float(np.mean(both)),
        'closest_tool_to_grasp_mm_mean': float(np.mean(dmin) * 1e3), 'knocked_over': int(sum(tilted)),
        'min_gripper_cmd_mean': float(np.mean(gmin)),

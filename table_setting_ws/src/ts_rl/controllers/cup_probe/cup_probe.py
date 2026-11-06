@@ -21,6 +21,7 @@ sup = Supervisor()
 dt = int(sup.getBasicTimeStep())
 mode = os.environ.get('CUP_MODE', 'lower2')
 dx = float(os.environ.get('DX', '-0.6'))
+dy = float(os.environ.get('DY', '0'))       # extra shift toward the LIMO (= parking the LIMO closer), e.g. -0.056
 limo = sup.getFromDef('LIMO')
 link5 = limo.getField('armSlot').getMFNode(0).getFromProtoDef('LINK5')
 cups = {k: sup.getFromDef(k) for k in ('CUP1', 'CUP2', 'CUP3')}
@@ -28,7 +29,7 @@ target = {'lower2': 'CUP2', 'lower3': 'CUP3', 'top': 'CUP1'}[mode]
 holder = sup.getFromDef('HOLDER')
 for node in [holder] + list(cups.values()):
     t = node.getField('translation').getSFVec3f()
-    node.getField('translation').setSFVec3f([t[0] + dx, t[1], t[2]])
+    node.getField('translation').setSFVec3f([t[0] + dx, t[1] + dy, t[2]])
     node.resetPhysics()
 if mode != 'top':
     for i, (k, node) in enumerate(cups.items()):
