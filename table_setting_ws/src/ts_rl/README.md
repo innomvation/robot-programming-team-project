@@ -48,6 +48,9 @@ $PY scripts/eval_cup.py ik --residual --n 100 --pyramid 1                       
 $PY scripts/train.py --task residual --pyramid 0.7 --dr --steps 6000000 --envs 16 --out runs/res_pyr   # 잔차 RL 학습 (eval은 --residual)
 MODES="lower2 lower3 top" WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # Webots 종이컵 데모 월드
 REPEAT=forever MODES=top WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # 끝없이 반복(시험마다 Webots 새로), 결과는 summary.txt. 멈출 때는 Ctrl+C
+SPEED=2 DRIVE_V=0.2 DRIVE_ACC=0.3 OVERLAP=1 PLACE=1 HANDOFF=1 MODES="top top top" WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_pyr_caps/ckpt/12000000   # 탑 맨 위 컵 집어 식탁에 놓기, 12~15 s (보고서 4-5절)
+# 놓기 관련 환경 변수: SPEED(BT 팔 동작 배율) DRIVE_V/DRIVE_ACC(주행) OVERLAP(돌리며 주행) ARC_W(돌리기 joint1 최고 rad/s, 1.0)
+#   GRIP_ASSIST(손가락이 컵에 막히면 더 조일 양, 0.45, 0=끔) HANDOFF_DZ/HANDOFF_N(넘겨받기: 0.015 m, 2 step) RELEASE(0.70)
 # webots_cup.py 환경 변수: LOOP=1 이면 Webots 하나에서 집기 → 팔 원위치 → 0.5 m 되돌아가기 → 컵 원위치를 반복,
 #   LEAD=0.05 는 정책 명령 하나를 몇 초 동안 따라가게 할지(0.1은 더 부드러웠지만 컵을 놓침, 11-06 2/5)
 ~/rl-tutorial/bin/tensorboard --logdir runs                                             # 학습 곡선 (브라우저 localhost:6006)
