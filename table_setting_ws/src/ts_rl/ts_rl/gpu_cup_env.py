@@ -55,7 +55,8 @@ class GpuCupEnv:
     obs_dim, act_dim = 21, 5
 
     def __init__(self, n, pyramid=0.7, dr=True, kmax=30.0, torsion_dr=True, grip_z=1.0, smooth=0.0, fast=False,
-                 dq=DQ, torque_penalty=True, bank=32768, seed=0, nconmax=160, njmax=720, procs=8, desync=True):
+                 dq=DQ, torque_penalty=True, bank=32768, seed=0, nconmax=160, njmax=720, procs=8, desync=True,
+                 cam=False, cam_bias=0.01, cam_noise=0.003, cam_every=2, cam_delay=2, cam_hide=0.06):
         self.n, self.dev = n, torch.device('cuda')
         # PyTorch and Warp share one (non-default) CUDA stream, so their kernels run in order without syncs
         wp.init()
@@ -66,6 +67,13 @@ class GpuCupEnv:
         self.dr, self.kmax, self.torsion_dr, self.grip_z, self.smooth, self.fast, self.dq = \
             dr, kmax, torsion_dr, grip_z, smooth, fast, dq
         self.w_t = 0.05 if torque_penalty else 0.0
+        # cam: the policy sees the cup position as a camera (YOLO + depth) would report it, not the true one:
+        #   per-episode offset N(0, cam_bias) per axis + per-frame jitter N(0, cam_noise), a new frame every
+        #   cam_every control steps, cam_delay steps old, frozen while the tool is within cam_hide of the cup
+        #   (the gripper hides it), and no tilt (the cup axis is always reported upright).
+        #   The reward and the endings still use the true cup state. Values are assumptions until measured.
+        self.cam, self.cam_bias, self.cam_noise = cam, cam_bias, cam_noise
+        self.cam_every, self.cam_delay, self.cam_hide = cam_every, cam_delay, cam_hide
         self.gen = torch.Generator(device=self.dev).manual_seed(seed)
         # the stand is a static body; Warp computes static geom positions once, so here it is a mocap body instead
         # (same geometry, moved per world through mocap_pos)
@@ -115,6 +123,9 @@ class GpuCupEnv:
         self.pyr = torch.zeros_like(self.success)
         self.z0, self.bot0 = z(n), z(n, 2, 3)
         self.ep_len = 150
+        self.cam_buf = z(cam_delay + 1, n, 3)     # true cup positions of the last cam_delay + 1 steps
+        self.cam_est, self.cam_b = z(n, 3), z(n, 3)
+        self.cam_upright = torch.tensor([0.0, 0.0, 1.0], device=self.dev).expand(n, 3)
         # one control step = SUBSTEPS physics steps, captured once
         mjw.step(self.mw, self.dw)
         wp.synchronize()
@@ -141,8 +152,24 @@ class GpuCupEnv:
     def _cup_up(self):
         return self.xmat[:, self.cup_b, :, 2]
 
+    def _cam_reset(self, idx):
+        cp = self._cup_pos()[idx]
+        self.cam_buf[:, idx] = cp
+        self.cam_b[idx] = self.cam_bias * torch.randn(len(idx), 3, generator=self.gen, device=self.dev)
+        self.cam_est[idx] = cp + self.cam_b[idx] + self.cam_noise * torch.randn(len(idx), 3, generator=self.gen, device=self.dev)
+
+    def _cam_step(self):
+        cp, tool = self._cup_pos(), self.site[:, self.tool]
+        self.cam_buf = torch.roll(self.cam_buf, 1, 0)
+        self.cam_buf[0] = cp
+        seen = self.cam_buf[-1] + self.cam_b + self.cam_noise * torch.randn(self.n, 3, generator=self.gen, device=self.dev)
+        frame = (self.t % self.cam_every == 0) & (torch.linalg.vector_norm(tool - cp, dim=1) > self.cam_hide)
+        self.cam_est = torch.where(frame[:, None], seen, self.cam_est)
+
     def _obs(self):
         tool, cp, up = self.site[:, self.tool], self._cup_pos(), self._cup_up()
+        if self.cam:
+            cp, up = self.cam_est, self.cam_upright
         gp = cp + up * (CUP_HALF - GRIP_BELOW_TOP)
         return torch.cat([self.qpos[:, :4], 0.1 * self.qvel[:, :4], self.qpos[:, self.gq:self.gq + 1], tool, cp, up, gp - tool], 1)
 
@@ -196,6 +223,8 @@ class GpuCupEnv:
         self.ctrl[:, 5], self.ctrl[:, 6] = self.g, -self.g
         wp.capture_launch(self.graph)
         self.t += 1
+        if self.cam:
+            self._cam_step()
         tool, cp, up = self.site[:, self.tool], self._cup_pos(), self._cup_up()
         gp = cp + up * (CUP_HALF - GRIP_BELOW_TOP)
         dist = torch.linalg.vector_norm(gp - tool, dim=1)
@@ -257,4 +286,6 @@ class GpuCupEnv:
             self._fwd = cap.graph
         # forward is cheap and does not change qpos/qvel; it refreshes positions for all worlds
         wp.capture_launch(self._fwd)
+        if self.cam:
+            self._cam_reset(idx)
         return self._obs()[idx]

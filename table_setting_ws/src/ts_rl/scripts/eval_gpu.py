@@ -27,9 +27,12 @@ ap.add_argument('--k', type=float, default=1.0)
 ap.add_argument('--torsion', type=float, default=1.0)
 ap.add_argument('--bank', type=int, default=8192)
 ap.add_argument('--seed', type=int, default=123)
+ap.add_argument('--cam', type=float, nargs=3, default=None, metavar=('BIAS', 'NOISE', 'HIDE'),
+                help='camera-like cup estimate (gpu_cup_env.py), e.g. 0.01 0.003 0.06; frame every 2 steps, 2 steps old')
 a = ap.parse_args()
 
-env = GpuCupEnv(a.n, pyramid=a.pyramid, dr=a.k == 0, kmax=30.0, torsion_dr=a.torsion < 0, bank=a.bank, seed=a.seed, desync=False)
+env = GpuCupEnv(a.n, pyramid=a.pyramid, dr=a.k == 0, kmax=30.0, torsion_dr=a.torsion < 0, bank=a.bank, seed=a.seed, desync=False,
+                **({'cam': True, 'cam_bias': a.cam[0], 'cam_noise': a.cam[1], 'cam_hide': a.cam[2]} if a.cam else {}))
 if a.k > 0:
     env.gain[:, :7, 0] = env.kp0 * a.k
     env.bias[:, :7, 1] = -env.kp0 * a.k
@@ -54,7 +57,7 @@ with torch.no_grad():
         tipped |= d & term & (info['tilt'] > 30)
         bottom |= d & term & ~(info['tilt'] > 30) & ~info['success']
         first &= ~info['done']
-out = {'ckpt': a.ckpt, 'n': a.n, 'k': a.k, 'torsion': a.torsion, 'pyramid_frac': float(pyr.float().mean()),
+out = {'ckpt': a.ckpt, 'cam': a.cam, 'n': a.n, 'k': a.k, 'torsion': a.torsion, 'pyramid_frac': float(pyr.float().mean()),
        'success': float(succ.float().mean()), 'success_pyramid': float(succ[pyr].float().mean()) if pyr.any() else None,
        'tipped_over': int(tipped.sum()), 'ended_bottom_cup_moved': int(bottom.sum())}
 print(json.dumps(out))

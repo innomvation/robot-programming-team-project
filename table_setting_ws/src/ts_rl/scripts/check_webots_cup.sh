@@ -3,9 +3,10 @@
 # usage: MODES="lower2 lower3 top" bash scripts/check_webots_cup.sh CKPT_DIR     (CKPT_DIR has policy_np.npz)
 #   lower2 / lower3 = one bottom cup left on the holder (training height), top = top cup of the pyramid (demo task)
 #   REC=1: also save a Webots camera video per trial ($D/webots.mp4, fixed wide view, no window)
+#   CAM=BIAS,NOISE,HIDE: camera-like cup estimate for the policy (webots_cup.py), a different offset per trial
 set +u
 PKG=$(cd "$(dirname "$0")/.." && pwd); SIM=$(cd "$PKG/../ts_webots_sim" && pwd)
-CK=$(cd "$1" && pwd); OUT=${CUP_OUT:-$CK/webots_cup}; mkdir -p "$OUT"
+CK=$(cd "$1" && pwd); OUT=${CUP_OUT:-$CK/webots_cup}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)   # absolute: cup_probe runs elsewhere
 source /opt/ros/jazzy/setup.bash; source ~/webots_ros2_ws/install/setup.bash; source ~/limo_ws/install/setup.bash
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-113} WEBOTS_GUI=${WEBOTS_GUI:-0} WEBOTS_MODE=${WEBOTS_MODE:-realtime}
 export WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots} WEBOTS_WORLD="$PKG/worlds/limo_omx_cup_demo.wbt"
@@ -21,7 +22,7 @@ for M in ${MODES:-lower2 lower3 top}; do
   for i in $(seq 1 60); do c=$(timeout 8 ros2 control list_controllers 2>/dev/null | grep -c active); [ "$c" -ge 4 ] && break; sleep 3; done
   if [ "$c" -lt 4 ]; then echo "trial $n $M: controllers not active -> FAIL"; tail -5 "$D/launch.log"
   else
-    r=$(timeout ${RUN_TIMEOUT:-240} python3 "$PKG/scripts/webots_cup.py" "$CK/policy_np.npz" "$D/run.csv" 2>&1 | tee "$D/runner.log" | grep -E "RESULT|PLACE|drive:|place:|rror|refused" | tail -5)
+    r=$(CAM_SEED=$n timeout ${RUN_TIMEOUT:-240} python3 "$PKG/scripts/webots_cup.py" "$CK/policy_np.npz" "$D/run.csv" 2>&1 | tee "$D/runner.log" | grep -E "RESULT|PLACE|drive:|place:|rror|refused" | tail -5)
     echo "trial $n $M: $r"; case "$r" in *PASS*) pass=$((pass+1));; esac
     echo "trial $n $M: $r" >> "$OUT/summary.txt"
   fi

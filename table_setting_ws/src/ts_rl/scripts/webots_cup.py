@@ -41,6 +41,12 @@ HANDOFF_DZ = float(os.environ.get('HANDOFF_DZ', '0.015'))  # hand over once the 
 HANDOFF_N = int(os.environ.get('HANDOFF_N', '2'))           # ... for this many steps (11-07: 3 cm x 10 steps let the
                                                             # policy fling the cup to 20 cm and it swung)
 LEAD = float(os.environ.get('LEAD', '0.05'))  # policy command horizon (s). 0.1 looked smoother but lost cups (11-06: 2/5)
+# CAM="BIAS,NOISE,HIDE" (e.g. 0.01,0.003,0.06): the policy sees a camera-like cup estimate as in training with
+# train_gpu.py --cam (gpu_cup_env.py): per-run offset N(0, BIAS) per axis, frame jitter N(0, NOISE), a new frame every
+# 2 steps, 2 steps old, frozen while the tool is within HIDE of the cup, cup axis reported upright. CAM_SEED picks
+# the offset. The BT part (handoff, place) still uses the true cup state.
+CAM = [float(x) for x in os.environ['CAM'].split(',')] if os.environ.get('CAM') else None
+CAM_EVERY, CAM_DELAY = 2, 2
 HOME = [0.0, -1.0, 0.7, 0.9, 0.0]
 LO = np.array([l for l, _ in M.LIMITS])
 HI = np.array([h for _, h in M.LIMITS])
@@ -52,6 +58,8 @@ class Runner(Node):
     def __init__(self, pol, out, rot):
         super().__init__('rl_cup_runner', parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, True)])
         self.pol, self.out, self.rot = pol, out, rot
+        self.cam_rng = np.random.default_rng(int(os.environ.get('CAM_SEED', '0')))
+        self.cam_k, self.cam_buf, self.cam_est = 0, None, None
         c, s = math.cos(-rot), math.sin(-rot)
         self.R = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])     # base frame -> policy frame
         self.arm = self.create_publisher(JointTrajectory, '/arm_controller/joint_trajectory', 10)
@@ -95,9 +103,25 @@ class Runner(Node):
         self.arm.publish(msg)
         self.grip.publish(Float64MultiArray(data=[float(g), -float(g)]))
 
+    def cam(self, cup, tool):
+        """camera-like estimate of the cup position (base frame), one call per policy step"""
+        bias, noise, hide = CAM
+        if self.cam_buf is None:
+            self.cam_b = self.cam_rng.normal(0, bias, 3)
+            self.cam_buf = [cup.copy()] * (CAM_DELAY + 1)
+            self.cam_est = cup + self.cam_b + self.cam_rng.normal(0, noise, 3)
+        else:
+            self.cam_k += 1
+            self.cam_buf = [cup.copy()] + self.cam_buf[:-1]
+            if self.cam_k % CAM_EVERY == 0 and np.linalg.norm(tool - cup) > hide:
+                self.cam_est = self.cam_buf[-1] + self.cam_b + self.cam_rng.normal(0, noise, 3)
+        return self.cam_est.copy(), np.array([0.0, 0.0, 1.0])
+
     def obs(self):
         st = self.state
         cup, up, tool = st[1:4], st[4:7], st[7:10]
+        if CAM:
+            cup, up = self.cam(np.asarray(cup), np.asarray(tool))
         P = lambda p: self.R @ (p - AX) + AX  # noqa: E731
         cup_p, up_p, tool_p = P(cup), self.R @ up, P(tool)
         grasp = cup_p + up_p * (0.046 - 0.016)

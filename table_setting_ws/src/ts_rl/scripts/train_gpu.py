@@ -75,6 +75,12 @@ def main():
     ap.add_argument('--caps-t', type=float, default=0.2)
     ap.add_argument('--caps-s', type=float, default=0.1)
     ap.add_argument('--caps-sigma', type=float, default=0.05)
+    ap.add_argument('--cam', action='store_true', help='policy sees a camera-like cup estimate (gpu_cup_env.py)')
+    ap.add_argument('--cam-bias', type=float, default=0.01)
+    ap.add_argument('--cam-noise', type=float, default=0.003)
+    ap.add_argument('--cam-every', type=int, default=2)
+    ap.add_argument('--cam-delay', type=int, default=2)
+    ap.add_argument('--cam-hide', type=float, default=0.06)
     ap.add_argument('--bank', type=int, default=32768, help='CPU-settled start states')
     ap.add_argument('--init', default=None, help='fine-tune from an SB3 checkpoint dir (model.zip + vecnorm.pkl)')
     ap.add_argument('--ckpt', type=int, default=1_000_000)
@@ -87,7 +93,8 @@ def main():
 
     t_init = time.time()
     env = GpuCupEnv(a.envs, pyramid=a.pyramid, dr=not a.no_dr, kmax=a.kmax, torsion_dr=not a.no_torsion_dr,
-                    grip_z=a.grip_z, smooth=a.smooth, fast=a.fast, bank=a.bank, seed=a.seed)
+                    grip_z=a.grip_z, smooth=a.smooth, fast=a.fast, bank=a.bank, seed=a.seed,
+                    cam=a.cam, cam_bias=a.cam_bias, cam_noise=a.cam_noise, cam_every=a.cam_every, cam_delay=a.cam_delay, cam_hide=a.cam_hide)
     # SB3 objects only for the network, the optimiser and the saved format
     dummy = DummyVecEnv([lambda: CupLiftEnv()])
     vn = VecNormalize(dummy, norm_obs=True, norm_reward=True, gamma=a.gamma)
@@ -236,7 +243,7 @@ def main():
             next_ck += a.ckpt
     dt = time.time() - t0
     save(a.out)
-    info = dict(vars(a), train_seconds=dt, trainer='train_gpu.py', final=hist[-1])
+    info = dict(vars(a), train_seconds=dt, trainer='train_gpu.py', cup_shape=os.environ.get('TS_CUP_SHAPE', 'box'), final=hist[-1])
     json.dump(info, open(os.path.join(a.out, 'train_info.json'), 'w'), indent=1)
     print('done %.1f s -> %s' % (dt, a.out))
 
