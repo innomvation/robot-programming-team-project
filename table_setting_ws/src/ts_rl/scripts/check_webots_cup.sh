@@ -28,7 +28,7 @@ for M in ${MODES:-lower2 lower3 top}; do
   fi
   # REC=1: Webots camera frames (10 ms x 4 = 25 fps sim time) -> $D/webots.mp4
   [ -n "$REC" ] && ls "$D/frames"/*.jpg >/dev/null 2>&1 && ffmpeg -loglevel error -y -framerate 25 -i "$D/frames/f%06d.jpg" \
-    -c:v libx264 -pix_fmt yuv420p -crf 23 "$D/webots.mp4" && rm -r "$D/frames" && echo "video: $D/webots.mp4"
+    -c:v libx264 -pix_fmt yuv420p -crf 23 "$D/webots.mp4" && rm -rf "$D/frames" && echo "video: $D/webots.mp4"
   sleep ${KEEP_S:-0}   # WEBOTS_GUI=1 로 볼 때 창을 잠시 남겨 둠
   kill -TERM -- -$PPID_PROBE 2>/dev/null; kill -TERM -- -$LPID 2>/dev/null; sleep 3; kill -KILL -- -$PPID_PROBE 2>/dev/null; kill -KILL -- -$LPID 2>/dev/null; sleep 2
 done

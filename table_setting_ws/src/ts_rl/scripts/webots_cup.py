@@ -50,6 +50,18 @@ CAM = [float(x) for x in os.environ['CAM'].split(',')] if os.environ.get('CAM') 
 # cups, before the policy starts), computed by wrist_cup_locate.py (known cup size + known height), never updated, cup
 # axis reported upright. The camera pose comes from cup_probe (= perfect FK). The BT part still uses the true state.
 WRIST_CAM = os.environ.get('WRIST_CAM', '0') == '1'
+# BT_BLIND=1 (with WRIST_CAM=1): the BT part decides only from what the robot itself measures: the tool point from
+# the joint angles (omx_ik.fk), the gripper opening and the wrist-camera cup estimate. The true cup state is then
+# used only to grade the run (RESULT / PLACE lines). Changes: a grasp = the fingers stay open wider than commanded
+# (blocked by the cup); lift = how far the TOOL rose since then; handoff without the tilt check; a fixed settle wait;
+# where the cup sits in the hand = camera estimate minus the tool at the grasp. The cup spot on the table is still
+# given (in the full system it comes from the table pose on the map).
+BT_BLIND = os.environ.get('BT_BLIND', '0') == '1'
+# WRIST_RES=320x240: shrink the wrist image before locating the cup (to try a lower-resolution camera; in the sim
+# 320x240 and 160x120 were as accurate as 640x480, report 4-11). Default: the camera's own resolution (640x480).
+_wr = os.environ.get('WRIST_RES', 'full')
+WRIST_RES = None if _wr == 'full' else tuple(int(v) for v in _wr.split('x'))
+SETTLE_BLIND = float(os.environ.get('SETTLE_BLIND', '0.6'))
 CAM_EVERY, CAM_DELAY = 2, 2
 HOME = [0.0, -1.0, 0.7, 0.9, 0.0]
 LO = np.array([l for l, _ in M.LIMITS])
@@ -125,6 +137,9 @@ class Runner(Node):
                 self.cam_est = self.cam_buf[-1] + self.cam_b + self.cam_rng.normal(0, noise, 3)
         return self.cam_est.copy(), np.array([0.0, 0.0, 1.0])
 
+    def tool_fk(self):
+        return np.array(M.omx_ik.fk(list(self.q[:5])))
+
     def wrist_look(self):
         """cup position from wrist-camera images at the look pose (mean of 3 frames)"""
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -139,6 +154,9 @@ class Runner(Node):
             rgb = np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, -1)[..., :3]
             if m.encoding.lower().startswith('bgr'):
                 rgb = rgb[..., ::-1]
+            if WRIST_RES:                                   # e.g. 320x240: a lower-resolution camera
+                from PIL import Image as PI
+                rgb = np.asarray(PI.fromarray(np.ascontiguousarray(rgb)).resize(WRIST_RES, PI.BOX))
             r = L.locate(rgb, list(self.state))
             if r is not None:
                 est.append(r['est'])
@@ -178,6 +196,7 @@ class Runner(Node):
         handoff, carry = os.environ.get('HANDOFF', '0') == '1', float(os.environ.get('CARRY', '-0.6'))
         place = handoff and os.environ.get('PLACE', '0') == '1'      # PLACE=1: after the handoff run place() instead
         up_n, k_hand, g_min, g, grip_lock = 0, None, 1.0, 0.7, False
+        self.hold = None   # BT_BLIND: (tool point, step) when the fingers first stayed blocked by the cup
         g_sq, g_hist = None, []   # grip assist: squeeze target once the fingers stalled on the cup
         for k in range(N_STEPS + (80 if handoff else 10)):
             while rclpy.ok() and self.now() < nxt:
@@ -207,9 +226,19 @@ class Runner(Node):
             st = self.state
             tilt = math.degrees(math.acos(max(-1.0, min(1.0, st[6]))))
             g_min = min(g_min, g)
-            # lock only on a real grasp: cup 1 cm up AND the fingers are blocked by the cup (actual > command by 0.15 rad)
-            grip_lock = grip_lock or (st[3] - z0 >= 0.01 and self.g - g > 0.15)
-            up_n = up_n + 1 if (st[3] - z0 >= HANDOFF_DZ and tilt < HANDOFF_TILT) else 0
+            if BT_BLIND:
+                blocked = self.g - g > 0.15                       # fingers held open by the cup
+                if blocked and self.hold is None:
+                    self.hold = (self.tool_fk(), k)
+                elif not blocked and self.hold is not None and k_hand is None and not grip_lock:
+                    self.hold = None                              # let go again before lifting: not a grasp
+                lift = self.tool_fk()[2] - self.hold[0][2] if self.hold is not None else 0.0
+                grip_lock = grip_lock or (blocked and lift >= 0.01)
+                up_n = up_n + 1 if (self.hold is not None and lift >= HANDOFF_DZ) else 0
+            else:
+                # lock only on a real grasp: cup 1 cm up AND the fingers are blocked by the cup (actual > command by 0.15 rad)
+                grip_lock = grip_lock or (st[3] - z0 >= 0.01 and self.g - g > 0.15)
+                up_n = up_n + 1 if (st[3] - z0 >= HANDOFF_DZ and tilt < HANDOFF_TILT) else 0
             if handoff and k_hand is None and up_n >= HANDOFF_N:
                 k_hand = k
                 print('HANDOFF at step %d (policy stopped, gripper held at %.3f, carry joint1 %+.2f rad)' % (k, g_min, carry))
@@ -272,18 +301,30 @@ class Runner(Node):
         # the policy lifts fast and the cup swings 20-30 deg between the fingers in Webots (11-07); hold the arm still
         # until it hangs upright (< 10 deg for 0.2 s) before measuring how it is held
         t0, calm = self.now(), 0
-        while rclpy.ok() and self.now() - t0 < SETTLE_S and calm < 4:
+        if BT_BLIND:
+            self.wait(SETTLE_BLIND)          # cannot see the cup swing: wait a fixed time
+        while not BT_BLIND and rclpy.ok() and self.now() - t0 < SETTLE_S and calm < 4:
             self.wait(PERIOD)
             calm = calm + 1 if math.degrees(math.acos(max(-1.0, min(1.0, self.state[6])))) < 10 else 0
-        print('place: settled %.2f s, tilt %.0f deg' % (self.now() - t0, math.degrees(math.acos(max(-1.0, min(1.0, self.state[6]))))))
+        print('place: settled %.2f s, tilt %.0f deg (true, for the log)' % (self.now() - t0, math.degrees(math.acos(max(-1.0, min(1.0, self.state[6]))))))
         st = self.state
         pitch = float(cmd[1] + cmd[2] + cmd[3])
-        tool, cen, up = st[7:10].copy(), st[1:4].copy(), st[4:7].copy()
-        off = tool[2] - (cen[2] - 0.046 * up[2])           # tool height above the cup rim, as grasped
-        # where the cup will touch the table (rim centre) from the tool, horizontally. The rim, not the centre: a cup
-        # held tilted (~20 deg) has its centre ~1.5 cm to the side of its rim (11-07: placed 16-17 mm off every time)
-        ref = cen - 0.046 * up if os.environ.get('PLACE_REF', 'rim') == 'rim' else cen
-        d0, q1h = ref[:2] - tool[:2], float(cmd[0])
+        if BT_BLIND and self.hold is not None and self.wrist_est is not None:
+            # the cup sits in the hand where the camera saw it relative to the tool at the grasp (upright, no slip)
+            tool_h = self.hold[0]
+            tool = self.tool_fk()
+            off = tool_h[2] - (self.wrist_est[2] - 0.046)            # tool height above the rim, as grasped
+            d0 = self.wrist_est[:2] - tool_h[:2]                      # rim centre = cup centre (upright)
+            print('place: BT_BLIND hold at step %d, tool %s, off %.3f, cup from tool %s' % (
+                self.hold[1], np.round(tool_h, 3), off, np.round(d0, 3)))
+        else:
+            tool, cen, up = st[7:10].copy(), st[1:4].copy(), st[4:7].copy()
+            off = tool[2] - (cen[2] - 0.046 * up[2])           # tool height above the cup rim, as grasped
+            # where the cup will touch the table (rim centre) from the tool, horizontally. The rim, not the centre: a
+            # cup held tilted (~20 deg) has its centre ~1.5 cm to the side of its rim (11-07: placed 16-17 mm off)
+            ref = cen - 0.046 * up if os.environ.get('PLACE_REF', 'rim') == 'rim' else cen
+            d0 = ref[:2] - tool[:2]
+        q1h = float(cmd[0])
         zc = float(os.environ.get('PLACE_RIM_CARRY', '0.03')) + off
         # the top cup of the pyramid starts ~9 cm higher: never carry it LOWER than where it was grasped (+2 cm),
         # or the swing hits the two bottom cups (11-07: tilted 34 deg)
@@ -341,7 +382,7 @@ class Runner(Node):
             print('place: pitch %.3f off %.3f zc %.3f spot %s tool %s d %s -> tool target %.3f %.3f' % (
                 pitch, off, zc, np.round(spot, 3), np.round(st[7:10], 3), np.round(d, 3), tx, ty))
             print('place: LIMO world %s' % np.round(st[13:16], 3))
-            t_now = st[7:10]
+            t_now = self.tool_fk() if BT_BLIND else st[7:10]
             over = [P(t_now[0] + (tx - t_now[0]) * f, t_now[1] + (ty - t_now[1]) * f, zc) for f in mj(S(40))]
             k = self.play(over, g_hold, z0, rows, k)
             zp = spot[2] + 0.004 + off

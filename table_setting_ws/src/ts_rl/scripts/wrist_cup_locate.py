@@ -8,7 +8,8 @@ Method ("known size + known height", report 4-11):
   3. back-project those pixels onto the horizontal plane of the base disc (height known: holder top + cup stack)
   4. fit a circle of the known base radius to them -> its centre = the cup's xy; z = disc height - half the cup.
 Camera pose: from /rl_cup/state (cup_probe: the true wrist camera pose = perfect FK and hand-eye calibration).
-Intrinsics: Webots wrist_camera 640x480, horizontal FOV 1.22 rad, no distortion.
+Intrinsics: Webots wrist_camera 640x480, horizontal FOV 1.22 rad, no distortion (a smaller image, e.g. 320x240, is
+handled by scaling the intrinsics).
 It grabs N frames once the arm has stopped facing the cups (before the policy starts), prints the result as one JSON
 line and saves an annotated image.
 usage: wrist_cup_locate.py OUT_DIR [--n 5] [--z-err 0] [--r-err 0]
@@ -34,10 +35,23 @@ HALF = 0.046           # cup centre -> base along the axis
 
 
 def cup_mask(rgb):
-    a = rgb.astype(int)
+    """cup pixels: light grey-blue, then cleaned (opening + the largest blob + holes filled) so that pixel noise and
+    the blurred cup / holder border do not leak into the outline"""
+    from scipy import ndimage
+    a = rgb.astype(float)
+    if min(a.shape[:2]) >= 120:
+        a = ndimage.uniform_filter(a, size=(3, 3, 1))   # average out pixel noise before the colour test
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     br = (r + g + b) / 3
-    return (b - r >= 12) & (b - r <= 30) & (br > 165)
+    m = (b - r >= 12) & (b - r <= 30) & (br > 165)
+    k = max(1, int(round(min(m.shape) / 160)))          # ~3 px at 480 rows
+    m = ndimage.binary_opening(m, iterations=k)
+    lab, n = ndimage.label(m)
+    if n == 0:
+        return m
+    sizes = ndimage.sum(m, lab, range(1, n + 1))
+    m = lab == (1 + int(np.argmax(sizes)))
+    return ndimage.binary_fill_holes(m)
 
 
 def top_contour(mask):
@@ -77,7 +91,17 @@ def fit_circle_known_r(xy, r, c0):
     return c, float(np.sqrt(np.mean(res ** 2)))
 
 
+def set_resolution(w, h):
+    """pinhole intrinsics for a w x h image from the same lens (horizontal FOV kept), e.g. a downscaled frame"""
+    global W, H, FX, CX, CY
+    W, H = w, h
+    FX = (w / 2) / math.tan(FOV / 2)
+    CX, CY = w / 2 - 0.5, h / 2 - 0.5
+
+
 def locate(rgb, st, z_err=0.0, r_err=0.0):
+    if rgb.shape[1] != W or rgb.shape[0] != H:
+        set_resolution(rgb.shape[1], rgb.shape[0])
     cam_p, cam_R = np.array(st[16:19]), np.array(st[19:28]).reshape(3, 3)
     true_c = np.array(st[1:4])
     z_disc = true_c[2] + HALF + z_err        # "known height" (exact in the sim unless z_err)
