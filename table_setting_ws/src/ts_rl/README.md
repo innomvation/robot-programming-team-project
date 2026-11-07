@@ -27,6 +27,7 @@
 | `scripts/make_cup_world.py`, `worlds/limo_omx_cup_demo.wbt`, `controllers/cup_probe/` | 종이컵 데모 월드 복사본(컵을 로봇 쪽으로 옮김) + 컵 상태를 내는 감독 컨트롤러 |
 | `scripts/check_webots_cup.sh`, `webots_cup.py` | Webots 종이컵 시험(관측을 −90° 돌려 왼쪽 컵을 앞쪽처럼 보이게) |
 | `scripts/replay_webots.py` | Webots 시험 기록(관절·컵 자세)을 MuJoCo로 다시 그려 영상으로(창 없음, 받침대·식탁·주행은 대략) |
+| `scripts/gpu_bench.py` | 물리 속도 측정: CPU 1코어 vs GPU(MuJoCo Warp) 병렬 환경. 결과와 판단은 보고서 4-7절 |
 | `scripts/plots.py` | 보고서 그래프 |
 | `scripts/watch.py` | (선택) 학습 중 최신 체크포인트를 MuJoCo 창으로 보기. 창이 뜨므로 평소에는 TensorBoard 사용 |
 
