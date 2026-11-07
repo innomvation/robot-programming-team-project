@@ -68,7 +68,18 @@ def to_base(p, lp, lm):
     return [sum(lm[3 * i + j] * d[i] for i in range(3)) for j in range(3)]
 
 
+# REC_DIR: save the recording camera every REC_EVERY steps as JPG (no window; scripts/check_webots_cup.sh makes the mp4)
+rec_dir, rec_every = os.environ.get('REC_DIR'), int(os.environ.get('REC_EVERY', '4'))
+cam, k = None, 0
+if rec_dir:
+    os.makedirs(rec_dir, exist_ok=True)
+    cam = sup.getDevice('rec_cam')
+    cam.enable(dt * rec_every)
+
 while sup.step(dt) != -1:
+    if cam and k % rec_every == 0:
+        cam.saveImage(os.path.join(rec_dir, 'f%06d.jpg' % (k // rec_every)), 90)
+    k += 1
     lp, lm = limo.getPosition(), limo.getOrientation()
     p, m = link5.getPosition(), link5.getOrientation()
     tool = [p[i] + m[3 * i] * TOOL[0] + m[3 * i + 1] * TOOL[1] + m[3 * i + 2] * TOOL[2] for i in range(3)]

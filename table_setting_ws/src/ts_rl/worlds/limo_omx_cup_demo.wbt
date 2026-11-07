@@ -135,4 +135,15 @@ Robot {
   name "cup_probe"
   supervisor TRUE
   controller "<extern>"
+  children [
+    # recording camera (cup_probe saves its frames when REC_DIR is set): a fixed wide view of holder, LIMO and table
+    Camera {
+      translation 1.15 -0.95 0.75
+      rotation -0.2244 0.0988 0.9695 2.3349
+      name "rec_cam"
+      fieldOfView 0.85
+      width 1280
+      height 720
+    }
+  ]
 }

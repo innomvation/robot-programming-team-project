@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Make the Webots world for the cup-policy check from the paper-cup demo world (ts_webots_sim generated world):
-same LIMO, holder (stand box), cups, materials; only the EXTERNPROTO paths change and a supervisor 'cup_probe' is added.
+same LIMO, holder (stand box), cups, materials; only the EXTERNPROTO paths change and a supervisor 'cup_probe' (with a recording camera) is added.
 The probe moves the holder and cups at start (CUP_MODE), so the scene matches the demo's pick spot without driving.
 usage: make_cup_world.py  -> worlds/limo_omx_cup_demo.wbt"""
 import os
@@ -17,6 +17,17 @@ Robot {
   name "cup_probe"
   supervisor TRUE
   controller "<extern>"
+  children [
+    # recording camera (cup_probe saves its frames when REC_DIR is set): a fixed wide view of holder, LIMO and table
+    Camera {
+      translation 1.15 -0.95 0.75
+      rotation -0.2244 0.0988 0.9695 2.3349
+      name "rec_cam"
+      fieldOfView 0.85
+      width 1280
+      height 720
+    }
+  ]
 }
 '''
 head, rest = w.split('\n', 1)
