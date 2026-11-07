@@ -15,13 +15,51 @@ import omx_ik  # noqa: E402
 LIMITS = [omx_ik.LIMITS['joint%d' % i] for i in range(1, 6)]
 JOINTS = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5']
 KP = 40.0          # servo stiffness (Nm/rad); with maxTorque it gives a slightly soft, Dynamixel-like servo
+# paper cup collision shape (report 4-8):
+#   box  = 12-sided ring of thin boxes + base disc (default; all trained policies so far)
+#   mesh = one solid convex 48-sided frustum (2.7x faster on GPU, 1.5x on CPU)
+#   sdf  = one hollow curved shell (signed distance field; 6x slower on GPU, kept only to reproduce the test)
+CUP_SHAPE = os.environ.get('TS_CUP_SHAPE', 'box')
+CUP_R_RIM, CUP_R_BASE, CUP_HEIGHT = 0.035, 0.0265, 0.092
 
 
 def _inertial(pos, mass, diag):
     return '<inertial pos="%s" mass="%g" diaginertia="%s"/>' % (pos, mass, diag)
 
 
-def mjcf(cup=False, mount_z=None):
+def _cup_mesh(shape, n=48, t=0.0012):
+    """Vertices (and faces for the shell) of the cup, mouth down, cup frame z = -0.046 (rim) .. +0.046 (base)."""
+    import numpy as np
+    z0, z1 = -CUP_HEIGHT / 2, CUP_HEIGHT / 2
+    a = 2 * np.pi * np.arange(n) / n
+    ring = lambda r, z: np.stack([r * np.cos(a), r * np.sin(a), np.full(n, z)], 1)
+    if shape == 'mesh':        # MuJoCo uses the convex hull -> a solid frustum
+        return np.concatenate([ring(CUP_R_RIM, z0), ring(CUP_R_BASE, z1)]), None
+    # sdf: closed shell = outer wall, inner wall (t thick), rim ring, base disc (t thick)
+    dr = t / np.cos(np.arctan2(CUP_R_RIM - CUP_R_BASE, CUP_HEIGHT))
+    zi = z1 - t
+    rin = lambda z: CUP_R_RIM + (CUP_R_BASE - CUP_R_RIM) * (z - z0) / CUP_HEIGHT - dr
+    V = np.concatenate([ring(CUP_R_RIM, z0), ring(CUP_R_BASE, z1), ring(rin(z0), z0), ring(rin(zi), zi), [[0, 0, z1], [0, 0, zi]]])
+    O0, O1, I0, I1, CT, CI = 0, n, 2 * n, 3 * n, 4 * n, 4 * n + 1
+    F, want = [], []
+    for i in range(n):
+        j = (i + 1) % n
+        rad = np.array([np.cos(a[i] + np.pi / n), np.sin(a[i] + np.pi / n), 0])
+        for p, q, r, w, d in ((O0, O0, O1, O1, rad), (I0, I0, I1, I1, -rad), (O0, O0, I0, I0, np.array([0, 0, -1]))):
+            F += [[p + i, q + j, r + j], [p + i, r + j, w + i]]
+            want += [d, d]
+        F += [[CT, O1 + i, O1 + j], [CI, I1 + i, I1 + j]]
+        want += [np.array([0, 0, 1]), np.array([0, 0, -1])]
+    F = np.array(F)
+    for k, f in enumerate(F):  # every face normal points out of the solid
+        if np.cross(V[f[1]] - V[f[0]], V[f[2]] - V[f[0]]) @ want[k] < 0:
+            F[k] = f[[0, 2, 1]]
+    return V, F
+
+
+def mjcf(cup=False, mount_z=None, cup_shape=None):
+    shape = cup_shape or CUP_SHAPE
+    assert shape in ('box', 'mesh', 'sdf'), shape
     mz = omx_ik.MOUNT_Z if mount_z is None else mount_z
     lo = LIMITS
     cup_xml = ''
@@ -37,19 +75,28 @@ def mjcf(cup=False, mount_z=None):
             walls.append('<geom type="box" size="0.0085 0.0465 0.0006" pos="%.4f %.4f 0" xyaxes="%.4f %.4f 0 %.4f %.4f %.4f" '
                          'mass="0.00033" class="cupg"/>' % (rm * math.cos(a), rm * math.sin(a), -math.sin(a), math.cos(a),
                                                           -math.sin(tilt) * math.cos(a), -math.sin(tilt) * math.sin(a), math.cos(tilt)))
+        geoms = '\n      '.join(walls) + '\n      <geom type="cylinder" size="0.0265 0.0006" pos="0 0 0.046" mass="0.001" class="cupg"/>'
+        if shape != 'box':     # one geom; same mass, centre of mass and inertia as the box cup
+            geoms = ('<inertial pos="0 0 0.0093" mass="0.005" diaginertia="6.624e-6 6.624e-6 4.209e-6"/>\n      '
+                     '<geom type="%s" mesh="cupshell" class="cupg"/>' % shape)
         body = lambda name, x: '''
     <body name="%s" pos="%.3f 0 0.1">
       <freejoint name="%s"/>
       %s
-      <geom type="cylinder" size="0.0265 0.0006" pos="0 0 0.046" mass="0.001" class="cupg"/>
       <site name="%s_c" pos="0 0 0" size="0.003"/>
-    </body>''' % (name, x, name, '\n      '.join(walls), name)
+    </body>''' % (name, x, name, geoms, name)
         # cup = the one to pick; cupA / cupB = the two bottom cups of the demo pyramid (parked far away when unused)
         cup_xml = body('cup', 0.25) + body('cupA', 1.0) + body('cupB', 1.2) + '''
     <body name="stand" pos="0.25 0 0.0">
       <geom name="stand" type="box" size="0.08 0.08 0.004" pos="0 0 -0.004" rgba=".6 .5 .4 1"/>
     </body>'''
+    asset = ''
+    if cup and shape != 'box':
+        V, F = _cup_mesh(shape)
+        face = '' if F is None else ' face="%s"' % ' '.join(str(int(x)) for x in F.ravel())
+        asset = '<asset><mesh name="cupshell" vertex="%s"%s/></asset>' % (' '.join('%.6f' % x for x in V.ravel()), face)
     return f'''<mujoco model="limo_omx">
+  {asset}
   <compiler angle="radian" autolimits="true"/>
   <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10"/>
   <default>
@@ -126,6 +173,6 @@ def mjcf(cup=False, mount_z=None):
 </mujoco>'''
 
 
-def load(cup=False):
+def load(cup=False, cup_shape=None):
     import mujoco
-    return mujoco.MjModel.from_xml_string(mjcf(cup=cup))
+    return mujoco.MjModel.from_xml_string(mjcf(cup=cup, cup_shape=cup_shape))

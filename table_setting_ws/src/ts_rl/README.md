@@ -28,6 +28,7 @@
 | `scripts/check_webots_cup.sh`, `webots_cup.py` | Webots 종이컵 시험(관측을 −90° 돌려 왼쪽 컵을 앞쪽처럼 보이게) |
 | `scripts/replay_webots.py` | Webots 시험 기록(관절·컵 자세)을 MuJoCo로 다시 그려 영상으로(창 없음, 받침대·식탁·주행은 대략) |
 | `scripts/gpu_bench.py` | 물리 속도 측정: CPU 1코어 vs GPU(MuJoCo Warp) 병렬 환경. 결과와 판단은 보고서 4-7절 |
+| `scripts/cup_shape_bench.py` | 종이컵 충돌 모양(box / mesh / sdf)별 CPU·GPU 속도. 모양은 환경 변수 `TS_CUP_SHAPE`로 고르며 다른 스크립트에도 똑같이 쓴다(기본 box). 보고서 4-8절 |
 | `scripts/plots.py` | 보고서 그래프 |
 | `scripts/watch.py` | (선택) 학습 중 최신 체크포인트를 MuJoCo 창으로 보기. 창이 뜨므로 평소에는 TensorBoard 사용 |
 
