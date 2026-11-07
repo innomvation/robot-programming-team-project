@@ -46,6 +46,10 @@ LEAD = float(os.environ.get('LEAD', '0.05'))  # policy command horizon (s). 0.1 
 # 2 steps, 2 steps old, frozen while the tool is within HIDE of the cup, cup axis reported upright. CAM_SEED picks
 # the offset. The BT part (handoff, place) still uses the true cup state.
 CAM = [float(x) for x in os.environ['CAM'].split(',')] if os.environ.get('CAM') else None
+# WRIST_CAM=1: the policy gets the cup position from ONE wrist-camera image taken at the look pose (arm turned to the
+# cups, before the policy starts), computed by wrist_cup_locate.py (known cup size + known height), never updated, cup
+# axis reported upright. The camera pose comes from cup_probe (= perfect FK). The BT part still uses the true state.
+WRIST_CAM = os.environ.get('WRIST_CAM', '0') == '1'
 CAM_EVERY, CAM_DELAY = 2, 2
 HOME = [0.0, -1.0, 0.7, 0.9, 0.0]
 LO = np.array([l for l, _ in M.LIMITS])
@@ -67,6 +71,10 @@ class Runner(Node):
         self.reset_pub = self.create_publisher(Empty, '/rl_cup/reset', 10)
         self.create_subscription(JointState, '/joint_states', self.js, 10)
         self.create_subscription(Float64MultiArray, '/rl_cup/state', self.cs, 10)
+        self.img, self.wrist_est = None, None
+        if WRIST_CAM:
+            from sensor_msgs.msg import Image
+            self.create_subscription(Image, '/camera1/image_raw', lambda m: setattr(self, 'img', m), 5)
         self.q = self.g = self.state = self.prev = None
         self.qd = np.zeros(4)
 
@@ -117,11 +125,34 @@ class Runner(Node):
                 self.cam_est = self.cam_buf[-1] + self.cam_b + self.cam_rng.normal(0, noise, 3)
         return self.cam_est.copy(), np.array([0.0, 0.0, 1.0])
 
+    def wrist_look(self):
+        """cup position from wrist-camera images at the look pose (mean of 3 frames)"""
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import wrist_cup_locate as L
+        est, t_last = [], None
+        while rclpy.ok() and len(est) < 3:
+            rclpy.spin_once(self, timeout_sec=0.05)
+            m = self.img
+            if m is None or m.header.stamp == t_last or self.state is None or len(self.state) < 28:
+                continue
+            t_last = m.header.stamp
+            rgb = np.frombuffer(m.data, np.uint8).reshape(m.height, m.width, -1)[..., :3]
+            if m.encoding.lower().startswith('bgr'):
+                rgb = rgb[..., ::-1]
+            r = L.locate(rgb, list(self.state))
+            if r is not None:
+                est.append(r['est'])
+        self.wrist_est = np.mean(est, 0)
+        err = (self.wrist_est - self.state[1:4]) * 1e3
+        print('WRIST_CAM estimate %s, error mm %s' % (np.round(self.wrist_est, 4), np.round(err, 1)), flush=True)
+
     def obs(self):
         st = self.state
         cup, up, tool = st[1:4], st[4:7], st[7:10]
         if CAM:
             cup, up = self.cam(np.asarray(cup), np.asarray(tool))
+        if self.wrist_est is not None:
+            cup, up = self.wrist_est, np.array([0.0, 0.0, 1.0])
         P = lambda p: self.R @ (p - AX) + AX  # noqa: E731
         cup_p, up_p, tool_p = P(cup), self.R @ up, P(tool)
         grasp = cup_p + up_p * (0.046 - 0.016)
@@ -137,6 +168,8 @@ class Runner(Node):
         self.wait(1.0)
         self.send(home, 3.0, 0.7)
         self.wait(4.0)
+        if WRIST_CAM:
+            self.wrist_look()
         cmd = np.array(home)
         z0 = self.state[3]
         rows, nxt = [], self.now()
