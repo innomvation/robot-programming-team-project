@@ -29,6 +29,8 @@
 | `scripts/replay_webots.py` | Webots 시험 기록(관절·컵 자세)을 MuJoCo로 다시 그려 영상으로(창 없음, 받침대·식탁·주행은 대략) |
 | `scripts/gpu_bench.py` | 물리 속도 측정: CPU 1코어 vs GPU(MuJoCo Warp) 병렬 환경. 결과와 판단은 보고서 4-7절 |
 | `scripts/cup_shape_bench.py` | 종이컵 충돌 모양(box / mesh / sdf)별 CPU·GPU 속도. 모양은 환경 변수 `TS_CUP_SHAPE`로 고르며 다른 스크립트에도 똑같이 쓴다(기본 box). 보고서 4-8절 |
+| `ts_rl/gpu_cup_env.py`, `scripts/train_gpu.py` | 종이컵 학습을 GPU로(MuJoCo Warp 환경 수천 개 + PyTorch PPO, SB3 형식으로 저장). 보고서 4-9절 |
+| `scripts/eval_gpu.py`, `scripts/check_gpu_env.py` | GPU에서 수천 회 평가 / CPU 환경과 GPU 환경이 같게 움직이는지 비교 |
 | `scripts/plots.py` | 보고서 그래프 |
 | `scripts/watch.py` | (선택) 학습 중 최신 체크포인트를 MuJoCo 창으로 보기. 창이 뜨므로 평소에는 TensorBoard 사용 |
 
@@ -54,6 +56,8 @@ MODES="lower2 lower3 top" WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webo
 REPEAT=forever MODES=top WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_v3_drft/ckpt/05000000   # 끝없이 반복(시험마다 Webots 새로), 결과는 summary.txt. 멈출 때는 Ctrl+C
 SPEED=2 DRIVE_V=0.2 DRIVE_ACC=0.3 OVERLAP=1 PLACE=1 HANDOFF=1 MODES="top top top" WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_grip/ckpt/08000000   # 탑 맨 위 컵 집어 식탁에 놓기, 13~15 s, 16/16 (보고서 4-6절, 먼저 export_policy.py)
 $PY scripts/replay_webots.py out.mp4 "이름=runs/cup_grip/ckpt/08000000/webots_cup/trial1_top"   # Webots 기록을 MuJoCo로 다시 그린 영상(창 없음)
+systemd-run --user --scope -p MemoryMax=12G $PY scripts/train_gpu.py --envs 4096 --steps 8000000 --init runs/cup_pyr_caps/ckpt/12000000 --out runs/cup_grip_gpu_desync   # GPU 학습 약 18분 (보고서 4-9절)
+$PY scripts/eval_gpu.py runs/cup_grip_gpu_desync --n 2048 --k 10   # GPU 평가 2,048회 (--k 0 --torsion -1 = 학습 때 무작위 조건)
 REC=1 SPEED=2 DRIVE_V=0.2 DRIVE_ACC=0.3 OVERLAP=1 PLACE=1 HANDOFF=1 MODES=top WEBOTS_GUI=0 ROS_DOMAIN_ID=113 bash scripts/check_webots_cup.sh runs/cup_grip/ckpt/08000000   # Webots 카메라 화면 녹화(창 없음) -> 시험 폴더의 webots.mp4
 # 놓기 관련 환경 변수: SPEED(BT 팔 동작 배율) DRIVE_V/DRIVE_ACC(주행) OVERLAP(돌리며 주행) ARC_W(돌리기 joint1 최고 rad/s, 1.0)
 #   GRIP_ASSIST(손가락이 컵에 막히면 더 조일 양, 0.45, 0=끔) HANDOFF_DZ/HANDOFF_N(넘겨받기: 0.015 m, 2 step) RELEASE(0.70)
