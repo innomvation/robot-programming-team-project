@@ -6,7 +6,9 @@ At start it shifts the holder and the cups by DX (default -0.6 m) so they sit wh
                     far away -> one cup on the holder top (11.4 cm), the same height as in training
   top             : keep the pyramid, target = the top cup CUP1 (the real demo task, 9 cm higher than in training)
 Every step (10 ms) it publishes /rl_cup/state (Float64MultiArray, LIMO base frame):
-  [t, cup centre xyz, cup up axis xyz, tool point xyz]   (cup centre = rim plane centre + 4.6 cm along the cup axis)
+  [t, cup centre xyz, cup up axis xyz, tool point xyz, cup spot xyz, LIMO world xyz,
+   wrist camera position xyz, wrist camera rotation (3x3, row-major, camera x = optical axis, y left, z up)]
+  (cup centre = rim plane centre + 4.6 cm along the cup axis; the wrist camera pose is the true one = perfect FK)
 and logs the same to $CUP_LOG (CSV) for the result."""
 import math
 import os
@@ -16,6 +18,8 @@ from controller import Supervisor
 from std_msgs.msg import Empty, Float64MultiArray
 
 TOOL = (0.09193, -0.0016, 0.0)
+# wrist_camera mount in LINK5 (protos/OmxFArm.proto): translation, then rotation about y by 0.6435 rad (36.9 deg down)
+CAM_T, CAM_PITCH = (0.0491, -0.0003, 0.0361), 0.6435
 HALF = 0.046
 sup = Supervisor()
 dt = int(sup.getBasicTimeStep())
@@ -92,7 +96,14 @@ while sup.step(dt) != -1:
     msg = Float64MultiArray()
     tp = table.getPosition()
     spot = to_base([tp[0] + SPOT[0], tp[1] + SPOT[1], tp[2] + TABLE_TOP], lp, lm)
-    msg.data = [sup.getTime(), *c, *u, *t, *spot, *lp]        # + cup spot on the table (x, y, table-top z), base frame
+    cam_w = [p[i] + sum(m[3 * i + j] * CAM_T[j] for j in range(3)) for i in range(3)]
+    cy_, sy_ = math.cos(CAM_PITCH), math.sin(CAM_PITCH)
+    ry = [[cy_, 0, sy_], [0, 1, 0], [-sy_, 0, cy_]]
+    rw = [[sum(m[3 * i + k] * ry[k][j] for k in range(3)) for j in range(3)] for i in range(3)]   # camera axes in world
+    cam_b = to_base(cam_w, lp, lm)
+    rb = [[sum(lm[3 * k + i] * rw[k][j] for k in range(3)) for j in range(3)] for i in range(3)]  # in the base frame
+    msg.data = [sup.getTime(), *c, *u, *t, *spot, *lp, *cam_b, *[v for row in rb for v in row]]
+    # (spot = cup spot on the table: x, y, table-top z, base frame)
     pub.publish(msg)
     rclpy.spin_once(ros, timeout_sec=0)
     f.write('%.3f,%s,%.2f,%s\n' % (sup.getTime(), ','.join('%.5f' % v for v in c + u + t), tilt, mode))

@@ -31,6 +31,7 @@
 | `scripts/cup_shape_bench.py` | 종이컵 충돌 모양(box / mesh / sdf)별 CPU·GPU 속도. 모양은 환경 변수 `TS_CUP_SHAPE`로 고르며 다른 스크립트에도 똑같이 쓴다(기본 box). 보고서 4-8절 |
 | `ts_rl/gpu_cup_env.py`, `scripts/train_gpu.py` | 종이컵 학습을 GPU로(MuJoCo Warp 환경 수천 개 + PyTorch PPO, SB3 형식으로 저장). 보고서 4-9절 |
 | `scripts/eval_gpu.py`, `scripts/check_gpu_env.py` | GPU에서 수천 회 평가 / CPU 환경과 GPU 환경이 같게 움직이는지 비교 |
+| `scripts/wrist_cup_locate.py`, `scripts/wrist_cup_error_study.py` | 손목 카메라 한 장 + 종이컵 치수·받침대 높이로 맨 위 컵 위치 계산(Webots에서 진짜 위치와 비교) / 오차 원인별 영향. 보고서 4-11절 |
 | `scripts/plots.py` | 보고서 그래프 |
 | `scripts/watch.py` | (선택) 학습 중 최신 체크포인트를 MuJoCo 창으로 보기. 창이 뜨므로 평소에는 TensorBoard 사용 |
 
