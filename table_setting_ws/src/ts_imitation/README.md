@@ -36,7 +36,24 @@ python3 -m venv --without-pip ~/lerobot-venv   # pip 은 다른 venv 의 pip --p
 데이터셋: 프레임 = 손목 영상 30 fps, `observation.state` = 팔로워 [joint1..5, gripper], `action` = 리더 명령 [joint1..5, gripper].
 움직이지 않는 앞뒤는 잘린다(1 s 여유).
 
-## 3. 기록
+## 3. 실물 실행 (학습한 정책)
+
+정책은 데스크탑 GPU에서 돌고(추론 약 6 ms, 첫 회 약 270 ms), LIMO 는 영상·각도를 보내고 행동 묶음(100 스텝 = 3.3 s)을 30 Hz 로 팔로워에 보낸다.
+
+```bash
+# 데스크탑
+~/lerobot-venv/bin/python scripts/act_server.py ~/lerobot_runs/act_test/checkpoints/002000/pretrained_model --port 5555
+# LIMO 팔 컨테이너: 리더 텔레오퍼레이션 끄고 follower 만 (omx_f_follower_ai), wrist_cam_pub.py 켠 상태
+docker cp scripts/act_client.py open_manipulator:/tmp/
+docker exec open_manipulator bash -lc 'source /opt/ros/jazzy/setup.bash; DRY_RUN=1 python3 /tmp/act_client.py 100.96.240.111 --duration 10'   # 먼저 DRY_RUN
+docker exec open_manipulator bash -lc 'source /opt/ros/jazzy/setup.bash; python3 /tmp/act_client.py 100.96.240.111 --duration 40'
+```
+
+안전장치(`act_client.py`): 팔로워 관절 한계로 자름(리더 명령에 어깨 −2.17 처럼 한계 밖 값이 있었다), 스텝당 0.05 rad,
+막힘(실제−명령 0.25 rad, 손목 0.40 rad 가 0.5 s) 시 정지, 서버 답 1 s 없으면 정지, 시간 제한, 리더가 켜져 있으면 시작 거부.
+데스크탑 단독 시험(가짜 클라이언트로 녹화 프레임 전송)은 됨. **LIMO 에서 실제로 돌린 적은 아직 없다** (Tailscale 로 데스크탑 5555 포트 연결 확인 필요).
+
+## 4. 기록
 
 | 날짜 | 시범 | 잡기 성공 | 비고 |
 |---|---|---|---|
