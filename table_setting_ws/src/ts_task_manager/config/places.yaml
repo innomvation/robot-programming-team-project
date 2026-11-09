@@ -1,0 +1,57 @@
+# 지도 위 이름 붙인 위치 (map 좌표, m · 도). 담당: 권혁신 (이동)
+# ⚠ 지금 숫자는 가짜다. 실물 미니어처 식당 지도를 만든 뒤, LIMO를 각 위치에 세워 두고 /amcl_pose 를 읽어 채운다.
+# approach = 로봇이 서는 곳 (Nav2 목표점), place = 물건을 놓을 곳 (자리 40×30 안, 물건마다)
+frame: map
+
+home:   {x: 0.00, y: 0.00, yaw_deg: 0}
+holder: {x: 0.40, y: 1.80, yaw_deg: 180}     # 식기함 앞 (왼쪽 벽)
+
+tables:
+  1:
+    seats:
+      1:
+        approach: {x: 1.20, y: 3.10, yaw_deg: 0}
+        place:
+          cup:        {x: 1.55, y: 3.20, yaw_deg: 0}
+          plate:      {x: 1.55, y: 3.10, yaw_deg: 0}
+          spoon:      {x: 1.55, y: 2.98, yaw_deg: 90}
+          chopsticks: {x: 1.55, y: 2.94, yaw_deg: 90}
+      2:
+        approach: {x: 1.20, y: 2.70, yaw_deg: 0}
+        place:
+          cup:        {x: 1.55, y: 2.80, yaw_deg: 0}
+          plate:      {x: 1.55, y: 2.70, yaw_deg: 0}
+          spoon:      {x: 1.55, y: 2.58, yaw_deg: 90}
+          chopsticks: {x: 1.55, y: 2.54, yaw_deg: 90}
+  2:
+    seats:
+      1:
+        approach: {x: 1.20, y: 1.85, yaw_deg: 0}
+        place:
+          cup:        {x: 1.55, y: 1.95, yaw_deg: 0}
+          plate:      {x: 1.55, y: 1.85, yaw_deg: 0}
+          spoon:      {x: 1.55, y: 1.73, yaw_deg: 90}
+          chopsticks: {x: 1.55, y: 1.69, yaw_deg: 90}
+      2:
+        approach: {x: 1.20, y: 1.45, yaw_deg: 0}
+        place:
+          cup:        {x: 1.55, y: 1.55, yaw_deg: 0}
+          plate:      {x: 1.55, y: 1.45, yaw_deg: 0}
+          spoon:      {x: 1.55, y: 1.33, yaw_deg: 90}
+          chopsticks: {x: 1.55, y: 1.29, yaw_deg: 90}
+  3:
+    seats:
+      1:
+        approach: {x: 1.20, y: 0.60, yaw_deg: 0}
+        place:
+          cup:        {x: 1.55, y: 0.70, yaw_deg: 0}
+          plate:      {x: 1.55, y: 0.60, yaw_deg: 0}
+          spoon:      {x: 1.55, y: 0.48, yaw_deg: 90}
+          chopsticks: {x: 1.55, y: 0.44, yaw_deg: 90}
+      2:
+        approach: {x: 1.20, y: 0.20, yaw_deg: 0}
+        place:
+          cup:        {x: 1.55, y: 0.30, yaw_deg: 0}
+          plate:      {x: 1.55, y: 0.20, yaw_deg: 0}
+          spoon:      {x: 1.55, y: 0.08, yaw_deg: 90}
+          chopsticks: {x: 1.55, y: 0.04, yaw_deg: 90}

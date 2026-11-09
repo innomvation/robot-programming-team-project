@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 자리 세팅 전체 순서 (시나리오 문서 docs/status/2026-11-06-demo-scenario.md 1절의 2~9단계).
+     주문 → 작업(물건 × 자리)마다 set_one_item → 완료 확인 → 빠진 것만 한 번 더 → 팔 접고 홈 → 결과 보고 → 다음 주문 대기 -->
+<root BTCPP_format="4">
+  <BehaviorTree ID="table_setting">
+    <Sequence>
+      <OrderReceived/>
+      <ForceSuccess>
+        <ForEachTask>
+          <SubTree ID="set_one_item"/>
+        </ForEachTask>
+      </ForceSuccess>
+      <CheckAndRequeue/>
+      <ForceSuccess>
+        <ForEachTask>
+          <SubTree ID="set_one_item"/>
+        </ForEachTask>
+      </ForceSuccess>
+      <FoldArm/>
+      <ForceSuccess>
+        <GoTo target="home"/>
+      </ForceSuccess>
+      <ReportDone/>
+    </Sequence>
+  </BehaviorTree>
+</root>

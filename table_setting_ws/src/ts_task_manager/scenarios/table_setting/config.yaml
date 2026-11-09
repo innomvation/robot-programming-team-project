@@ -1,0 +1,23 @@
+scenario: scenarios.table_setting
+
+agent:
+  namespaces: ""
+  behavior_tree_xml: "table_setting.xml"
+
+bt_runner:
+  bt_tick_rate: 10.0
+  profiling_mode: False
+  bt_visualiser:
+    enabled: False      # 화면에 트리를 보려면 True (pygame 창)
+
+# 우리 설정. 빠진 값은 bt_nodes.py 의 DEFAULTS 를 쓴다
+table_setting:
+  places_file: ../../config/places.yaml   # 이 파일 기준 상대 경로. TS_PLACES 환경 변수로 바꿀 수 있음
+  items: [cup]                            # 중간평가: 컵만. 기말: [plate, cup, spoon, chopsticks] (우선순위 순)
+  max_attempts: 2
+  recheck_rounds: 1
+  use_align: true                         # 맞추기 서버가 아직 없으면 false
+  battery_topic: null                     # LIMO 배터리 토픽 확인 필요 (std_msgs/Float32 전압)
+  battery_min_v: 10.0
+  server_wait_s: 5.0
+  timeouts_s: {nav: 120.0, align: 30.0, find: 30.0, pick: 45.0, place: 45.0, fold: 20.0, check: 15.0}

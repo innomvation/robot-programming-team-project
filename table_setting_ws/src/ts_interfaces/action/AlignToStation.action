@@ -1,0 +1,12 @@
+# Nav2 도착 뒤 마지막 맞추기 (담당: 권혁신). 라이다·카메라로 받침/식탁과의 거리·각도를 맞춘다.
+# 모방학습 정책은 시범과 같은 위치(±2~3 cm, 같은 방향)에서만 믿을 수 있어서, Nav2 정밀도(5~10 cm)만으로는 부족하다.
+# station: "holder" | 자리 이름 (예: "table1_seat2")
+string station
+---
+bool success
+# 맞춘 뒤 남은 오차
+float32 distance_error_m
+float32 angle_error_deg
+string message
+---
+string state

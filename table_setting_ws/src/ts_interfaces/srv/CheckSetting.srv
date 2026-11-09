@@ -1,0 +1,9 @@
+# 자리에 세트가 다 놓였는지 YOLO로 확인한다 (담당: 김정후).
+string seat
+# 있어야 하는 물체 목록 (예: ["plate", "cup"])
+string[] expected
+---
+bool complete
+# 빠진 물체 목록. BT가 이것만 한 번 더 가져온다
+string[] missing
+string message
