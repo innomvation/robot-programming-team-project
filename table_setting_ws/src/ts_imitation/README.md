@@ -26,8 +26,8 @@ docker exec open_manipulator bash /tmp/record_demo.sh stop            # 끄는 �
 python3 -m venv --without-pip ~/lerobot-venv   # pip 은 다른 venv 의 pip --python 으로 넣음
 ~/lerobot-venv/bin/python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128   # RTX 50xx
 ~/lerobot-venv/bin/python -m pip install "lerobot[dataset,training]" rosbags          # lerobot 0.7.0 (11-08)
-# 시범 폴더들(~/demos_raw/cup_*) -> LeRobot 데이터셋
-~/lerobot-venv/bin/python scripts/bags_to_lerobot.py ~/demos_raw ~/lerobot_data/omx_cup
+# 시범 폴더들(~/demos_raw/cup_*) -> LeRobot 데이터셋. 이미 있으면 멈춘다 (새로 만들려면 --overwrite)
+~/lerobot-venv/bin/python scripts/bags_to_lerobot.py ~/demos_raw ~/lerobot_data/omx_cup [--overwrite] [--skip-bad]
 ~/lerobot-venv/bin/lerobot-train --dataset.repo_id=local/omx_cup --dataset.root=$HOME/lerobot_data/omx_cup \
   --policy.type=act --policy.device=cuda --policy.push_to_hub=false --trackio.enable=false \
   --steps=2000 --batch_size=8 --output_dir=$HOME/lerobot_runs/act_test
@@ -35,6 +35,8 @@ python3 -m venv --without-pip ~/lerobot-venv   # pip 은 다른 venv 의 pip --p
 
 데이터셋: 프레임 = 손목 영상 30 fps, `observation.state` = 팔로워 [joint1..5, gripper], `action` = 리더 명령 [joint1..5, gripper].
 움직이지 않는 앞뒤는 잘린다(1 s 여유).
+변환 전에 시범을 전부 검사한다(손목 영상·팔 각도·리더 명령이 있는지, 팔이 움직였는지). 못 쓰는 시범이 하나라도 있으면
+기존 데이터셋을 건드리지 않고 멈추고, `--skip-bad` 를 주면 그 시범만 빼고 변환한다.
 
 ## 3. 실물 실행 (학습한 정책)
 
@@ -51,7 +53,10 @@ docker exec open_manipulator bash -lc 'source /opt/ros/jazzy/setup.bash; python3
 
 안전장치(`act_client.py`): 팔로워 관절 한계로 자름(리더 명령에 어깨 −2.17 처럼 한계 밖 값이 있었다), 스텝당 0.05 rad,
 막힘(실제−명령 0.25 rad, 손목 0.40 rad 가 0.5 s) 시 정지, 서버 답 1 s 없으면 정지, 시간 제한, 리더가 켜져 있으면 시작 거부.
-데스크탑 단독 시험(가짜 클라이언트로 녹화 프레임 전송)은 됨. **LIMO 에서 실제로 돌린 적은 아직 없다** (Tailscale 로 데스크탑 5555 포트 연결 확인 필요).
+실행 중에도 손목 영상이 0.3 s, 팔 각도가 0.2 s 넘게 안 오거나 리더 토픽이 들어오면 새 명령을 멈추고 끝낸다.
+끝낼 때 팔 각도가 오래된 것이면 그 값으로 되돌리지 않고 마지막 명령에서 멈춘다.
+데스크탑 단독 시험(가짜 토픽, DRY_RUN)에서 영상 끊김·각도 끊김·리더 켜짐·정상 끝을 확인했다(11-09).
+**LIMO 에서 실제로 돌린 적은 아직 없다** (Tailscale 로 데스크탑 5555 포트 연결 확인 필요).
 
 ## 4. 기록
 
@@ -61,5 +66,8 @@ docker exec open_manipulator bash -lc 'source /opt/ros/jazzy/setup.bash; python3
 
 - 시험 학습 (11-08, 시범 4개 = 4,701 프레임, ACT 기본값, batch 8, 2,000 스텝, RTX 5060 Ti 3.5 분, GPU 메모리 2.1 GB): 손실 7.03 -> 1.18, 행동 L1 오차 0.47 -> 0.21. 변환·학습 경로가 동작함을 확인한 것뿐이고, 4개로는 실물 성능을 기대하지 않는다.
 
-다음: 충전 후 20~50개로 늘리고(컵 위치를 2~3 cm 씩 바꿈, LIMO 옆 20~25 cm), 학습에 안 넣은 위치 10곳에서 성공률을 잰다.
-학습한 정책을 실물에서 돌리는 실행기는 아직 없다.
+- 처음 보는 시범으로 잼 (11-09, 위 모델, cup_004 는 학습에 안 넣음). 평균 오차는 학습에 쓴 cup_002 0.155 rad, 처음 보는 cup_004 0.167 rad 로 비슷하다.
+  학습에 쓴 시범도 제대로 못 외운 상태(시범·학습 모두 부족)라서 비슷한 것이다. 처음 보는 시범에서 몸통 0.08→0.17, 손목 회전 0.06→0.17, 그리퍼 0.07→0.13 rad 로 커졌다(컵 위치에 따라 달라지는 관절).
+
+다음: 시범을 20~50개로 늘리고(11-09 부터 `d1109_*`, 컵 위치를 2~3 cm 씩 바꿈, LIMO 옆 20~25 cm), 2만 스텝 이상 학습한 뒤 학습에 안 넣은 시범·위치로 다시 잰다.
+실물 실행기는 작성했지만 LIMO 실물 실행은 아직 검증하지 않았다.

@@ -7,6 +7,9 @@
 - 한 스텝(1/30 s)에 움직일 수 있는 양 제한 (MAX_STEP rad, 그리퍼 MAX_GRIP)
 - 막힘 감지: 실제 각도가 보낸 명령과 TOL(손목 TOL_WRIST) 넘게 0.5 s 이어지면 그 자리에 멈추고 끝냄
 - 행동이 떨어졌는데 서버 답이 1 s 넘게 없으면 그 자리에 멈춤 / 전체 시간 제한 DURATION
+- 손목 영상(MAX_AGE_IMG s)·팔 각도(MAX_AGE_Q s)가 오래되면 새 명령을 멈추고 끝냄 (마지막 값으로 계속 움직이지 않게)
+- 실행 중 리더 토픽(/leader/joint_states)이 들어오면 바로 끝냄 (같은 명령 토픽을 두 곳에서 쓰지 않게)
+- 끝낼 때: 팔 각도가 새것이면 그 자세를 목표로 보내 멈추고, 오래됐으면 아무것도 보내지 않는다(마지막 명령에서 멈춤)
 - DRY_RUN=1: 팔에 보내지 않고 출력만
 사용: python3 act_client.py HOST [--port 5555] [--duration 40]
 """
@@ -33,6 +36,8 @@ MAX_GRIP = float(os.environ.get('MAX_GRIP', '0.05'))
 TOL = float(os.environ.get('TOL', '0.25'))
 TOL_WRIST = float(os.environ.get('TOL_WRIST', '0.40'))
 REQ_BELOW = int(os.environ.get('REQ_BELOW', '40'))         # 남은 행동이 이보다 적으면 새 묶음 요청
+MAX_AGE_IMG = float(os.environ.get('MAX_AGE_IMG', '0.3'))   # s, 30 fps 면 보통 0.03
+MAX_AGE_Q = float(os.environ.get('MAX_AGE_Q', '0.2'))       # s
 DRY = os.environ.get('DRY_RUN', '0') == '1'
 
 
@@ -59,16 +64,27 @@ class Runner(Node):
         super().__init__('act_client')
         self.jpg = None
         self.q = None
-        self.leader_seen = False
-        self.create_subscription(CompressedImage, '/wrist_cam/image/compressed', lambda m: setattr(self, 'jpg', bytes(m.data)), 2)
+        self.t_jpg = self.t_q = self.t_leader = None     # 마지막 수신 시각 (time.time)
+        self.create_subscription(CompressedImage, '/wrist_cam/image/compressed', self.img, 2)
         self.create_subscription(JointTrajectoryControllerState, '/arm_controller/controller_state', self.cs, 10)
-        self.create_subscription(JointState, '/leader/joint_states', lambda m: setattr(self, 'leader_seen', True), 10)
+        self.create_subscription(JointState, '/leader/joint_states', self.leader, 10)
         self.pub = self.create_publisher(JointTrajectory, '/leader/joint_trajectory', 10)   # 팔로워 명령 토픽 (follower_ai remap)
+
+    def img(self, m):
+        self.jpg = bytes(m.data)
+        self.t_jpg = time.time()
+
+    def leader(self, m):
+        self.t_leader = time.time()
 
     def cs(self, m):
         d = dict(zip(m.joint_names, m.feedback.positions))
         if all(j in d for j in JOINTS):
             self.q = [d[j] for j in JOINTS]
+            self.t_q = time.time()
+
+    def age(self, t):
+        return float('inf') if t is None else time.time() - t
 
     def send(self, pos, t=0.1):
         if DRY:
@@ -98,7 +114,7 @@ def main():
         return
     n.spin = lambda s: [rclpy.spin_once(n, timeout_sec=0.01) for _ in range(int(s / 0.01))]
     n.spin(1.0)
-    if n.leader_seen:
+    if n.t_leader is not None:
         print('STOP: 리더 텔레오퍼레이션이 켜져 있음 (같은 명령 토픽) — follower 만 켜고 다시', flush=True)
         return
     t0 = time.time()
@@ -135,6 +151,12 @@ def main():
             if st['err']:
                 print('STOP: 서버 통신 오류', st['err'], flush=True)
                 break
+            if n.t_leader is not None:          # 시작 때는 없었으니 들어왔다면 실행 중에 켜진 것
+                print('STOP: 실행 중 리더 텔레오퍼레이션이 켜짐 — 멈춤', flush=True)
+                break
+            if n.age(n.t_jpg) > MAX_AGE_IMG or n.age(n.t_q) > MAX_AGE_Q:
+                print('STOP: 신호 끊김 - 손목 영상 %.2f s, 팔 각도 %.2f s 전 — 새 명령 멈춤' % (n.age(n.t_jpg), n.age(n.t_q)), flush=True)
+                break
             if not st['busy'] and len(st['queue']) < REQ_BELOW:
                 st['busy'] = True
                 threading.Thread(target=request, args=(list(n.q), n.jpg), daemon=True).start()
@@ -163,8 +185,11 @@ def main():
     except KeyboardInterrupt:
         print('Ctrl+C', flush=True)
     rclpy.spin_once(n, timeout_sec=0.05)
-    n.send(n.q, 0.3)                       # 지금 실제 자세를 목표로 = 그 자리에 멈춤
-    print('END 실제 %s' % [round(v, 3) for v in n.q], flush=True)
+    if n.age(n.t_q) <= MAX_AGE_Q:
+        n.send(n.q, 0.3)                   # 지금 실제 자세를 목표로 = 그 자리에 멈춤
+        print('END 실제 %s' % [round(v, 3) for v in n.q], flush=True)
+    else:                                  # 각도가 오래됨: 옛 자세로 되돌리지 않고 마지막 명령에서 멈춤
+        print('END 팔 각도가 %.2f s 전 것이라 멈춤 명령을 보내지 않음 (마지막 명령 %s)' % (n.age(n.t_q), [round(v, 3) for v in cmd]), flush=True)
     s.close()
 
 
