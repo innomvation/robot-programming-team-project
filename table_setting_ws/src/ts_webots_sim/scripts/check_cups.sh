@@ -6,7 +6,7 @@
 # TRIALS times, a fresh Webots each (headless). Per trial and cup: PASS/FAIL (on the table top, upright <= 10 deg,
 # position error <= 2 cm to its target, inside the table, still), arm-link contacts, and how far the cups still in the
 # tray moved while that cup was picked (pyramid disturbance). Then a summary line.
-# usage: TRIALS=3 bash scripts/check_cups.sh          (needs /opt/ros/jazzy, ~/webots_ros2_ws/install, ~/limo_ws/install)
+# usage: TRIALS=3 bash scripts/check_cups.sh          (ROS_DISTRO=jazzy|humble, matching ~/webots_ros2_ws/install and ~/limo_ws/install)
 set +u
 PKG=$(cd "$(dirname "$0")/.." && pwd)
 if [ -z "${CUP_TRIAL:-}" ]; then
@@ -16,13 +16,20 @@ if [ -z "${CUP_TRIAL:-}" ]; then
   for i in $(seq 1 $TRIALS); do
     D="$BASE/trial$i"; mkdir -p "$D"
     for try in 1 2 3; do   # retry only when the sim did not start
-      CUP_TRIAL=$i CUPS_OUT="$D" bash "$PKG/scripts/check_cups.sh" > "$D/run.txt" 2>&1
-      grep -q 'FAIL: controllers not active' "$D/run.txt" || break
-      echo "trial $i: sim did not start, restart $try"; sleep 5
+      if CUP_TRIAL=$i CUPS_OUT="$D" bash "$PKG/scripts/check_cups.sh" > "$D/run.txt" 2>&1; then
+        break
+      fi
+      if grep -q 'FAIL: controllers not active' "$D/run.txt" && [ "$try" -lt 3 ]; then
+        echo "trial $i: sim did not start, restart $try"; sleep 5
+        continue
+      fi
+      tail -20 "$D/run.txt"
+      echo "FAIL: trial $i could not run"
+      exit 1
     done
     grep -E '^(cup [0-9]: (PASS|FAIL)|cups left in the tray|arm-link contacts|TIMING|TRIAL|.*GRASP CHECK FAILED)' "$D/run.txt" | sed "s/^/trial $i: /" | tee -a "$BASE/summary.txt"
   done
-  python3 -I - "$BASE/summary.txt" <<'PY'
+  python3 -I - "$BASE/summary.txt" "$TRIALS" <<'PY'
 import re, sys
 L = open(sys.argv[1]).read().splitlines()
 tr = [l for l in L if 'TRIAL ' in l]
@@ -33,13 +40,17 @@ s = 'SUMMARY: %d/%d trials all cups PASS, cups %d/%d PASS' % (len(ok), len(tr), 
 if e:
     s += ', position error %.1f..%.1f cm (mean %.2f)' % (min(e), max(e), sum(e) / len(e))
 print(s)
+sys.exit(0 if len(ok) == int(sys.argv[2]) else 1)
 PY
-  exit 0
+  exit $?
 fi
 
 # ---- one trial
 OUT=${CUPS_OUT:-/tmp/check_cups_one_$$}; mkdir -p "$OUT"
-source /opt/ros/jazzy/setup.bash; source ~/webots_ros2_ws/install/setup.bash; source ~/limo_ws/install/setup.bash
+for setup in "/opt/ros/${ROS_DISTRO:-jazzy}/setup.bash" "$HOME/webots_ros2_ws/install/setup.bash" "$HOME/limo_ws/install/setup.bash"; do
+  [ -f "$setup" ] || { echo "FAIL: required ROS setup missing: $setup"; exit 1; }
+  source "$setup" || { echo "FAIL: could not source ROS setup: $setup"; exit 1; }
+done
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-99} WEBOTS_GUI=${WEBOTS_GUI:-0} WEBOTS_MODE=realtime ROBOT_MODE=sim TS_CLOCK=sim
 export WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots}
 eval "$(python3 -I "$PKG/scripts/env_config.py" shell)" || { echo "FAIL: config"; exit 1; }

@@ -5,6 +5,8 @@ Webots LIMO(Jazzy 포팅본) 위에 OMX-F 팔을 단 시뮬. 2026-10-29 가능�
 ## 실행 (데스크탑, Jazzy)
 - 2자리 세팅(윗끝 집기 + 옆으로 서기 + 방향 맞춰 눕혀 놓기): `bash scripts/check_two_seats.sh` (약 9분, 한 자리만 `SEATS_RUN=1`). 닿는 깊이 계산: `python3 scripts/side_place.py depth 0.97 0 0`
 - **11/5 데모(종이컵 1개: 식기함 — LIMO — 식탁, 11-02 변경):** `TRIALS=3 bash scripts/check_cups.sh` (시도당 약 4분, 세 개 모두는 `CUPS_N=3`). 실물: `DRY_RUN=1 bash scripts/run_cups.sh` 먼저, 계획만: `python3 scripts/cups.py check` (아래 "11-02 종이컵 데모")
+
+**Humble에서 종이컵 검사(11/10 확인):** 이 Webots 월드의 LIMO+OMX 팔은 `webots_ros2_driver`·`webots_ros2_control`로 구동하므로, Humble로 빌드한 두 패키지와 [원본 `webots_ros2_limo`](https://github.com/inmo-jang/webots_ros2_limo)(커밋 `68d4fc0`)가 있으면 `ROS_DISTRO=humble TRIALS=1 CUPS_N=1 bash scripts/check_cups.sh`를 실행할 수 있다. 원본 LIMO 패키지를 `~/limo_ws/src`에 복제하고 `/opt/ros/humble`, `~/webots_ros2_ws/install`을 source한 상태에서 `~/limo_ws`의 `colcon build --packages-select webots_ros2_limo`를 먼저 실행한다. 11/10 이 PC(Webots R2025a)에서 **기존 고정 동작**을 두 번 실행해 1회 PASS(놓기 오차 0.3 cm, 팔 링크 충돌 없음), 1회 FAIL(집기 확인 2회 실패)이었다. 실행 가능성만 확인한 결과이며 ACT·실물 성공률이 아니다. 공식 OMX-F Gazebo 패키지와 LIMO의 실제 팔 컨테이너는 저장소의 Jazzy 경로를 계속 따른다.
 - (중단) 젓가락 1개 → 자리 1: `TRIALS=3 bash scripts/check_one_chopstick.sh` (설정 파일 `config/environment.yaml`로 월드를 만든다, 시도당 약 5분). 실물: `DRY_RUN=1 bash scripts/run_one_chopstick.sh` 먼저 (아래 "실물 모드"). 11-02부터 **둥근 컵 + 옆 집기** (아래 "11-02 둥근 컵")
 - IK로 여러 위치에서 집기: `bash scripts/check_ik_grasp.sh` (약 6분, 위치는 `TRIALS="x,y x,y"`로 바꿀 수 있음). IK만: `python3 scripts/omx_ik.py X Y Z [YAW]` (LIMO 기준 좌표)
 
