@@ -14,7 +14,7 @@
 | 학습 경로 | PR #44에 MCAP 녹화→LeRobot 데이터셋 변환→데스크탑 학습·실행기 코드가 있다. | 시범 20개 중간 점검, 정상 속도 약 50개 기준 모델, 실물 20회 비교는 미실시다. |
 | 접시 | [PR #46](https://github.com/innomvation/robot-programming-team-project/pull/46)에 접시 **픽셀 박스** 탐지 모델이 제안됐다. | 실물 접시의 가장자리 파지·한 장 분리·이동 중 유지 성공률과 3D 집기 자세는 없다. 픽셀 박스만으로 파지 자세가 정해지지 않는다. |
 | ID 12 | 팀 기록의 셧다운 오류는 과열 `0x04`가 아니라 과부하 `0x20`이다([기존 조사](2026-11-06-grasp-overload-research.md), [ROBOTIS 매뉴얼](https://emanual.robotis.com/docs/en/dxl/x/xl430-w250/#shutdown63)). | 어느 자세·속도·유지 시간이 안전한지는 반복 비교 전까지 숫자로 확정할 수 없다. |
-| Webots 컵 시뮬(11/10) | Humble·Webots R2025a·`webots_ros2_limo` 원본 `68d4fc0`에서 기존 고정 동작을 1회 실행해 컵 집기→0.5 m 이동→식탁 놓기 `PASS`를 확인했다. | 한 회차의 시뮬 결과이며 ACT 정책·접시·실물 성능은 검증하지 않는다. |
+| Webots 컵 시뮬(11/10) | Humble·Webots R2025a·`webots_ros2_limo` 원본 `68d4fc0`에서 기존 고정 동작을 2회 실행해 1회 `PASS`, 1회 집기 확인 실패를 확인했다. | 실행 가능성만 확인했다. 두 회차로 안정성·ACT 정책·접시·실물 성능을 판단하지 않는다. |
 
 ## 정책 경계 선택
 
@@ -45,7 +45,7 @@
 
 **예상 시간(실측 아님):** 컵 50개 시범·검수 2~4시간, 재학습과 평가 각 2~6시간, 접시 텔레오퍼레이션 파일럿 2~4시간. 장비·배터리·팀장 입회와 원본 MCAP 접근이 확보돼야 측정할 수 있다. 이 PC에는 현재 LIMO/OMX 직결 장치, 시범 MCAP, CUDA GPU가 보이지 않아 실물 수집·학습·성공률을 수행했다고 주장하지 않는다.
 
-**시뮬 실행 확인(11/10):** 처음 실행은 `webots_ros2_limo`가 없어 컨트롤러 연결에 실패했다. [원본 LIMO 플러그인](https://github.com/inmo-jang/webots_ros2_limo)(Humble·Webots R2025a 시험 명시, 커밋 `68d4fc0`)을 별도 `~/limo_ws`에 빌드한 뒤, Humble에서 `TRIALS=1 CUPS_N=1 ROS_DOMAIN_ID=210 bash scripts/check_cups.sh`를 다시 실행했다. **1/1 회차 PASS**, 컵 놓기 위치 오차 **0.3 cm**, 남은 컵 2개 이동 **0.0 cm**, 팔 링크 충돌 **없음**, 시뮬 동작 시간 **45.1초**였다. 이는 기존 고정 동작의 **시뮬 기준선**이며 ACT 실물 성공률이 아니다. 현재 스크립트의 Jazzy 경로 하드코딩은 별도 수정이 필요하다.
+**시뮬 실행 확인(11/10):** 처음 실행은 `webots_ros2_limo`가 없어 컨트롤러 연결에 실패했다. [원본 LIMO 플러그인](https://github.com/inmo-jang/webots_ros2_limo)(Humble·Webots R2025a 시험 명시, 커밋 `68d4fc0`)을 별도 `~/limo_ws`에 빌드했다. Humble에서 기존 고정 동작을 2회 실행한 결과 **1회 PASS, 1회 FAIL**이었다. 성공 회차는 컵 놓기 위치 오차 **0.3 cm**, 남은 컵 2개 이동 **0.0 cm**, 팔 링크 충돌 **없음**, 시뮬 동작 시간 **45.1초**였다. 실패 회차는 집기 확인 2회가 모두 실패해 컵을 놓지 못했다. 따라서 Humble 실행은 가능하지만 집기 안정성은 확인되지 않았다. 이는 ACT 실물 성공률이 아니다. 스크립트의 Jazzy 경로 하드코딩과 실패 코드 수정은 [PR #48](https://github.com/innomvation/robot-programming-team-project/pull/48)에서 별도로 제안했다.
 
 ## Notion 진행 보고서에 옮길 문안
 
