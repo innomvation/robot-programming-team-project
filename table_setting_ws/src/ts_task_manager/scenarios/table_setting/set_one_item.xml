@@ -17,7 +17,7 @@
               <PickObject/>
             </Sequence>
             <Sequence>
-              <FoldArm/>
+              <SafeArm/>
               <AlwaysFailure/>
             </Sequence>
           </Fallback>
@@ -28,7 +28,7 @@
       <Fallback>
         <PlaceObject/>
         <Sequence>
-          <FoldArm/>
+          <SafeArm/>
           <AlwaysFailure/>
         </Sequence>
       </Fallback>

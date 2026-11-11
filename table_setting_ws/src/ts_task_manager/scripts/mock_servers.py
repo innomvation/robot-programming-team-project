@@ -4,11 +4,13 @@
 
 띄우는 것 (이름은 config.yaml table_setting.names 기본값과 같다):
   액션  /navigate_to_pose (nav2_msgs/NavigateToPose), /ts/align_to_station, /ts/find_object, /ts/pick_object, /ts/place_object
-  서비스 /ts/fold_arm (std_srvs/Trigger), /ts/check_setting (ts_interfaces/CheckSetting)
+  서비스 /ts/fold_arm, /ts/carry_arm (std_srvs/Trigger), /ts/check_setting (ts_interfaces/CheckSetting)
 
 환경 변수:
   MOCK_TIME=1.0           걸리는 시간 배율 (0.1 이면 10배 빠르게)
-  MOCK_FAIL="find:0.3"    단계별 실패 확률 (nav, align, find, pick, place)
+  MOCK_FAIL="find:0.3"    단계별 실패 확률: nav, align, find,
+                          pick (빈손 실패), pick_hold (쥔 채 실패),
+                          place (놓기 전 실패 = 계속 쥠), place_drop (놓은 뒤 실패 = 빈손)
   MOCK_SEED=1             난수 시드 (같은 결과 재현)
   MOCK_LOSE="cup@table1_seat1"   완료 확인 때 한 번 '빠졌다'고 답할 것 (다시 가져오기 시험)
   MOCK_ONLY="find,pick"   이것만 띄움 (기본: 전부)
@@ -61,6 +63,7 @@ class Mock(Node):
                 cancel_callback=lambda _h: CancelResponse.ACCEPT, callback_group=self.cb))
         if not ONLY or 'fold' in ONLY:
             self.create_service(Trigger, '/ts/fold_arm', self.fold, callback_group=self.cb)
+            self.create_service(Trigger, '/ts/carry_arm', self.carry, callback_group=self.cb)
         if not ONLY or 'check' in ONLY:
             self.create_service(CheckSetting, '/ts/check_setting', self.check, callback_group=self.cb)
         self.get_logger().info(f'가짜 서버 준비 (시간 x{SCALE}, 실패 {FAIL or "없음"}, 빠짐 {LOSE or "없음"})')
@@ -94,11 +97,19 @@ class Mock(Node):
             res.pose.pose.position.x, res.pose.pose.position.z = 0.22, 0.05
             res.message = '' if not bad else '후보 없음'
         elif kind == 'pick':
-            res.success, res.message = not bad, ('' if not bad else '그리퍼 끝까지 닫힘 (빈손)')
+            hold_fail = not bad and fails('pick_hold')
+            res.success = not bad and not hold_fail
+            res.holding_object = not bad
+            res.message = '' if res.success else ('그리퍼 끝까지 닫힘 (빈손)' if bad else '쥐었지만 이동 자세로 못 감')
+            bad = bad or hold_fail
         elif kind == 'place':
-            res.success, res.message = not bad, ('' if not bad else '놓을 곳 막힘')
-            if not bad:
+            drop_fail = not bad and fails('place_drop')
+            res.success = not bad and not drop_fail
+            res.holding_object = bad                     # 놓기 전 실패면 아직 쥐고 있음
+            res.message = '' if res.success else ('놓을 곳 막힘, 그리퍼 안 엶' if bad else '놓았지만 방향 틀림')
+            if res.success:
                 self.placed.setdefault(g.seat, set()).add(g.object)
+            bad = bad or drop_fail
         handle.succeed()
         self.get_logger().info(f'[{kind}] 끝 {"실패" if bad else "성공"}')
         return res
@@ -107,6 +118,12 @@ class Mock(Node):
         time.sleep(DURATION['fold'] * SCALE)
         res.success, res.message = True, '이동 자세'
         self.get_logger().info('[fold] 팔 접음')
+        return res
+
+    def carry(self, _req, res):
+        time.sleep(DURATION['fold'] * SCALE)
+        res.success, res.message = True, '쥔 채 이동 자세'
+        self.get_logger().info('[carry] 쥔 채 이동 자세')
         return res
 
     def check(self, req, res):

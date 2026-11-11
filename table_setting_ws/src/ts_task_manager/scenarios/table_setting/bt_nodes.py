@@ -42,7 +42,7 @@ from modules.base_bt_nodes_ros import ActionWithROSAction
 from modules.utils import config
 
 BTNodeList.ACTION_NODES.extend([
-    'GoTo', 'Align', 'FindObject', 'PickObject', 'PlaceObject', 'FoldArm', 'CheckAndRequeue', 'ReportDone',
+    'GoTo', 'Align', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'CheckAndRequeue', 'ReportDone',
 ])
 BTNodeList.CONDITION_NODES.extend(['OrderReceived', 'BatteryOk', 'Holding'])
 BTNodeList.DECORATOR_NODES.extend(['ForEachTask', 'ForceSuccess'])
@@ -57,11 +57,11 @@ DEFAULTS = {
     'battery_topic': None,                 # 예: /battery_voltage (std_msgs/Float32). None 이면 확인 안 함 (토픽 확인 필요)
     'battery_min_v': 10.0,                 # LIMO는 9.4 V 에서 꺼진다
     'server_wait_s': 5.0,                  # 서버가 이 시간 안에 안 뜨면 실패
-    'timeouts_s': {'nav': 120.0, 'align': 30.0, 'find': 30.0, 'pick': 45.0, 'place': 45.0, 'fold': 20.0, 'check': 15.0},
+    'timeouts_s': {'nav': 120.0, 'align': 30.0, 'find': 30.0, 'pick': 45.0, 'place': 45.0, 'fold': 20.0, 'carry': 20.0, 'check': 15.0},
     'names': {
         'order': '/ts/order', 'status': '/ts/status', 'nav': '/navigate_to_pose', 'align': '/ts/align_to_station',
         'find': '/ts/find_object', 'pick': '/ts/pick_object', 'place': '/ts/place_object',
-        'fold': '/ts/fold_arm', 'check': '/ts/check_setting',
+        'fold': '/ts/fold_arm', 'carry': '/ts/carry_arm', 'check': '/ts/check_setting',
     },
 }
 
@@ -175,7 +175,8 @@ class ForEachTask(Node):
         self._attempt = 0
 
     async def run(self, agent, bb):
-        if bb.get('abort'):
+        if bb.get('abort') and bb.get('task') is None:
+            # 진행 중인 작업이 있으면 그 작업의 팔 정리(SafeArm)까지 마치게 두고, 아래에서 실패로 기록한 뒤 멈춘다
             self.child.halt()
             self.status = Status.FAILURE
             return self.status
@@ -208,8 +209,8 @@ class ForEachTask(Node):
             say(agent, f'작업 실패: {t["item"]} → {t["seat"]}, 다시 시도 {self._attempt}/{self.max_attempts}', 'warn')
         else:
             bb['failed'] = [f for f in bb['failed'] if not same(f)] + [dict(t, reason=bb.get('last_error', '알 수 없음'))]
-            if bb.get('holding'):
-                # 물건을 든 채로 다음 작업(식기함에서 또 집기)으로 갈 수 없다 → 멈추고 사람이 확인
+            if bb.get('holding') is not False:
+                # 물건을 든 채로(또는 쥐었는지 모르는 채로) 다음 작업(식기함에서 또 집기)으로 갈 수 없다 → 멈추고 사람이 확인
                 bb['abort'] = f'{t["item"]} 을 든 채 작업 포기 — 사람이 확인'
                 say(agent, f'작업 포기: {t["item"]} 을 든 채라 남은 작업을 멈춥니다', 'error')
             else:
@@ -313,6 +314,7 @@ class TimedAction(ActionWithROSAction):
             self._t0 = now
         elif self._t0 is not None and now - self._t0 > self.timeout:
             self.halt()
+            self.state_unknown(agent, bb)
             return self.fail(agent, bb, f'시간 초과 {self.timeout:.0f} s')
         st = await super().run(agent, bb)
         if self._phase == 'idle':
@@ -328,11 +330,15 @@ class TimedAction(ActionWithROSAction):
 
     def _interpret_result(self, result, agent, bb, status_code=None):
         if status_code != GoalStatus.STATUS_SUCCEEDED:
+            self.state_unknown(agent, bb)
             return self.fail(agent, bb, f'액션 상태 {status_code}')
         return self.judge(result, agent, bb)
 
     def judge(self, result, agent, bb):
         return Status.SUCCESS
+
+    def state_unknown(self, agent, bb):
+        """결과를 못 받고 끝났을 때 (시간 초과·abort). 집기·놓기는 쥐고 있는지 모르게 되므로 하위 클래스에서 처리한다."""
 
     def halt(self):
         if self._goal_handle is not None and self._phase != 'idle':
@@ -351,6 +357,14 @@ class GoTo(TimedAction):
         super().__init__(name, agent, NavigateToPose, 'nav')
         self.target = target
         self.name = f'GoTo[{target}]'
+
+    async def run(self, agent, bb):
+        if self.target == 'home' and bb.get('holding') is not False and bb.get('order'):
+            if self._phase == 'idle':
+                say(agent, '물건을 쥐었거나 쥐었는지 몰라 홈으로 가지 않고 제자리에서 멈춥니다 — 사람 확인', 'error')
+                self.status = Status.SUCCESS
+                return self.status
+        return await super().run(agent, bb)
 
     def _build_goal(self, agent, bb):
         if self.target == 'seat':
@@ -420,11 +434,20 @@ class PickObject(TimedAction):
         return goal
 
     def judge(self, result, agent, bb):
+        bb['holding'] = bool(result.holding_object)
         if not result.success:
-            return self.fail(agent, bb, f'집기 실패 ({result.message})')
-        bb['holding'] = True
+            if result.holding_object:
+                # 쥐었지만 이동 자세까지 못 감. 새로 집지도, 그대로 주행하지도 않는다 → 이동 자세로 만든 뒤 멈추고 사람 확인
+                bb['abort'] = f'{bb["task"]["item"]} 을 쥔 채 집기 실패 — 사람 확인'
+            return self.fail(agent, bb, f'집기 실패 ({result.message}, 쥐고 있음={result.holding_object})')
+        if not result.holding_object:
+            return self.fail(agent, bb, '집기 성공이라는데 쥐고 있지 않다고 보고함')
         say(agent, f'집음: {bb["task"]["item"]} (이동 자세)')
         return Status.SUCCESS
+
+    def state_unknown(self, agent, bb):
+        bb['holding'] = None
+        bb['abort'] = f'{bb["task"]["item"]} 집기 결과 모름 (쥐었는지 모름) — 사람 확인'
 
 
 class PlaceObject(TimedAction):
@@ -440,55 +463,68 @@ class PlaceObject(TimedAction):
         return goal
 
     def judge(self, result, agent, bb):
+        bb['holding'] = bool(result.holding_object)
         if not result.success:
-            # 약속: 놓기에 실패해도 서버가 그리퍼를 벌려 손에서는 놓는다. 그래서 들고 있지 않은 것으로 보고, 이 작업은 바로
-            # 다시 하지 않는다 (물건이 어디 있는지 모름). 제대로 안 놓였으면 완료 확인(CheckSetting)이 다시 가져온다.
-            bb['holding'] = False
+            if result.holding_object:
+                # 놓기 전에 실패해서 아직 쥐고 있다 (서버는 지지 위치가 확인되기 전에는 그리퍼를 열지 않는다).
+                # 다시 할 때는 집기를 건너뛰고 (Holding) 이동 자세로 만든 뒤 자리에서 놓기만 다시 한다.
+                return self.fail(agent, bb, f'놓기 실패, 아직 쥐고 있음 ({result.message})')
+            # 놓은 뒤 실패 (예: 놓았지만 위치·방향이 틀림): 빈손. 물건이 어디 있는지 모르므로 바로 다시 하지 않고,
+            # 완료 확인(CheckSetting)이 빠졌다고 하면 다시 가져온다.
             bb['no_retry'] = True
-            return self.fail(agent, bb, f'놓기 실패 ({result.message})')
-        bb['holding'] = False
+            return self.fail(agent, bb, f'놓기 실패, 손은 비었음 ({result.message})')
+        if result.holding_object:
+            return self.fail(agent, bb, '놓기 성공이라는데 아직 쥐고 있다고 보고함')
         return Status.SUCCESS
 
+    def state_unknown(self, agent, bb):
+        bb['holding'] = None
+        bb['abort'] = f'{bb["task"]["item"]} 놓기 결과 모름 (쥐었는지 모름) — 사람 확인'
 
 
-class FoldArm(Node):
-    """/ts/fold_arm (std_srvs/Trigger): 팔을 천천히 이동 자세로 접는다. 집기·놓기 실패 뒤 팔을 편 채 두지 않기 위해 (ID12 과부하).
+
+class SafeArm(Node):
+    """실패 뒤 팔을 편 채 두지 않는다 (어깨 ID12 과부하). 빈손이면 /ts/fold_arm (접기), 쥐고 있거나 모르면 /ts/carry_arm
+    (그리퍼를 연 채로 두지 않고 쥔 채 이동 자세). 둘 다 std_srvs/Trigger.
     서버가 없거나 실패해도 로그만 남기고 SUCCESS (뒤따르는 AlwaysFailure 가 작업 실패를 알린다)."""
 
     def __init__(self, name, agent):
         super().__init__(name)
         self.type = 'Action'
-        self.client = agent.ros_bridge.node.create_client(Trigger, CFG['names']['fold'])
+        node = agent.ros_bridge.node
+        self.clients = {k: node.create_client(Trigger, CFG['names'][k]) for k in ('fold', 'carry')}
         self._future = None
         self._t0 = None
+        self._key = 'fold'
+
+    def _done(self):
+        self._future, self._t0 = None, None
+        self.status = Status.SUCCESS
+        return self.status
 
     async def run(self, agent, bb):
         now = time.monotonic()
         if self._future is None:
             if self._t0 is None:
                 self._t0 = now
-            if not self.client.service_is_ready():
+                self._key = 'fold' if bb.get('holding') is False else 'carry'
+            client = self.clients[self._key]
+            if not client.service_is_ready():
                 if now - self._t0 > CFG['server_wait_s']:
-                    say(agent, f'팔 접기 서버 {CFG["names"]["fold"]} 없음 — 팔을 직접 확인하세요', 'error')
-                    self._t0 = None
-                    self.status = Status.SUCCESS
-                    return self.status
+                    say(agent, f'팔 정리 서버 {CFG["names"][self._key]} 없음 — 팔을 직접 확인하세요', 'error')
+                    return self._done()
                 self.status = Status.RUNNING
                 return self.status
-            say(agent, '팔 천천히 접기')
-            self._future = self.client.call_async(Trigger.Request())
+            say(agent, '팔 천천히 접기' if self._key == 'fold' else '쥔 채 이동 자세로')
+            self._future = client.call_async(Trigger.Request())
         if self._future.done():
             res = self._future.result()
             if res is None or not res.success:
-                say(agent, f'팔 접기 실패: {getattr(res, "message", "")} — 팔을 직접 확인하세요', 'error')
-            self._future, self._t0 = None, None
-            self.status = Status.SUCCESS
-            return self.status
-        if now - self._t0 > CFG['timeouts_s']['fold']:
-            say(agent, '팔 접기 시간 초과 — 팔을 직접 확인하세요', 'error')
-            self._future, self._t0 = None, None
-            self.status = Status.SUCCESS
-            return self.status
+                say(agent, f'팔 정리 실패: {getattr(res, "message", "")} — 팔을 직접 확인하세요', 'error')
+            return self._done()
+        if now - self._t0 > CFG['timeouts_s'][self._key]:
+            say(agent, '팔 정리 시간 초과 — 팔을 직접 확인하세요', 'error')
+            return self._done()
         self.status = Status.RUNNING
         return self.status
 

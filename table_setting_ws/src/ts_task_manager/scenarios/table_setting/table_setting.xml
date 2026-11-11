@@ -16,7 +16,7 @@
           <SubTree ID="set_one_item"/>
         </ForEachTask>
       </ForceSuccess>
-      <FoldArm/>
+      <SafeArm/>
       <ForceSuccess>
         <GoTo target="home"/>
       </ForceSuccess>
