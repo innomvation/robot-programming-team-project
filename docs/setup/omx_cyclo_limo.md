@@ -1,12 +1,17 @@
 # LIMO OMX 팔의 Cyclo Intelligence 녹화·ACT 학습 준비
 
-**상태(2026-11-12): 실행 절차 정리 및 팔로워 상태 변환 노드 작성 완료. LIMO 실물 연결·Cyclo 설치·시범 녹화·ACT 학습은 미확인.**
+**상태(2026-11-12): 실행 절차 정리, 팔로워 상태 변환 노드 작성, LIMO SSH 접속 완료. 팔 실제 구동·Cyclo 설치·시범 녹화·ACT 학습은 미확인.**
+
+11/12 LIMO(`wego@172.20.10.2`)에 SSH로 접속해 **팔 기동 전 상태**를 확인했다. `open_manipulator`, `physical_ai_server`, `physical_ai_manager` 컨테이너는 실행 중이지만 ROS 토픽은 `/parameter_events`, `/rosout`뿐이다. Cyclo UI의 7080 포트는 닫혀 있다. USB 리더·팔로워와 카메라 장치는 보인다. 저장 공간은 **27 GB**여서 공식 요구 사항인 35 GB에 못 미친다. 기존 `open_manipulator`의 팀 수정 파일 5개는 건드리지 않았다. 비공개 저장소를 LIMO에서 직접 clone할 인증이 없어 PR #51의 스크립트와 이 절차를 `/home/wego/omx_cyclo_prep/`에 복사했다. **아직 텔레오퍼레이션·녹화가 가능하다는 의미는 아니다.**
+
+카메라 장치 식별 결과 `/dev/video2`가 USB 2.0 카메라(MJPG 640×480, 30 fps)다. 시험 프레임에는 LIMO 본체가 크게 보였으므로 **최종 식기함과 시범 시작 자세에서 물체가 화면에 들어오는지** 확인한 뒤 녹화한다. `/dev/video0`은 Dabai DC1이다. 카메라 각도·배치가 달라지면 기존 시범과 섞지 않는다.
 
 근거: 사용자가 제공한 Notion 내보내기 「OMX 사용법」(2026-11-12), [ROBOTIS OMX Cyclo 설정](https://docs.robotis.com/docs/systems/omx/imitation_learning/setup/), [녹화](https://docs.robotis.com/docs/systems/omx/imitation_learning/data_recording/), [Data Tools](https://docs.robotis.com/docs/systems/omx/imitation_learning/data_tools/), [학습](https://docs.robotis.com/docs/systems/omx/imitation_learning/model_training/). Notion 문서에서 ✅는 작성자의 PC에서 확인한 내용, 📄는 공식 문서만 참고한 내용이다. **LIMO에서 Cyclo로 녹화·학습이 됐다는 뜻은 아니다.**
 
 ## 1. 사용할 경로와 사전 확인
 
 - **LIMO 호스트:** Ubuntu 22.04 / ROS 2 Humble. **OMX 팔 컨테이너:** `open_manipulator` / Jazzy. 리더·팔로워의 시리얼 포트와 11/2 모터 수정 사항은 [기존 실물 절차](limo_omx_teleop.md)를 유지한다. `wego_ws`는 수정하지 않는다.
+- 11/12 확인된 리더 USB는 `E2342846503059384C2E3120FF09263F`(`/dev/ttyACM1`), 팔로워 USB는 `8E173F32503059384C2E3120FF0A1723`(`/dev/ttyACM0`)이고, 기존 launch 파일의 포트와 일치한다. 이 장치 번호는 재연결 때 바뀔 수 있으므로 `/dev/serial/by-id/`를 기준으로 확인한다.
 - **Cyclo Intelligence:** 새 녹화·검수·변환 UI를 별도 컨테이너로 실행한다. 팀 저장소의 `record_demo.sh`는 이미 확인한 MCAP 녹화 경로이며 **Cyclo Record 버튼과 동시에 실행하지 않는다.** 서로 다른 폴더·토픽·변환 방식을 섞지 않는다.
 - 설치 전에 LIMO에서 `docker compose version`, `df -h ~`(**여유 35 GB 이상**), `ss -ltn 'sport = :7080'`, `ls -l /dev/serial/by-id/`, `ls /dev/video*`를 확인한다. GPU는 녹화·변환에는 필요하지 않지만 Cyclo의 **실물 추론**에는 NVIDIA GPU와 컨테이너 런타임이 필요하다. 학습은 별도 CUDA 데스크탑에서 한다.
 - 이 절차의 상태 변환 코드는 **PR #51**에 있다. LIMO의 저장소에서 파일이 보이는지 확인하고, 아직 `dev`에 병합되지 않았다면 PR을 받아야 한다. 실물 설정을 위해 기존 `open_manipulator` 파일을 덮어쓰지 않는다.
