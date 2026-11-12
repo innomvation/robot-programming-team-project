@@ -1,7 +1,34 @@
-# 모방학습(ACT) — OMX-F 종이컵 집기 (권혁신, 2026-11-08 시작)
+# 모방학습(ACT) — OMX-F 컵·접시 집기 (2026-11-08 시작, 11-11 녹화 기준 반영)
 
 리더 팔(OMX-L)로 시범을 보이고, 그 기록으로 ACT(Action Chunking with Transformers, 여러 동작을 한 번에 예측하는 모방학습)를 학습한다.
 녹화는 LIMO(팔 컨테이너, Jazzy)에서 rosbag 으로, 변환·학습은 데스크탑(LeRobot, GPU)에서 한다. **실물 팔은 팀장 입회 하에.**
+
+> **11/11 이후 새 시범은 집기 전용이다.** 11/8 시험 시범처럼 물건을 내려놓고 팔을 접으면 BT의 `집기 → 이동 → 놓기` 경계에 맞지 않는다. 새 시범은 물건을 든 **이동 자세(carry)**에서 1~2초 멈춘 뒤 끝낸다. 아래 11/8 시험 기록은 당시 사실을 남긴 것이다.
+
+### 새 시범의 배치와 인계 기준 (11/11 팀 공지)
+
+- 최종 식기함은 **검정색 60 × 40 cm**, 윗면 높이는 바닥에서 **16 cm**다. LIMO는 60 cm 변에 평행하게, 바퀴와 식기함 사이 **5 cm**의 테이프 자리 2곳(접시 쪽·수저 쪽)에 세운다. 물건은 팔 기준 같은 쪽에 둔다. **식기함·테이프·손목 카메라 각도를 먼저 확정**하고 배치 사진 1장을 찍는다.
+- 컵과 접시는 각각 다른 녹화 이름으로 저장한다. `접은 시작 자세(그리퍼 최대 개방) → 접근 → 쥐기 → 들기 → 물건을 든 이동 자세 → 1~2초 정지 → 종료` 순서다. 다시 내려놓거나 빈손으로 접지 않는다.
+- 팔로워 이동 자세의 참고값(rad): 몸통 `0.0`, 어깨 `-1.6`, 팔꿈치 `1.67`. 컵은 손목 `-0.45`·회전 `0`, 접시는 손목 `-0.19`·회전 `1.57`이다. **실제 관절 피드백, 물체 유지, 케이블·테이블 간섭을 확인하면서** 사용한다. 시범마다 끝 자세를 비슷하게 맞춘다.
+- 매 바퀴 LIMO와 식기함 거리를 **±2~3 cm**, 컵·접시 위치를 **±1~2 cm**만 바꾼다. 먼저 물건별 성공 시범 **20개**로 중간 점검하고, 목표는 각각 **50개**다. 실패하거나 중간에 끊긴 녹화는 번호와 이유를 메모하고 원본은 보존한다.
+- 기존 11/9 컵·11/10 접시 녹화는 최종 배치와 다르므로 **최종 모델 학습 목록에 넣지 않는다**. 영상만 보내지 말고 `/root/demos/녹화이름/` 원본 폴더 전체와 시범별 메모(번호·물건 위치·성공/실패·특이사항), 그날 배치 사진을 넘긴다.
+
+### LIMO에 이 저장소 코드 준비
+
+LIMO 호스트는 Humble이지만 OMX 팔은 `open_manipulator` **Jazzy 컨테이너**에서 움직인다. LIMO에 팀 저장소가 없으면 먼저 `git clone --branch dev https://github.com/innomvation/robot-programming-team-project.git ~/robot-programming-team-project`로 받는다. 기존 팀 저장소를 받았으면 `dev`를 최신으로 갱신한다. 로봇 안의 `wego_ws`는 수정하지 않는다.
+
+```bash
+cd ~/robot-programming-team-project
+git status --short --branch  # 미커밋 변경이 있으면 덮어쓰지 말고 먼저 팀과 확인
+git switch dev
+git pull --ff-only origin dev
+cd table_setting_ws/src/ts_imitation
+docker ps --filter name=open_manipulator
+docker cp scripts/wrist_cam_pub.py open_manipulator:/tmp/
+docker cp scripts/record_demo.sh open_manipulator:/tmp/
+```
+
+처음 설정하는 LIMO라면 [리더·팔로워 연결과 모터 점검](../../../docs/setup/limo_omx_teleop.md)을 먼저 따른다. 이미 텔레오퍼레이션과 카메라가 실행 중이면 같은 프로세스를 다시 켜지 않는다.
 
 ## 1. 녹화 (LIMO)
 
@@ -11,10 +38,20 @@ docker exec -d open_manipulator bash -c 'source /opt/ros/jazzy/setup.bash && ros
 docker exec -d open_manipulator bash -lc 'source /opt/ros/jazzy/setup.bash; source /root/ros2_ws/install/setup.bash; ros2 launch open_manipulator_bringup omx_ai.launch.py > /tmp/omx_ai.log 2>&1'
 # 손목 카메라 -> /wrist_cam/image/compressed (640x480 MJPG 그대로, 30 fps)
 docker cp scripts/wrist_cam_pub.py open_manipulator:/tmp/ && docker exec -d open_manipulator bash -lc 'source /opt/ros/jazzy/setup.bash; python3 /tmp/wrist_cam_pub.py'
-# 시범 한 번
+# 시범 한 번 (최종 배치에서 새로 찍는 컵 예시)
 docker cp scripts/record_demo.sh open_manipulator:/tmp/
-docker exec open_manipulator bash /tmp/record_demo.sh start cup_005   # 시범: 집어 들기 -> 내려놓기 -> 접기, 20~30 s
+docker exec open_manipulator bash /tmp/record_demo.sh start cup_final_001   # 집어 들기 -> 물건 든 이동 자세에서 정지 -> 종료
 docker exec open_manipulator bash /tmp/record_demo.sh stop            # 끄는 데 약 15 s 걸린다 (끝 여분은 변환 때 잘림)
+```
+
+`start` 후 실제 녹화 시작 메시지가 출력되는지 확인하고 팔을 움직인다. `stop` 출력의 네 토픽 메시지 수가 **모두 0보다 커야** 한다. 시작·종료 메시지가 없거나 토픽이 빠지면 해당 시범은 학습에 쓰지 않는다. 접시는 `plate_final_001`처럼 별도 이름으로 녹화한다. 데이터 폴더 이름은 다시 쓰지 않는다.
+
+녹화 직후 LIMO 호스트로 **폴더 전체**를 복사해 확인한다. 이 폴더를 데스크탑의 `~/demos_raw/`로 옮겨 아래 변환 명령에 입력한다.
+
+```bash
+mkdir -p ~/demos_raw
+docker cp open_manipulator:/root/demos/cup_final_001 ~/demos_raw/
+docker exec open_manipulator bash -lc 'source /opt/ros/jazzy/setup.bash; ros2 bag info /root/demos/cup_final_001'
 ```
 
 녹화 토픽: 손목 영상, 리더 명령 `/leader/joint_trajectory`(= 학습할 행동), 리더 각도, 팔로워 실제 각도 `/arm_controller/controller_state`.
@@ -100,5 +137,5 @@ docker exec open_manipulator bash -lc 'source /opt/ros/jazzy/setup.bash; python3
 - 처음 보는 시범으로 잼 (11-09, 위 모델, cup_004 는 학습에 안 넣음). 평균 오차는 학습에 쓴 cup_002 0.155 rad, 처음 보는 cup_004 0.167 rad 로 비슷하다.
   학습에 쓴 시범도 제대로 못 외운 상태(시범·학습 모두 부족)라서 비슷한 것이다. 처음 보는 시범에서 몸통 0.08→0.17, 손목 회전 0.06→0.17, 그리퍼 0.07→0.13 rad 로 커졌다(컵 위치에 따라 달라지는 관절).
 
-다음: 시범을 20~50개로 늘리고(11-09 부터 `d1109_*`, 컵 위치를 2~3 cm 씩 바꿈, LIMO 옆 20~25 cm), 2만 스텝 이상 학습한 뒤 학습에 안 넣은 시범·위치로 다시 잰다.
+11/9 당시 다음 계획: 시범을 20~50개로 늘리고(`d1109_*`, 컵 위치를 2~3 cm 씩 바꿈, LIMO 옆 20~25 cm), 2만 스텝 이상 학습한 뒤 학습에 안 넣은 시범·위치로 다시 잰다. **11/11 이후 최종 시범 배치는 이 문서 첫 부분의 새 기준을 따른다.**
 실물 실행기는 작성했지만 LIMO 실물 실행은 아직 검증하지 않았다.
