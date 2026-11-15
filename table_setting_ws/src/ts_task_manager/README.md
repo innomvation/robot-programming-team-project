@@ -195,7 +195,7 @@ src/ts_task_manager/scripts/test_safety.sh 3_ignore_cancel    # 하나만
 
 **세계 모델 (blackboard, 주문마다 새로 만듦):** 물건별 `supply` (상태 unknown/available/empty, 없음 보고 횟수, 안 되는 후보), 자리별 `seat_state` (이동 실패 횟수, 막힘), 작업별 시도 기록 `history` (실패 단계, 이유, 쓴 방법), 단계별 실패 횟수 `stage_fail`, 걸린 시간, 배터리.
 
-**설정 (`config.yaml`의 `table_setting.replan`, 기본값은 `bt_nodes.py` DEFAULTS):** `enabled`(true, 환경 변수 `TS_REPLAN=0`으로 끔 — 예전 방식과 비교용), `order`, `strategies`, `backoff_m`, `empty_after`, `seat_block_after`, `recheck_attempts`, `time_budget_s`, `home_reserve_s`, `battery_drop_v`, `rules`. 물건별 서는 자리는 `item_spot` (접시·컵 `holder_a`, 수저 `holder_b`. 컵 자리는 확인 필요), 위치는 `places.yaml`의 `holder_spots` (없으면 예전 `holder` 하나).
+**설정 (`config.yaml`의 `table_setting.replan`, 기본값은 `bt_nodes.py` DEFAULTS):** `enabled`(true, 환경 변수 `TS_REPLAN=0`으로 끔 — 예전 방식과 비교용), `order`, `strategies`, `backoff_m`, `empty_after`, `seat_block_after`, `recheck_attempts`, `time_budget_s`, `home_reserve_s`, `battery_drop_v`, `rules`. 물건별 서는 자리는 `item_spot` (접시 `holder_a`, 컵·수저 `holder_b`. 11/16 팀장 확정), 위치는 `places.yaml`의 `holder_spots` (없으면 예전 `holder` 하나).
 
 **결과 기록:** `runs.jsonl`에 `replans`(시각 포함), 작업별 `strategies`, `dropped`, `supply`·`seat_state` 요약이 들어가고, `MISSION_DONE` 줄에 리플랜 횟수가 나온다.
 
@@ -239,7 +239,7 @@ src/ts_task_manager/scripts/test_replan.sh 2_bad_pose      # 하나만
 - **쥠 판정 범위와 도착 허용 오차는 반복 측정 전 임시값이다.** `config/arm_provisional.yaml`에 파라미터로 두었다 (컵: 명령 0.35 이하인데 실제 0.35~0.50에 0.5초 머물면 쥠). 서버는 이 파일을 읽어 쓰고, 코드에 상수로 박지 않는다.
 - **주행 전환 지연 줄이기 (제안, 미구현):** 팔이 이동 자세로 접히는 동안 BT가 Nav2 경로 계산을 미리 시작하면 집기 뒤 출발이 빨라진다.
 - **데스크탑 ↔ LIMO ROS 연결:** BT는 데스크탑(Jazzy)에서 돈다. 반면 팔 토픽은 LIMO 컨테이너 안(zenoh)에 있고, LIMO 본체는 Humble에 `ROS_LOCALHOST_ONLY=1`이다. 그래서 BT가 LIMO 쪽 서버를 부를 수 있는지 아직 확인하지 않았다. 집기 서버를 LIMO 컨테이너에 두고 정책 계산만 데스크탑에 묻는 안이 현실적이다.
-- **서는 방향을 고정한다 (11/11 결정):** 집을 때 물건이 항상 LIMO의 같은 쪽에 오게 선다. ACT는 시범에서 본 쪽으로만 팔을 돌려서, LIMO가 반대로 서면 못 집는다. 양쪽 시범을 다 찍는 대신 방향을 고정했다. 지금까지 시범은 팔 몸통을 약 +90° 돌린 쪽이다 (joint1 = 0이 LIMO의 어느 쪽인지는 실물 확인 필요). `places.yaml`의 식기함 앞 목표 방향과 마지막 맞추기가 이 규칙을 지킨다.
+- **서는 방향을 고정한다 (11/16 팀장 확정):** 식기함 앞 두 자리 모두 LIMO는 벽을 보고 선다. 그래서 접시는 LIMO 오른쪽(`holder_a`), 컵·수저는 왼쪽(`holder_b`)에 온다. ACT는 시범에서 본 쪽으로만 팔을 돌린다. 그래서 물건마다 시범과 같은 쪽에 와야 하고, 반대쪽이면 못 집는다 (joint1 = 0이 LIMO의 어느 쪽인지는 실물 확인 필요). `places.yaml`의 식기함 앞 목표 방향과 마지막 맞추기가 이 규칙을 지킨다.
 - **식탁과 식기함은 검정색으로 정했다 (11/11).** 지금까지 시범은 판지·나무색 위에서 찍었다. 그래서 최종 모델은 검정 바탕에서 새로 찍은 시범으로 학습한다.
 - **마지막 맞추기는 바닥 노란 테이프로 한다 (11/11 결정, ADR-9).** 모방학습 정책은 시범과 같은 위치(±2~3 cm, 같은 방향)에서만 믿을 수 있다. 반면 Nav2 정밀도는 5~10 cm다. 그래서 LIMO가 서는 자리를 바닥에 노란 마스킹 테이프로 표시하고, 도착 뒤 앞 카메라로 테이프를 보고 방향과 거리(식탁·식기함과 5 cm, 바퀴 기준)를 맞춘다. 서버는 권혁신이 만든다 (미구현). 서버가 생기기 전에는 `use_align: false`로 둔다. 확인 필요: 테이프 모양과 위치, 앞 카메라가 바로 앞 바닥을 볼 수 있는지.
 - **위치 숫자:** `config/places.yaml`은 가짜 값이다. 실물 식당 지도를 만든 뒤, LIMO를 각 위치에 세워 두고 `/amcl_pose`를 읽어 채운다.

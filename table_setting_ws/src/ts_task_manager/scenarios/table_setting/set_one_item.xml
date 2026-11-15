@@ -19,7 +19,7 @@
           <SafeArm when="pre_fold"/>
           <!-- reapproach·alt_approach 일 때만: 경유점(approach_alt, 없으면 backoff_m 뒤)으로 물러난다 (그 밖에는 바로 통과) -->
           <GoTo target="holder_back"/>
-          <!-- 이 물건의 서는 자리 (접시·컵 holder_a, 수저 holder_b) → 테이프로 맞추기 -->
+          <!-- 이 물건의 서는 자리 (접시 holder_a, 컵·수저 holder_b) → 테이프로 맞추기 -->
           <GoTo target="holder"/>
           <Align target="holder"/>
           <Fallback>

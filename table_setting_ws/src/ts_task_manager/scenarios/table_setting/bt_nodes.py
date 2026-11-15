@@ -61,9 +61,9 @@ DEFAULTS = {
     'max_attempts': 3,                     # 작업 하나를 몇 번까지 해 보나 (실패하면 건너뛰고 다음 작업). 시도마다 방법을 바꾼다 (replan)
     'recheck_rounds': 1,                   # 완료 확인 뒤 빠진 것을 다시 가져오는 횟수
     'use_align': True,                     # 마지막 맞추기 (AlignToStation) 사용
-    # 물건별 식기함 앞 서는 자리 (ADR-9 6번: 접시 쪽 holder_a, 수저 쪽 holder_b). places.yaml 에 holder_spots 가 없으면 holder 하나를 쓴다
+    # 물건별 식기함 앞 서는 자리 (ADR-9 6번: holder_a = 접시 자리, holder_b = 컵·수저 자리). places.yaml 에 holder_spots 가 없으면 holder 하나를 쓴다
     'item_spot': {'plate': 'holder_a',
-                  'cup': 'holder_a',       # 확인 필요: 컵을 어느 자리에서 집는지 미정 (ADR-9 확인 필요 목록)
+                  'cup': 'holder_b',       # 11/16 팀장 확정
                   'spoon': 'holder_b', 'chopsticks': 'holder_b'},
     # 리플랜 = 실패 원인에 따라 다음 시도를 다르게 하고, 남은 작업 순서를 다시 짠다 (README "리플랜"). Nav2 경로 재계획과는 다르다
     'replan': {
