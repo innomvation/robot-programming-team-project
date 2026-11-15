@@ -76,12 +76,12 @@ flowchart TD
 
 | 이름 | GitHub | 맡은 부분 | 하는 일 |
 |---|---|---|---|
-| 권혁신 (팀장) | innomvation | 통합 + 이동 | 시나리오, BT, 명령 입력, 지도·자리 좌표, Nav2 이동, 실물 반복 시험 |
+| 권혁신 (팀장) | innomvation | 통합 + 이동 | 시나리오, BT, 명령 입력, 지도·자리 좌표, Nav2 이동, 위치 맞추기, 실물 반복 시험, 저장소·PR 리뷰 |
 | 김정후 | alzz16 | 팔 + 눈 | 물체 찾기, 학습한 정책을 집기 서버로 묶기, 놓기, 완료 확인 |
-| 송우주 | 2024130020 | 모방학습: 컵·접시 | 시범 녹화 → 학습 → 실물 성공률 |
+| 송우주 | 2024130020 | 모방학습: 컵·접시 + 스피커 | 시범 녹화 → 학습 → 실물 성공률. 스피커 설치·설계 전부 (11/16) |
 | 유하민 | galaxyeyes2222-lgtm | 모방학습: 수저 | 숟가락·젓가락 시범 녹화 → 학습 → 실물 성공률 |
 
-GitHub 이름은 각자 올린 PR과 진행 기록의 작성자 표기를 맞춰 본 것이다. 11/8 전 역할(월드·인식·잡기)은 [10/26 기록](docs/status/2026-10-26.md)에 남아 있다.
+스피커 담당은 11/16 팀장 결정이다 (출처: [`docs/design/applied-practices.md` 1-1절](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/design/applied-practices.md), PR #40). [CLAUDE.md](CLAUDE.md)의 팀 표도 같은 분담이다. GitHub 이름은 각자 올린 PR과 진행 기록의 작성자 표기를 맞춰 본 것이다. 11/8 전 역할(월드·인식·잡기)은 [10/26 기록](docs/status/2026-10-26.md)에 남아 있다.
 
 ## 문서 길잡이
 
