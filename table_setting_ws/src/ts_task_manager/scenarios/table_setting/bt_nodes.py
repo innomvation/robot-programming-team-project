@@ -21,7 +21,7 @@ import yaml
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
 from nav2_msgs.action import NavigateToPose
-from std_msgs.msg import Float32, String
+from std_msgs.msg import Bool, Float32, String
 from std_srvs.srv import Trigger
 from ts_interfaces.action import AlignToStation
 # 액션 타입 이름이 BT 노드 이름(FindObject 등)과 겹쳐서 끝에 _ 를 붙여 가져온다
@@ -94,9 +94,20 @@ DEFAULTS = {
         'order': '/ts/order', 'status': '/ts/status', 'nav': '/navigate_to_pose', 'align': '/ts/align_to_station',
         'find': '/ts/find_object', 'pick': '/ts/pick_object', 'place': '/ts/place_object',
         'fold': '/ts/fold_arm', 'carry': '/ts/carry_arm', 'check': '/ts/check_setting',
-        'say': '/ts/say',                  # 스피커로 말할 문장 (std_msgs/String). 사람에게 도움을 청할 때 쓴다
+        'say': '/ts/say',                  # 스피커로 말할 문장 (std_msgs/String). ts_voice 의 say_node 가 받아 소리로 낸다
         'human_ok': '/ts/human_ok',        # 사람이 로봇을 확인했다는 신호 (std_msgs/String, 내용 상관없음). 중단 잠금을 푼다
     },
+    # 스피커 안내 문장 (docs/design/speaker.md 표). /ts/say 로 한 번씩 보낸다. 빈 문자열이면 그 안내는 말하지 않는다.
+    # {table} = 테이블 번호, {people} = 인원. 인원은 주문의 자리 수와 같다 ("1 2" = 1번 테이블 2자리 = 2명)
+    'speech': {
+        'order_ok': '{table}번 테이블 {people}명 세팅 주문을 확인했습니다.',   # 주문을 받아들였을 때
+        'start': '{table}번 테이블 세팅을 시작합니다.',                    # 바로 이어서 작업을 시작할 때
+        'done': '{table}번 테이블 세팅을 완료했습니다.',                   # 모든 자리를 다 놓았고 중단이 없을 때만
+        'person_near': '사람이 가까이에 있습니다. 잠시 멈추겠습니다.',       # person_near_topic 이 false → true 로 바뀔 때 한 번
+    },
+    # 사람 가까이 신호 (std_msgs/Bool). 아직 사람 감지 기능이 없어 기본은 꺼짐 (None). 감지가 생기면 그 토픽 이름을 넣는다.
+    # BT 는 이 신호로 말만 한다. 실제 정지는 주행 제어가 맡는다 (음성이 안 나와도 정지는 그대로)
+    'person_near_topic': None,
     'item_names': {'plate': '접시', 'cup': '컵', 'spoon': '숟가락', 'chopsticks': '젓가락'},   # 말할 때 쓰는 이름
     'stage_names': {'nav': '이동', 'align': '맞추기', 'find': '찾기', 'pick': '집기', 'place': '놓기',
                     'fold': '팔 접기', 'carry': '쥔 채 이동 자세'},
@@ -160,6 +171,49 @@ def say(agent, text, level='info'):
 _say_pub = None
 
 
+def speak(agent, text, level='info', tag='안내'):
+    """스피커로 말할 문장을 /ts/say 로 한 번 보내고, 같은 내용을 로그에도 남긴다.
+    /ts/say 는 전달 확인이 없다. 그래서 안전 동작은 이 함수의 결과에 기대지 않는다."""
+    global _say_pub
+    if _say_pub is None:
+        _say_pub = agent.ros_bridge.node.create_publisher(String, CFG['names']['say'], 10)
+    _say_pub.publish(String(data=text))
+    say(agent, f'{tag}: {text}', level)
+
+
+def announce(agent, key, **values):
+    """config 의 speech[key] 문장에 값을 넣어 말한다. 문장이 비어 있으면 말하지 않는다."""
+    tmpl = (CFG.get('speech') or {}).get(key)
+    if not tmpl:
+        return
+    try:
+        text = tmpl.format(**values)
+    except (KeyError, IndexError, ValueError) as e:
+        say(agent, f'안내 문장 설정이 틀림 ({key}: {e}) → 말하지 않음', 'warn')
+        return
+    speak(agent, text)
+
+
+_person_sub = None
+
+
+def watch_person_near(agent):
+    """사람 가까이 신호를 듣는 자리. person_near_topic 이 없으면 아무것도 하지 않는다.
+    true 가 계속 들어와도 false → true 로 바뀐 순간(진입)에만 한 번 말한다. 멈추는 동작은 하지 않는다."""
+    global _person_sub
+    topic = CFG.get('person_near_topic')
+    if not topic or _person_sub is not None:
+        return
+    state = {'near': False}
+
+    def on_msg(msg):
+        if msg.data and not state['near']:
+            announce(agent, 'person_near')
+        state['near'] = bool(msg.data)
+
+    _person_sub = agent.ros_bridge.node.create_subscription(Bool, topic, on_msg, 10)
+
+
 def ko_item(item):
     return CFG['item_names'].get(item, item)
 
@@ -172,12 +226,8 @@ def ko_seat(seat):
 def ask_help(agent, bb, text):
     """사람에게 도움 요청. 무엇이 안 됐고 무엇을 해 주면 되는지 한 문장으로 말한다 (스피커용 /ts/say + 로그).
     요청 횟수는 blackboard['helps'] 에 쌓여 결과 기록과 점수에 들어간다."""
-    global _say_pub
-    if _say_pub is None:
-        _say_pub = agent.ros_bridge.node.create_publisher(String, CFG['names']['say'], 10)
     bb.setdefault('helps', []).append(text)
-    _say_pub.publish(String(data=text))
-    say(agent, f'도움 요청: {text}', 'error')
+    speak(agent, text, 'error', '도움 요청')
 
 
 def make_pose(p, frame=None):
@@ -591,6 +641,7 @@ class OrderReceived(Node):
         self._human_ok = False
         agent.ros_bridge.node.create_subscription(String, CFG['names']['order'], self._on_msg, 10)
         agent.ros_bridge.node.create_subscription(String, CFG['names']['human_ok'], self._on_human_ok, 10)
+        watch_person_near(agent)   # 사람 가까이 안내 (기본 꺼짐)
 
     def _on_msg(self, msg):
         self._msg = msg
@@ -625,12 +676,15 @@ class OrderReceived(Node):
         seats = [f'table{table}_seat{s}' for s in sorted(seats_cfg)[:n_seats]]
         queue = make_queue(seats)
         bb.clear()
-        bb.update({'order': msg.data, 'seats': seats, 'queue': queue, 'done': [], 'failed': [], 'round': 0,
+        bb.update({'order': msg.data, 'table': table, 'people': n_seats, 'seats': seats, 'queue': queue, 'done': [], 'failed': [], 'round': 0,
                    'abort': None, 'abort_kind': None, 'arm_state': 'ok', 'arm_folded': True,   # 시작 때 팔은 접혀 있다고 본다 (확인 필요)
                    't0': time.monotonic(), 'records': [], 'stage_fail': {}, 'helps': [], 'drops': 0})
         init_world(bb)
         say(agent, f'주문: 테이블 {table}, {n_seats}자리 → 작업 {len(queue)}개 ({", ".join(CFG["items"])}), '
                    f'리플랜 {"켬 (" + RP()["order"] + ")" if replan_on() else "끔"}')
+        # 스피커 안내: 주문 확인 → 시작. 주문마다 한 번씩 (거절한 주문은 말하지 않는다)
+        announce(agent, 'order_ok', table=table, people=n_seats)
+        announce(agent, 'start', table=table, people=n_seats)
         self.status = Status.SUCCESS
         return self.status
 
@@ -1508,6 +1562,10 @@ class ReportDone(Node):
             what = ', '.join(f'{ko_seat(d["seat"])} {ko_item(d["item"])}' for d in bb['dropped'])
             ask_help(agent, bb, f'시간이 모자라 {josa(what, "은는")} 놓지 않았습니다. 직접 놓아 주세요.')
         sc = self.score(bb)
+        # 완료 안내는 실제로 다 놓았을 때만 (모든 작업 성공, 실패·뺀 작업·중단·잠금 없음).
+        # 일부만 놓았으면 "완료"라고 하지 않는다. 못 한 것은 위의 도움 요청이 자리·물건별로 말한다
+        if sc['perfect'] and not bb.get('dropped') and not LATCH['reason']:
+            announce(agent, 'done', table=bb.get('table'), people=bb.get('people'))
         failed = '; '.join(f'{f["item"]}@{f["seat"]}({f.get("reason", "")})' for f in bb.get('failed', []))
         say(agent, f'MISSION_DONE 주문 "{bb.get("order")}": 성공 {len(bb.get("done", []))}개, 실패 {len(bb.get("failed", []))}개, '
                    f'{dt:.0f} s, 점수 {sc["total"]}, 도움 요청 {len(bb.get("helps", []))}회, 리플랜 {len(bb.get("replans", []))}회'

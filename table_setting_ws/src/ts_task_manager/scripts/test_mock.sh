@@ -18,3 +18,8 @@ for _ in $(seq 1 ${TEST_TIMEOUT:-120}); do
 done
 grep -E "주문|작업|찾음|집음|맞추기 완료|실패|포기|완료 확인|팔 |이동: home|MISSION_DONE" "$LOG_DIR/bt.log" | sed -E 's/^\[[A-Z]+\] \[[0-9.]+\] \[[a-z_]+\]: //'
 grep -q MISSION_DONE "$LOG_DIR/bt.log" || { echo "시간 안에 안 끝남"; exit 1; }
+# 스피커 안내: 가짜 서버가 받아 적은 /ts/say 문장 (주문 확인·시작은 한 번씩이어야 한다)
+sleep 0.5; echo "-- /ts/say --"; sed -nE 's/.*SAY t=[0-9.]+ //p' "$LOG_DIR/mock.log"
+for k in "주문을 확인했습니다" "세팅을 시작합니다"; do
+  n=$(grep -c "SAY t=.*$k" "$LOG_DIR/mock.log"); [ "$n" = 1 ] || { echo "안내 \"$k\" 가 ${n}번 (1번이어야 함)"; exit 1; }
+done

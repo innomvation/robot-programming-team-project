@@ -96,6 +96,8 @@ Sequence
 | `/ts/check_setting` | 서비스 `ts_interfaces/CheckSetting` | 김정후 | 자리에 빠진 물건 알려 주기 |
 | `/ts/order` | 토픽 `std_msgs/String` | 권혁신 | 주문 ("1 2" = 1번 테이블 2자리) |
 | `/ts/status` | 토픽 `std_msgs/String` | 권혁신 | 진행 상황 한 줄 (발표 화면용) |
+| `/ts/say` | 토픽 `std_msgs/String` (BT가 보냄) | 송우주 (`ts_voice`) | 스피커로 말할 문장. 주문 확인·시작·완료·사람 가까이·도움 요청 (아래 "스피커 안내") |
+| `person_near_topic` (기본 꺼짐) | 토픽 `std_msgs/Bool` (BT가 받음) | 미정 (사람 감지 없음) | 사람이 가까이 있으면 true. BT는 false → true 로 바뀔 때 한 번 말만 한다 |
 
 모든 액션 서버가 지켜야 할 것: **cancel이 오면 그 자리에서 멈추고 현재 자세와 그리퍼를 유지한다 (그리퍼를 열지 않는다).** 그리고 **실제로 멈춘 뒤에** goal 을 끝 상태(취소됨)로 만든다. BT는 시간 제한을 넘기거나 상위 단계가 실패하면 cancel 하고, 이 끝 상태를 받아야 다음 동작을 보낸다 (5초 안에 안 오면 중단).
 
@@ -156,7 +158,8 @@ src/ts_task_manager/scripts/test_safety.sh 3_ignore_cancel    # 하나만
 | 2 goal 응답 지연 | `MOCK_SLOW_ACCEPT=pick:20` (집기 시간 제한 1.5초) | 늦게 온 goal 을 바로 취소, 결과를 해석하지 않음, 겹침 없음 |
 | 3 취소 확인이 끝내 안 옴 | `MOCK_HANG=pick:1 MOCK_IGNORE_CANCEL=pick` | 중단·잠금, 이후 동작 0개, 홈 안 감, 도움 요청 문장 |
 | 4·5·6 팔 정리 서버 없음 / 실패 응답 / 시간 초과 | `MOCK_ARM=missing\|fail\|slow MOCK_FAIL=pick:1.0` | 중단 기록, 다시 시도·다음 작업·주행 없음, 도움 요청 문장 |
-| 7a·7b 회귀 | 실패 없음 / `MOCK_SEED=3 MOCK_FAIL=pick:0.3,place_drop:0.2,find:0.2` | 8/8, 실패 섞여도 중단 없이 홈까지 |
+| 7a·7b 회귀 | 실패 없음 / `MOCK_SEED=3 MOCK_FAIL=pick:0.3,place_drop:0.2,find:0.2` | 8/8, 실패 섞여도 중단 없이 홈까지. 7a는 `/ts/say` 주문 확인·시작·완료가 한 번씩 |
+| 8 스피커 안내 | `MOCK_PERSON=5:2,9:2` + `person_near_topic=/ts/person_near` | 주문 확인·시작·완료 한 번씩, 사람 가까이 안내는 신호가 켜진 2번만, 작업은 끝까지 |
 
 시험용 설정 덮어쓰기: `TS_CFG='{"timeouts_s": {"pick": 1.5}}'` (JSON), 결과 기록 폴더 `TS_LOG_DIR` (시험이 `~/.ros/ts_runs`를 더럽히지 않게), 시험 로그 폴더 `TS_TEST_DIR` (기본 `/tmp/ts_bt_tests`).
 
@@ -251,6 +254,32 @@ src/ts_task_manager/scripts/test_replan.sh 2_bad_pose      # 하나만
 
 다른 로봇 과제(RoboCup@Home 식탁 차리기, 서빙로봇)에서 쓰는 방식을 가져왔다. 근거와 전체 적용 목록은 `docs/design/applied-practices.md`.
 
-- **도움 요청은 구체적으로 말한다.** 못 끝낸 것이 있으면 주문이 끝날 때 `/ts/say`(std_msgs/String, 스피커용)로 한 문장씩 낸다. 예: "1번 테이블 2번 자리에 숟가락을(를) 놓지 못했습니다. 숟가락을(를) 직접 놓아 주세요." 스피커 노드는 아직 없다 (확인 필요).
+- **도움 요청은 구체적으로 말한다.** 못 끝낸 것이 있으면 주문이 끝날 때 `/ts/say`(std_msgs/String, 스피커용)로 한 문장씩 낸다. 예: "1번 테이블 2번 자리에 숟가락을 놓지 못했습니다. 숟가락을 직접 놓아 주세요." 소리로 내는 노드는 송우주의 `ts_voice`다 (PR #53, 아래 "스피커 안내").
 - **주문마다 결과 한 줄을 남긴다.** `~/.ros/ts_runs/runs.jsonl` (설정 `log_dir`). 들어가는 것: 전부 성공 여부, 걸린 시간, 자리당 시간, 도움 요청 문장, 놓다가 실패한 횟수, 단계별 실패 횟수(`stage_fail`), 작업별 시도 횟수와 시간. 연습 때마다 성공률·자리당 시간·도움 횟수를 이 파일로 모은다.
 - **점수를 계산한다.** 집기 +50, 놓기 +100, 전부 성공 보너스 +250, 도움 요청 −100, 놓다가 실패 −40 (설정 `score`, 임시 점수). `MISSION_DONE` 줄에 점수와 도움 요청 횟수가 같이 나온다.
+
+## 스피커 안내 (11/16, PR #53 송우주 요청)
+
+**결론: BT는 `/ts/say`(std_msgs/String)에 문장만 보낸다. 소리로 내는 것은 `ts_voice`의 `say_node`다.** 문장은 `docs/design/speaker.md`의 표를 따르고, `config.yaml`의 `speech`에서 바꾼다. 문장을 빈 문자열로 두면 그 안내는 말하지 않는다.
+
+| 안내 | 문장 (기본값) | 어디서 | 몇 번 |
+|---|---|---|---|
+| 주문 확인 | `{table}번 테이블 {people}명 세팅 주문을 확인했습니다.` | `OrderReceived` 가 주문을 받아들였을 때 | 주문마다 한 번. 거절한 주문은 말하지 않음 |
+| 시작 | `{table}번 테이블 세팅을 시작합니다.` | 주문 확인 바로 뒤 | 주문마다 한 번 |
+| 완료 | `{table}번 테이블 세팅을 완료했습니다.` | `ReportDone` | 모든 작업이 성공하고 실패·뺀 작업·중단·잠금이 없을 때만 한 번 |
+| 사람 가까이 | `사람이 가까이에 있습니다. 잠시 멈추겠습니다.` | `person_near_topic` 구독 | 신호가 false → true 로 바뀔 때 한 번. true 가 계속 와도 다시 말하지 않음 |
+| 도움 요청 | 상황마다 다름 (`ask_help`) | 주로 `ReportDone` | 못 한 것마다 |
+
+- **인원:** 주문 `"1 2"`의 두 번째 숫자(자리 수)를 인원으로 쓴다. 주문에 인원이 따로 들어오지는 않는다. 1인 1자리라서 같다고 본다.
+- **일부만 놓았을 때:** "완료"라고 하지 않는다. 대신 못 한 자리·물건을 도움 요청 문장으로 말한다 (위 "결과 기록·점수·도움 요청").
+- **사람 가까이:** 저장소에 아직 사람 감지 기능이 없다 (11/16 검색). 그래서 기본은 꺼짐(`person_near_topic: null`)이고, 감지가 생기면 그 `std_msgs/Bool` 토픽 이름만 넣으면 된다. BT는 이 신호로 **말만** 한다. 실제 정지는 주행 제어(Nav2 쪽)가 하고, 음성이 안 나와도 정지는 그대로다.
+- `/ts/say` 는 전달 확인이 없다. 그래서 안전 동작은 음성이 나왔는지에 기대지 않는다.
+
+**실행 (launch 없음):** BT는 `run_bt.sh`(py_bt_ros)로 데스크탑에서 돈다. 반면 `say_node`는 스피커가 꽂힌 LIMO 호스트(Humble)에서 돈다. 그리고 지금 `ts_bringup`에는 시뮬레이션 launch만 있고 실물 통합 launch는 없다. 그래서 BT 쪽에 launch 인자를 따로 만들지 않았다. `ts_voice`(PR #53)가 `dev`에 합쳐진 뒤 LIMO에서 따로 켠다 (설치는 `ts_voice/README.md`):
+
+```bash
+# LIMO 호스트 (table_setting_ws 를 빌드하고 source 한 뒤)
+ros2 run ts_voice say_node --ros-args -p alsa_device:=default
+```
+
+BT와 LIMO가 같은 ROS 네트워크에 있어야 `/ts/say`가 닿는다. 데스크탑 ↔ LIMO 연결은 아직 확인하지 않았다 (위 "아직 정해야 할 것"). 가짜 서버 시험에서는 `mock_servers.py`가 스피커 대신 `/ts/say`를 받아 `SAY` 줄로 적는다. `test_mock.sh`는 끝에 그 문장들을 보여 준다.

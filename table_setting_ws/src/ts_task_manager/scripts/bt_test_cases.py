@@ -3,7 +3,8 @@
 
 사용: bt_test_cases.py safety|replan [시나리오 이름 ...]
 로그: $TS_TEST_DIR/<묶음>/<시나리오>/{bt.log, mock.log, runs/runs.jsonl}  (기본 /tmp/ts_bt_tests)
-판정 근거는 세 가지다: BT 로그(say 줄), 가짜 서버의 MOTION 줄(동작 시작·취소요청·정지 시각), 결과 기록 runs.jsonl 마지막 줄.
+판정 근거는 네 가지다: BT 로그(say 줄), 가짜 서버의 MOTION 줄(동작 시작·취소요청·정지 시각), 가짜 서버가 받아 적은 /ts/say 문장(SAY 줄),
+결과 기록 runs.jsonl 마지막 줄.
 """
 import json
 import os
@@ -31,6 +32,7 @@ class Run:
                    re.finditer(r'^\[\w+\] \[([\d.]+)\] \[[^\]]+\]: (.*)$', self.bt_raw, re.M)]
         self.events = [(m.group(1), m.group(2), int(m.group(3)), float(m.group(4)), m.group(5)) for m in
                        re.finditer(r'MOTION (\S+) (\w+)#(\d+) t=([\d.]+) ?(.*)$', self.mock_raw, re.M)]
+        self.says = [m.group(1) for m in re.finditer(r'SAY t=[\d.]+ (.*)$', self.mock_raw, re.M)]   # /ts/say 로 나온 문장 (순서대로)
         self.record = None
         p = os.path.join(d, 'runs', 'runs.jsonl')
         if os.path.exists(p):
@@ -148,6 +150,25 @@ def common(run):
             (run.record is not None, 'runs.jsonl 기록 없음')]
 
 
+# 스피커 안내 문장 (config.yaml speech 기본값, 1번 테이블 2자리 주문)
+SAY_OK = '1번 테이블 2명 세팅 주문을 확인했습니다.'
+SAY_START = '1번 테이블 세팅을 시작합니다.'
+SAY_DONE = '1번 테이블 세팅을 완료했습니다.'
+SAY_PERSON = '사람이 가까이에 있습니다. 잠시 멈추겠습니다.'
+
+
+def voice(run, done):
+    """/ts/say 확인: 주문 확인·시작은 한 번씩 이 순서로. 완료는 done 이면 맨 끝에 한 번, 아니면 0번."""
+    s = run.says
+    c = [(s.count(SAY_OK) == 1 and s.count(SAY_START) == 1, f'주문 확인·시작 안내가 한 번씩이 아님: {s}'),
+         (SAY_OK in s and SAY_START in s and s.index(SAY_OK) < s.index(SAY_START), f'주문 확인 → 시작 순서가 아님: {s}')]
+    if done:
+        c.append((s.count(SAY_DONE) == 1 and s[-1] == SAY_DONE, f'완료 안내가 맨 끝에 한 번이 아님: {s}'))
+    else:
+        c.append((SAY_DONE not in s, f'다 못 했는데 완료라고 말함: {s}'))
+    return c
+
+
 def next_start_after(run, t, exclude_gid=None):
     later = [e for e in run.starts() if e[3] > t and e[2] != exclude_gid]
     return later[0] if later else None
@@ -233,7 +254,7 @@ def suite_safety(ck, only):
             ('정지 확인 실패' in (rec.get('abort') or ''), f'중단 이유가 정지 확인 실패가 아님: {rec.get("abort")}'),
             (rec.get('abort_kind') == 'stuck' and rec.get('latch'), '잠금이 안 걸림'),
             (not r.has('이동: home'), '홈으로 감'),
-            (any('멈췄는지 확인하지 못해' in h for h in rec.get('helps', [])), f'도움 요청 문장 없음: {rec.get("helps")}')]
+            (any('멈췄는지 확인하지 못해' in h for h in rec.get('helps', [])), f'도움 요청 문장 없음: {rec.get("helps")}')] + voice(r, False)
         ck.case('3 취소 확인이 끝내 안 옴', r, c, f'중단: {rec.get("abort")}, 이후 동작 {len(after)}개')
 
     for mode, label in (('missing', '서버 없음'), ('fail', '실패 응답'), ('slow', '시간 초과')):
@@ -256,15 +277,15 @@ def suite_safety(ck, only):
             (len(tasks) == 1 and tasks[0]['result'] == 'abort', f'다음 작업으로 넘어감: {tasks}'),
             (len(r.starts('nav')) == 1 and not r.has('이동: home'), f'주행함: nav {len(r.starts("nav"))}번'),
             (mode == 'missing' or not after_fold, f'팔 정리 뒤 다른 동작: {after_fold}'),
-            (any('팔을 안전한 자세로 접었는지 확인하지 못해' in h for h in rec.get('helps', [])), f'도움 요청 문장 없음: {rec.get("helps")}')]
+            (any('팔을 안전한 자세로 접었는지 확인하지 못해' in h for h in rec.get('helps', [])), f'도움 요청 문장 없음: {rec.get("helps")}')] + voice(r, False)
         ck.case(f'{n[0]} 팔 정리 {label}', r, c, f'중단: {rec.get("abort")}, nav {len(r.starts("nav"))}번, 집기 {len(r.starts("pick"))}번')
 
     if want('7a_plain'):
         r = run_case(S, '7a_plain', {'TS_ITEMS': ALL4})
         rec = r.record or {}
         c = common(r) + [(rec.get('done') == 8 and rec.get('complete'), f'8/8 아님: {r.done_line()}'),
-                         (r.has('이동: home'), '홈으로 안 감')]
-        ck.case('7a 회귀: 실패 없음 2자리 × 4종', r, c, r.done_line()[-70:])
+                         (r.has('이동: home'), '홈으로 안 감')] + voice(r, True)
+        ck.case('7a 회귀: 실패 없음 2자리 × 4종 (안내: 확인·시작·완료 한 번씩)', r, c, r.done_line()[-70:])
 
     if want('7b_fail_mix'):
         r = run_case(S, '7b_fail_mix', {'TS_ITEMS': ALL4, 'MOCK_SEED': 3, 'MOCK_FAIL': 'pick:0.3,place_drop:0.2,find:0.2'},
@@ -274,6 +295,17 @@ def suite_safety(ck, only):
                          (rec.get('done', 0) >= 6, f'성공이 너무 적음: {r.done_line()}'),
                          (r.has('이동: home'), '홈으로 안 감')]
         ck.case('7b 회귀: 실패 섞기 (SEED 3)', r, c, r.done_line()[-90:])
+
+    if want('8_voice'):
+        # 스피커 안내: 사람 가까이 신호가 두 번 켜짐(켜진 동안 0.2 초마다 true) → 진입 때만 한 번씩, 모두 2번.
+        # 말만 하고 작업은 그대로 끝까지 (정지는 주행 제어 몫이라 BT 는 멈추지 않는다)
+        r = run_case(S, '8_voice', {'TS_ITEMS': 'cup', 'MOCK_PERSON': '5:2,9:2',
+                                    'TS_CFG': json.dumps({'person_near_topic': '/ts/person_near'})})
+        rec = r.record or {}
+        c = common(r) + voice(r, True) + [
+            (r.says.count(SAY_PERSON) == 2, f'사람 가까이 안내가 2번(진입 때만)이 아님: {r.says.count(SAY_PERSON)}번'),
+            (rec.get('done') == 2 and rec.get('complete'), f'2/2 아님: {r.done_line()}')]
+        ck.case('8 스피커 안내: 확인·시작·완료 한 번씩, 사람 가까이 진입 때만', r, c, f'/ts/say {len(r.says)}개: {r.says}')
 
 
 # ================================================================ 리플랜 (Part 2) ===================================================
@@ -349,7 +381,7 @@ def suite_replan(ck, only):
             (len(rec.get('helps', [])) <= 2, f'도움 요청이 너무 많음: {rec.get("helps")}'),
             (len(spoon_find) <= 3 and not spoon_pick, f'숟가락에 시도를 너무 많이 씀: 찾기 {len(spoon_find)}번, 집기 {len(spoon_pick)}번'),
             (last_chop < first_spoon_giveup, f'젓가락을 먼저 하지 않음 (미루기 안 됨): {order}'),
-            (r.has('이동: home'), '홈으로 안 감')]
+            (r.has('이동: home'), '홈으로 안 감')] + voice(r, False)
         ck.case('4 식기함에 숟가락 없음 → 미룸·한 번 확인·포기', r, c,
                 f'{r.done_line()[17:40]}, 숟가락 찾기 {len(spoon_find)}번·집기 {len(spoon_pick)}번, 도움 {len(rec.get("helps", []))}회')
 

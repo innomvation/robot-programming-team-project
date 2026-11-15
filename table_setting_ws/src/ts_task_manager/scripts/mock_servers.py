@@ -29,6 +29,11 @@
   MOCK_BAD_POSE="holder_a:1"  그 서는 자리에 처음 N 번 "보통으로" 도착했을 때 자세가 안 맞아 집기가 계속 빈손 실패한다.
                               경유점(approach_alt 또는 places.yaml 에 없는 점)을 들렀다가 다시 들어오면 맞는 자세가 된다.
                               같은 자리에 그대로 다시 오면(예전 방식의 다시 시도) 계속 안 맞는다.
+  -- 스피커 안내 시험용 (11/16) --
+  MOCK_PERSON="5:2,9:2"       /ts/person_near (std_msgs/Bool) 에 이 서버가 켜진 뒤 5~7 초, 9~11 초(실제 초)에 true, 나머지는 false 를
+                              0.2 초마다 보낸다. BT 의 person_near_topic 을 같은 이름으로 켜야 쓴다
+
+시험용 기록: BT 가 /ts/say 로 보낸 문장을 "SAY t=... 문장" 줄로 남긴다 (스피커 대신 받아 적기).
 
 시험용 기록: 움직이는 서버(nav, align, find, pick, place, fold, carry)는 아래 형식의 줄을 남긴다.
   MOTION 시작 pick#3 t=1731740000.123 ...
@@ -45,12 +50,13 @@ import time
 
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
 import yaml
 from nav2_msgs.action import NavigateToPose
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 from ts_interfaces.action import AlignToStation, FindObject, PickObject, PlaceObject
 from ts_interfaces.srv import CheckSetting
@@ -81,6 +87,7 @@ for _k, _v in _pairs('MOCK_BAD_CANDIDATE', int).items():
 STOCK = _pairs('MOCK_STOCK', int)
 BLOCK = _pairs('MOCK_BLOCK', int)
 BAD_POSE = _pairs('MOCK_BAD_POSE', int)
+PERSON = [(float(a), float(b)) for a, b in _pairs('MOCK_PERSON', str).items()]
 _PLACES_FILE = os.environ.get('TS_PLACES') or os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'config', 'places.yaml')
 with open(_PLACES_FILE) as _f:
     PLACES = yaml.safe_load(_f)
@@ -159,7 +166,19 @@ class Mock(Node):
         knobs = {k: v for k, v in [('느린 응답', SLOW_ACCEPT), ('느린 취소', SLOW_CANCEL), ('취소 무시', IGNORE_CANCEL),
                                    ('안 끝남', HANG), ('팔', ARM), ('없음', EMPTY), ('채움', REFILL), ('나쁜 후보', BAD_CAND),
                                    ('막힘', BLOCK), ('나쁜 자세', BAD_POSE)] if v}
+        # 스피커 대신 /ts/say 를 받아 적는다 (시험이 문장과 횟수를 본다).
+        # 한 번에 하나씩 처리하는 그룹에 둔다. 여러 스레드가 동시에 받으면 적는 순서가 바뀔 수 있다
+        self.create_subscription(String, '/ts/say', lambda m: self.get_logger().info(f'SAY t={time.time():.3f} {m.data}'),
+                                 10, callback_group=MutuallyExclusiveCallbackGroup())
+        if PERSON:
+            self.t_start = time.monotonic()
+            self.person_pub = self.create_publisher(Bool, '/ts/person_near', 10)
+            self.create_timer(0.2, self.person_tick, callback_group=self.cb)
         self.get_logger().info(f'가짜 서버 준비 (시간 x{SCALE}, 실패 {FAIL or "없음"}, 빠짐 {LOSE or "없음"}, {knobs or ""})')
+
+    def person_tick(self):
+        t = time.monotonic() - self.t_start
+        self.person_pub.publish(Bool(data=any(a <= t < a + d for a, d in PERSON)))
 
     def motion(self, event, kind, gid, extra=''):
         self.get_logger().info(f'MOTION {event} {kind}#{gid} t={time.time():.3f} {extra}')
