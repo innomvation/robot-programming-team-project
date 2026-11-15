@@ -7,6 +7,8 @@
 
 ## 1. 서비스·BT (자리 세팅 로봇 전체)
 
+이동 로직과 BT 그림: [`movement-and-bt.md`](movement-and-bt.md)
+
 | # | 적용할 것 | 상태 | 어디에 | 근거 |
 |---|---|---|---|---|
 | S1 | 실패하면 다시 시도, 그래도 안 되면 건너뛰고 마지막에 다시 가져오기 | ✅ | BT `ForEachTask`, `CheckAndRequeue` (PR #45) | RoboCup 규정 "skip or defer subtasks" https://github.com/RoboCupAtHome/RuleBook/blob/master/pages/general_rules/ContinueRules.tex |
