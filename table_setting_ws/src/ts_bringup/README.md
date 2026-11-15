@@ -1,5 +1,9 @@
 # ts_bringup
 
+> **요약:** Sprint 01(10/26~11/2) 데모용 통합 launch다. Webots 월드 쪽(LIMO + SLAM)과 Gazebo 팔 쪽(OMX-F + MoveIt)을 `part`로 골라 켠다.
+> 지금 시뮬은 Webots 하나에 LIMO와 팔을 합친 [`ts_webots_sim`](../ts_webots_sim/README.md)을 쓰고, Gazebo 팔 단독 시뮬은 10/29부터 쓰지 않는다 ([설계 개요](../../../docs/design/overview.md) "기술 스택").
+> 작성: 권혁신 ([PR #9](https://github.com/innomvation/robot-programming-team-project/pull/9)). 아래 표의 패키지 담당 이름은 11/8 재분배 전 기준이다.
+
 자리 세팅 로봇을 한 번에 실행하는 launch 모음. 팀원 패키지가 아직 없어도 멈추지 않고 **건너뛴다** (경고 한 줄).
 
 ## Sprint 01 데모 (11/2)
