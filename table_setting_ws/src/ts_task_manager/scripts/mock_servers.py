@@ -20,6 +20,15 @@
   MOCK_IGNORE_CANCEL="pick"   취소 요청을 받아도 멈추지 않는다 (끝 상태를 영영 안 보냄)
   MOCK_HANG="pick:1"          그 서버의 처음 N 개 goal 은 스스로 끝나지 않는다 (취소해야 멈춤). 시간 초과 시험용
   MOCK_ARM=missing|fail|slow  /ts/fold_arm·/ts/carry_arm 을 안 띄움 / success=false 로 답함 / 아주 오래 걸림 (200 초)
+  -- 리플랜 시험용 (11/16). 위치 이름은 places.yaml (TS_PLACES 로 바꿈) 을 읽어 Nav2 목표점과 맞춰 본다 --
+  MOCK_EMPTY="spoon"          식기함에 그 물건이 없다 (찾기: found=false, item_absent=true)
+  MOCK_REFILL="spoon:40"      처음 찾은 뒤 N 초가 지나면 채워진다 (MOCK_EMPTY 와 같이)
+  MOCK_BAD_CANDIDATE="cup:0"  그 물건의 N 번 후보는 집을 수 없다 (식기함에 붙어 있다고 가정. 집기 빈손 실패, 그 후보는 계속 남음)
+  MOCK_STOCK="cup:3"          식기함에 있는 개수 (기본 물건마다 4). 찾기의 candidates_total 이 된다
+  MOCK_BLOCK="table1_seat1:2" 그 자리로 가는 처음 N 번의 이동이 실패한다 (Nav2 abort)
+  MOCK_BAD_POSE="holder_a:1"  그 서는 자리에 처음 N 번 "보통으로" 도착했을 때 자세가 안 맞아 집기가 계속 빈손 실패한다.
+                              경유점(approach_alt 또는 places.yaml 에 없는 점)을 들렀다가 다시 들어오면 맞는 자세가 된다.
+                              같은 자리에 그대로 다시 오면(예전 방식의 다시 시도) 계속 안 맞는다.
 
 시험용 기록: 움직이는 서버(nav, align, find, pick, place, fold, carry)는 아래 형식의 줄을 남긴다.
   MOTION 시작 pick#3 t=1731740000.123 ...
@@ -28,6 +37,7 @@
   시험(test_safety.sh)은 이 줄로 "한 동작이 멈추기 전에 다른 동작이 시작되지 않았나"를 확인한다.
 """
 import itertools
+import math
 import os
 import random
 import threading
@@ -39,6 +49,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
+import yaml
 from nav2_msgs.action import NavigateToPose
 from std_srvs.srv import Trigger
 from ts_interfaces.action import AlignToStation, FindObject, PickObject, PlaceObject
@@ -62,6 +73,40 @@ SLOW_CANCEL = _pairs('MOCK_SLOW_CANCEL')
 IGNORE_CANCEL = _set('MOCK_IGNORE_CANCEL')
 HANG = _pairs('MOCK_HANG', int)
 ARM = os.environ.get('MOCK_ARM', '')
+EMPTY = _set('MOCK_EMPTY')
+REFILL = _pairs('MOCK_REFILL')
+BAD_CAND = {}
+for _k, _v in _pairs('MOCK_BAD_CANDIDATE', int).items():
+    BAD_CAND.setdefault(_k, set()).add(_v)
+STOCK = _pairs('MOCK_STOCK', int)
+BLOCK = _pairs('MOCK_BLOCK', int)
+BAD_POSE = _pairs('MOCK_BAD_POSE', int)
+_PLACES_FILE = os.environ.get('TS_PLACES') or os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'config', 'places.yaml')
+with open(_PLACES_FILE) as _f:
+    PLACES = yaml.safe_load(_f)
+
+
+def _named_points():
+    """places.yaml 의 이름 붙은 점 목록 [(이름, x, y)]. Nav2 목표점이 어디인지 알아보는 데 쓴다."""
+    pts = [('home', PLACES['home']), ('holder', PLACES['holder'])]
+    for spot, e in (PLACES.get('holder_spots') or {}).items():
+        pts.append((spot, e['approach']))
+        if e.get('approach_alt'):
+            pts.append((spot + '.alt', e['approach_alt']))
+    for t, te in PLACES.get('tables', {}).items():
+        for n, se in te['seats'].items():
+            pts.append((f'table{t}_seat{n}', se['approach']))
+    return [(n, float(p['x']), float(p['y'])) for n, p in pts]
+
+
+POINTS = _named_points()
+
+
+def place_name(x, y):
+    for n, px, py in POINTS:
+        if math.hypot(x - px, y - py) < 0.02:
+            return n
+    return 'other'
 rng = random.Random(int(os.environ.get('MOCK_SEED', '0')))
 lock = threading.Lock()
 DURATION = {'nav': 4.0, 'align': 1.5, 'find': 2.0, 'pick': 8.0, 'place': 6.0, 'fold': 2.0}
@@ -88,6 +133,13 @@ class Mock(Node):
         self.cb = ReentrantCallbackGroup()
         self.placed = {}          # seat -> set(items)
         self.lost = set(LOSE)
+        self.at = 'home'          # 마지막으로 도착한 곳 (이름)
+        self.pose_bad = {}        # 서는 자리 -> 지금 자세가 안 맞나 (MOCK_BAD_POSE)
+        self.bad_left = dict(BAD_POSE)
+        self.block_left = dict(BLOCK)
+        self.first_find = {}      # 물건 -> 처음 찾은 시각 (MOCK_REFILL)
+        self.stock = {}           # 물건 -> 남은 개수
+        self.last_cand = {}       # 물건 -> 마지막 찾기의 후보 번호
         specs = [('nav', NavigateToPose, '/navigate_to_pose'), ('align', AlignToStation, '/ts/align_to_station'),
                  ('find', FindObject, '/ts/find_object'), ('pick', PickObject, '/ts/pick_object'),
                  ('place', PlaceObject, '/ts/place_object')]
@@ -105,7 +157,8 @@ class Mock(Node):
         if not ONLY or 'check' in ONLY:
             self.create_service(CheckSetting, '/ts/check_setting', self.check, callback_group=self.cb)
         knobs = {k: v for k, v in [('느린 응답', SLOW_ACCEPT), ('느린 취소', SLOW_CANCEL), ('취소 무시', IGNORE_CANCEL),
-                                   ('안 끝남', HANG), ('팔', ARM)] if v}
+                                   ('안 끝남', HANG), ('팔', ARM), ('없음', EMPTY), ('채움', REFILL), ('나쁜 후보', BAD_CAND),
+                                   ('막힘', BLOCK), ('나쁜 자세', BAD_POSE)] if v}
         self.get_logger().info(f'가짜 서버 준비 (시간 x{SCALE}, 실패 {FAIL or "없음"}, 빠짐 {LOSE or "없음"}, {knobs or ""})')
 
     def motion(self, event, kind, gid, extra=''):
@@ -144,23 +197,58 @@ class Mock(Node):
         res = typ.Result()
         bad = fails(kind)
         if kind == 'nav':
+            name = place_name(g.pose.pose.position.x, g.pose.pose.position.y)
+            with lock:
+                if self.block_left.get(name, 0) > 0:
+                    self.block_left[name] -= 1
+                    bad = True
+                    self.get_logger().info(f'[nav] {name} 가는 길 막힘 (가짜, 남은 {self.block_left[name]}번)')
             if bad:
                 handle.abort()
                 self.motion('정지', kind, gid, '(abort)')
                 return res
+            self.arrive(name)
         elif kind == 'align':
             res.success, res.distance_error_m, res.angle_error_deg = not bad, 0.012, 1.5
         elif kind == 'find':
-            res.found = not bad
-            res.confidence = 0.85 if not bad else 0.0
+            item = g.object
+            total = self.stock_of(item)
+            if item in EMPTY:
+                t0 = self.first_find.setdefault(item, time.monotonic())
+                if item in REFILL and time.monotonic() >= t0 + REFILL[item] * SCALE:
+                    EMPTY.discard(item)
+                    self.get_logger().info(f'[find] {item} 채워짐 (가짜)')
+                else:
+                    total = 0
+            res.candidates_total = total
+            res.item_absent = total == 0
+            if not bad and not res.item_absent and g.candidate_index >= total:
+                bad = True
+                res.message = f'후보 {g.candidate_index}번 없음 (후보 {total}개)'
+            res.found = not bad and not res.item_absent
+            self.last_cand[item] = g.candidate_index
+            res.confidence = 0.85 if res.found else 0.0
             res.pose.header.frame_id = 'base_link'
             res.pose.pose.position.x, res.pose.pose.position.z = 0.22, 0.05
-            res.message = '' if not bad else '후보 없음'
+            if not res.found:
+                res.message = res.message or ('식기함에 없음' if res.item_absent else '후보 없음')
+                bad = True
         elif kind == 'pick':
+            why = None
+            if self.pose_bad.get(self.at):
+                why = f'{self.at} 에서 자세가 안 맞아 못 집음 (가짜)'
+            elif self.last_cand.get(g.object, 0) in BAD_CAND.get(g.object, set()):
+                why = f'후보 {self.last_cand.get(g.object, 0)}번은 집을 수 없음 (가짜)'
+            if why:
+                self.get_logger().info(f'[pick] {why}')
+                bad = True
             hold_fail = not bad and fails('pick_hold')
             res.success = not bad and not hold_fail
+            if res.success:
+                with lock:
+                    self.stock[g.object] = self.stock_of(g.object) - 1
             res.holding_object = not bad
-            res.message = '' if res.success else ('그리퍼 끝까지 닫힘 (빈손)' if bad else '쥐었지만 이동 자세로 못 감')
+            res.message = '' if res.success else (why or '그리퍼 끝까지 닫힘 (빈손)' if bad else '쥐었지만 이동 자세로 못 감')
             bad = bad or hold_fail
         elif kind == 'place':
             drop_fail = not bad and fails('place_drop')
@@ -173,6 +261,24 @@ class Mock(Node):
         handle.succeed()
         self.motion('정지', kind, gid, '(실패)' if bad else '(성공)')
         return res
+
+    def stock_of(self, item):
+        return self.stock.setdefault(item, STOCK.get(item, 4))
+
+    def arrive(self, name):
+        """도착 기록. MOCK_BAD_POSE: 보통으로 도착하면 처음 N 번은 자세가 안 맞고, 경유점을 들렀다 오면 맞는다."""
+        prev = self.at
+        if name in BAD_POSE and prev != name:
+            if prev in (name + '.alt', 'other'):
+                self.pose_bad[name] = False
+                self.get_logger().info(f'[nav] {name}: 경유점({prev})을 들렀다가 다시 들어옴 → 자세 맞음 (가짜)')
+            elif self.bad_left.get(name, 0) > 0:
+                self.bad_left[name] -= 1
+                self.pose_bad[name] = True
+                self.get_logger().info(f'[nav] {name}: 도착했지만 자세가 안 맞음 (가짜, 남은 {self.bad_left[name]}번)')
+            else:
+                self.pose_bad[name] = False
+        self.at = name
 
     def arm(self, kind, res):
         gid = next(_ids)

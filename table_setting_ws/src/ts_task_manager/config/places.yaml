@@ -11,7 +11,20 @@
 frame: map
 
 home:   {x: 0.00, y: 0.00, yaw_deg: 0}
-holder: {x: 0.40, y: 1.80, yaw_deg: 180}     # 식기함 앞 (왼쪽 벽)
+holder: {x: 0.40, y: 1.80, yaw_deg: 180}     # 식기함 앞 (왼쪽 벽). holder_spots 가 없을 때만 쓴다 (예전 방식)
+
+# 식기함 앞 서는 자리 2곳 (ADR-9 6번, 11/11 확정): 접시 쪽(holder_a)과 수저 쪽(holder_b). 어느 물건을 어디서 집는지는
+# config.yaml 의 item_spot. 두 자리에서 LIMO는 서로 반대 방향을 보고 선다 (ADR-9 12번).
+# ⚠ 아래 숫자는 전부 가짜다 (방향 포함). 실물에서 /amcl_pose 로 채운다.
+# approach     = Nav2 목표점 (그다음 마지막 맞추기가 테이프로 5 cm 를 맞춘다)
+# approach_alt = 다시 들어올 때 먼저 들르는 경유점 (리플랜 reapproach/alt_approach). 없으면 approach 에서
+#                replan.backoff_m 만큼 뒤로 물러난 점을 쓴다. 식기함·벽에 닿지 않는 곳이어야 한다 (확인 필요)
+holder_spots:
+  holder_a:
+    approach:     {x: 0.40, y: 1.50, yaw_deg: 90}    # 가짜
+    approach_alt: {x: 0.65, y: 1.20, yaw_deg: 90}    # 가짜
+  holder_b:
+    approach:     {x: 0.40, y: 2.10, yaw_deg: -90}   # 가짜. approach_alt 없음 → 뒤로 물러난 점을 쓴다 (그 경우 시험용)
 
 tables:
   1:

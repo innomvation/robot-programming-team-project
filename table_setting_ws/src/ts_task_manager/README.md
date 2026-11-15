@@ -9,13 +9,51 @@ BT는 순서와 실패 처리만 맡는다. 실제 이동·찾기·집기·놓�
 
 ```
 주문 받기 (/ts/order)
-└─ 작업(물건 × 자리)마다, 우선순위 순서 (접시 → 컵 → 수저):
+└─ 작업(물건 × 자리)마다, 우선순위 순서 (접시 → 컵 → 수저, 설정으로 자리 먼저도 가능):
+   시도 계획 (PlanAttempt: 직전 실패를 보고 이번엔 어떻게 할지)                          ← 리플랜 ①
    배터리 확인
-   [이미 들고 있지 않으면] 식기함 앞으로 이동(Nav2) → 마지막 맞추기 → 찾기 → 집기 (실패하면 팔 천천히 접기)
+   [이미 들고 있지 않으면] (필요하면 경유점으로 물러났다가) 식기함 앞 서는 자리(holder_a/holder_b)로 이동(Nav2)
+                         → 마지막 맞추기 → 찾기(후보 번호) → 집기 (실패하면 팔 천천히 접기)
    자리 앞으로 이동(Nav2) → 마지막 맞추기 → 놓기 (실패하면 팔 천천히 접기)
-   실패하면 한 번 더 (max_attempts=2), 그래도 안 되면 기록하고 다음 작업
-완료 확인 → 빠진 것만 한 번 더
-팔 접기 → 홈 복귀 → 결과 한 줄 (MISSION_DONE …) → 다음 주문 대기
+   작업 결과마다 Replan: 다르게 다시 / 다른 자리로 넘김 / 뒤로 미룸 / 포기, 남은 순서 다시 정렬   ← 리플랜 ②
+완료 확인 → 빠진 것을 다시 넣고 순서 다시 정렬 (Replan) → 다시 가져오기                       ← 리플랜 ③
+팔 접기 → 홈 복귀 (팔 정리가 실패하면 안 감) → 결과 한 줄 (MISSION_DONE …) → 다음 주문 대기
+```
+
+트리 구조 (XML 그대로):
+
+```
+Sequence
+├─ OrderReceived
+├─ ForceSuccess
+│  └─ ForEachTask
+│     ├─ SubTree set_one_item
+│     │  └─ Sequence
+│     │     ├─ PlanAttempt
+│     │     ├─ BatteryOk
+│     │     ├─ Fallback
+│     │     │  ├─ Holding
+│     │     │  └─ Sequence
+│     │     │     ├─ SafeArm when=pre_fold
+│     │     │     ├─ GoTo holder_back
+│     │     │     ├─ GoTo holder
+│     │     │     ├─ Align holder
+│     │     │     └─ Fallback
+│     │     │        ├─ Sequence: FindObject → PickObject
+│     │     │        └─ Sequence: SafeArm → AlwaysFailure
+│     │     ├─ GoTo seat
+│     │     ├─ Align seat
+│     │     └─ Fallback
+│     │        ├─ PlaceObject
+│     │        └─ Sequence: SafeArm → AlwaysFailure
+│     └─ Replan
+├─ CheckAndRequeue
+├─ Replan
+├─ ForceSuccess
+│  └─ ForEachTask (위와 같음: set_one_item + Replan)
+├─ ForceSuccess
+│  └─ Sequence: SafeArm → GoTo home
+└─ ReportDone
 ```
 
 - 트리: `scenarios/table_setting/table_setting.xml`(전체), `set_one_item.xml`(작업 하나)
@@ -23,7 +61,7 @@ BT는 순서와 실패 처리만 맡는다. 실제 이동·찾기·집기·놓�
 - 설정: `scenarios/table_setting/config.yaml`(물건 목록, 시간 제한, 서버 이름), `config/places.yaml`(지도 위 위치)
 
 실패 처리 규칙 (가장 중요한 평가 요소가 "안 멈추고 끝까지"라서):
-- 작업 하나가 실패해도 전체를 멈추지 않는다. 다시 시도하고, 그래도 안 되면 건너뛴다.
+- 작업 하나가 실패해도 전체를 멈추지 않는다. 실패 원인에 따라 방법을 바꿔 다시 시도하고(최대 `max_attempts`=3번), 그래도 안 되면 건너뛴다 (아래 "리플랜").
 - 집기·놓기 서버는 결과에 **실제로 쥐고 있나(`holding_object`)**를 보고한다. BT는 이 값으로 다음 행동을 정한다 (11/11, 송우주 리뷰 반영):
 
   | 경우 | BT가 하는 것 |
@@ -48,8 +86,8 @@ BT는 순서와 실패 처리만 맡는다. 실제 이동·찾기·집기·놓�
 | 이름 | 종류 | 담당 | 하는 일 |
 |---|---|---|---|
 | `/navigate_to_pose` | 액션 `nav2_msgs/NavigateToPose` | 권혁신 | Nav2 목표점 이동 |
-| `/ts/align_to_station` | 액션 `ts_interfaces/AlignToStation` | 권혁신 | 도착 뒤 받침·식탁과의 거리·각도 맞추기 |
-| `/ts/find_object` | 액션 `ts_interfaces/FindObject` | 김정후 | 목표 식기 찾기 (YOLO + 깊이) |
+| `/ts/align_to_station` | 액션 `ts_interfaces/AlignToStation` | 권혁신 | 도착 뒤 받침·식탁과의 거리·각도 맞추기. `station` = 서는 자리 이름 (`holder_a`·`holder_b` 또는 `table1_seat2`) |
+| `/ts/find_object` | 액션 `ts_interfaces/FindObject` | 김정후 | 목표 식기 찾기 (YOLO + 깊이). 보낼 때 `candidate_index`(몇 번째 후보, 남은 것 중 맨 왼쪽부터), 받을 때 `item_absent`(물건 없음 ↔ 인식 실패 구분), `candidates_total` |
 | `/ts/pick_object` | 액션 `ts_interfaces/PickObject` | 김정후 (모델: 송우주 컵·접시, 유하민 수저) | 모델이 다가가 쥐고 들면, 서버의 정해진 동작이 이동 자세까지. 쥠 확인 뒤 성공 |
 | `/ts/place_object` | 액션 `ts_interfaces/PlaceObject` | 김정후 | 정해진 동작으로 자리에 놓고 팔 접기. 지지면에 내려앉은 게 확인된 뒤에만 그리퍼를 연다 |
 | `/ts/fold_arm` | 서비스 `std_srvs/Trigger` | 김정후 | 빈손일 때 팔을 천천히 접기 (실패 복구용) |
@@ -123,6 +161,71 @@ src/ts_task_manager/scripts/test_safety.sh 3_ignore_cancel    # 하나만
 시험용 설정 덮어쓰기: `TS_CFG='{"timeouts_s": {"pick": 1.5}}'` (JSON), 결과 기록 폴더 `TS_LOG_DIR` (시험이 `~/.ros/ts_runs`를 더럽히지 않게), 시험 로그 폴더 `TS_TEST_DIR` (기본 `/tmp/ts_bt_tests`).
 
 **가짜 서버로만 확인했다.** 진짜 서버가 cancel 뒤 실제로 멈춘 다음에 끝 상태를 보내는지, 멈추는 데 몇 초 걸리는지(`stop_confirm_timeout_s` 5초가 맞는지)는 서버를 붙일 때 확인해야 한다 (확인 필요).
+
+## 리플랜 (남은 일을 다시 짜기, 11/16)
+
+**결론: 실패하면 같은 방법을 반복하지 않고, 실패한 단계에 맞춰 다른 방법으로 다시 한다. 그리고 작업 결과가 나올 때마다 남은 작업 순서를 다시 짠다.**
+
+- **여기서 리플랜은 "작업 수준"이다.** 무엇을, 어떤 순서로, 어떤 방법으로 할지를 BT가 다시 정한다. 반면 주행 중 장애물을 피해 길을 다시 찾는 것(경로 재계획)은 Nav2 안의 BT가 하는 일이라 여기서 다루지 않는다.
+- 전에는 같은 작업을 같은 방법으로 2번 → 건너뜀 → 완료 확인 뒤 한 번 더였다. 그래서 두 번째 시도도 처음과 똑같이 실패했고, 물건 하나·자리 하나·서는 위치 하나가 나쁘면 시도를 다 써 버렸다.
+- 안전 규칙은 그대로다. 쥐고 있거나 쥐었는지 모를 때, 팔 상태를 모를 때, 정지 확인 실패 때는 리플랜이 이를 바꾸지 않는다 (멈추고 사람 호출). 미루기·순서 바꾸기는 빈손일 때만 하고, 쥔 채로는 같은 물건이 필요한 자리로만 넘긴다.
+
+**① 시도 계획 (`PlanAttempt`, 작업 서브트리 맨 앞)** — 직전 실패 단계를 보고 이번 시도의 방법을 고른다 (`replan.strategies`, 이 작업에서 이미 쓴 방법은 건너뜀, 다 썼으면 normal):
+
+| 직전 실패 | 다음 방법 (차례로) | 하는 것 |
+|---|---|---|
+| 없음 (첫 시도) | normal | 보통대로 |
+| 찾기·집기 (빈손) | reapproach → next_candidate | 팔이 접혔는지 확인(필요하면 접기) → 경유점으로 물러났다가 다시 들어와 맞추기 / 실패한 후보를 적고 다음 후보 |
+| 식기함 맞추기 | reapproach → alt_approach | 물러났다가 다시 맞추기 / 경유점으로 다른 길 |
+| 식기함 앞 이동 | alt_approach → reapproach | 경유점을 거쳐 들어오기 |
+| 놓기 전 실패, 자리 이동·맞추기 실패 (쥔 채) | replace_only | 집기를 건너뛰고 자리에서 맞추기·놓기만 다시 (`Holding`) |
+| 미뤄 둔 빈 물건 | probe | 한 번만 찾아보고, 없으면 바로 포기 |
+
+경유점은 `places.yaml`의 `approach_alt`이고, 없으면 서는 방향 반대로 `replan.backoff_m`(0.3 m) 물러난 점이다. 시도는 작업마다 최대 `max_attempts`(3)번이라 사다리는 반드시 끝난다.
+
+**② 작업 목록 다시 짜기 (`Replan`, `ForEachTask` 둘째 자식 + 완료 확인 뒤)** — 결정마다 로그에 `리플랜: …` 한 줄을 남기고 결과 기록(`replans`)에 시각과 함께 넣는다:
+
+| 규칙 | 언제 | 하는 것 |
+|---|---|---|
+| R-empty (`rules.empty`) | 찾기가 "식기함에 없음"(`item_absent`)을 `empty_after`(2)번 보고 | 그 물건 작업을 모두 맨 뒤로 미루고, 사람에게 한 번 말한다 ("식기함에 숟가락이 없습니다. 숟가락을 식기함에 채워 주세요."). 미룬 작업 차례가 오면 한 번만 찾아보고, 여전히 없으면 그 물건 작업을 모두 포기 (작업마다 3번씩 쓰지 않음) |
+| R-seat (`rules.seat`) | 자리 이동·맞추기가 `seat_block_after`(2)번 실패 | 그 자리를 막힘으로 보고 다른 자리 작업을 먼저 한다. 들고 있던 물건은 같은 물건이 필요한 다른 자리에 먼저 놓는다. 마지막에 한 번 더 가 보고, 그래도 안 되면 그 자리를 콕 집어 보고 |
+| R-order (`order`) | 항상 | `item_first`(기본: 접시를 자리마다 → 컵 → 수저) 또는 `seat_first`(한 자리를 다 차리고 다음 자리) |
+| R-budget (`rules.budget`) | `time_budget_s`를 넘을 것 같거나 배터리가 `battery_drop_v` 아래 | 우선순위 낮은 물건부터 남은 작업을 뺀다 (`dropped`, 실패와 따로 기록). 무엇을 뺐는지 말하고 홈으로 (팔 상태가 안전할 때만) |
+| R-requeue (`rules.requeue`) | 완료 확인에서 빠졌다고 나옴 | 시도 기록을 이어서 다시 넣고 `recheck_attempts`(1)번, 안 쓴 방법부터. 포기한 빈 물건·막힌 자리·뺀 작업은 다시 넣지 않는다 |
+
+**세계 모델 (blackboard, 주문마다 새로 만듦):** 물건별 `supply` (상태 unknown/available/empty, 없음 보고 횟수, 안 되는 후보), 자리별 `seat_state` (이동 실패 횟수, 막힘), 작업별 시도 기록 `history` (실패 단계, 이유, 쓴 방법), 단계별 실패 횟수 `stage_fail`, 걸린 시간, 배터리.
+
+**설정 (`config.yaml`의 `table_setting.replan`, 기본값은 `bt_nodes.py` DEFAULTS):** `enabled`(true, 환경 변수 `TS_REPLAN=0`으로 끔 — 예전 방식과 비교용), `order`, `strategies`, `backoff_m`, `empty_after`, `seat_block_after`, `recheck_attempts`, `time_budget_s`, `home_reserve_s`, `battery_drop_v`, `rules`. 물건별 서는 자리는 `item_spot` (접시·컵 `holder_a`, 수저 `holder_b`. 컵 자리는 확인 필요), 위치는 `places.yaml`의 `holder_spots` (없으면 예전 `holder` 하나).
+
+**결과 기록:** `runs.jsonl`에 `replans`(시각 포함), 작업별 `strategies`, `dropped`, `supply`·`seat_state` 요약이 들어가고, `MISSION_DONE` 줄에 리플랜 횟수가 나온다.
+
+**가짜 서버 설정 (리플랜 시험용, `mock_servers.py` 맨 위 설명):** `MOCK_EMPTY="spoon"`, `MOCK_REFILL="spoon:40"`, `MOCK_BAD_CANDIDATE="cup:0"`, `MOCK_STOCK="cup:3"`, `MOCK_BLOCK="table1_seat1:2"`, `MOCK_BAD_POSE="holder_a:1"`.
+
+**시험 (`scripts/test_replan.sh`, 리플랜 약 10분 + 정지 보장 약 6분):**
+
+```bash
+src/ts_task_manager/scripts/test_replan.sh                 # 전부 (마지막에 test_safety.sh 도)
+src/ts_task_manager/scripts/test_replan.sh 2_bad_pose      # 하나만
+```
+
+| 시나리오 | 가짜 서버 설정 | 확인하는 것 |
+|---|---|---|
+| 1 기준 | 없음 | 8/8, 리플랜 0회 |
+| 2 나쁜 정차 자세 (A/B) | `MOCK_BAD_POSE=holder_a:1` | 켬: 2번째 시도에 reapproach 로 성공 / 끔(`TS_REPLAN=0`): 같은 방법 3번 뒤 포기 |
+| 3 안 되는 후보 | `MOCK_BAD_CANDIDATE=cup:0` | normal → reapproach → next_candidate 로 성공, 다음 컵은 처음부터 다른 후보 |
+| 4 빈 물건 | `MOCK_EMPTY=spoon` | 숟가락만 미루고 나머지 6개 성공, 채워 달라는 문장 1번, 숟가락 찾기 3번 이하, 홈 복귀 |
+| 5 비었다가 채워짐 | `MOCK_EMPTY=spoon MOCK_REFILL=spoon:40` | 8/8 |
+| 6 막힌 자리 | `MOCK_BLOCK=table1_seat1:2` | 든 접시를 2번 자리에 먼저, 2번 자리를 다 한 뒤 1번 자리 완료 |
+| 7 자리 먼저 | `replan.order=seat_first` | 기록의 성공 순서가 자리별 |
+| 8 시간 예산 | `replan.time_budget_s=14` | 우선순위 낮은 것부터 뺌(실패와 따로), 홈 복귀 |
+| 9 회귀 | 실패 섞기 / `MOCK_FAIL=pick_hold:1.0` / test_safety.sh | 끝까지 감 / 쥔 채면 제자리 정지·사람 호출 / 정지 보장 그대로 |
+
+**가짜 서버로만 확인했다.** 실물에서 다시 봐야 할 것 (확인 필요):
+- 경유점(`approach_alt`)과 `backoff_m` 0.3 m: 식기함 앞 공간에서 물러날 자리가 있는지, 물러났다 다시 들어오면 정말 자세가 좋아지는지 (가짜 서버는 그렇다고 가정한다).
+- 인식 서버가 `item_absent`(물건 없음)와 인식 실패를 실제로 구분할 수 있는지, `candidate_index` 순서("남은 것 중 맨 왼쪽부터")를 지키는지, 후보 번호가 집은 뒤에도 같은 물건을 가리키는지.
+- 막힌 자리 판단: Nav2 실패가 "길이 막힘" 때문인지 다른 이유인지 BT는 구분하지 못한다. 2번 실패를 막힘으로 보는 기준이 맞는지.
+- 시간 예산: 작업당 평균 시간으로 남은 시간을 어림한다. 실제 작업 시간 편차가 크면 너무 일찍·늦게 뺄 수 있다. `home_reserve_s`(20 s)도 실측이 필요하다.
+- 같은 물건을 든 채 다른 자리로 넘기기(R-seat): 실물에서 자리 사이 이동이 물건을 든 채 안전한지.
 
 ## 아직 정해야 할 것 (확인 필요)
 

@@ -1,7 +1,8 @@
 """자리 세팅 BT 노드 (py_bt_ros 시나리오).
 
-흐름: 주문 받기 → (물건 × 자리) 작업마다 [식기함 앞 이동 → 맞추기 → 찾기 → 집기 → 자리 앞 이동 → 맞추기 → 놓기]
-      → 완료 확인 → 빠진 것만 한 번 더 → 홈 복귀.
+흐름: 주문 받기 → (물건 × 자리) 작업마다 [시도 계획 → 식기함 앞 이동 → 맞추기 → 찾기 → 집기 → 자리 앞 이동 → 맞추기 → 놓기]
+      → 작업 결과마다 남은 작업 다시 짜기 (리플랜) → 완료 확인 → 빠진 것만 다시 → 홈 복귀.
+안전: 움직이는 명령은 앞 동작이 멈춘 것을 확인한 뒤에만 보낸다 ("정지 보장" 절). 리플랜은 이 규칙과 중단 규칙을 바꾸지 않는다.
 각 단계는 ROS 액션/서비스를 부르기만 한다. 실제 기능은 서버 쪽(김정후·권혁신)이 만들고, 지금은 scripts/mock_servers.py 가 대신한다.
 인터페이스: ts_interfaces (액션 FindObject, PickObject, PlaceObject, AlignToStation / 서비스 CheckSetting), Nav2 NavigateToPose,
 std_srvs/Trigger (/ts/fold_arm). 숫자·이름은 config.yaml 의 table_setting 아래에서 바꾼다 (상수로 박지 않는다).
@@ -46,17 +47,42 @@ from modules.utils import config
 
 BTNodeList.ACTION_NODES.extend([
     'GoTo', 'Align', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'CheckAndRequeue', 'ReportDone',
+    'PlanAttempt', 'Replan',
 ])
 BTNodeList.CONDITION_NODES.extend(['OrderReceived', 'BatteryOk', 'Holding'])
-BTNodeList.DECORATOR_NODES.extend(['ForEachTask', 'ForceSuccess'])
+BTNodeList.DECORATOR_NODES.extend(['ForceSuccess'])
+# ForEachTask 는 자식이 2개(작업 하나 서브트리, Replan)라 제어 노드로 등록한다 (데코레이터는 자식 1개만 받는다)
+BTNodeList.CONTROL_NODES.extend(['ForEachTask'])
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULTS = {
     'places_file': os.path.join(HERE, '..', '..', 'config', 'places.yaml'),
     'items': ['cup'],                      # 우선순위 순서 (피드백 11: plate → cup → spoon → chopsticks)
-    'max_attempts': 2,                     # 작업 하나를 몇 번까지 해 보나 (실패하면 건너뛰고 다음 작업)
+    'max_attempts': 3,                     # 작업 하나를 몇 번까지 해 보나 (실패하면 건너뛰고 다음 작업). 시도마다 방법을 바꾼다 (replan)
     'recheck_rounds': 1,                   # 완료 확인 뒤 빠진 것을 다시 가져오는 횟수
     'use_align': True,                     # 마지막 맞추기 (AlignToStation) 사용
+    # 물건별 식기함 앞 서는 자리 (ADR-9 6번: 접시 쪽 holder_a, 수저 쪽 holder_b). places.yaml 에 holder_spots 가 없으면 holder 하나를 쓴다
+    'item_spot': {'plate': 'holder_a',
+                  'cup': 'holder_a',       # 확인 필요: 컵을 어느 자리에서 집는지 미정 (ADR-9 확인 필요 목록)
+                  'spoon': 'holder_b', 'chopsticks': 'holder_b'},
+    # 리플랜 = 실패 원인에 따라 다음 시도를 다르게 하고, 남은 작업 순서를 다시 짠다 (README "리플랜"). Nav2 경로 재계획과는 다르다
+    'replan': {
+        'enabled': True,                   # false (또는 환경 변수 TS_REPLAN=0) 면 예전 방식: 같은 방법으로 다시, 순서 고정
+        'order': 'item_first',             # item_first: 접시를 자리마다 → 컵 → … (기본) | seat_first: 한 자리를 다 차리고 다음 자리
+        # 실패한 단계 → 다음 시도에 쓸 방법 (앞에서부터, 이 작업에서 이미 쓴 방법은 건너뜀. 다 썼으면 normal)
+        'strategies': {
+            'find': ['reapproach', 'next_candidate'], 'pick': ['reapproach', 'next_candidate'],
+            'align_holder': ['reapproach', 'alt_approach'], 'nav_holder': ['alt_approach', 'reapproach'],
+        },
+        'backoff_m': 0.30,                 # approach_alt 가 없을 때 서는 방향 반대로 이만큼 물러났다가 다시 들어온다 (확인 필요: 식기함 앞 공간)
+        'empty_after': 2,                  # 식기함에 없다는 보고가 이 횟수면 "비었음"으로 보고 그 물건을 맨 뒤로 미룬다
+        'seat_block_after': 2,             # 자리로 가는 이동·맞추기가 이 횟수 실패하면 "막힘"으로 보고 그 자리를 뒤로 미룬다
+        'recheck_attempts': 1,             # 완료 확인에서 빠졌다고 나온 작업에 줄 시도 횟수 (안 쓴 방법부터)
+        'time_budget_s': None,             # 주문 하나에 쓸 시간 (초). 넘을 것 같으면 우선순위 낮은 물건부터 뺀다. None 이면 안 봄
+        'home_reserve_s': 20.0,            # 시간 계산 때 홈 복귀에 남겨 둘 시간 (확인 필요)
+        'battery_drop_v': None,            # 이 전압 아래면 남은 작업을 빼고 홈으로 (battery_min_v 보다 높게). None 이면 안 봄
+        'rules': {'empty': True, 'seat': True, 'budget': True, 'requeue': True},   # 규칙별 켜기/끄기
+    },
     'battery_topic': None,                 # 예: /battery_voltage (std_msgs/Float32). None 이면 확인 안 함 (토픽 확인 필요)
     'battery_min_v': 10.0,                 # LIMO는 9.4 V 에서 꺼진다
     'server_wait_s': 5.0,                  # 서버가 이 시간 안에 안 뜨면 실패
@@ -100,6 +126,8 @@ def _cfg():
         c['items'] = [x for x in os.environ['TS_ITEMS'].split(',') if x]
     if os.environ.get('TS_LOG_DIR'):           # 시험용: 결과 기록 폴더
         c['log_dir'] = os.environ['TS_LOG_DIR']
+    if os.environ.get('TS_REPLAN') is not None:   # A/B 시험용: TS_REPLAN=0 이면 리플랜 끔
+        c['replan']['enabled'] = os.environ['TS_REPLAN'] not in ('0', 'false', 'False', '')
     if not os.path.isabs(c['places_file']):
         c['places_file'] = os.path.join(HERE, c['places_file'])
     return c
@@ -359,6 +387,197 @@ def wait_for_motion_slot(node, agent, bb, exclude=None):
     return True
 
 
+# ---------------------------------------------------------------- 리플랜: 세계 모델 · 결정 ---------------------------------------
+# 리플랜은 두 층이다 (README "리플랜").
+#  ① 시도 계획 (PlanAttempt, 작업 서브트리 맨 앞): 직전 실패 단계를 보고 이번 시도를 "어떻게" 할지 고른다 → bb['plan']
+#  ② 작업 목록 다시 짜기 (Replan, ForEachTask 안): 작업 결과가 나올 때마다 다시 할지·미룰지·포기할지 정하고 남은 순서를 다시 정렬한다
+# 판단 근거는 blackboard 의 세계 모델이다 (주문마다 새로 만든다):
+#  supply[물건]   = {status: unknown|available|empty, not_found_count, bad_candidates, candidates_total, gave_up, told}
+#  seat_state[자리] = {nav_fail_count, blocked, final_try, gave_up}
+#  history['물건@자리'] = 시도마다 {attempt, strategy, candidate, stage, reason, holding, result}
+# 쥐고 있거나(holding) 쥐었는지 모르거나 중단(abort)·잠금이면 이 결정들이 안전 규칙을 바꾸지 않는다: 미루기·순서 바꾸기는 빈손일 때만,
+# 쥔 채로는 같은 물건이 필요한 작업으로만 넘긴다(retarget), 중단은 그대로 중단.
+
+
+def RP():
+    return CFG['replan']
+
+
+def replan_on():
+    return bool(RP().get('enabled'))
+
+
+def rule_on(name):
+    return replan_on() and RP().get('rules', {}).get(name, True)
+
+
+def tkey(t):
+    return f'{t["item"]}@{t["seat"]}'
+
+
+def josa(word, pair):
+    """받침 따라 조사 고르기: josa('숟가락', '을를') → '숟가락을'."""
+    ch = word[-1] if word else ''
+    has = '가' <= ch <= '힣' and (ord(ch) - 0xAC00) % 28 != 0
+    return word + (pair[0] if has else pair[1])
+
+
+def init_world(bb):
+    bb['supply'] = {it: {'status': 'unknown', 'not_found_count': 0, 'bad_candidates': [], 'candidates_total': 0,
+                         'gave_up': False, 'told': False} for it in CFG['items']}
+    bb['seat_state'] = {s: {'nav_fail_count': 0, 'blocked': False, 'final_try': False, 'gave_up': False} for s in bb['seats']}
+    bb['history'] = {}
+    bb['replans'] = []
+    bb['dropped'] = []
+    bb['plan'] = None
+
+
+def note_replan(agent, bb, rule, text):
+    """리플랜 결정 하나를 로그("리플랜: …")와 결과 기록(bb['replans'])에 남긴다."""
+    bb.setdefault('replans', []).append({'t': round(time.monotonic() - bb.get('t0', time.monotonic()), 1),
+                                         'time': datetime.now().isoformat(timespec='seconds'), 'rule': rule, 'text': text})
+    say(agent, f'리플랜: {text}')
+
+
+def spot_of(item):
+    if PLACES.get('holder_spots'):
+        return CFG['item_spot'].get(item, next(iter(PLACES['holder_spots'])))
+    return 'holder'
+
+
+def spot_pose(spot):
+    if spot in (PLACES.get('holder_spots') or {}):
+        return PLACES['holder_spots'][spot]['approach']
+    return PLACES['holder']
+
+
+def spot_alt_pose(spot):
+    """다시 들어올 때 들르는 경유점: places.yaml 의 approach_alt, 없으면 서는 방향 반대로 backoff_m 물러난 점."""
+    e = (PLACES.get('holder_spots') or {}).get(spot) or {}
+    if e.get('approach_alt'):
+        return e['approach_alt'], 'approach_alt'
+    p = spot_pose(spot)
+    yaw = math.radians(float(p.get('yaw_deg', 0.0)))
+    d = float(RP()['backoff_m'])
+    return {'x': float(p['x']) - d * math.cos(yaw), 'y': float(p['y']) - d * math.sin(yaw), 'yaw_deg': p.get('yaw_deg', 0.0)}, \
+        f'{d:.2f} m 뒤'
+
+
+def first_candidate(bb, item):
+    sup = bb['supply'][item]
+    i = 0
+    while i in sup['bad_candidates']:
+        i += 1
+    if sup['candidates_total'] and i >= sup['candidates_total']:
+        i = 0      # 후보를 다 써 봤다 → 처음부터 (확인 필요: 실제 인식 서버의 후보 수)
+    return i
+
+
+def sort_queue(bb):
+    """남은 작업 순서: 미룬 것(막힌 자리 < 빈 물건)은 뒤로, 나머지는 replan.order 대로. 같은 조건이면 원래 순서."""
+    items, seats = CFG['items'], bb['seats']
+    seat_first = replan_on() and RP().get('order') == 'seat_first'
+
+    def key(t):
+        ss = bb['seat_state'].get(t['seat'], {})
+        rank = 0
+        if ss.get('blocked') and not ss.get('final_try'):
+            rank = 1
+        if bb['supply'].get(t['item'], {}).get('status') == 'empty':
+            rank = 2
+        ip = items.index(t['item']) if t['item'] in items else len(items)
+        si = seats.index(t['seat']) if t['seat'] in seats else len(seats)
+        return (rank, si, ip) if seat_first else (rank, ip, si)
+    bb['queue'].sort(key=key)
+
+
+def make_queue(seats):
+    if replan_on() and RP().get('order') == 'seat_first':
+        return [{'item': it, 'seat': s} for s in seats for it in CFG['items']]
+    # 물건 우선순위가 바깥 반복: 접시를 자리마다 다 놓고 → 컵 → 수저 (세팅 순서는 상관없어 우선순위 방식, 피드백 11)
+    return [{'item': it, 'seat': s} for it in CFG['items'] for s in seats]
+
+
+def budget_check(agent, bb, just_done_s=None):
+    """R-budget: 시간이 모자랄 것 같거나 배터리가 낮으면 우선순위 낮은 물건부터 남은 작업을 뺀다 (실패가 아니라 dropped)."""
+    if not rule_on('budget') or not bb.get('queue') or bb.get('abort'):
+        return
+    why, keep = None, None
+    v, vmin = bb.get('battery_v'), RP().get('battery_drop_v')
+    if v is not None and vmin is not None and v < float(vmin):
+        why, keep = f'배터리 {v:.1f} V < {float(vmin):.1f} V', 0
+    budget = RP().get('time_budget_s')
+    if why is None and budget:
+        elapsed = time.monotonic() - bb['t0']
+        times = [r['time_s'] for r in bb.get('records', []) if r['result'] == 'success']
+        if just_done_s is not None:          # 방금 끝난 작업 (아직 records 에 안 들어감)
+            times.append(just_done_s)
+        if not times:
+            return
+        per = sum(times) / len(times)
+        left = float(budget) - elapsed - float(RP().get('home_reserve_s') or 0)
+        k = max(0, int(left // per))
+        if k >= len(bb['queue']):
+            return
+        why, keep = f'남은 시간 {max(0, left):.0f} s, 작업당 약 {per:.0f} s → {k}개만 가능', k
+    if why is None:
+        return
+    items = CFG['items']
+    by_prio = sorted(bb['queue'], key=lambda t: (items.index(t['item']) if t['item'] in items else 99))
+    kept, drop = by_prio[:keep], by_prio[keep:]
+    bb['queue'] = [t for t in bb['queue'] if any(t is k for k in kept)]
+    for t in drop:
+        bb['dropped'].append(dict(item=t['item'], seat=t['seat'], reason=why))
+    bb['budget_out'] = True
+    note_replan(agent, bb, 'R-budget', f'{why} → 우선순위 낮은 것부터 뺌: ' + ', '.join(tkey(t) for t in drop))
+
+
+def decide(agent, bb, res):
+    """작업 결과 하나 → 다음 할 일. res = {task, ok, attempt, allowed, fail}. 반환: done|retry|retarget|defer|giveup|giveup_item|giveup_seat|abort"""
+    t = res['task']
+    if res['ok']:
+        return 'done'
+    if bb.get('abort'):
+        return 'abort'                                       # 중단은 리플랜이 바꾸지 않는다 (정지 보장)
+    fail = res.get('fail') or {}
+    stage = fail.get('stage', '')
+    left = res['attempt'] < res['allowed']
+    holding = bb.get('holding')
+    if not replan_on():
+        return 'retry' if left and not bb.get('no_retry') else 'giveup'
+    sup = bb['supply'].get(t['item'])
+    ss = bb['seat_state'].get(t['seat'])
+    seat_fail = stage in ('nav_seat', 'align_seat')
+    if seat_fail and ss is not None and rule_on('seat'):
+        ss['nav_fail_count'] += 1
+        if ss['final_try']:
+            ss['gave_up'] = True
+        elif ss['nav_fail_count'] >= int(RP()['seat_block_after']) and not ss['blocked']:
+            ss['blocked'] = True
+            note_replan(agent, bb, 'R-seat', f'{ko_seat(t["seat"])} 이동 {ss["nav_fail_count"]}번 실패 → 막힌 자리로 보고 그 자리 작업을 뒤로 미룸')
+    if holding:
+        # 쥔 채: 미루지 않는다. 같은 물건이 필요한 다른 자리가 있고 이 자리가 막혔으면 그쪽으로 넘긴다
+        if seat_fail and ss is not None and (ss['blocked'] or ss['gave_up']):
+            other = [q for q in bb['queue'] if q['item'] == t['item'] and not bb['seat_state'][q['seat']]['blocked']]
+            if other:
+                return 'retarget'
+        return 'retry' if left else 'giveup'
+    if holding is None:
+        return 'abort'
+    if seat_fail and ss is not None and ss['gave_up']:
+        return 'giveup_seat'
+    if seat_fail and ss is not None and ss['blocked'] and any(q['seat'] != t['seat'] for q in bb['queue']):
+        return 'defer'
+    if stage == 'find' and fail.get('absent') and sup is not None and rule_on('empty'):
+        if t.get('probe'):
+            return 'giveup_item'
+        if sup['status'] == 'empty':
+            return 'defer' if any(q['item'] != t['item'] for q in bb['queue']) else 'giveup_item'
+    if bb.get('no_retry'):
+        return 'giveup'
+    return 'retry' if left else 'giveup'
+
+
 # ---------------------------------------------------------------- 주문 · 반복 ----------------------------------------------------
 
 class OrderReceived(Node):
@@ -404,29 +623,56 @@ class OrderReceived(Node):
             self.status = Status.RUNNING
             return self.status
         seats = [f'table{table}_seat{s}' for s in sorted(seats_cfg)[:n_seats]]
-        # 물건 우선순위가 바깥 반복: 접시를 자리마다 다 놓고 → 컵 → 수저 (세팅 순서는 상관없어 우선순위 방식, 피드백 11)
-        queue = [{'item': it, 'seat': s} for it in CFG['items'] for s in seats]
+        queue = make_queue(seats)
         bb.clear()
         bb.update({'order': msg.data, 'seats': seats, 'queue': queue, 'done': [], 'failed': [], 'round': 0,
-                   'abort': None, 'abort_kind': None, 'arm_state': 'ok', 't0': time.monotonic(), 'records': [],
-                   'stage_fail': {}, 'helps': [], 'drops': 0})
-        say(agent, f'주문: 테이블 {table}, {n_seats}자리 → 작업 {len(queue)}개 ({", ".join(CFG["items"])})')
+                   'abort': None, 'abort_kind': None, 'arm_state': 'ok', 'arm_folded': True,   # 시작 때 팔은 접혀 있다고 본다 (확인 필요)
+                   't0': time.monotonic(), 'records': [], 'stage_fail': {}, 'helps': [], 'drops': 0})
+        init_world(bb)
+        say(agent, f'주문: 테이블 {table}, {n_seats}자리 → 작업 {len(queue)}개 ({", ".join(CFG["items"])}), '
+                   f'리플랜 {"켬 (" + RP()["order"] + ")" if replan_on() else "끔"}')
         self.status = Status.SUCCESS
         return self.status
 
 
 class ForEachTask(Node):
-    """blackboard['queue'] 의 작업을 하나씩 꺼내 자식(작업 하나 서브트리)을 돌린다.
-    실패하면 max_attempts 번까지 다시 하고, 그래도 안 되면 failed 에 적고 다음 작업으로 넘어간다 (안 멈추고 끝까지).
-    blackboard['abort'] 가 생기면 (배터리 부족 등) 남은 작업을 멈추고 FAILURE."""
+    """blackboard['queue'] 의 작업을 하나씩 꺼내 첫 자식(작업 하나 서브트리)을 돌린다.
+    작업 결과가 나올 때마다 둘째 자식 Replan 이 다음 할 일을 정한다 (다시 / 다른 자리로 넘김 / 미룸 / 포기 / 중단) — 리플랜 ②.
+    시도 횟수는 작업마다 max_attempts (완료 확인으로 다시 넣은 작업은 replan.recheck_attempts, 빈 물건 확인은 1).
+    blackboard['abort'] 가 생기면 (배터리 부족, 쥔 채 실패, 팔 정리 실패, 정지 확인 실패) 남은 작업을 멈추고 FAILURE."""
 
-    def __init__(self, name, child, max_attempts=None):
+    def __init__(self, name, children, max_attempts=None):
         super().__init__(name)
-        self.type = 'Decorator'
-        self.child = child
-        self.children = [child]
+        self.type = 'Control'
+        self.children = list(children)
+        self.child = self.children[0]
+        self.replan = self.children[1] if len(self.children) > 1 else None
         self.max_attempts = int(max_attempts or CFG['max_attempts'])
         self._attempt = 0
+
+    def _allowed(self, t):
+        if t.get('probe'):
+            return 1
+        return int(t.get('max_attempts') or self.max_attempts)
+
+    def _start(self, agent, bb):
+        t = bb['queue'].pop(0)
+        bb['task'] = t
+        bb['no_retry'] = False
+        bb['holding'] = False
+        bb['picked'] = False
+        bb['task_t0'] = time.monotonic()
+        self._attempt = 1
+        if replan_on():
+            sup = bb['supply'].get(t['item'], {})
+            if rule_on('empty') and sup.get('status') == 'empty' and not t.get('probe'):
+                t['probe'] = True
+                note_replan(agent, bb, 'R-empty', f'미뤄 둔 {josa(ko_item(t["item"]), "을를")} 한 번만 확인 (식기함에 채워졌나)')
+            ss = bb['seat_state'].get(t['seat'], {})
+            if ss.get('blocked') and not ss.get('final_try'):
+                ss['final_try'] = True
+                note_replan(agent, bb, 'R-seat', f'다른 자리를 다 끝냄 → 막혔던 {ko_seat(t["seat"])}에 마지막으로 한 번 더 가 봄')
+        say(agent, f'작업 시작: {t["item"]} → {t["seat"]} (남은 작업 {len(bb["queue"])}개)')
 
     async def run(self, agent, bb):
         MOTION.poll(agent, bb)
@@ -439,52 +685,201 @@ class ForEachTask(Node):
             if not bb.get('queue'):
                 self.status = Status.SUCCESS
                 return self.status
-            bb['task'] = bb['queue'].pop(0)
-            bb['no_retry'] = False
-            bb['holding'] = False
-            bb['picked'] = False
-            bb['task_t0'] = time.monotonic()
-            self._attempt = 1
-            t = bb['task']
-            say(agent, f'작업 시작: {t["item"]} → {t["seat"]} (남은 작업 {len(bb["queue"])}개)')
+            self._start(agent, bb)
         st = await self.child.run(agent, bb)
         if st == Status.RUNNING:
             self.status = Status.RUNNING
             return self.status
         t = bb['task']
-        same = lambda f: f['item'] == t['item'] and f['seat'] == t['seat']  # noqa: E731
-        record = lambda result: bb.setdefault('records', []).append({  # noqa: E731
-            'item': t['item'], 'seat': t['seat'], 'result': result, 'attempts': self._attempt, 'picked': bool(bb.get('picked')),
-            'time_s': round(time.monotonic() - bb.get('task_t0', time.monotonic()), 1), 'round': bb.get('round', 0)})
-        if st == Status.SUCCESS:
-            bb['failed'] = [f for f in bb['failed'] if not same(f)]   # 앞서 포기했다가 다시 가져와 성공한 것
-            bb['done'].append(t)
-            say(agent, f'작업 성공: {t["item"]} → {t["seat"]}')
-            record('success')
-            bb['task'] = None
-        elif bb.get('abort'):
-            bb['failed'].append(dict(t, reason=bb['abort']))
-            record('abort')
-            bb['task'] = None
-        elif self._attempt < self.max_attempts and not bb.get('no_retry'):
-            self._attempt += 1
-            say(agent, f'작업 실패: {t["item"]} → {t["seat"]}, 다시 시도 {self._attempt}/{self.max_attempts}', 'warn')
+        plan = bb.get('plan') or {}
+        fail = None if st == Status.SUCCESS else (bb.get('last_fail') or {'stage': '?', 'reason': bb.get('last_error', '')})
+        hist = bb.setdefault('history', {}).setdefault(tkey(t), [])
+        hist.append({'attempt': self._attempt, 'round': bb.get('round', 0), 'strategy': plan.get('strategy', 'normal'),
+                     'candidate': plan.get('candidate_index', 0), 'spot': plan.get('spot'),
+                     'stage': fail and fail.get('stage'), 'reason': fail and fail.get('reason'),
+                     'holding': bb.get('holding'), 'result': 'success' if fail is None else 'fail'})
+        bb['last_result'] = {'task': t, 'ok': st == Status.SUCCESS, 'attempt': self._attempt, 'allowed': self._allowed(t),
+                             'fail': fail}
+        if self.replan is not None:
+            await self.replan.run(agent, bb)          # bb['decision'] 를 정하고 남은 순서를 다시 짠다
         else:
-            bb['failed'] = [f for f in bb['failed'] if not same(f)] + [dict(t, reason=bb.get('last_error', '알 수 없음'))]
+            Replan.apply(agent, bb)
+        self._apply(agent, bb, bb.pop('decision', 'giveup'))
+        self.child.reset()
+        self.status = Status.RUNNING
+        return self.status
+
+    def _record(self, bb, t, result, attempts=None):
+        tries = bb.get('history', {}).get(tkey(t), [])
+        bb.setdefault('records', []).append({
+            'item': t['item'], 'seat': t['seat'], 'result': result,
+            'attempts': self._attempt if attempts is None else attempts, 'picked': bool(bb.get('picked')) if attempts is None else False,
+            'time_s': round(time.monotonic() - bb.get('task_t0', time.monotonic()), 1) if attempts is None else 0.0,
+            'round': bb.get('round', 0), 'strategies': [h['strategy'] for h in tries if h['round'] == bb.get('round', 0)]})
+
+    def _apply(self, agent, bb, decision):
+        t = bb['task']
+        same = lambda f, x=t: f['item'] == x['item'] and f['seat'] == x['seat']  # noqa: E731
+        if decision == 'done':
+            bb['failed'] = [f for f in bb['failed'] if not same(f)]   # 앞서 포기했다가 다시 가져와 성공한 것
+            bb['done'].append({'item': t['item'], 'seat': t['seat']})
+            say(agent, f'작업 성공: {t["item"]} → {t["seat"]}')
+            self._record(bb, t, 'success')
+            bb['task'] = None
+        elif decision == 'retry':
+            self._attempt += 1
+            say(agent, f'작업 실패: {t["item"]} → {t["seat"]}, 다시 시도 {self._attempt}/{self._allowed(t)}', 'warn')
+        elif decision == 'retarget':
+            # 쥔 물건을 막힌 자리 대신 같은 물건이 필요한 다른 자리로 (빈손이 되기 전에는 다른 물건 작업으로 넘어가지 않는다)
+            new = next(q for q in bb['queue'] if q['item'] == t['item'] and not bb['seat_state'][q['seat']]['blocked'])
+            bb['queue'].remove(new)
+            self._record(bb, t, 'deferred')
+            bb['queue'].append({'item': t['item'], 'seat': t['seat']})
+            note_replan(agent, bb, 'R-seat', f'{josa(ko_item(t["item"]), "을를")} 든 채 {ko_seat(t["seat"])} 대신 '
+                                             f'{ko_seat(new["seat"])}에 먼저 놓음 (원래 자리는 뒤로)')
+            bb['task'] = new
+            bb['task_t0'] = time.monotonic()
+            self._attempt = 1
+        elif decision == 'defer':
+            self._record(bb, t, 'deferred')
+            bb['queue'].append({k: v for k, v in t.items() if k != 'probe'})
+            say(agent, f'작업 미룸: {t["item"]} → {t["seat"]}', 'warn')
+            bb['task'] = None
+        elif decision == 'abort':
+            bb['failed'].append(dict(t, reason=bb['abort']))
+            self._record(bb, t, 'abort')
+            bb['task'] = None
+        elif decision in ('giveup_item', 'giveup_seat'):
+            if decision == 'giveup_item':
+                bb['supply'][t['item']]['gave_up'] = True
+                why = f'식기함에 {ko_item(t["item"])} 없음'
+                rest = [q for q in bb['queue'] if q['item'] == t['item']]
+            else:
+                bb['seat_state'][t['seat']]['gave_up'] = True
+                why = f'{ko_seat(t["seat"])} 로 갈 수 없음'
+                rest = [q for q in bb['queue'] if q['seat'] == t['seat']]
+            bb['queue'] = [q for q in bb['queue'] if not any(q is r for r in rest)]
+            for x in [t] + rest:
+                bb['failed'] = [f for f in bb['failed'] if not same(f, x)] + [dict(item=x['item'], seat=x['seat'], reason=why)]
+            self._record(bb, t, 'giveup')
+            for x in rest:
+                self._record(bb, x, 'giveup', attempts=0)
+            note_replan(agent, bb, 'R-empty' if decision == 'giveup_item' else 'R-seat',
+                        f'{why} → ' + ', '.join(tkey(x) for x in [t] + rest) + ' 를 더 시도하지 않고 포기')
+            bb['task'] = None
+        else:   # giveup
+            bb['failed'] = [f for f in bb['failed'] if not same(f)] + [dict(item=t['item'], seat=t['seat'],
+                                                                           reason=bb.get('last_error', '알 수 없음'))]
             if bb.get('holding') is not False:
                 # 물건을 든 채로(또는 쥐었는지 모르는 채로) 다음 작업(식기함에서 또 집기)으로 갈 수 없다 → 멈추고 사람이 확인
                 bb['abort'], bb['abort_kind'] = f'{t["item"]} 을 든 채 작업 포기 — 사람이 확인', 'holding'
                 say(agent, f'작업 포기: {t["item"]} 을 든 채라 남은 작업을 멈춥니다', 'error')
             else:
                 say(agent, f'작업 포기: {t["item"]} → {t["seat"]} ({bb.get("last_error", "")}), 다음 작업으로', 'warn')
-            record('giveup')
+            self._record(bb, t, 'giveup')
             bb['task'] = None
-        self.child.reset()
-        self.status = Status.RUNNING
-        return self.status
+        if bb['task'] is None and bb.get('holding') and not bb.get('abort'):
+            # 안전장치: 쥔 채로 다른 작업을 시작하지 않는다
+            bb['abort'], bb['abort_kind'] = f'{t["item"]} 을 든 채 작업이 끝남 — 사람 확인', 'holding'
 
     def halt(self):
         self.child.halt()
+
+
+class Replan(Node):
+    """리플랜 ② — 작업 결과가 나올 때마다(ForEachTask 안) 그리고 완료 확인 뒤(최상위 트리) 남은 일을 다시 짠다.
+    결과가 있으면 decide() 로 다음 할 일(bb['decision'])을 정하고, 남은 작업을 세계 모델로 다시 정렬하고, 시간·배터리 규칙을 본다.
+    replan.enabled=false 면 예전 방식 (같은 방법으로 max_attempts 번 → 포기, 순서 고정). 항상 SUCCESS (바로 끝난다)."""
+
+    def __init__(self, name, agent):
+        super().__init__(name)
+        self.type = 'Action'
+
+    @staticmethod
+    def apply(agent, bb):
+        res = bb.pop('last_result', None)
+        if res is not None:
+            d = decide(agent, bb, res)
+            bb['decision'] = d
+            t = res['task']
+            if d == 'defer':
+                why = ('식기함에 없음' if (res.get('fail') or {}).get('stage') == 'find' else f'{ko_seat(t["seat"])} 막힘')
+                note_replan(agent, bb, 'R-empty' if why == '식기함에 없음' else 'R-seat',
+                            f'{tkey(t)} 를 뒤로 미룸 ({why}), 다른 작업 먼저')
+        if replan_on() and bb.get('queue') is not None and not bb.get('abort'):
+            before = [tkey(t) for t in bb['queue']]
+            sort_queue(bb)
+            after = [tkey(t) for t in bb['queue']]
+            if before != after:
+                note_replan(agent, bb, 'order', '남은 순서 → ' + ', '.join(after))
+            if not bb.get('task') or bb.get('decision') in ('done', 'defer', 'giveup', 'giveup_item', 'giveup_seat', 'abort'):
+                done_s = time.monotonic() - bb['task_t0'] if bb.get('decision') == 'done' and bb.get('task_t0') else None
+                budget_check(agent, bb, done_s)
+
+    async def run(self, agent, bb):
+        if bb.get('order'):
+            Replan.apply(agent, bb)
+        self.status = Status.SUCCESS
+        return self.status
+
+
+class PlanAttempt(Node):
+    """리플랜 ① — 작업 서브트리 맨 앞. 이번 시도를 어떻게 할지 정해 bb['plan'] 에 쓴다:
+    {strategy, spot, approach, candidate_index, pre_actions}.
+      normal         보통대로 (첫 시도)
+      reapproach     팔이 접혔는지 확인(필요하면 접기) → 경유점(approach_alt 또는 backoff_m 뒤)으로 물러났다가 다시 들어와 맞추기
+      alt_approach   식기함 앞 이동이 실패했을 때: 경유점을 거쳐 다른 길로 들어오기
+      next_candidate 같은 후보에서 두 번 실패 → 그 후보를 bad_candidates 에 적고 다음 후보 (FindObject.candidate_index)
+      replace_only   아직 쥐고 있음 → 집기를 건너뛰고 자리에서 맞추기·놓기만 다시 (Holding)
+      probe          미뤄 둔 빈 물건: 한 번만 찾아보고 없으면 바로 포기
+    쥐고 있거나 모르는 상태, 중단·잠금에 대한 안전 규칙은 여기서 바꾸지 않는다. 항상 SUCCESS."""
+
+    def __init__(self, name, agent):
+        super().__init__(name)
+        self.type = 'Action'
+
+    async def run(self, agent, bb):
+        t = bb['task']
+        bb['last_fail'] = None
+        hist = bb.get('history', {}).get(tkey(t), [])
+        plan = {'strategy': 'normal', 'spot': spot_of(t['item']), 'approach': 'approach',
+                'candidate_index': 0, 'pre_actions': []}
+        if not replan_on():
+            plan['strategy'] = 'replace_only' if bb.get('holding') else 'normal'
+            bb['plan'] = plan
+            self.status = Status.SUCCESS
+            return self.status
+        plan['candidate_index'] = first_candidate(bb, t['item'])
+        last = hist[-1] if hist else None
+        if bb.get('holding'):
+            plan['strategy'] = 'replace_only'
+        elif t.get('probe'):
+            plan['strategy'] = 'probe'
+        elif last is not None and last['result'] == 'fail':
+            ladder = RP()['strategies'].get(last['stage'] or '', [])
+            used = {h['strategy'] for h in hist}
+            nxt = next((s for s in ladder if s not in used), 'normal')
+            plan['strategy'] = nxt
+            if nxt == 'next_candidate':
+                sup = bb['supply'][t['item']]
+                if last['candidate'] not in sup['bad_candidates']:
+                    sup['bad_candidates'].append(last['candidate'])
+                plan['candidate_index'] = first_candidate(bb, t['item'])
+        if plan['strategy'] in ('reapproach', 'alt_approach'):
+            plan['approach'] = spot_alt_pose(plan['spot'])[1] + ' 경유'
+            if plan['strategy'] == 'reapproach':
+                plan['pre_actions'] = ['fold']
+        bb['plan'] = plan
+        if plan['strategy'] not in ('normal', 'probe') and bb.get('last_planned') != (tkey(t), len(hist)):
+            bb['last_planned'] = (tkey(t), len(hist))
+            what = {'reapproach': f'팔 접기 확인 → {plan["approach"]}로 물러났다가 다시 들어와 맞추기',
+                    'alt_approach': f'{plan["approach"]}로 다른 길로 들어오기',
+                    'next_candidate': f'후보 {plan["candidate_index"]}번으로 바꿈 (안 되는 후보 {bb["supply"][t["item"]]["bad_candidates"]})',
+                    'replace_only': '쥔 채라 집기를 건너뛰고 자리에서 놓기만 다시'}[plan['strategy']]
+            note_replan(agent, bb, 'attempt', f'{tkey(t)} {len(hist) + 1}번째 시도 = {plan["strategy"]}: {what}'
+                                              + (f' (직전 실패: {last["stage"]})' if last else ''))
+        self.status = Status.SUCCESS
+        return self.status
 
 
 class ForceSuccess(Node):
@@ -519,6 +914,7 @@ class BatteryOk(Node):
         self._v = msg.data
 
     async def run(self, agent, bb):
+        bb['battery_v'] = self._v                      # 리플랜 R-budget 이 본다 (replan.battery_drop_v)
         if self._v is not None and self._v < CFG['battery_min_v']:
             bb['abort'], bb['abort_kind'] = f'배터리 부족 {self._v:.1f} V', 'battery'
             say(agent, f'배터리 부족 ({self._v:.1f} V < {CFG["battery_min_v"]} V) → 남은 작업 멈추고 홈으로', 'error')
@@ -555,14 +951,16 @@ class TimedAction(ActionWithROSAction):
     def __init__(self, name, agent, spec, key):
         super().__init__(name, agent, (spec, CFG['names'][key]))
         self.key = key
+        self.stage = key                  # 리플랜이 보는 실패 단계 이름 (GoTo·Align 은 nav_holder, align_seat 처럼 장소를 붙인다)
         self.timeout = float(CFG['timeouts_s'][key])
         self._t0 = None
         self._wait0 = None
         self._token = None
         self._stop_reason = None
 
-    def fail(self, agent, bb, reason):
+    def fail(self, agent, bb, reason, **extra):
         bb['last_error'] = f'{self.name}: {reason}'
+        bb['last_fail'] = dict({'stage': self.stage, 'reason': reason}, **extra)
         stage = bb.setdefault('stage_fail', {})          # 단계별 실패 횟수 (결과 기록용)
         stage[self.key] = stage.get(self.key, 0) + 1
         say(agent, f'{self.name} 실패: {reason}', 'warn')
@@ -585,6 +983,7 @@ class TimedAction(ActionWithROSAction):
             if why:
                 # 잠금이 걸렸거나 팔 상태를 모르면 명령을 보내지 않는다 (사람 확인 전)
                 bb['last_error'] = f'{self.name}: 명령 안 보냄 ({why})'
+                bb['last_fail'] = {'stage': 'blocked', 'reason': why}
                 say(agent, f'{self.name}: 움직이지 않음 — {why}', 'warn')
                 self.status = Status.FAILURE
                 return self.status
@@ -673,14 +1072,22 @@ class TimedAction(ActionWithROSAction):
 # ---------------------------------------------------------------- 단계별 노드 ----------------------------------------------------
 
 class GoTo(TimedAction):
-    """Nav2 목표점 이동. target: holder(식기함 앞) | seat(현재 작업의 자리 앞) | home."""
+    """Nav2 목표점 이동. target:
+      holder      이 물건의 식기함 앞 서는 자리 (bb['plan']['spot'] = holder_a/holder_b, places.yaml holder_spots. 없으면 holder)
+      holder_back 리플랜 reapproach/alt_approach 일 때만: 먼저 경유점(approach_alt 또는 backoff_m 뒤)으로. 그 밖에는 움직이지 않고 SUCCESS
+      seat        현재 작업의 자리 앞 | home 홈"""
 
     def __init__(self, name, agent, target='holder'):
         super().__init__(name, agent, NavigateToPose, 'nav')
         self.target = target
         self.name = f'GoTo[{target}]'
+        self.stage = 'nav_' + {'holder_back': 'holder'}.get(target, target)
 
     def skip_motion(self, agent, bb):
+        if self.target == 'holder_back':
+            plan = bb.get('plan') or {}
+            if plan.get('strategy') not in ('reapproach', 'alt_approach'):
+                return Status.SUCCESS
         if self.target == 'home' and bb.get('order'):
             if bb.get('holding') is not False:
                 say(agent, '물건을 쥐었거나 쥐었는지 몰라 홈으로 가지 않고 제자리에서 멈춥니다 — 사람 확인', 'error')
@@ -692,14 +1099,22 @@ class GoTo(TimedAction):
         return None
 
     def _build_goal(self, agent, bb):
+        label = self.target
         if self.target == 'seat':
             p = seat_entry(bb['task']['seat'])['approach']
+        elif self.target in ('holder', 'holder_back'):
+            spot = (bb.get('plan') or {}).get('spot') or spot_of(bb['task']['item'])
+            if self.target == 'holder':
+                p, label = spot_pose(spot), spot
+            else:
+                p, how = spot_alt_pose(spot)
+                label = f'{spot} 경유점 ({how})'
         else:
             p = PLACES[self.target]
         goal = NavigateToPose.Goal()
         goal.pose = make_pose(p)
         goal.pose.header.stamp = agent.ros_bridge.node.get_clock().now().to_msg()
-        say(agent, f'이동: {self.target} ({p["x"]:.2f}, {p["y"]:.2f}, {p.get("yaw_deg", 0):.0f}°)')
+        say(agent, f'이동: {label} ({float(p["x"]):.2f}, {float(p["y"]):.2f}, {float(p.get("yaw_deg", 0)):.0f}°)')
         return goal
 
 
@@ -710,13 +1125,17 @@ class Align(TimedAction):
         super().__init__(name, agent, AlignToStation, 'align')
         self.target = target
         self.name = f'Align[{target}]'
+        self.stage = f'align_{target}'
 
     def skip_motion(self, agent, bb):
         return None if CFG['use_align'] else Status.SUCCESS
 
     def _build_goal(self, agent, bb):
         goal = AlignToStation.Goal()
-        goal.station = bb['task']['seat'] if self.target == 'seat' else self.target
+        if self.target == 'seat':
+            goal.station = bb['task']['seat']
+        else:   # 식기함: 서는 자리 이름 (holder_a / holder_b, 없으면 holder)
+            goal.station = (bb.get('plan') or {}).get('spot') or spot_of(bb['task']['item'])
         return goal
 
     def judge(self, result, agent, bb):
@@ -730,23 +1149,51 @@ class FindObject(TimedAction):
     def __init__(self, name, agent):
         super().__init__(name, agent, FindObject_, 'find')
 
+    def on_send(self, agent, bb):
+        bb['arm_folded'] = False                       # 팔 카메라를 움직인다
+
     def _build_goal(self, agent, bb):
         bb['object_pose'] = None
         goal = FindObject_.Goal()
         goal.object = bb['task']['item']
+        goal.candidate_index = int((bb.get('plan') or {}).get('candidate_index', 0))
         return goal
 
     def judge(self, result, agent, bb):
+        item = bb['task']['item']
+        sup = bb.get('supply', {}).get(item)
+        if sup is not None and result.candidates_total:
+            sup['candidates_total'] = int(result.candidates_total)
         if not result.found:
-            return self.fail(agent, bb, f'{bb["task"]["item"]} 못 찾음 ({result.message})')
+            if result.item_absent and sup is not None:
+                # 세계 모델: 식기함에 없다는 보고. empty_after 번이면 "비었음" → 사람에게 한 번 채워 달라고 하고 그 물건을 뒤로 미룬다
+                sup['not_found_count'] += 1
+                if rule_on('empty') and sup['not_found_count'] >= int(RP()['empty_after']) and sup['status'] != 'empty':
+                    sup['status'] = 'empty'
+                    if not sup['told']:
+                        sup['told'] = True
+                        name = ko_item(item)
+                        ask_help(agent, bb, f'식기함에 {josa(name, "이가")} 없습니다. {josa(name, "을를")} 식기함에 채워 주세요.')
+                        note_replan(agent, bb, 'R-empty', f'{name} 없음 {sup["not_found_count"]}번 → 비었음으로 보고 {name} 작업을 모두 맨 뒤로')
+            return self.fail(agent, bb, f'{item} 못 찾음 ({result.message}{", 식기함에 없음" if result.item_absent else ""})',
+                             absent=bool(result.item_absent))
+        if sup is not None:
+            if sup['status'] == 'empty':
+                note_replan(agent, bb, 'R-empty', f'{ko_item(item)} 다시 보임 → 채워졌다고 보고 보통대로 진행')
+                bb['task'].pop('probe', None)
+            sup['status'], sup['not_found_count'] = 'available', 0
         bb['object_pose'] = result.pose
-        say(agent, f'찾음: {bb["task"]["item"]} (확신도 {result.confidence:.2f})')
+        say(agent, f'찾음: {item} (후보 {(bb.get("plan") or {}).get("candidate_index", 0)}번/{result.candidates_total or "?"}개, '
+                   f'확신도 {result.confidence:.2f})')
         return Status.SUCCESS
 
 
 class PickObject(TimedAction):
     def __init__(self, name, agent):
         super().__init__(name, agent, PickObject_, 'pick')
+
+    def on_send(self, agent, bb):
+        bb['arm_folded'] = False
 
     def _build_goal(self, agent, bb):
         goal = PickObject_.Goal()
@@ -778,6 +1225,9 @@ class PlaceObject(TimedAction):
     def __init__(self, name, agent):
         super().__init__(name, agent, PlaceObject_, 'place')
 
+    def on_send(self, agent, bb):
+        bb['arm_folded'] = False
+
     def _build_goal(self, agent, bb):
         t = bb['task']
         goal = PlaceObject_.Goal()
@@ -800,6 +1250,7 @@ class PlaceObject(TimedAction):
             return self.fail(agent, bb, f'놓기 실패, 손은 비었음 ({result.message})')
         if result.holding_object:
             return self.fail(agent, bb, '놓기 성공이라는데 아직 쥐고 있다고 보고함')
+        bb['arm_folded'] = True                        # 놓기 서버는 팔을 이동 자세로 접고 끝낸다 (PlaceObject.action)
         return Status.SUCCESS
 
     def state_unknown(self, agent, bb):
@@ -817,9 +1268,11 @@ class SafeArm(Node):
       그 뒤로는 사람 확인 전까지 주행·다시 시도·다른 팔 동작을 하지 않는다.
     - 잠금이 이미 걸려 있으면 아무 명령도 보내지 않고 FAILURE."""
 
-    def __init__(self, name, agent):
+    def __init__(self, name, agent, when=None):
         super().__init__(name)
         self.type = 'Action'
+        # when="pre_fold": 리플랜 reapproach 앞에서만, 팔이 접힌 것이 확인 안 됐을 때만 접는다 (그 밖에는 바로 SUCCESS)
+        self.when = when
         node = agent.ros_bridge.node
         self.clients = {k: node.create_client(Trigger, CFG['names'][k]) for k in ('fold', 'carry')}
         self._future = None
@@ -835,6 +1288,7 @@ class SafeArm(Node):
     def _ok(self, bb):
         self._reset()
         bb['arm_state'] = 'ok'
+        bb['arm_folded'] = self._key == 'fold'
         self.status = Status.SUCCESS
         return self.status
 
@@ -857,6 +1311,11 @@ class SafeArm(Node):
     async def run(self, agent, bb):
         MOTION.poll(agent, bb)
         now = time.monotonic()
+        if self._future is None and self.when == 'pre_fold' and self._t0 is None:
+            plan = bb.get('plan') or {}
+            if 'fold' not in plan.get('pre_actions', []) or bb.get('arm_folded') or bb.get('holding') is not False:
+                self.status = Status.SUCCESS
+                return self.status
         if self._future is None:
             why = blocked_reason(bb)
             if why:
@@ -911,7 +1370,8 @@ class CheckAndRequeue(Node):
         self._i, self._future, self._t0, self._missing = 0, None, None, []
 
     async def run(self, agent, bb):
-        if bb.get('abort') or bb.get('round', 0) >= CFG['recheck_rounds']:
+        if bb.get('abort') or bb.get('round', 0) >= CFG['recheck_rounds'] or bb.get('budget_out'):
+            # 중단, 이미 확인함, 또는 시간·배터리 때문에 작업을 뺐으면 (R-budget) 다시 가져오지 않는다
             self.status = Status.SUCCESS
             return self.status
         now = time.monotonic()
@@ -952,13 +1412,34 @@ class CheckAndRequeue(Node):
                 return self.status
         bb['round'] = bb.get('round', 0) + 1
         if self._missing:
-            say(agent, '완료 확인: 빠진 것 ' + ', '.join(f'{m["item"]}@{m["seat"]}' for m in self._missing) + ' → 다시 가져옴')
-            bb['queue'] += self._missing
+            say(agent, '완료 확인: 빠진 것 ' + ', '.join(f'{m["item"]}@{m["seat"]}' for m in self._missing))
+            self.requeue(agent, bb, self._missing)
         else:
             say(agent, '완료 확인: 모든 자리 세트 있음')
         self._reset_state()
         self.status = Status.SUCCESS
         return self.status
+
+    @staticmethod
+    def requeue(agent, bb, missing):
+        """R-requeue: 빠진 작업을 같은 리플랜 규칙으로 다시 넣는다. 시도 기록(history)은 이어서 쓰고, 시도는 recheck_attempts 번.
+        식기함에 없어서 포기한 물건, 갈 수 없어 포기한 자리, 시간 때문에 뺀 작업은 다시 넣지 않는다. 순서는 뒤따르는 Replan 이 정한다."""
+        if not rule_on('requeue'):
+            bb['queue'] += missing          # 예전 방식: 그대로 뒤에 붙이고 max_attempts 번
+            say(agent, '완료 확인: 빠진 것을 다시 가져옴')
+            return
+        add, skip = [], []
+        for m in missing:
+            if bb['supply'].get(m['item'], {}).get('gave_up') or bb['seat_state'].get(m['seat'], {}).get('gave_up') \
+                    or any(d['item'] == m['item'] and d['seat'] == m['seat'] for d in bb.get('dropped', [])):
+                skip.append(m)
+            else:
+                add.append(dict(m, max_attempts=int(RP()['recheck_attempts']), requeued=True))
+        bb['queue'] += add
+        if add or skip:
+            note_replan(agent, bb, 'R-requeue', '완료 확인 뒤 다시 넣음: ' + (', '.join(tkey(m) for m in add) or '없음')
+                        + (f' / 다시 안 넣음(포기한 물건·자리): {", ".join(tkey(m) for m in skip)}' if skip else '')
+                        + f' (작업마다 {RP()["recheck_attempts"]}번, 안 쓴 방법부터)')
 
     def halt(self):
         self._reset_state()
@@ -1004,15 +1485,33 @@ class ReportDone(Node):
             ask_help(agent, bb, f'작업을 멈췄습니다. 이유: {bb["abort"]}. 로봇 팔과 물건을 확인해 주세요.')
         if LATCH['reason']:
             say(agent, f'잠금 중: 사람 확인 신호({CFG["names"]["human_ok"]}) 전에는 새 주문을 받지 않습니다', 'warn')
+        groups = {}
         for f in bb.get('failed', []):
             if f.get('reason') == bb.get('abort'):
                 continue
-            ask_help(agent, bb, f'{ko_seat(f["seat"])}에 {ko_item(f["item"])}을(를) 놓지 못했습니다. '
-                                f'{ko_item(f["item"])}을(를) 직접 놓아 주세요.')
+            r = f.get('reason', '')
+            if r.startswith('식기함에') or r.endswith('갈 수 없음'):
+                groups.setdefault(r, []).append(f)      # 같은 이유는 한 문장으로 묶는다
+                continue
+            name = ko_item(f['item'])
+            ask_help(agent, bb, f'{ko_seat(f["seat"])}에 {josa(name, "을를")} 놓지 못했습니다. {josa(name, "을를")} 직접 놓아 주세요.')
+        for r, fs in groups.items():
+            if r.startswith('식기함에'):
+                name = ko_item(fs[0]['item'])
+                ask_help(agent, bb, f'식기함에 {josa(name, "이가")} 없어 {", ".join(ko_seat(f["seat"]) for f in fs)}에 '
+                                    f'{josa(name, "을를")} 놓지 못했습니다. {josa(name, "을를")} 직접 놓아 주세요.')
+            else:
+                names = ', '.join(ko_item(f['item']) for f in fs)
+                ask_help(agent, bb, f'{ko_seat(fs[0]["seat"])}로 가는 길이 막혀 {josa(names, "을를")} 놓지 못했습니다. '
+                                    f'길을 막은 물건을 치우고 직접 놓아 주세요.')
+        if bb.get('dropped'):
+            what = ', '.join(f'{ko_seat(d["seat"])} {ko_item(d["item"])}' for d in bb['dropped'])
+            ask_help(agent, bb, f'시간이 모자라 {josa(what, "은는")} 놓지 않았습니다. 직접 놓아 주세요.')
         sc = self.score(bb)
         failed = '; '.join(f'{f["item"]}@{f["seat"]}({f.get("reason", "")})' for f in bb.get('failed', []))
         say(agent, f'MISSION_DONE 주문 "{bb.get("order")}": 성공 {len(bb.get("done", []))}개, 실패 {len(bb.get("failed", []))}개, '
-                   f'{dt:.0f} s, 점수 {sc["total"]}, 도움 요청 {len(bb.get("helps", []))}회'
+                   f'{dt:.0f} s, 점수 {sc["total"]}, 도움 요청 {len(bb.get("helps", []))}회, 리플랜 {len(bb.get("replans", []))}회'
+                   + (f', 뺀 작업 {len(bb["dropped"])}개' if bb.get('dropped') else '')
                    + (f', 중단: {bb["abort"]}' if bb.get('abort') else '') + (f' | 실패: {failed}' if failed else ''))
         self.write_log(agent, bb, dt, sc)
         self.status = Status.SUCCESS
@@ -1029,6 +1528,10 @@ class ReportDone(Node):
             's_per_seat': round(dt / max(1, len(bb.get('seats', []))), 1), 'helps': bb.get('helps', []),
             'drops': bb.get('drops', 0), 'stage_fail': bb.get('stage_fail', {}), 'score': sc, 'tasks': bb.get('records', []),
             'abort_kind': bb.get('abort_kind'), 'arm_state': bb.get('arm_state'), 'latch': LATCH['reason'],
+            # 리플랜 (11/16): 결정 목록(시각 포함), 시간·배터리로 뺀 작업(실패와 따로), 세계 모델 요약
+            'replan_enabled': replan_on(), 'order_mode': RP().get('order') if replan_on() else 'item_first',
+            'replans': bb.get('replans', []), 'dropped': bb.get('dropped', []),
+            'supply': bb.get('supply', {}), 'seat_state': bb.get('seat_state', {}),
         }
         try:
             d = os.path.expanduser(CFG['log_dir'])

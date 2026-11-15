@@ -2,7 +2,8 @@
 # 방향과 거리를 맞춘다 (11/11 결정, ADR-9). 목표: 식탁·식기함과 5 cm (바퀴 바깥면 기준), 테이프와 나란히.
 # 모방학습 정책은 시범과 같은 위치(±2~3 cm, 같은 방향)에서만 믿을 수 있어서, Nav2 정밀도(5~10 cm)만으로는 부족하다.
 # 식기함("holder")에서는 물건이 항상 LIMO의 같은 쪽(시범과 같은 방향)에 오게 맞춘다. 반대쪽이면 정책이 못 집는다 (11/11 결정).
-# station: "holder" | 자리 이름 (예: "table1_seat2")
+# station: 서는 자리 이름. 식기함 앞은 "holder_a"(접시 쪽) | "holder_b"(수저 쪽) (ADR-9 6번, places.yaml holder_spots).
+#          places.yaml 에 holder_spots 가 없으면 예전처럼 "holder". 식탁은 자리 이름 (예: "table1_seat2")
 string station
 ---
 bool success
