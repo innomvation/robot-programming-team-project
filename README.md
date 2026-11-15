@@ -61,8 +61,8 @@ flowchart TD
 | 이동 (Nav2)·위치 맞추기 | 권혁신 | 아직 — 실물은 거리 명령 이동만 확인, Nav2 목표점·테이프 맞추기는 미구현 | [#40](https://github.com/innomvation/robot-programming-team-project/pull/40) 시나리오 표 (열림) |
 | 인식 — 의자·식탁 | 김정후 | 됨 (시뮬 카메라 영상에 박스 표시, 사전학습 YOLO) | [#18](https://github.com/innomvation/robot-programming-team-project/pull/18) |
 | 인식 — 접시·컵·젓가락 | 김정후 | 진행 중 — 모델·노드 PR 열림, 실물 성능 미검증 | [#46](https://github.com/innomvation/robot-programming-team-project/pull/46) · [#43](https://github.com/innomvation/robot-programming-team-project/pull/43) · [#37](https://github.com/innomvation/robot-programming-team-project/pull/37) (열림) |
-| 집기 — 컵·접시 (ACT) | 송우주 (서버: 김정후) | 진행 중 — 실물 첫 자율 실행에서 접시 1회 집음, 컵 실패 (11/11) | [#44](https://github.com/innomvation/robot-programming-team-project/pull/44) · [#49](https://github.com/innomvation/robot-programming-team-project/pull/49) (열림) |
-| 집기 — 숟가락·젓가락 (ACT) | 유하민 (서버: 김정후) | 아직 — 저장소에 수저 시범 기록 없음 (확인 필요) | [#40](https://github.com/innomvation/robot-programming-team-project/pull/40) 4주차 일정 |
+| 집기 — 컵·접시 (ACT) | 송우주 (서버: 김정후) | 진행 중 — 11/11 실물 첫 자율 실행에서 접시 1회 집음, 컵 실패. 11/13 시범(물건당 21개)으로 11/14에 다시 학습, 실물 성공률은 아직 안 잼 | [#44](https://github.com/innomvation/robot-programming-team-project/pull/44) · [#49](https://github.com/innomvation/robot-programming-team-project/pull/49) (열림), 11/14 학습 결과는 저장소 밖(팀 Discord) |
+| 집기 — 숟가락·젓가락 (ACT) | 유하민 (서버: 김정후) | 진행 중 — 11/13 시범(물건당 21개)으로 11/14에 학습, 실물 성공률은 아직 안 잼 | 11/14 학습 결과는 저장소 밖(팀 Discord). 저장소 기록은 확인 필요 |
 | 놓기 | 김정후 (자리 좌표: 권혁신) | 아직 — 놓기 서버 없음. 스크립트로 컵 자리에 놓기는 실물 1회 (11/3) | [11/3 기록](docs/status/2026-11-03.md) |
 | 완료 확인 | 김정후 | 아직 — 미구현 | [#40](https://github.com/innomvation/robot-programming-team-project/pull/40) 시나리오 표 |
 | 시뮬 (Webots) | 권혁신 | 됨 — 정해진 동작으로 집기·이동·놓기, 2자리 세팅 5번 중 2번 성공 (10/30) | [#17](https://github.com/innomvation/robot-programming-team-project/pull/17) · [#28](https://github.com/innomvation/robot-programming-team-project/pull/28) · [#48](https://github.com/innomvation/robot-programming-team-project/pull/48) |
