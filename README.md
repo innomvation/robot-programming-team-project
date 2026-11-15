@@ -28,10 +28,10 @@ ROS 버전이 둘인 이유: LIMO 로봇 안은 Humble이고, OMX-F 공식 패�
 1. **주문 받기** — 노트북에서 "3번 테이블 2명" 입력 (터미널 명령 → ROS 토픽 `/ts/order`)
 2. **식기함으로 이동** — 지도 위 목표점까지 스스로 주행 (Nav2: ROS 표준 자율주행 도구)
 3. **위치 맞추기** — 바닥의 노란 테이프를 앞 카메라로 보고 식기함과 5 cm 거리·방향을 맞춤 (`AlignToStation`, [ADR-9](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/adr/README.md))
-4. **찾기** — 팔 카메라로 목표 식기를 찾아 3D 위치 계산 (YOLO 물체 탐지 + 깊이)
+4. **찾기** — 그리퍼 위 소형 USB 카메라(손목 카메라)로 목표 식기를 찾는다. 이 카메라에는 깊이가 없어서, YOLO로 찾은 위치를 높이를 아는 평면에 투영해 3D 위치를 계산한다 (YOLO 물체 탐지 + 평면 투영, 카메라-팔 보정 필요. [설계 개요 최신판](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/design/overview.md) "기술 스택"). LIMO 본체의 앞 깊이 카메라는 식탁 찾기(ADR-2)와 위치 맞추기에 쓴다. 같은 문서의 시나리오 5단계에는 아직 "2D 박스 + 깊이 → 3D"라고 적혀 있어 확인 필요
 5. **집기** — 물건마다 따로 배운 동작으로 집어 듦. 순서는 접시 → 컵 → 수저 (ACT 모방학습: 사람이 리더 팔로 보여 준 시범을 따라 하도록 학습한 모델)
 6. **자리로 이동** — 집은 채로 식탁 옆 자리 앞까지 주행 (Nav2 + 팔 이동 자세 유지)
-7. **놓기** — 계산한 자리 위치(1인 40×30 cm, 접시 가운데·수저 오른쪽·컵 왼쪽 위)에 방향을 맞춰 놓음 (자리 좌표 계산, ADR-3·ADR-8)
+7. **놓기** — 계산한 자리 위치(접시 가운데·수저 오른쪽·컵 왼쪽 위)에 방향을 맞춰 놓음 (자리 좌표 계산, ADR-3·ADR-8). 1인 자리 크기는 ADR-3(최종 식탁 80×60 cm 기준)이 40×30 cm, [ADR-8](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/adr/README.md) 11/2 변경이 "약 40 × 40 cm"(11/5 데모용 간이 식탁을 잰 값, 설계 개요 표)라서 최종 시연 값은 확인 필요
 8. **완료 확인·복귀** — 자리마다 빠진 식기가 없는지 보고 빠진 것만 다시 놓은 뒤 홈으로 (YOLO 세트 확인 + Nav2)
 
 이 순서 전체와 실패 처리(다시 시도, 다음 물건으로 넘어가기, 사람 부르기)는 **Behavior Tree**(작업 순서를 나무 모양으로 묶는 방법, py_bt_ros)가 맡는다. 반면 실제 이동·찾기·집기·놓기는 각 담당자가 만드는 ROS 액션 서버가 한다. 출처: [설계 개요 최신판](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/design/overview.md), [BT README](https://github.com/innomvation/robot-programming-team-project/blob/feature/bt-table-setting/table_setting_ws/src/ts_task_manager/README.md) (둘 다 아직 `dev`에 안 합쳐진 PR 브랜치).
@@ -40,12 +40,12 @@ ROS 버전이 둘인 이유: LIMO 로봇 안은 Humble이고, OMX-F 공식 패�
 flowchart TD
     order["노트북: 주문 입력"] --> bt["작업 관리: Behavior Tree"]
     bt --> nav["이동: Nav2 + 위치 맞추기"]
-    bt --> find["찾기: YOLO + 깊이"]
+    bt --> find["찾기: YOLO + 평면 투영"]
     bt --> pick["집기: ACT 모방학습"]
     bt --> place["놓기: 자리 좌표 계산"]
     bt --> check["완료 확인: YOLO 세트 수"]
     nav --> limo["LIMO PRO: 바퀴, 라이다, 앞 깊이 카메라"]
-    find --> cam["손목 카메라"]
+    find --> cam["손목 USB 카메라 (깊이 없음)"]
     pick --> arm["OMX-F 팔: LIMO 위 Docker"]
     place --> arm
     pick -.-> gpu["데스크탑 GPU: 학습한 모델 계산"]
@@ -59,14 +59,14 @@ flowchart TD
 |---|---|---|---|
 | 전체 순서 (BT) | 권혁신 | 진행 중 — 가짜 서버로 처음부터 끝까지 확인, 진짜 서버 연결 전 | [#45](https://github.com/innomvation/robot-programming-team-project/pull/45) (열림) |
 | 이동 (Nav2)·위치 맞추기 | 권혁신 | 아직 — 실물은 거리 명령 이동만 확인, Nav2 목표점·테이프 맞추기는 미구현 | [#40](https://github.com/innomvation/robot-programming-team-project/pull/40) 시나리오 표 (열림) |
-| 인식 — 의자·식탁 | 김정후 | 됨 (시뮬 카메라 영상에 박스 표시, 사전학습 YOLO) | [#18](https://github.com/innomvation/robot-programming-team-project/pull/18) |
-| 인식 — 접시·컵·젓가락 | 김정후 | 진행 중 — 모델·노드 PR 열림, 실물 성능 미검증 | [#46](https://github.com/innomvation/robot-programming-team-project/pull/46) · [#43](https://github.com/innomvation/robot-programming-team-project/pull/43) · [#37](https://github.com/innomvation/robot-programming-team-project/pull/37) (열림) |
-| 집기 — 컵·접시 (ACT) | 송우주 (서버: 김정후) | 진행 중 — 11/11 실물 첫 자율 실행에서 접시 1회 집음, 컵 실패. 11/13 시범(물건당 21개)으로 11/14에 다시 학습, 실물 성공률은 아직 안 잼 | [#44](https://github.com/innomvation/robot-programming-team-project/pull/44) · [#49](https://github.com/innomvation/robot-programming-team-project/pull/49) (열림), 11/14 학습 결과는 저장소 밖(팀 Discord) |
+| 인식 — 의자·식탁 | 김정후 | 됨 (시뮬 카메라 영상에 박스 표시, 사전학습 YOLO) | [#18](https://github.com/innomvation/robot-programming-team-project/pull/18) (합쳐짐) |
+| 인식 — 접시·컵·젓가락 | 김정후 | 진행 중 — 모델·노드 PR 열림, 실물 성능 미검증 | [#46](https://github.com/innomvation/robot-programming-team-project/pull/46) (열림) · [#43](https://github.com/innomvation/robot-programming-team-project/pull/43) (열림) · [#37](https://github.com/innomvation/robot-programming-team-project/pull/37) (열림) |
+| 집기 — 컵·접시 (ACT) | 송우주 (서버: 김정후) | 진행 중 — 11/11 실물 첫 자율 실행에서 접시 1회 집음, 컵 실패. 11/13 시범(물건당 21개)으로 11/14에 다시 학습, 실물 성공률은 아직 안 잼 | [#44](https://github.com/innomvation/robot-programming-team-project/pull/44) (합쳐짐, 11/11 `dev`) · [#49](https://github.com/innomvation/robot-programming-team-project/pull/49) (열림), 11/14 학습 결과는 저장소 밖(팀 Discord) |
 | 집기 — 숟가락·젓가락 (ACT) | 유하민 (서버: 김정후) | 진행 중 — 11/13 시범(물건당 21개)으로 11/14에 학습, 실물 성공률은 아직 안 잼 | 11/14 학습 결과는 저장소 밖(팀 Discord). 저장소 기록은 확인 필요 |
 | 놓기 | 김정후 (자리 좌표: 권혁신) | 아직 — 놓기 서버 없음. 스크립트로 컵 자리에 놓기는 실물 1회 (11/3) | [11/3 기록](docs/status/2026-11-03.md) |
-| 완료 확인 | 김정후 | 아직 — 미구현 | [#40](https://github.com/innomvation/robot-programming-team-project/pull/40) 시나리오 표 |
-| 시뮬 (Webots) | 권혁신 | 됨 — 정해진 동작으로 집기·이동·놓기, 2자리 세팅 5번 중 2번 성공 (10/30) | [#17](https://github.com/innomvation/robot-programming-team-project/pull/17) · [#28](https://github.com/innomvation/robot-programming-team-project/pull/28) · [#48](https://github.com/innomvation/robot-programming-team-project/pull/48) |
-| 실물 연결 | 권혁신 | 진행 중 — 시뮬 코드로 실물 바퀴·팔 구동, 컵 1개 옮기기 55.7 s (11/3). 데스크탑 BT ↔ LIMO 연결은 미확인 | [#27](https://github.com/innomvation/robot-programming-team-project/pull/27) · [#32](https://github.com/innomvation/robot-programming-team-project/pull/32) |
+| 완료 확인 | 김정후 | 아직 — 미구현 | [#40](https://github.com/innomvation/robot-programming-team-project/pull/40) 시나리오 표 (열림) |
+| 시뮬 (Webots) | 권혁신 | 됨 — 정해진 동작으로 집기·이동·놓기, 2자리 세팅 5번 중 2번 성공 (10/30) | [#17](https://github.com/innomvation/robot-programming-team-project/pull/17) · [#28](https://github.com/innomvation/robot-programming-team-project/pull/28) · [#48](https://github.com/innomvation/robot-programming-team-project/pull/48) (모두 합쳐짐) |
+| 실물 연결 | 권혁신 | 진행 중 — 시뮬 코드로 실물 바퀴·팔 구동, 컵 1개 옮기기 55.7 s (11/3). 데스크탑 BT ↔ LIMO 연결은 미확인 | [#27](https://github.com/innomvation/robot-programming-team-project/pull/27) · [#32](https://github.com/innomvation/robot-programming-team-project/pull/32) (모두 합쳐짐) |
 
 날짜별 자세한 경과는 [진행 기록 목록](docs/status/README.md)에 있다.
 
