@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | S1 | 실패하면 다시 시도, 그래도 안 되면 건너뛰고 마지막에 다시 가져오기 | ✅ | BT `ForEachTask`, `CheckAndRequeue` (PR #45) | RoboCup 규정 "skip or defer subtasks" https://github.com/RoboCupAtHome/RuleBook/blob/master/pages/general_rules/ContinueRules.tex |
 | S2 | 모든 기다림에 시간 제한 | ✅ | BT `timeouts_s` (PR #45) | Pudu 서빙로봇 180초 자동 완료 https://academy.pudutech.com/en/docs/bei-la-cao-zuo-zhi-nan |
-| S3 | 도움 요청은 무엇을 해 달라고 구체적으로 말하기 | ✅ 문장 발행 / ⬜ 스피커 노드 | BT `ask_help` → `/ts/say` (PR #45) | 구체적 요청이 더 효과적 https://roboticsproceedings.org/rss10/p24.html |
+| S3 | 도움 요청은 무엇을 해 달라고 구체적으로 말하기 | ✅ 문장 발행 / ⬜ 스피커 (담당 송우주, 아래 1-1) | BT `ask_help` → `/ts/say` (PR #45) | 구체적 요청이 더 효과적 https://roboticsproceedings.org/rss10/p24.html |
 | S4 | 도움을 받은 뒤 끝났는지 로봇이 확인 | ⬜ | BT (완료 확인 서버 필요) | RoboCup 규정 "must not assume success without confirmation" (S1과 같은 파일) |
 | S5 | 주문마다 결과 기록: 성공률, 자리당 시간, 도움 횟수, 단계별 실패 | ✅ | BT `ReportDone` → `~/.ros/ts_runs/runs.jsonl` (PR #45) | https://ar5iv.labs.arxiv.org/html/2401.01474 , https://ar5iv.labs.arxiv.org/html/2105.03242 |
 | S6 | 자체 채점표: 집기 +50, 놓기 +100, 전부 성공 +250, 도움 −100, 놓다가 실패 −40 (임시) | ✅ | BT 설정 `score` (PR #45) | RoboCup Set the Table 채점표 https://github.com/RoboCupAtHome/RuleBook/blob/master/scoresheets/old/SetTable.tex |
@@ -22,6 +22,16 @@
 | S11 | 벽 있는 바구니로 한 자리 4개를 한 번에 나르기 | ❓ 보류 (11/29쯤 다시 봄) | - | RoboCup 쟁반 가산점 https://github.com/RoboCupAtHome/RuleBook/blob/master/scoresheets/old/Restaurant.tex |
 | S12 | 수저를 손잡이가 일정한 방향으로 나오게 꽂는 거치대 | ❓ (지금 결정은 방향 고정 안 함. 숟가락이 계속 안 되면 다시 봄) | 식기함 | PR2도 숟가락에서 가장 많이 실패 https://ar5iv.labs.arxiv.org/html/2011.09792 |
 
+### 1-1. 스피커 (담당: 송우주 — 설치와 설계 전부, 11/16 팀장 결정)
+
+로봇이 말로 안내하는 부분 전체를 송우주가 맡는다: 스피커를 LIMO에 다는 것, 소리를 내는 프로그램, 무슨 말을 언제 할지.
+
+- **BT와 맞출 것은 토픽 하나다.** BT가 `/ts/say` (std_msgs/String)로 말할 문장을 보낸다. 스피커 쪽은 이 토픽을 받아 소리로 낸다. 지금 BT가 보내는 것은 도움 요청 문장뿐이다 (예: "1번 테이블 2번 자리에 숟가락을(를) 놓지 못했습니다. 숟가락을(를) 직접 놓아 주세요.").
+- **정해야 하는 것 (송우주):** 글을 소리로 바꾸는 방법 (설계 문서의 후보는 로봇에서 인터넷 없이 도는 espeak·Piper), 스피커와 USB 사운드카드를 LIMO 어디에 달지, 소리 크기, 문장이 겹칠 때 처리 (기다렸다 말하기 / 끊고 새로 말하기), 말할 문장 목록 (주문 확인, 세팅 시작, 세팅 완료, 사람이 가까이 있을 때, 도움 요청).
+- **BT 쪽에서 추가로 보낼 문장** (주문 확인, 시작, 완료 등)은 문장 목록이 정해지면 권혁신이 BT에 넣는다.
+- **주의:** LIMO 안의 `wego_ws`는 고치지 않는다. 우리 코드는 `table_setting_ws/` 아래에 둔다. 실물 로봇은 팀장이 있을 때만 움직인다.
+- **근거:** 서빙로봇도 도착·오류를 소리로 알린다 https://academy.pudutech.com/en/docs/bei-la-cao-zuo-zhi-nan , 사람 가까이에서는 소리가 필요하다는 현장 의견 https://fpciw.org/wp-content/uploads/sites/15/2022/09/Bear-Robotics-White-Paper-FINAL.pdf
+
 ## 2. 모방학습 (집기)
 
 | # | 적용할 것 | 상태 | 어디에 | 근거 |
@@ -29,7 +39,7 @@
 | L1 | 쥐는 세기 통일: 닫을 때는 항상 끝까지 (명령 −0.14) | ✅ 결정·공지 / 🔧 학습 비교 중 | ADR-9 13번, `arm_provisional.yaml` | 그리퍼 두 값 처리 https://ar5iv.labs.arxiv.org/html/2311.16098 |
 | L2 | 끝 자세는 정해진 동작으로 (11/13 시범 중간값), 모델은 집어서 드는 데까지 | ✅ 결정 / ⬜ 실물 확인 | ADR-9 14번 | 모델 + 정해진 동작 https://arxiv.org/html/2506.18825v1 |
 | L3 | 시험 방법 고정: 물건당 20회, 단계별 채점, 성공 기준, 실패 종류 기록 | 🔧 초안 있음 (PPO 작업 폴더 `docs/design/imitation_test_protocol.md`) / ❓ 숫자 확인 (40초, 2초, 2 cm·3°) | PR 예정 | https://arxiv.org/abs/2409.09491 |
-| L4 | 시범 규칙: 같은 시작 자세, 1초 안에 출발, 멈춤 없이 한 번에, 10~15초, 사람이 화면에 안 나오게, 녹화에 물건 이름 | ⬜ 공지 필요 | Discord 공지, `ts_imitation` README | https://huggingface.co/docs/lerobot/il_robots |
+| L4 | 시범 규칙: 같은 시작 자세, 1초 안에 출발, 멈춤 없이 한 번에, 쥐면 바로 들기, 10~15초, 사람이 화면에 안 나오게, 녹화에 물건 이름 | ⬜ 공지 필요 | Discord 공지, `ts_imitation` README | https://huggingface.co/docs/lerobot/il_robots |
 | L5 | 느리거나 다시 잡은 시범 빼기 (움직인 시간이 중앙값의 1.5배 초과 또는 멈춤 합 5초 초과) | 🔧 도구 있음, 비교 학습 중 | PPO 작업 폴더 | https://www.figure.ai/news/helix-logistics |
 | L6 | 더 오래 학습하고 중간 저장 모델 중에서 고르기, 예측 길이(chunk) 비교 | 🔧 비교 학습 중 (8만 스텝) | PPO 세션 | https://docs.google.com/document/d/1FVIZfoALXg_ZkYKaYVh-qOlaXveq5CtvJHXkY25eYhs |
 | L7 | 평가 기준선에 "직전 명령 반복" 넣기, 닫는 시점 차이와 집는 구간 오차 보기 | 🔧 | PPO 세션 | 11/16 독립 검증 결과 |
