@@ -15,7 +15,7 @@
 | S4 | 도움을 받은 뒤 끝났는지 로봇이 확인 | ⬜ | BT (완료 확인 서버 필요) | RoboCup 규정 "must not assume success without confirmation" (S1과 같은 파일) |
 | S5 | 주문마다 결과 기록: 성공률, 자리당 시간, 도움 횟수, 단계별 실패 | ✅ | BT `ReportDone` → `~/.ros/ts_runs/runs.jsonl` (PR #45) | https://ar5iv.labs.arxiv.org/html/2401.01474 , https://ar5iv.labs.arxiv.org/html/2105.03242 |
 | S6 | 자체 채점표: 집기 +50, 놓기 +100, 전부 성공 +250, 도움 −100, 놓다가 실패 −40 (임시) | ✅ | BT 설정 `score` (PR #45) | RoboCup Set the Table 채점표 https://github.com/RoboCupAtHome/RuleBook/blob/master/scoresheets/old/SetTable.tex |
-| S7 | "제대로 세팅됨" 기준을 숫자로: 접시 가운데, 수저 오른쪽(숟가락 안쪽·젓가락 바깥쪽), 컵 오른쪽 위, 물건 사이 5 cm 이상 | ⬜ (허용 오차 cm 정해야 함) | `docs/design/evaluation.md`, 완료 확인 서버 | 수저 순서 https://digitalchosun.dizzo.com/site/data/html_dir/2016/03/30/2016033011410.html , 5 cm 규칙 https://github.com/RoboCupAtHome/RuleBook/blob/master/tasks/PickAndPlaceChallenge.tex |
+| S7 | "제대로 세팅됨" 기준을 숫자로: 접시 가운데, 수저 오른쪽(숟가락 안쪽·젓가락 바깥쪽), 컵 왼쪽 위(ADR-8), 물건 사이 간격 | ⬜ (허용 오차 cm 정해야 함) | `docs/design/evaluation.md`, 완료 확인 서버 | 수저 순서 https://digitalchosun.dizzo.com/site/data/html_dir/2016/03/30/2016033011410.html , 5 cm 규칙 https://github.com/RoboCupAtHome/RuleBook/blob/master/tasks/PickAndPlaceChallenge.tex |
 | S8 | 집은 직후 식기함에 그 물건이 남았는지 카메라로 확인, 남았으면 다시 집기 | ⬜ | 인식 서버(김정후) + BT | https://ar5iv.labs.arxiv.org/html/1809.03210 |
 | S9 | 든 뒤 한 번 더 닫아 보기 또는 모터 전류로 쥠 확인 (그리퍼 값만으로는 틀릴 수 있음) | ⬜ (빈손 그리퍼 값 측정이 먼저) | 집기 서버 | https://arxiv.org/pdf/2003.02427 |
 | S10 | 사람이 한 자리를 세팅하는 시간을 직접 10번 재서 기준값으로 | ⬜ | 발표 자료 | 공개 수치를 찾지 못함 |
