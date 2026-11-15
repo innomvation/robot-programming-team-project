@@ -39,7 +39,7 @@
 | # | 적용할 것 | 상태 | 어디에 | 근거 |
 |---|---|---|---|---|
 | L1 | 쥐는 세기 통일: 닫을 때는 항상 끝까지 (명령 −0.14) | ✅ 결정·공지 / 🔧 학습 비교 중 | ADR-9 13번, `arm_provisional.yaml` | 그리퍼 두 값 처리 https://ar5iv.labs.arxiv.org/html/2311.16098 |
-| L2 | 끝 자세는 정해진 동작으로 (11/13 시범 중간값), 모델은 집어서 드는 데까지 | ✅ 결정 / ⬜ 실물 확인 | ADR-9 14번 | 모델 + 정해진 동작 https://arxiv.org/html/2506.18825v1 |
+| L2 | 이동 자세는 정해진 동작으로 (11/13 시범 중간값), 모델은 다가가 쥐고 드는 데까지. 넘김 조건 뒤 집기 서버가 정해진 경로로 이동 자세를 만들고 쥠을 확인한 뒤 PickObject 성공 (11/16 통일). 녹화는 이동 자세까지 한 번에, 학습은 넘김 지점에서 잘라 쓴다 | ✅ 결정 / ⬜ 실물 확인 / ⬜ 잘라 낸 학습 비교 예정 (지금은 시범 전체로 학습) | ADR-9 14번, `arm_provisional.yaml` `handover`·`carry_path` | 모델 + 정해진 동작 https://arxiv.org/html/2506.18825v1 |
 | L3 | 시험 방법 고정: 물건당 20회, 단계별 채점, 성공 기준, 실패 종류 기록 | 🔧 초안 있음 (PPO 작업 폴더 `docs/design/imitation_test_protocol.md`) / ❓ 숫자 확인 (40초, 2초, 2 cm·3°) | PR 예정 | https://arxiv.org/abs/2409.09491 |
 | L4 | 시범 규칙: 같은 시작 자세, 1초 안에 출발, 멈춤 없이 한 번에, 쥐면 바로 들기, 10~15초, 사람이 화면에 안 나오게, 녹화에 물건 이름 | ⬜ 공지 필요 | Discord 공지, `ts_imitation` README | https://huggingface.co/docs/lerobot/il_robots |
 | L5 | 느리거나 다시 잡은 시범 빼기 (움직인 시간이 중앙값의 1.5배 초과 또는 멈춤 합 5초 초과) | 🔧 도구 있음, 비교 학습 중 | PPO 작업 폴더 | https://www.figure.ai/news/helix-logistics |
