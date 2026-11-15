@@ -11,10 +11,12 @@
 
 | # | 적용할 것 | 상태 | 어디에 | 근거 |
 |---|---|---|---|---|
-| S1 | 실패하면 다시 시도, 그래도 안 되면 건너뛰고 마지막에 다시 가져오기 | ✅ | BT `ForEachTask`, `CheckAndRequeue` (PR #45) | RoboCup 규정 "skip or defer subtasks" https://github.com/RoboCupAtHome/RuleBook/blob/master/pages/general_rules/ContinueRules.tex |
+| S1 | 실패 원인에 따라 다르게 다시 시도 + 남은 작업 순서 다시 짜기(리플랜). 예: 집기 실패 → 물러났다가 다시 들어오기 → 다음 후보, 식기함에 없는 물건·막힌 자리는 미루기, 시간이 모자라면 우선순위 낮은 것부터 빼기, 마지막에 빠진 것 다시 가져오기 | ✅ (가짜 서버 `test_replan.sh` 10개 통과, 실물 ⬜) | BT `PlanAttempt`, `Replan`, `ForEachTask`, `CheckAndRequeue` (PR #45 커밋 29cab33). 설명: [`movement-and-bt.md`](movement-and-bt.md) 5절 | RoboCup 규정 "skip or defer subtasks" https://github.com/RoboCupAtHome/RuleBook/blob/master/pages/general_rules/ContinueRules.tex |
+| S1-a | 이전 동작이 멈춘 것을 확인한 뒤 다음 명령 (정지 보장). 팔 정리 실패는 중단하고 사람 확인 전까지 안 움직임 | ✅ (가짜 서버 `test_safety.sh` 9개 통과, 진짜 서버 ⬜) | BT `MotionLock`, `TimedAction`, `SafeArm`, 설정 `stop_confirm_timeout_s` 5초 (PR #45 커밋 09a140c) | PR #45 팀원 리뷰 (송우주 1·2번) |
+| S1-b | 식기함 앞 서는 자리 2곳(접시 쪽 `holder_a`, 수저 쪽 `holder_b`)을 BT에 반영 | ✅ (좌표는 가짜, 컵 자리는 확인 필요) | `places.yaml` `holder_spots`, 설정 `item_spot` (PR #45 커밋 29cab33) | ADR-9 6번 |
 | S2 | 모든 기다림에 시간 제한 | ✅ | BT `timeouts_s` (PR #45) | Pudu 서빙로봇 180초 자동 완료 https://academy.pudutech.com/en/docs/bei-la-cao-zuo-zhi-nan |
 | S3 | 도움 요청은 무엇을 해 달라고 구체적으로 말하기 | ✅ 문장 발행 / ⬜ 스피커 (담당 송우주, 아래 1-1) | BT `ask_help` → `/ts/say` (PR #45) | 구체적 요청이 더 효과적 https://roboticsproceedings.org/rss10/p24.html |
-| S4 | 도움을 받은 뒤 끝났는지 로봇이 확인 | ⬜ | BT (완료 확인 서버 필요) | RoboCup 규정 "must not assume success without confirmation" (S1과 같은 파일) |
+| S4 | 도움을 받은 뒤 끝났는지 로봇이 확인 | ⬜ (중단 잠금에 대한 사람 확인 신호만 있음) | 있는 것: 잠금(정지 확인 실패·팔 정리 실패)을 사람이 `/ts/human_ok`로 푸는 신호 (PR #45). 이 신호는 "사람이 로봇을 봤다"는 뜻일 뿐, 도움 뒤 물건이 놓였는지 로봇이 확인하지는 않는다. 없는 것: 도움 요청 뒤 자리를 다시 확인하는 단계 (완료 확인 서버 필요) | RoboCup 규정 "must not assume success without confirmation" (S1과 같은 파일) |
 | S5 | 주문마다 결과 기록: 성공률, 자리당 시간, 도움 횟수, 단계별 실패 | ✅ | BT `ReportDone` → `~/.ros/ts_runs/runs.jsonl` (PR #45) | https://ar5iv.labs.arxiv.org/html/2401.01474 , https://ar5iv.labs.arxiv.org/html/2105.03242 |
 | S6 | 자체 채점표: 집기 +50, 놓기 +100, 전부 성공 +250, 도움 −100, 놓다가 실패 −40 (임시) | ✅ | BT 설정 `score` (PR #45) | RoboCup Set the Table 채점표 https://github.com/RoboCupAtHome/RuleBook/blob/master/scoresheets/old/SetTable.tex |
 | S7 | "제대로 세팅됨" 기준을 숫자로: 접시 가운데, 수저 오른쪽(숟가락 안쪽·젓가락 바깥쪽), 컵 왼쪽 위(ADR-8), 물건 사이 간격 | ⬜ (허용 오차 cm 정해야 함) | `docs/design/evaluation.md`, 완료 확인 서버 | 수저 순서 https://digitalchosun.dizzo.com/site/data/html_dir/2016/03/30/2016033011410.html , 5 cm 규칙 https://github.com/RoboCupAtHome/RuleBook/blob/master/tasks/PickAndPlaceChallenge.tex |
