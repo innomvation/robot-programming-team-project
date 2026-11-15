@@ -6,7 +6,7 @@
 
 ## 무엇을 하는 패키지인가
 
-YOLO(사진 속 물체 위치에 사각형을 그려 주는 딥러닝 탐지 모델)로 카메라 영상에서 식탁·의자·식기를 찾는다. 시나리오에서는 4단계 "찾기"(손목 USB 카메라의 2D 박스를 높이를 아는 평면에 투영 → 3D 위치. 이 카메라는 깊이가 없다. 설계 개요 "기술 스택")와 8단계 "완료 확인"(자리별 식기 세트 수 세기)에 쓴다 ([설계 개요](../../../docs/design/overview.md)).
+YOLO(사진 속 물체 위치에 사각형을 그려 주는 딥러닝 탐지 모델)로 카메라 영상에서 식탁·의자·식기를 찾는다. 시나리오에서는 4단계 "찾기"(팔 카메라는 YOLO만, 깊이 없음. LIMO 본체 카메라는 YOLO + 깊이. 11/16 팀장 확인)와 8단계 "완료 확인"(자리별 식기 세트 수 세기)에 쓴다 ([설계 개요](../../../docs/design/overview.md)).
 
 ## 들어 있는 것
 
@@ -40,4 +40,4 @@ ros2 run rqt_image_view rqt_image_view   # /perception/furniture/annotated 선�
 | 젓가락 | 열림. 오탐이 많다는 기록이 있음 (시나리오 표, 11/8) | [#37](https://github.com/innomvation/robot-programming-team-project/pull/37) |
 | 흰 종이컵 | 열림. 모델과 노드 | [#43](https://github.com/innomvation/robot-programming-team-project/pull/43) |
 | 일회용 접시 | 열림. 시험 사진 기준 mAP50 99.08%, 실물 성능 미검증 | [#46](https://github.com/innomvation/robot-programming-team-project/pull/46) |
-| 찾기 서버 (YOLO + 평면 투영 → 3D, `/ts/find_object`) | 아직 없음. 인터페이스는 [#45](https://github.com/innomvation/robot-programming-team-project/pull/45)에서 정함 | — |
+| 찾기 서버 (팔 카메라 YOLO, `/ts/find_object`) | 아직 없음. 인터페이스는 [#45](https://github.com/innomvation/robot-programming-team-project/pull/45)에서 정함 | — |

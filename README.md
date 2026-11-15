@@ -28,10 +28,10 @@ ROS 버전이 둘인 이유: LIMO 로봇 안은 Humble이고, OMX-F 공식 패�
 1. **주문 받기** — 노트북에서 "3번 테이블 2명" 입력 (터미널 명령 → ROS 토픽 `/ts/order`)
 2. **식기함으로 이동** — 지도 위 목표점까지 스스로 주행 (Nav2: ROS 표준 자율주행 도구)
 3. **위치 맞추기** — 바닥의 노란 테이프를 앞 카메라로 보고 식기함과 5 cm 거리·방향을 맞춤 (`AlignToStation`, [ADR-9](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/adr/README.md))
-4. **찾기** — 그리퍼 위 소형 USB 카메라(손목 카메라)로 목표 식기를 찾는다. 이 카메라에는 깊이가 없어서, YOLO로 찾은 위치를 높이를 아는 평면에 투영해 3D 위치를 계산한다 (YOLO 물체 탐지 + 평면 투영, 카메라-팔 보정 필요. [설계 개요 최신판](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/design/overview.md) "기술 스택"). LIMO 본체의 앞 깊이 카메라는 식탁 찾기(ADR-2)와 위치 맞추기에 쓴다. 같은 문서의 시나리오 5단계에는 아직 "2D 박스 + 깊이 → 3D"라고 적혀 있어 확인 필요
+4. **찾기** — 팔(그리퍼 위) 카메라 영상에서 YOLO로 목표 식기를 찾는다. 팔 카메라는 YOLO만 쓰고 깊이는 없다. LIMO 본체의 앞 깊이 카메라는 YOLO + 깊이로 식탁 찾기(ADR-2)와 위치 맞추기에 쓴다 (11/16 팀장 확인)
 5. **집기** — 물건마다 따로 배운 동작으로 집어 듦. 순서는 접시 → 컵 → 수저 (ACT 모방학습: 사람이 리더 팔로 보여 준 시범을 따라 하도록 학습한 모델)
 6. **자리로 이동** — 집은 채로 식탁 옆 자리 앞까지 주행 (Nav2 + 팔 이동 자세 유지)
-7. **놓기** — 계산한 자리 위치(접시 가운데·수저 오른쪽·컵 왼쪽 위)에 방향을 맞춰 놓음 (자리 좌표 계산, ADR-3·ADR-8). 1인 자리 크기는 ADR-3(최종 식탁 80×60 cm 기준)이 40×30 cm, [ADR-8](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/adr/README.md) 11/2 변경이 "약 40 × 40 cm"(11/5 데모용 간이 식탁을 잰 값, 설계 개요 표)라서 최종 시연 값은 확인 필요
+7. **놓기** — 계산한 자리 위치(1인 40×30 cm, 접시 가운데·수저 오른쪽·컵 왼쪽 위)에 방향을 맞춰 놓음 (자리 좌표 계산, ADR-3·ADR-8. 1인 자리 40×30 cm는 11/16 팀장 확정)
 8. **완료 확인·복귀** — 자리마다 빠진 식기가 없는지 보고 빠진 것만 다시 놓은 뒤 홈으로 (YOLO 세트 확인 + Nav2)
 
 이 순서 전체와 실패 처리(다시 시도, 다음 물건으로 넘어가기, 사람 부르기)는 **Behavior Tree**(작업 순서를 나무 모양으로 묶는 방법, py_bt_ros)가 맡는다. 반면 실제 이동·찾기·집기·놓기는 각 담당자가 만드는 ROS 액션 서버가 한다. 출처: [설계 개요 최신판](https://github.com/innomvation/robot-programming-team-project/blob/docs/lead-scenario-schedule/docs/design/overview.md), [BT README](https://github.com/innomvation/robot-programming-team-project/blob/feature/bt-table-setting/table_setting_ws/src/ts_task_manager/README.md) (둘 다 아직 `dev`에 안 합쳐진 PR 브랜치).
@@ -40,12 +40,12 @@ ROS 버전이 둘인 이유: LIMO 로봇 안은 Humble이고, OMX-F 공식 패�
 flowchart TD
     order["노트북: 주문 입력"] --> bt["작업 관리: Behavior Tree"]
     bt --> nav["이동: Nav2 + 위치 맞추기"]
-    bt --> find["찾기: YOLO + 평면 투영"]
+    bt --> find["찾기: YOLO"]
     bt --> pick["집기: ACT 모방학습"]
     bt --> place["놓기: 자리 좌표 계산"]
     bt --> check["완료 확인: YOLO 세트 수"]
-    nav --> limo["LIMO PRO: 바퀴, 라이다, 앞 깊이 카메라"]
-    find --> cam["손목 USB 카메라 (깊이 없음)"]
+    nav --> limo["LIMO PRO: 바퀴, 라이다, 앞 깊이 카메라 (YOLO + 깊이)"]
+    find --> cam["팔 카메라 (YOLO만, 깊이 없음)"]
     pick --> arm["OMX-F 팔: LIMO 위 Docker"]
     place --> arm
     pick -.-> gpu["데스크탑 GPU: 학습한 모델 계산"]
