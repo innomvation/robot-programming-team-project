@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>ts_voice</name>
+  <version>0.1.0</version>
+  <description>BT 음성 안내 토픽을 LIMO 스피커로 출력</description>
+  <maintainer email="a29194661@gmail.com">송우주</maintainer>
+  <license>Apache-2.0</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>espeak-ng</exec_depend>
+  <exec_depend>alsa-utils</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>
