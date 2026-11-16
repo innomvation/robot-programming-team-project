@@ -213,3 +213,59 @@ python3 aruco_align.py $A align holder_a
 - 앞뒤가 0.7 cm 남는 것은 허용 오차 1 cm 의 40 % 안쪽에서 명령을 0 으로 하기 때문이다 (`tol_xy_m` 을 줄이면 줄어든다).
 - **실물에서 확인할 것:** 0.006 m/s·0.03 rad/s 같은 아주 느린 명령에 LIMO 바퀴가 실제로 도는지(`min_linear`, `min_angular`),
   카메라 지연(5 fps)으로 넘어가지 않는지, 명령 적분과 실제 움직임 차이.
+
+## BT 연결: AlignToStation 액션 서버 (`serve`)
+
+**결론:** `aruco_align.py serve` 가 BT 의 `/ts/align_to_station` 계약(`ts_task_manager/README.md`, PR #45)대로 동작한다.
+데스크탑에서 BT(py_bt_ros) + 가짜 서버(맞추기만 빼고) + 이 서버 + 가짜 카메라 로봇으로 성공·실패·취소를 확인했다 (11-16, `ROS_DOMAIN_ID=77`).
+
+| 계약 | 이 서버 |
+|---|---|
+| goal `station` (`holder_a` / `holder_b` / `tableN_seatM`) | 자리 파일(`stations.yaml`)에서 같은 이름을 찾는다. 마커 ID 는 가르칠 때 저장한 값 |
+| result `success`, `distance_error_m`, `angle_error_deg`, `message` | 거리 = √(앞뒤² + 좌우²), 각도 = 회전 (평균값, 모르면 −1). 실패해도 goal 은 SUCCEEDED 로 끝내고 `success=false` + 이유 (가짜 서버와 같은 방식) |
+| feedback `state` | `wait` / `approach` / `settle` / `check` / `side` / `settle_side` |
+| cancel → 멈춘 뒤 끝 상태 (README "정지 보장") | 즉시 0 속도 → 멈춤 확인(`odom_topic` 이 있으면 속도 0 을 0.2 s, 없으면 0 속도 0.3 s) → CANCELED |
+| 한 번에 하나 | 맞추는 중에 온 goal 은 거절 |
+
+```bash
+# LIMO (Humble) 호스트에서. ts_interfaces 가 있는 워크스페이스를 source 한 뒤
+source /opt/ros/humble/setup.bash && source ~/ts_ws/install/setup.bash
+cd ~/ts_aruco && python3 aruco_align.py serve              # 실물: /cmd_vel, /odom
+python3 aruco_align.py serve --dry-run                       # cmd_vel 을 보내지 않음 (BT 연결만 확인)
+```
+
+`view` 가 이미 카메라를 잡고 있으면 `serve` 는 그 측정값을 HTTP 로 읽는다 (카메라를 새로 열지 않음). BT 쪽은 `config.yaml` 의 `use_align: true` 그대로 쓰면 된다.
+
+### LIMO 에서 ts_interfaces 빌드 (`wego_ws` 는 건드리지 않음)
+
+ts_interfaces 는 아직 PR #45 브랜치(`feature/bt-table-setting`)에만 있다. 합쳐지기 전에는 그 폴더만 복사해 따로 빌드한다.
+
+```bash
+# 데스크탑 (저장소에서 feature/bt-table-setting 을 받아 둔 상태)
+tar c -C table_setting_ws/src ts_interfaces | tailscale ssh wego@100.74.196.60 'mkdir -p ~/ts_ws/src && tar x -C ~/ts_ws/src'
+# LIMO
+cd ~/ts_ws && source /opt/ros/humble/setup.bash && colcon build --packages-select ts_interfaces
+```
+
+확인 필요: LIMO 에 `colcon` 이 있는지 (11-16 확인하려 했으나 LIMO 가 Tailscale 에서 끊겨 못 봄), 데스크탑 BT(Jazzy) ↔ LIMO 서버(Humble) 사이에
+사용자 정의 액션이 통하는지 (배포판이 달라 확인 필요). 안 되면 BT 도 LIMO 쪽에서 돌리거나 같은 배포판으로 맞춘다.
+
+### 시험 결과 (데스크탑, 가짜 카메라 로봇 + BT feature/bt-table-setting e732552)
+
+가짜 로봇은 가짜 Nav2 도착마다 가르친 자리에서 무작위로 (앞뒤 ±3 cm, 좌우 ±0.4 cm, 회전 ±2°) 옮겨진다. 주문 "1 2", 물건 cup.
+
+| 경우 | 설정 | BT 결과 | 서버 기록 |
+|---|---|---|---|
+| 성공 | 4 자리 모두 가르침 | `맞추기 완료: 거리 오차 0.7~1.9 cm, 각도 −0.1~−2.4°` 4번, `MISSION_DONE 성공 2개, 실패 0개, 27 s` | 시작·정지 4쌍, 모두 다가가기만으로 성공 |
+| 실패 | `table1_seat2` 안 가르침 | `Align[seat] 실패: 맞추기 실패 (가르치지 않은 자리)` 3번 → 리플랜 3번 → 컵을 든 채라 BT 규칙대로 중단·사람 호출 | `실패: 가르치지 않은 자리` (움직이지 않음) |
+| 취소 | BT 의 맞추기 시간 제한을 1.5 s 로 줄임 | `정지 요청 (시간 초과 1.5 s)` → `실패: … (취소 뒤 멈춤 확인됨, 상태 5)` → 리플랜·작업 포기 → `MISSION_DONE` | `정지 … (취소됨, 멈춤 확인 됨)` 8번. BT 정지 요청부터 서버 정지까지 약 0.4 s |
+
+- "거리 오차"에 약한 값(solvePnP 좌우)이 들어가서 성공이어도 1~2 cm 로 보일 수 있다. 앞뒤·마커점좌우는 1 cm 안이다.
+- 시험 순서: `fake_marker_robot.py --stamped --topic /diffdrive_controller/cmd_vel --kick 0.03,0.004,2` → 자리 4개 `teach` →
+  `aruco_align.py --profile sim --source ros:/fake_cam/image_raw ... serve` → `MOCK_ONLY=nav,find,pick,place,fold,check mock_servers.py` → `run_bt.sh` → `order.py 1 2`.
+
+### 설계 문서와 다른 점 (팀 확인 필요)
+
+`ts_task_manager/README.md` 와 `AlignToStation.action` 주석은 **마지막 맞추기를 바닥 노란 테이프로 한다 (ADR-9, 11/11)** 고 적혀 있다.
+이 서버는 11-16 팀장 지시대로 **벽의 ArUco 마커**로 맞춘다. 식탁 자리(`tableN_seatM`)도 마커를 가르쳐야 쓸 수 있는데, ADR 의 "자리 마커는 쓰지 않는다"(결정 3)와
+겹치는지 확인이 필요하다. 문서는 고치지 않았다.
