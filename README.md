@@ -23,6 +23,7 @@
 | [docs/setup/real_measurements.md](docs/setup/real_measurements.md) | 실물 환경 측정표 (시뮬과 실물 치수 맞추기) |
 | [docs/status/](docs/status/) | 날짜별 진행 기록 |
 | [docs/setup/sim_code_on_real_limo.md](docs/setup/sim_code_on_real_limo.md) | 시뮬 코드로 실물 LIMO(바퀴·팔·그리퍼) 움직이기, 따라 하기 |
+| [docs/setup/aruco_align.md](docs/setup/aruco_align.md) | 식기함 앞 자리를 ArUco 마커로 맞추기 (1단계: 가르치기 + 오차 재기) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 협업 규칙: 브랜치(`dev`), 커밋, PR |
 
 ## 폴더

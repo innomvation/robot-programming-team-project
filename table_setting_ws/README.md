@@ -12,7 +12,7 @@ table_setting_ws/
 └── src/
     ├── ts_bringup/       # launch 파일 (전체 실행)
     ├── ts_perception/    # 식탁·자리 계산(+보험 마커) + YOLO(식기) 인식
-    ├── ts_navigation/    # 자리별 베이스 위치 계산, Nav2 연동
+    ├── ts_navigation/    # 자리별 베이스 위치 계산, Nav2 연동, 식기함 앞 ArUco 자리 맞추기(scripts/aruco_align.py)
     ├── ts_manipulation/  # MoveIt 파지·배치
     ├── ts_task_manager/  # Behavior Tree
     └── ts_interfaces/    # 커스텀 msg / srv / action
