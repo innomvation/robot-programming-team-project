@@ -8,6 +8,8 @@
 동작 묶음 문법 = arm_seq.py 와 같다 ("STEP | STEP | ...")
   A T Q1;Q2;...      팔 joint1..5 를 포즈들을 거쳐 (궤적 하나, 모두 T 초 × time_scale) → 마지막 포즈에 도착하면 다음
   G G1 RAMP [FROM]   gripper_joint_1 → G1 (이동 시간 max(RAMP, gripper_time)) → 목표 근처 또는 멈춤(물건에 막힘)이면 다음
+                     arm_joint 방식: G1 을 기억해 이후 모든 팔 궤적(A, stop 유지)에 gripper_joint_1 = G1 로 함께 넣는다
+                     (JTC 는 궤적에 없는 관절을 '그 순간 명령값'으로 채워서, 막힘으로 일찍 넘어가면 닫기 명령이 중간에 멈춘다)
   C MIN              쥠 확인: 지금 받고 있는 gripper_joint_1 >= MIN 이면 통과, 아니면 묶음을 멈춤
   M NAME             표시 (결과에 묶음 시작부터의 시간)
   W S                S 초 기다림
@@ -103,6 +105,8 @@ class ArmDaemon:
         self.st = {'cs': None, 'js': None}   # 소스 -> (t, {관절: 값})
         self.zero_dropped = 0
         self.st_lock = threading.Lock()
+        self.grip_goal = None      # arm_joint: 마지막으로 명령한 그리퍼 목표 (G 단계의 G1). 팔 궤적마다 함께 보낸다
+        self.grip_ref = None       # (t, controller_state reference 의 gripper_joint_1) = 컨트롤러의 지금 명령값
 
         import rclpy
         from rclpy.signals import SignalHandlerOptions
@@ -160,6 +164,8 @@ class ArmDaemon:
 
     def _on_cs(self, m):
         self._store('cs', m.joint_names, m.feedback.positions)
+        if GRIP in m.joint_names and len(m.reference.positions) == len(m.joint_names):
+            self.grip_ref = (time.monotonic(), float(m.reference.positions[list(m.joint_names).index(GRIP)]))
 
     def _on_js(self, m):
         self._store('js', m.name, m.position)
@@ -240,6 +246,43 @@ class ArmDaemon:
             msg.points.append(p)
         return msg
 
+    def grip_hold_value(self):
+        """arm_joint 방식에서 팔 궤적에 함께 넣을 gripper_joint_1 값. 기억한 G 목표, 없으면 (데몬 시작 직후)
+        컨트롤러의 지금 명령(controller_state reference), 그것도 없으면 지금 실제 값 — 둘 다 경고 (실제 값이면 쥔 힘이 풀릴 수 있음)."""
+        if self.grip_kind != 'arm_joint':
+            return None
+        if self.grip_goal is not None:
+            return self.grip_goal
+        ref = self.grip_ref
+        if ref and time.monotonic() - ref[0] <= float(self.d['max_state_age_s']):
+            self.grip_goal = ref[1]
+            self.log('경고: 기억한 그리퍼 목표 없음 → 컨트롤러의 지금 그리퍼 명령 %.3f 를 팔 궤적에 함께 보냄' % ref[1])
+            return self.grip_goal
+        g, _ = self.grip_sample()
+        if g is None:
+            self.log('경고: 기억한 그리퍼 목표도 그리퍼 값도 없음 → 팔 궤적에 그리퍼를 빼고 보냄 (JTC 가 지금 명령값으로 채움)')
+            return None
+        self.grip_goal = g
+        self.log('경고: 기억한 그리퍼 목표 없음 → 지금 실제 그리퍼 값 %.3f 를 팔 궤적에 함께 보냄 '
+                 '(물건을 쥔 채 데몬을 켰다면 쥔 힘이 풀린다 → G 로 닫기 명령을 다시 줄 것)' % g)
+        return g
+
+    def _arm_traj(self, qs, times, q_now=None):
+        """팔 궤적. arm_joint 방식이면 gripper_joint_1 = 기억한 그리퍼 목표를 모든 포인트에 넣는다.
+        JTC(interpolate_from_desired_state: false = follower_ai 설정)는 새 궤적을 '실제 값'에서 시작하므로, 막힌 그리퍼
+        (실제 0.40)는 첫 포인트까지 실제 값 → 목표로 천천히 다시 닫힌다 (그동안 쥐는 힘이 약함). 그래서 첫 포인트가
+        grip_hold_ramp_s 보다 늦으면 그 시각에 포인트를 하나 더 넣는다: 팔은 원래 직선 보간 위의 값(경로 그대로), 그리퍼는 목표."""
+        g = self.grip_hold_value()
+        if g is None:
+            return self._traj(ARM, qs, times), None
+        qs, times = [list(q) for q in qs], list(times)
+        t_pre = float(self.d['grip_hold_ramp_s'])
+        if q_now is not None and t_pre > 0 and times[0] > t_pre * 1.5:
+            a = t_pre / times[0]
+            qs.insert(0, [c + (q0 - c) * a for c, q0 in zip(q_now, qs[0])])
+            times.insert(0, t_pre)
+        return self._traj(ARM + [GRIP], [q + [g] for q in qs], times), g
+
     def _publish(self, msg):
         """취소된 뒤에는 보내지 않는다 (stop 이 보낸 유지 궤적을 덮어쓰지 않게)."""
         with self.pub_lock:
@@ -249,7 +292,8 @@ class ArmDaemon:
             return True
 
     def hold(self, why):
-        """지금 실제 팔 자세를 목표로 (그리퍼는 빼고 = 쥔 힘 유지, partial goal). 다음 run 전까지 발행 막힘은 cancel 로."""
+        """지금 실제 팔 자세를 목표로. 그리퍼: arm_joint 방식은 기억한 그리퍼 목표(닫기 명령 유지 = 쥔 힘 유지),
+        action 방식은 건드리지 않음. 다음 run 전까지 발행 막힘은 cancel 로."""
         q, _, src, age = self.state()
         with self.pub_lock:
             self.cancel_why = self.cancel_why or why
@@ -258,8 +302,10 @@ class ArmDaemon:
                 self.log('hold (%s): %s' % (why, 'DRY - 안 보냄' if self.dry else '관절 상태 없음 - 못 보냄'))
                 return q
             t = float(self.d['stop_time_s'])
-            self.pub.publish(self._traj(ARM, [q], [t]))
-        self.log('hold (%s): 지금 자세 [%s] 유지 궤적 %.2f s' % (why, ', '.join('%.3f' % v for v in q), t))
+            msg, g = self._arm_traj([q], [t])
+            self.pub.publish(msg)
+        self.log('hold (%s): 지금 자세 [%s] 유지 궤적 %.2f s%s' % (why, ', '.join('%.3f' % v for v in q), t,
+                                                             '' if g is None else ', 그리퍼 목표 %.3f' % g))
         return q
 
     # ------------------------------------------------------------------ 묶음
@@ -410,7 +456,11 @@ class ArmDaemon:
             self.log('  [DRY] arm %s %d 포인트 %.2f s -> %s (안 보냄)' % (self.arm_topic, len(qs), T, goal))
             r.update(ok=True, arrived=None, dry=True)
             return
-        if not self._publish(self._traj(ARM, qs, [T * (k + 1) / len(qs) for k in range(len(qs))])):
+        q_now, _, _, _ = self.state()
+        msg, g_hold = self._arm_traj(qs, [T * (k + 1) / len(qs) for k in range(len(qs))], q_now)
+        if g_hold is not None:
+            r['grip_hold'] = round(g_hold, 4)
+        if not self._publish(msg):
             r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
             return
         t0 = time.monotonic()
@@ -463,10 +513,13 @@ class ArmDaemon:
             r.update(ok=True, dry=True)
             return
         fut = None
-        if self.grip_kind == 'arm_joint':   # follower_ai: arm_controller 안의 gripper_joint_1 만 (partial goal)
+        if self.grip_kind == 'arm_joint':   # follower_ai: arm_controller 안의 gripper_joint_1 만 (partial goal, 팔은 JTC 가 지금 명령값으로 채움)
             if not self._publish(self._traj([GRIP], [[g1]], [T])):
                 r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
                 return
+            self.grip_goal = g1   # 막힘으로 일찍 넘어가도 이후 팔 궤적이 이 목표를 계속 보낸다
+        # action 방식: 막힘으로 일찍 넘어가도 goal 을 취소하지 않는다. GripperActionController 는 취소되면
+        # set_hold_position() = 지금 실제 값을 명령으로 해서 쥔 힘이 풀린다. 막힘(stall)으로 끝난 goal 은 명령을 그대로 둔다.
         elif self.grip_kind == 'action':
             from control_msgs.action import GripperCommand
             if not self.grip_client.wait_for_server(timeout_sec=2.0):
@@ -555,7 +608,7 @@ class ArmDaemon:
                 'src': src, 'state_age_s': None if age is None else round(age, 3),
                 'age_controller_state_s': ages['cs'], 'age_joint_states_s': ages['js'],
                 'q': None if q is None else [round(v, 4) for v in q], 'g': None if g is None else round(g, 4),
-                'zero_msgs_dropped': zd, 'enabled': self.enabled, 'busy': self.busy.locked(),
+                'grip_goal': self.grip_goal, 'zero_msgs_dropped': zd, 'enabled': self.enabled, 'busy': self.busy.locked(),
                 'locked': bool(locks), 'lock_reasons': locks,
                 'last_result': None if self.last_result is None else {
                     k: self.last_result.get(k) for k in ('ok', 'code', 'total_s', 'fail')}}

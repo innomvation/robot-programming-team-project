@@ -31,6 +31,9 @@ tol_gripper: 0.05
 grip_stall_eps: 0.005
 grip_stall_min_s: 0.4
 grip_timeout_extra_s: 1.5
+# gripper: arm_joint (follower_ai) 이면 G 의 목표(G1)를 기억해 이후 모든 팔 궤적(A, stop 유지)에 gripper_joint_1 = G1 로 넣는다.
+# 새 궤적은 실제 값에서 시작하므로(JTC 기본), 첫 포인트가 늦으면 이 시각에 포인트를 하나 더 넣어 그리퍼 명령을 빨리 G1 로 되돌린다
+grip_hold_ramp_s: 0.15
 
 stop_time_s: 0.3            # stop: 지금 실제 자세를 이 시간 안에 목표로 = 더 가지 않음
 stop_on_disconnect: true    # run 도중 클라이언트 연결이 끊기면 (ssh 끊김, Ctrl+C) stop 과 같게 멈춘다

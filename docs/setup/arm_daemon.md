@@ -70,6 +70,8 @@ tailscale ssh wego@100.74.196.60 "docker exec open_manipulator python3 /root/ts_
 |---|---|---|
 | `A T Q1;Q2;...` | 팔 joint1..5 를 포즈들을 거쳐 (궤적 하나, 전체 T 초 × scale) | 궤적 시간이 지났고 모든 관절이 허용 오차 안에 0.2 s 머묾 = **도착** |
 | `G G1 RAMP [FROM]` | `gripper_joint_1` → G1 (이동 시간 max(RAMP, gripper_time)) | 목표 ± 0.05 에 머묾(도착) 또는 0.2 s 동안 0.005 rad 도 안 움직임(**멈춤 = 물건에 막힘**) |
+
+**그리퍼 명령 유지 (arm_joint = follower_ai)**: 데몬은 마지막 `G` 의 목표 G1 을 기억해, 그 뒤 보내는 **모든 팔 궤적(`A`, `stop` 의 자세 유지)에 `gripper_joint_1` = G1 을 함께** 넣는다 — 닫기가 막혀 일찍 넘어가도 들기 동안 그리퍼 명령은 -0.14 로 남는다 (아래 4-1).
 | `C MIN` | 쥠 확인: 지금 그리퍼 값 ≥ MIN | 즉시 (데몬이 이미 받고 있는 값). 실패하면 묶음 멈춤 |
 | `M NAME` | 표시 (묶음 시작부터 시간) | 즉시 |
 | `W S` | S 초 기다림 | S 초 |
@@ -90,7 +92,8 @@ OK 6 단계, 전체 10.03 s (scale 1.50, 상태 controller_state)
 **3** 단계 실패 (도착 못 함 = 시간 초과 → 지금 자세 유지 궤적을 보내고 멈춤, 또는 쥠 확인 실패), **4** 멈춤 (`stop` / 클라이언트 연결 끊김), **1** 데몬에 연결 못 함.
 
 명령: `run "<묶음>"`, `status` (살아 있음, 상태 메시지 나이, 마지막 관절값, 모드·RMW·도메인, 잠금과 이유, 버린 0 메시지 수, 마지막 결과),
-`stop` (지금 실제 자세를 0.3 s 안에 목표로 = 더 가지 않음. 그리퍼는 빼고 보내서 쥔 힘 유지), `disable` (run 거부 + stop) / `enable`.
+`stop` (지금 실제 자세를 0.3 s 안에 목표로 = 더 가지 않음. 그리퍼는 arm_joint 방식이면 기억한 그리퍼 목표를 같이 보내 쥔 힘 유지, action 방식이면 안 건드림),
+`disable` (run 거부 + stop) / `enable`. `status` 의 `grip_goal` = 기억한 그리퍼 목표.
 
 안전 동작:
 - 묶음 전체를 먼저 검사한다 — 관절 한계(`omx_ik.check_limits`, 실물 한계)·그리퍼 `gripper_open_max` 밖이 하나라도 있으면 **첫 단계도 안 보낸다**.
@@ -112,6 +115,28 @@ OK 6 단계, 전체 10.03 s (scale 1.50, 상태 controller_state)
 - 궤적 시간 배수: `time_scale: null` = robot_io 의 `arm_time_scale` (real 1.5, 예전과 같은 속도). 도착 판정이 있으므로
   1.0 (`--scale 1.0` 또는 `ARMD_TIME_SCALE=1.0`) 으로 줄이면 더 빨라진다 — 실물에서 물건 없이 따라오는지 보고 정한다.
 
+### 4-1. 그리퍼가 막혀 일찍 넘어갈 때 (2026-11-16 수정)
+가짜 팔 시연에서 `G -0.14 1.0` 이 컵에 막힌 것을 0.65 s 만에 알아채고 바로 "들기" `A` 를 보냈는데, 그 궤적에 팔 5관절만 있어서
+그리퍼 **명령**이 -0.14 가 아니라 그 순간의 보간값(약 +0.15)에 멈췄다. 실물은 쥐는 힘이 (명령 − 실제) 에서 나오므로 느슨하게 쥐거나 놓친다
+(`ts_task_manager/config/arm_provisional.yaml`: "명령 -0.14, 실제 0.40").
+
+JTC 동작 근거 (Jazzy `ros-jazzy-joint-trajectory-controller` 4.42.1, 문서에는 빠진 관절 처리가 없어서 소스):
+- 새 궤적은 진행 중 궤적을 버린다 ([trajectory replacement](https://control.ros.org/jazzy/doc/ros2_controllers/joint_trajectory_controller/doc/trajectory.html#trajectory-replacement): "just forgets the old trajectory").
+- 궤적에 없는 관절은 받은 순간의 **명령값**으로 모든 포인트를 채운다 ([`fill_partial_goal()`](https://github.com/ros-controls/ros2_controllers/blob/4.42.1/joint_trajectory_controller/src/joint_trajectory_controller.cpp#L1522)) → 보간 중이던 그리퍼는 거기서 멈춤.
+- 새 궤적은 **실제 값**에서 시작해 첫 포인트까지 보간한다 (`interpolate_from_desired_state: false` 기본, follower_ai `hardware_controller_manager.yaml` 도 안 바꿈,
+  [같은 파일 L300-L313](https://github.com/ros-controls/ros2_controllers/blob/4.42.1/joint_trajectory_controller/src/joint_trajectory_controller.cpp#L300-L313)).
+
+그래서 고른 방법 = **다음 궤적마다 그리퍼 목표를 포함 + 짧은 첫 포인트**:
+- "막힘 직후 그리퍼만 다시 보내기" 만으로는 안 된다 — 바로 다음 `A` 가 또 그리퍼 없는 궤적이면 위 `fill_partial_goal` 때문에 다시 중간값에 멈춘다. 반대로
+  모든 팔 궤적에 G1 을 넣으면 JTC 가 어떤 순서로 받든 그 궤적의 그리퍼 목표는 G1 이다 (막힘 뒤 다음 단계가 `C`/`W` 처럼 궤적이 없으면 원래 `G` 궤적이 끝까지 가서 G1 에 도착).
+- 넣기만 하면 새 궤적이 그리퍼 **실제 값**(막혀서 0.40)에서 시작하므로 첫 포인트(들기 2~3 s)까지 명령이 0.40 → -0.14 로 천천히 돌아와 들기 초반에 쥐는 힘이 약하다.
+  그래서 첫 포인트가 `grip_hold_ramp_s`(0.15 s) × 1.5 보다 늦으면 0.15 s 에 포인트를 하나 더 넣는다 — 팔은 원래 직선 보간 위의 값(경로 그대로), 그리퍼는 G1.
+  가짜 시험에서 이걸 끄면(`ARMD_GRIP_HOLD_RAMP_S=0`) 들기 0.35 s 뒤 명령이 아직 0.3 근처다.
+- 데몬을 켠 직후처럼 기억값이 없으면 controller_state 의 `reference`(컨트롤러의 지금 명령), 그것도 없으면 지금 실제 값을 쓰고 **경고 로그** (실제 값이면 쥔 힘이 풀릴 수 있으니 `G` 로 다시 닫는다).
+- action 방식(GripperActionController)은 팔 궤적과 따로라 영향이 없다. 데몬은 막힘으로 넘어갈 때 goal 을 **취소하지 않는다** — 취소하면
+  [`cancel_callback` → `set_hold_position()`](https://github.com/ros-controls/ros2_controllers/blob/4.42.1/gripper_controllers/include/gripper_controllers/gripper_action_controller_impl.hpp#L123-L153)
+  이 지금 실제 값을 명령으로 해서 같은 문제가 생긴다. 막힘(stall)으로 끝난 goal 은 명령을 그대로 둔다.
+
 ## 5. 잠금 (시연 안전)
 `run` 할 때마다 아래를 보고 하나라도 있으면 거부한다 (`status` 의 `lock_reasons` 에 이유):
 | 무엇 | 어떻게 보나 | 근거 |
@@ -130,12 +155,14 @@ OK 6 단계, 전체 10.03 s (scale 1.50, 상태 controller_state)
    (`A 3.0 [0,-0.6,0.3,0.3,0]`) → 응답의 오차·시간을 보고 허용 오차를 정한다 → 일부러 작은 허용 오차(`--tol 0.02,...`)로
    시간 초과가 나면 멈추는지, 긴 동작 중 `stop` 이 멈추는지 확인.
 3. **물건**: 컵으로 `G 0.60 0 | ... | G 0.30 1.5 0.60 | C 0.35` → 응답 `G ... 멈춤 (막힘/쥠)` 과 `C` 값이 11-03 기록(0.41~0.42)과 비슷한지.
+   이어서 `G -0.14 1.0 | C 0.35 | A 3.0 <들기>` 뒤 `ros2 topic echo --once /arm_controller/controller_state --field reference.positions` 의
+   마지막 값(gripper_joint_1 명령)이 -0.14 인지, 들기 시작에 컵이 미끄러지지 않는지 본다 (4-1, follower_ai 의 controller_state 에 gripper 가 있어야 보임).
 4. 끝나면 `arm_daemon.sh stop`. 시연 전에 `status` 가 "안 켜져 있음" 인지 본다.
 
 ## 7. 가짜 시험 결과 (데스크탑, 2026-11-16, ROS 2 Jazzy, `ROS_DOMAIN_ID=77`)
-`source /opt/ros/jazzy/setup.bash && python3 table_setting_ws/src/ts_webots_sim/scripts/check_arm_daemon.py` (약 2분, **15/15 PASS**).
+`source /opt/ros/jazzy/setup.bash && python3 table_setting_ws/src/ts_webots_sim/scripts/check_arm_daemon.py` (약 2분 30초, **18/18 PASS**).
 가짜 팔 = 받은 궤적을 직선 보간 + 1차 지연(0.08 s)으로 따라가고, 손목은 목표보다 0.12 덜 가고, `/joint_states` 5번째마다 전부 0 메시지,
-그리퍼는 0.42 에서 물건에 막힘. 같은 묶음 (팔 3단계: 2.0 + 1.5 + 1.5 s, 그리퍼 열기·천천히 닫기, 쥠 확인 = 궤적 합 ×1.5 = 10.0 s):
+그리퍼는 0.42 에서 물건에 막힘. JTC 처럼 새 궤적은 실제 값에서 시작하고, 궤적에 없는 관절은 받은 순간의 명령값으로 채운다 (4-1). 같은 묶음 (팔 3단계: 2.0 + 1.5 + 1.5 s, 그리퍼 열기·천천히 닫기, 쥠 확인 = 궤적 합 ×1.5 = 10.0 s):
 
 | 방식 | 걸린 시간 (2회 평균) |
 |---|---|
@@ -155,7 +182,9 @@ OK 6 단계, 전체 10.03 s (scale 1.50, 상태 controller_state)
 나머지: 손목 0.12 덜 감 → 허용 0.18 로 도착 (오차 0.12~0.14) / 허용 0.05 → 3.76 s 에 시간 초과 실패, 유지 궤적만 보내고 다음 단계 안 보냄 /
 controller_state 없이 joint_states 만 + 0 메시지 107개 섞여도 정상 (세우기 [0,0,0,0,0] 에서 손목 실제 오차 0.141 로 읽음 = 0 메시지 안 씀) /
 다른 퍼블리셔·`/ts/fold_arm` 서비스 → 거부, 사라지면 다시 됨 / 클라이언트를 죽이면 멈춤 / disable·enable /
-DRY_RUN 은 가짜 팔이 받은 궤적 0 / 한계 밖 자세가 섞인 묶음은 첫 단계도 안 보냄 / 그리퍼 action 방식도 동작.
+DRY_RUN 은 가짜 팔이 받은 궤적 0 / 한계 밖 자세가 섞인 묶음은 첫 단계도 안 보냄 / 그리퍼 action 방식도 동작, 막힘 뒤 goal 취소 없음 /
+**11** `G -0.14 1.0` 이 0.64 s 에 막힘으로 끝난 뒤 들기 `A` → 들기 시작 0.35 s 뒤부터 끝까지 그리퍼 명령 -0.140 (실제 0.420), `stop` 유지 궤적도 -0.140
+(고치기 전 데몬: 끝 명령 0.159 로 FAIL).
 
 ## 알려진 한계
 - 잠금은 **데몬과 같은 RMW·도메인에서 보이는 것**과 **같은 컨테이너 안 프로세스**만 안다. LIMO 호스트(Humble)·데스크탑에서 다른 RMW 로 도는 BT 는

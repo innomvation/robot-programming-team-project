@@ -4,7 +4,9 @@
 usage (ROS 2 Jazzy 를 source 한 셸에서):
   python3 scripts/check_arm_daemon.py            # ROS_DOMAIN_ID 기본 77, 로그는 임시 폴더 (끝에 경로 출력)
 시험: 1 묶음 정상 완료 · 2 예전 방식(arm_seq.py + 확인 echo)과 시간 비교 · 3 클라이언트 왕복 · 4 손목 덜 감/허용 오차 ·
-      5 0 메시지 섞임(controller_state 없이 joint_states 만) · 6 잠금 · 7 stop / 연결 끊김 / disable · 8 DRY_RUN · 한계 밖 거부
+      5 0 메시지 섞임(controller_state 없이 joint_states 만) · 6 잠금 · 7 stop / 연결 끊김 / disable · 8 DRY_RUN · 한계 밖 거부 ·
+      11 그리퍼 닫기가 막혀 일찍 넘어간 뒤 들기·stop 에도 그리퍼 '명령' 목표 -0.14 유지 (arm_joint) · 10 action 방식 + goal 취소 안 함
+가짜 팔은 JTC 처럼 궤적에 없는 관절을 받은 순간의 명령값으로 채운다 (fake_arm_controller.py 머리말의 근거 링크).
 프로세스는 이 스크립트가 띄운 것만 PID 로 끈다.
 """
 import atexit
@@ -111,6 +113,34 @@ def start_fake(**extra):
 def home():
     r = req({'cmd': 'run', 'seq': 'A 1.0 %s | G 0.55 0' % HOME_Q})
     assert r['ok'], r
+
+
+SAMPLER = r'''
+import sys, time, rclpy
+from control_msgs.msg import JointTrajectoryControllerState
+rclpy.init(); n = rclpy.create_node('check_ref_sampler'); f = open(sys.argv[1], 'w', buffering=1)
+def cb(m):
+    if 'gripper_joint_1' in m.joint_names:
+        k = list(m.joint_names).index('gripper_joint_1')
+        f.write('%.4f %.4f %.4f\n' % (time.monotonic(), m.reference.positions[k], m.feedback.positions[k]))
+n.create_subscription(JointTrajectoryControllerState, '/arm_controller/controller_state', cb, 50)
+try:
+    rclpy.spin(n)
+except KeyboardInterrupt:
+    pass
+'''
+
+
+def ref_samples(path):
+    """[(monotonic t, 그리퍼 명령 reference, 그리퍼 실제)] — 가짜 팔 controller_state (CLOCK_MONOTONIC 은 프로세스끼리 같다)"""
+    with open(path) as f:
+        return [tuple(float(v) for v in line.split()) for line in f if len(line.split()) == 3]
+
+
+def last_rx():
+    with open(os.path.join(LOG, 'fake.log')) as f:
+        lines = [line for line in f if line.startswith('RX ')]
+    return lines[-1] if lines else ''
 
 
 def step_line(st):
@@ -293,6 +323,36 @@ def main():
     code, r, _ = cli('run', 'A 1.0 %s | A 1.0 [3.0,0,0,0,0]' % HOME_Q)
     check('9 묶음 안에 한계 밖 자세 → 묶음 전체 거부 (첫 단계도 안 보냄)', code == 2 and rx() == n0, r.get('refused', ''))
 
+    # ---- 11. 그리퍼 닫기가 물건에 막혀 일찍 넘어간 뒤 들기: 그리퍼 '명령' 이 닫기 목표 -0.14 로 남아야 한다
+    #      (예전: 들기 궤적에 팔 5관절만 → JTC 가 그리퍼를 그 순간 보간값 +0.15 근처로 채움 → 실물은 느슨하게 쥠)
+    home()
+    sp = os.path.join(LOG, 'ref11.txt')
+    start('sampler', [PY, '-c', SAMPLER, sp])
+    wait_for(lambda: os.path.exists(sp) and ref_samples(sp), 15)
+    r = req({'cmd': 'run', 'seq': 'G 0.60 0 | G -0.14 1.0 | C 0.35 | A 1.5 [0.0,-0.3,0.2,0.3,0.0]'})
+    t_end = time.monotonic()
+    time.sleep(0.5)
+    g2, a4 = r['steps'][1], r['steps'][3]
+    t_a = t_end - a4['elapsed_s']                      # 들기 궤적을 보낸 시각 (근사)
+    lift = [x for x in ref_samples(sp) if x[0] > t_a + 0.35]
+    late = [x for x in ref_samples(sp) if x[0] > t_end]
+    rx11 = last_rx()
+    check('11a 닫기 막힘(일찍 끝남) → 들기 동안·뒤에도 그리퍼 명령 -0.14 유지',
+          r['ok'] and '멈춤' in g2.get('reason', '') and g2['elapsed_s'] < g2['t_traj'] and a4.get('grip_hold') == -0.14
+          and 'gripper_joint_1' in rx11 and 'gripper_joint_1=-0.140' in rx11
+          and lift and max(x[1] for x in lift) < -0.13 and late and abs(late[-1][1] + 0.14) < 0.005,
+          'G 막힘 %.2f s (궤적 %.2f s), 들기 시작 0.35 s 뒤부터 명령 최대 %.3f, 끝 명령 %.3f / 실제 %.3f' % (
+              g2['elapsed_s'], g2['t_traj'], max(x[1] for x in lift) if lift else float('nan'),
+              late[-1][1] if late else float('nan'), late[-1][2] if late else float('nan')))
+    report['11_lift'] = {'g_step': step_line(g2), 'rx': rx11.strip()}
+    req({'cmd': 'stop'})
+    time.sleep(0.8)
+    rx11b, late = last_rx(), ref_samples(sp)
+    check('11b stop 의 자세 유지 궤적에도 그리퍼 명령 -0.14', 'gripper_joint_1=-0.140' in rx11b and abs(late[-1][1] + 0.14) < 0.005,
+          rx11b.strip()[-60:])
+    stop('sampler')
+    home()
+
     # ---- 10. 그리퍼 action 방식 (omx_f.launch.py: arm_controller 5관절 + GripperCommand 액션)
     stop('daemon')
     act = dict(RIO_ARM_TOPIC='/arm_controller/joint_trajectory', RIO_GRIPPER='action', ARMD_LISTEN='tcp:127.0.0.1:47879')
@@ -305,6 +365,11 @@ def main():
     r = req({'cmd': 'run', 'seq': 'A 1.0 %s | G 0.60 0 | G 0.30 0 | C 0.35' % HOME_Q}, a10)
     check('10 그리퍼 action 방식 (/gripper_controller/gripper_cmd) 도 도착/멈춤 판정', r['ok'],
           ' | '.join(step_line(x) for x in r['steps']))
+    r = req({'cmd': 'run', 'seq': 'A 1.0 [0.0,-0.3,0.2,0.3,0.0] | C 0.35'}, a10)
+    with open(os.path.join(LOG, 'fake.log')) as f:
+        flog = f.read()
+    check('10b action 방식: 막힘으로 넘어가도 그리퍼 goal 을 취소하지 않음, 팔 궤적은 5관절만',
+          r['ok'] and 'CANCEL' not in flog and 'gripper_joint_1' not in last_rx(), last_rx().strip()[:60])
     stop('daemon_action')
 
     stop_all()
