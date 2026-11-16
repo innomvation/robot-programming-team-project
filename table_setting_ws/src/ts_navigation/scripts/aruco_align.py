@@ -88,16 +88,32 @@ DEFAULTS = {
     'detect_scale': 0.5,         # 이 비율로 줄인 영상에서 찾고, 꼭짓점은 원래 영상에서 subpixel 로 다듬는다
     'stream_width': 960,         # 디버그 화면 폭 (비율 유지)
     'smooth_n': 5,               # measure 출력 이동평균 프레임 수
-    # ---- 2단계(바퀴로 맞추기)용. 1단계 코드는 읽기만 하고 쓰지 않는다.
+    # ---- 2단계(바퀴로 맞추기, align_station.py). 1단계 명령은 쓰지 않는다.
     'cmd_vel_topic': '/cmd_vel',
     'cmd_vel_stamped': False,    # 실물 Twist / 시뮬 TwistStamped
+    'action_name': '/ts/align_to_station',
     'max_linear': 0.03,          # m/s
     'max_angular': 0.15,         # rad/s
-    'max_travel_m': 0.10,        # 한 번 맞추기에서 움직일 수 있는 최대 거리
-    'max_turn_deg': 10.0,
-    'tol_xy_m': 0.005,
+    'min_linear': 0.006,         # 이보다 느린 명령은 바퀴가 안 움직일 수 있어 올려 준다 (가정, 실물 확인 필요)
+    'min_angular': 0.03,
+    'max_fwd_m': 0.08,           # 한 번 맞추기에서 움직이는 총량 (명령 적분 기준, 시작 자리에서)
+    'max_side_m': 0.08,
+    'max_turn_deg': 15.0,
+    'tol_xy_m': 0.01,            # 허용 오차
     'tol_yaw_deg': 1.0,
-    'lost_timeout_s': 0.5,       # 마커를 이 시간 넘게 놓치면 정지
+    # 마커 하나로 잰 회전(약한 값)의 측정 한계. 이보다 작은 회전 오차는 잡음으로 보고 고치지 않는다
+    # (합성 영상 시험: 참 오차 0 인데 ±1~2.5° 로 나옴). 회전 판정은 max(tol_yaw_deg, yaw_noise_deg).
+    'yaw_noise_deg': 2.5,
+    'lost_timeout_s': 0.5,       # 마커를 이 시간 넘게 놓치면 정지·실패
+    'time_limit_s': 20.0,
+    'k_linear': 0.6,             # P 이득 (1/s): 속도 = 이득 x 오차
+    'k_angular': 0.8,
+    'control_hz': 20.0,
+    'settle_s': 0.6,             # 멈춘 뒤 이만큼 기다렸다가
+    'check_frames': 8,           # 이 프레임 수를 평균해 끝 판정 (회전은 약한 값이라 평균이 필요)
+    'side_attempts': 1,          # 좌우 오차를 돌고-가고-돌기로 고치는 최대 횟수
+    'side_alpha_deg': 14.0,      # 돌고-가고-돌기에서 비스듬히 가는 최대 각도 (제한에 걸리면 줄인다)
+    'odom_topic': None,          # 있으면 취소 뒤 실제로 멈췄는지 이 토픽 속도로 확인 (없으면 0 속도 0.3 s 발행)
 }
 
 DIR_TEXT = {
@@ -333,7 +349,8 @@ class RosSource:
         from rclpy.node import Node
         from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import CameraInfo, CompressedImage, Image
-        if not rclpy.ok():
+        self._own_init = not rclpy.ok()
+        if self._own_init:
             rclpy.init()
         self.node = Node('aruco_align')
         self.cv = threading.Condition()
@@ -351,15 +368,37 @@ class RosSource:
                 rclpy.spin_once(self.node, timeout_sec=0.2)
         if kind is None:
             kind = 'compressed' if topic.rstrip('/').endswith('compressed') else 'raw'
+        qos = self._match_qos(topic, qos_profile_sensor_data)
         if kind == 'compressed':
-            self.node.create_subscription(CompressedImage, topic, self._on_compressed, qos_profile_sensor_data)
+            self.node.create_subscription(CompressedImage, topic, self._on_compressed, qos)
         else:
-            self.node.create_subscription(Image, topic, self._on_raw, qos_profile_sensor_data)
+            self.node.create_subscription(Image, topic, self._on_raw, qos)
         if info_topic:
             self.node.create_subscription(CameraInfo, info_topic, self._on_info, qos_profile_sensor_data)
         self.kind = kind
-        self._spin = threading.Thread(target=rclpy.spin, args=(self.node,), daemon=True)
+        # 전역 실행기를 쓰지 않는다 (같은 프로세스의 align/serve 노드와 겹치지 않게)
+        from rclpy.executors import SingleThreadedExecutor
+        self.ex = SingleThreadedExecutor()
+        self.ex.add_node(self.node)
+        self._spin = threading.Thread(target=self._spin_loop, daemon=True)
         self._spin.start()
+
+    def _spin_loop(self):
+        try:
+            self.ex.spin()
+        except Exception:  # noqa: BLE001 - 끝낼 때 생기는 예외는 무시
+            pass
+
+    def _match_qos(self, topic, default):
+        """발행자가 reliable 이면 reliable 로 받는다 (큰 영상을 best effort 로 받으면 조각이 빠져 프레임을 자주 잃는다)."""
+        from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
+        try:
+            infos = self.node.get_publishers_info_by_topic(topic)
+        except Exception:  # noqa: BLE001
+            infos = []
+        if infos and all(i.qos_profile.reliability == ReliabilityPolicy.RELIABLE for i in infos):
+            return QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST)
+        return default
 
     def _put(self, f):
         with self.cv:
@@ -393,7 +432,12 @@ class RosSource:
 
     def close(self):
         try:
+            self.ex.shutdown(timeout_sec=1.0)
+            self._spin.join(timeout=1.0)
             self.node.destroy_node()
+            if self._own_init:
+                import rclpy
+                rclpy.try_shutdown()
         except Exception:
             pass
 
@@ -615,8 +659,15 @@ class Engine:
         return buf.tobytes() if ok else None
 
     def start(self):
-        threading.Thread(target=self.grab_loop, daemon=True).start()
+        self._grab_th = threading.Thread(target=self.grab_loop, daemon=True)
+        self._grab_th.start()
         threading.Thread(target=self.process_loop, daemon=True).start()
+
+    def close(self):
+        self.stop = True
+        th = getattr(self, '_grab_th', None)
+        if th is not None:
+            th.join(timeout=2.0)
 
     def wait_ready(self, timeout=10.0):
         t0 = time.time()
@@ -884,7 +935,7 @@ def cmd_teach(cfg, args):
         eng, _ = start_local(cfg, with_http=False)
         time.sleep(0.5)
         res = eng.teach(args.station, args.marker_id, args.seconds)
-        eng.stop = True
+        eng.close()
     print(res['msg'])
     if res.get('ok'):
         e = res['entry']
@@ -894,17 +945,39 @@ def cmd_teach(cfg, args):
     sys.exit(0 if res.get('ok') else 1)
 
 
+class StatusFeed:
+    """측정값 얻기: 실행 중인 view 가 있으면 HTTP 로, 없으면 카메라를 직접 열어서 (디버그 화면도 냄)."""
+    def __init__(self, cfg, station=None, quiet=False):
+        self.url = running_server(cfg)
+        self.eng = None
+        if self.url:
+            if not quiet:
+                print('실행 중인 view(%s)의 값을 읽음' % self.url)
+        else:
+            self.eng, _ = start_local(cfg, with_http=True)
+        self.select(station)
+
+    def select(self, station):
+        if self.url:
+            http_post(self.url + '/select', {'station': station})
+        else:
+            self.eng.station = station
+
+    def get(self):
+        if self.url:
+            return http_get(self.url + '/status')
+        return self.eng.get_status()
+
+    def close(self):
+        if self.eng:
+            self.eng.close()
+            remove_pid()
+
+
 def cmd_measure(cfg, args):
-    url = running_server(cfg)
-    eng = None
-    if url:
-        print('실행 중인 view(%s)의 값을 읽음' % url)
-        http_post(url + '/select', {'station': args.station})
-        get = lambda: http_get(url + '/status')
-    else:
-        eng, _ = start_local(cfg, with_http=True)
-        eng.station = args.station
-        get = eng.get_status
+    feed = StatusFeed(cfg, args.station)
+    eng = feed.eng
+    get = feed.get
     signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
     s0 = get()
     print('설정 %s (profile %s) | 입력 %s | 내부 파라미터 %s | 출력은 최근 %d 프레임 이동평균, 요약은 원시값'
@@ -971,7 +1044,7 @@ def cmd_measure(cfg, args):
         pass
     finally:
         if eng:
-            eng.stop = True
+            eng.close()
             remove_pid()
     if total:
         print('\n요약: %d 프레임 중 %d 프레임에서 보임 (%.0f%%)' % (total, seen, 100.0 * seen / total))
@@ -1047,12 +1120,21 @@ def main():
     c.add_argument('a')
     c.add_argument('b')
     sub.add_parser('config', help='쓰는 설정 출력')
+    al = sub.add_parser('align', help='2단계: 가르친 자리로 바퀴를 움직여 맞춘다 (rclpy, cmd_vel)')
+    al.add_argument('station')
+    al.add_argument('--dry-run', action='store_true', help='cmd_vel 을 보내지 않고 출력만')
+    al.add_argument('--yes', action='store_true', help="실물에서 'yes' 확인을 묻지 않음")
+    sv = sub.add_parser('serve', help='2단계: AlignToStation 액션 서버 (BT 용)')
+    sv.add_argument('--dry-run', action='store_true', help='cmd_vel 을 보내지 않고 출력만')
     args = ap.parse_args()
     cfg = load_config(args)
     if args.cmd == 'config':
         for k, val in sorted(cfg.items()):
             print('%-20s %s' % (k, val))
         return
+    if args.cmd in ('align', 'serve'):
+        import align_station   # 2단계: rclpy 가 필요하다 (같은 폴더)
+        return align_station.main_cli(cfg, args, sys.modules[__name__])
     {'view': cmd_view, 'teach': cmd_teach, 'measure': cmd_measure, 'compare': cmd_compare}[args.cmd](cfg, args)
 
 
