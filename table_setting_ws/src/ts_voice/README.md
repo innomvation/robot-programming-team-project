@@ -1,26 +1,48 @@
-# ts_voice
+# ts_voice — BT 음성 안내
 
-BT가 보내는 `std_msgs/msg/String` `/ts/say`를 LIMO에서 오프라인 한국어 음성으로 출력한다. 소리는 도착한 순서대로 한 문장씩 재생한다. 입력이 10문장 쌓이면 새 문장을 버리고 경고한다. 200자를 넘거나 빈 문장도 버린다.
+BT의 `/ts/say` (`std_msgs/msg/String`) 문장을 LIMO에서 읽는다. 고정 문장은 데스크탑에서 Supertonic 3 한국어 WAV로 만들고 LIMO에서 바로 재생한다. 목록에 없는 도움 요청은 LIMO의 eSpeak NG로 합성한다. `wego_ws`는 수정하지 않는다.
 
-## 설치와 실행 (LIMO의 ROS 2 Humble 호스트)
+## 1. 데스크탑에서 음성 파일 만들기
+
+Python 3.10 이상 환경에 `sherpa-onnx`와 `PyYAML`을 설치한다. 공식 [Supertonic 3 모델](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models)을 별도 폴더에 풀어 둔다. 모델·생성 WAV는 Git에 넣지 않는다. 생성기 API는 [공식 Python 예제](https://github.com/k2-fsa/sherpa-onnx/blob/master/python-api-examples/supertonic-tts.py)를 따른다.
 
 ```bash
-sudo apt install espeak-ng alsa-utils
-espeak-ng --voices | grep ' ko '
-aplay -l                         # USB 사운드카드 확인
-amixer -c <카드번호> sset Master 50%  # 실제 믹서 이름은 amixer -c <번호> scontrols로 확인
+python3 -m venv ~/ts_voice_venv
+~/ts_voice_venv/bin/pip install sherpa-onnx PyYAML
+# 모델 압축 파일을 받은 뒤 ~/models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/에 압축 해제
+cd ~/robot-programming-team-project/table_setting_ws/src/ts_voice
+~/ts_voice_venv/bin/python scripts/generate_voice.py \
+  --model-dir ~/models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11 \
+  --bt-config ../ts_task_manager/scenarios/table_setting/config.yaml \
+  --output ~/ts_voice_wav --num-steps 8
+```
+
+PR #45가 아직 로컬에 없으면 `--bt-config`를 생략할 수 있다. 이 경우 현재 BT의 고정 문장과 같은 기본값을 사용한다. **BT `speech` 문장을 바꾸거나 인원 범위가 달라지면 다시 생성**한다. `--dry-run`으로 모델 없이 문장 목록을 미리 본다. `--num-steps 2` 파일을 별도 출력 폴더에 만들어 8과 청취 비교할 수 있다. 문장 목록 밖의 중단 이유·여러 자리 도움 요청은 LIMO에서 동적으로 읽는다.
+
+## 2. LIMO에 복사하고 실행하기
+
+LIMO의 ROS 2 Humble 호스트에 USB 오디오 카드·스피커를 연결한다. `espeak-ng`는 **가변 도움 요청을 정확히 읽기 위해 필요**하다. 고정 WAV만 재생할 때는 없어도 노드가 켜지지만, 그 경우 목록 밖 문장은 기본 안내로 대체된다.
+
+```bash
+sudo apt install alsa-utils espeak-ng
+aplay -l
+amixer -c <카드번호> scontrols
+# 데스크탑에서: scp -r ~/ts_voice_wav <LIMO사용자>@<LIMO주소>:~/.local/share/ts_voice
 cd ~/table_setting_ws
 colcon build --packages-select ts_voice
+source /opt/ros/humble/setup.bash
 source install/setup.bash
-ros2 run ts_voice say_node --ros-args -p alsa_device:=default
+ros2 run ts_voice say_node --ros-args -p voice_dir:=~/.local/share/ts_voice -p alsa_device:=default
 ```
 
-다른 터미널에서 `source install/setup.bash` 후:
+**실행 순서:** LIMO의 `ts_voice`를 먼저 켠다 → 데스크탑 BT와 LIMO의 `ROS_DOMAIN_ID`가 같은지 확인한다 → 데스크탑에서 `ros2 topic info /ts/say -v`로 구독자가 보이는지 확인한다 → BT를 켠다. 늦게 켜진 구독자는 앞선 안내를 다시 받을 수 없다. `alsa_device`가 다르면 `plughw:<카드번호>,<장치번호>`를 사용한다. 실제 카드 번호는 `aplay -l`로 확인한다.
+
+## 3. 시험
 
 ```bash
-ros2 topic pub --once /ts/say std_msgs/msg/String "{data: '1번 테이블 두 자리 세팅을 시작합니다.'}"
+python3 scripts/test_voice.py
+ros2 topic pub --once /ts/say std_msgs/msg/String "{data: '1번 테이블 세팅을 시작합니다.'}"
+ros2 topic pub --once /ts/say std_msgs/msg/String "{data: '1번 테이블 1번 자리에 컵을 놓지 못했습니다. 컵을 직접 놓아 주세요.'}"
 ```
 
-`alsa_device`는 필요하면 `plughw:<카드번호>,<장치번호>`로 바꾼다. `voice` 기본값은 `ko`, `speed`는 145단어/분, `queue_size`는 10이다. `espeak-ng`와 `aplay`가 없으면 노드가 즉시 오류를 낸다. 음량은 USB 카드의 ALSA 믹서로 조절한다. `wego_ws`는 수정하지 않는다.
-
-실물 발음·음량·USB 장치명과 BT 연동은 LIMO에서 확인해야 한다. 설치 위치와 판정 절차는 [`docs/design/speaker.md`](../../../docs/design/speaker.md)에 있다.
+시험 스크립트는 문장 정규화·목록·긴급 안내 우선순위를 확인한다. **실물 발음·음량·스피커 장착·BT 연동은 별도로 확인해야 한다.** 위치와 판정 절차는 [`docs/design/speaker.md`](../../../docs/design/speaker.md)에 있다.
