@@ -51,6 +51,7 @@ export RIO_ARM_TOPIC=/leader/joint_trajectory RIO_GRIPPER=arm_joint  # omx_f_fol
 
 - 관절 한계 밖 자세, 그리퍼 0.70 초과는 스크립트가 **거부**한다 (`REFUSED`).
 - 실물 팔로워 한계 (11-02): 어깨 joint2 ≥ −1.69 rad, 손목 joint4 −1.82 ~ +1.52 rad (`docs/setup/limo_omx_teleop.md`).
+- 팔만 여러 번 원격으로 시험할 때는 컨테이너 안에 켜 두는 **팔 명령 데몬**이 빠르다 (도착 판정, 결과 바로 받음, 개발용 — 시연 전에는 끔): `docs/setup/arm_daemon.md`
 
 ### 팔 자세 6개 — 실물과 시뮬에 같은 명령 (11-02)
 | 명령 [j1..j5] | 실물 | 시뮬 |
