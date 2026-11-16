@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""가짜 팔(fake_arm_controller.py) 위에서 팔 명령 데몬(arm_daemon.py)을 시험한다. 실물·화면·GPU 안 씀. 약 2분.
+
+usage (ROS 2 Jazzy 를 source 한 셸에서):
+  python3 scripts/check_arm_daemon.py            # ROS_DOMAIN_ID 기본 77, 로그는 임시 폴더 (끝에 경로 출력)
+시험: 1 묶음 정상 완료 · 2 예전 방식(arm_seq.py + 확인 echo)과 시간 비교 · 3 클라이언트 왕복 · 4 손목 덜 감/허용 오차 ·
+      5 0 메시지 섞임(controller_state 없이 joint_states 만) · 6 잠금 · 7 stop / 연결 끊김 / disable · 8 DRY_RUN · 한계 밖 거부
+프로세스는 이 스크립트가 띄운 것만 PID 로 끈다.
+"""
+import atexit
+import json
+import os
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import arm_cli  # noqa: E402
+
+PY = sys.executable
+LOG = os.environ.get('CHECK_LOG') or tempfile.mkdtemp(prefix='armd_check_')
+ADDR, DRY_ADDR = 'tcp:127.0.0.1:47877', 'tcp:127.0.0.1:47878'
+ENV = dict(os.environ, ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '77'), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+           ROBOT_MODE='real', RIO_ARM_TOPIC='/leader/joint_trajectory', RIO_GRIPPER='arm_joint', REAL_CONFIRMED='1',
+           PYTHONUNBUFFERED='1', ARMD_LISTEN=ADDR, FAKE_OBJECT='0.42')
+ENV.pop('DRY_RUN', None)
+HOME_Q = '[0.0,-0.6,0.3,0.3,0.0]'
+BUNDLE = ('A 2.0 [0.0,-0.6,0.3,0.3,0.0];[0.3,-0.3,0.2,0.6,0.0] | A 1.5 [0.5,0.2,0.3,-0.4,0.1] | '
+          'A 1.5 [0.0,-0.6,0.3,0.3,0.0] | G 0.60 0 | G 0.30 1.5 0.60 | C 0.35')
+procs = {}
+checks = []
+report = {}
+
+
+def start(name, args, **extra):
+    env = dict(ENV, **extra)
+    f = open(os.path.join(LOG, name + '.log'), 'a')
+    procs[name] = subprocess.Popen(args, env=env, stdout=f, stderr=subprocess.STDOUT, cwd=HERE)
+    return procs[name]
+
+
+def stop(name):
+    p = procs.pop(name, None)
+    if p is None or p.poll() is not None:
+        return
+    p.send_signal(signal.SIGINT)
+    try:
+        p.wait(5)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+
+
+@atexit.register
+def stop_all():
+    for n in list(procs):
+        stop(n)
+
+
+def req(d, addr=ADDR, timeout=60):
+    return arm_cli.request(d, addr, timeout)
+
+
+def cli(*a, addr=ADDR):
+    t0 = time.monotonic()
+    r = subprocess.run([PY, os.path.join(HERE, 'arm_cli.py'), '--addr', addr, '--json'] + list(a),
+                       env=ENV, capture_output=True, text=True)
+    wall = time.monotonic() - t0
+    try:
+        return r.returncode, json.loads(r.stdout.strip().splitlines()[-1]), wall
+    except (ValueError, IndexError):
+        return r.returncode, {'raw': r.stdout + r.stderr}, wall
+
+
+def rx():
+    with open(os.path.join(LOG, 'fake.log')) as f:
+        return sum(1 for line in f if line.startswith('RX '))
+
+
+def check(name, ok, detail=''):
+    checks.append((name, bool(ok), detail))
+    print('%s  %s  %s' % ('PASS' if ok else 'FAIL', name, detail), flush=True)
+
+
+def wait_for(fn, timeout=10.0, dt=0.2):
+    t_end = time.monotonic() + timeout
+    while time.monotonic() < t_end:
+        try:
+            v = fn()
+            if v:
+                return v
+        except (OSError, ValueError):
+            pass
+        time.sleep(dt)
+    return None
+
+
+def start_fake(**extra):
+    stop('fake')
+    start('fake', [PY, 'fake_arm_controller.py'], **extra)
+    ok = wait_for(lambda: (lambda s: s['src'] == ('joint_states' if extra.get('FAKE_NO_CS') else 'controller_state')
+                           and s['arm_subscribers'] and s['state_age_s'] < 0.2)(req({'cmd': 'status'})), 15)
+    if not ok:
+        raise SystemExit('가짜 팔/데몬 상태가 안 들어옴 (로그 %s)' % LOG)
+
+
+def home():
+    r = req({'cmd': 'run', 'seq': 'A 1.0 %s | G 0.55 0' % HOME_Q})
+    assert r['ok'], r
+
+
+def step_line(st):
+    if st['op'] == 'A':
+        e = st.get('err') or {}
+        return 'A 궤적 %.2f s → %.2f s, 최대 오차 %s' % (
+            st['t_traj'], st['elapsed_s'], ', '.join('%s %.3f' % (j[-1], e[j]) for j in sorted(e)))
+    if st['op'] == 'G':
+        return 'G %.2f → %s (%s) %.2f s' % (st['target'], st.get('g'), st.get('reason', st.get('why')), st['elapsed_s'])
+    if st['op'] == 'C':
+        return 'C %s >= %s %s' % (st.get('g'), st.get('min'), 'OK' if st['ok'] else 'FAIL')
+    return '%s %.2f s' % (st['op'], st['elapsed_s'])
+
+
+def main():
+    try:
+        import rclpy  # noqa: F401
+    except ImportError:
+        raise SystemExit('ROS 2 Jazzy 를 먼저 source 하세요 (source /opt/ros/jazzy/setup.bash)')
+    print('로그: %s  (ROS_DOMAIN_ID=%s)' % (LOG, ENV['ROS_DOMAIN_ID']), flush=True)
+    start('daemon', [PY, 'arm_daemon.py'])
+    start_fake()
+
+    # ---- 1. 묶음 정상 완료
+    home()
+    r = r1 = req({'cmd': 'run', 'seq': BUNDLE})
+    check('1 묶음 (팔 3 + 그리퍼 2 + 쥠 확인) 정상 완료', r['ok'] and r['code'] == 0 and len(r['steps']) == 6,
+          '전체 %.2f s' % r.get('total_s', 0))
+    report['1_steps'] = [step_line(s) for s in r['steps']]
+    for s in report['1_steps']:
+        print('      ' + s)
+
+    # ---- 2. 예전 방식 vs 도착 판정
+    times = {'old': [], 'old_check': [], 'new15': [], 'new10': []}
+    for _ in range(2):
+        home()
+        t0 = time.monotonic()
+        p = subprocess.run([PY, 'arm_seq.py', BUNDLE], env=ENV, cwd=HERE, capture_output=True, text=True)
+        times['old'].append(time.monotonic() - t0)
+        if p.returncode != 0:
+            print(p.stdout, p.stderr)
+        t0 = time.monotonic()
+        subprocess.run(['ros2', 'topic', 'echo', '--once', '/joint_states'], env=ENV, capture_output=True, timeout=30)
+        times['old_check'].append(time.monotonic() - t0)
+        home()
+        code, r, wall = cli('run', BUNDLE)
+        times['new15'].append(wall)
+        assert code == 0, r
+        home()
+        code, r, wall = cli('run', BUNDLE, '--scale', '1.0')
+        times['new10'].append(wall)
+        assert code == 0, r
+    m = {k: statistics.mean(v) for k, v in times.items()}
+    report['2_times'] = {k: [round(x, 2) for x in v] for k, v in times.items()}
+    print('      예전: arm_seq.py %.2f s + 확인 echo %.2f s = %.2f s | 데몬 ×1.5: %.2f s | 데몬 ×1.0: %.2f s (궤적 합 ×1.5 = 10.0 s)'
+          % (m['old'], m['old_check'], m['old'] + m['old_check'], m['new15'], m['new10']))
+    check('2 도착 판정이 예전 방식보다 빠름 (같은 ×1.5)', m['new15'] < m['old'] + m['old_check'],
+          '%.2f s vs %.2f s' % (m['new15'], m['old'] + m['old_check']))
+
+    # ---- 3. 왕복 시간
+    rt = []
+    for _ in range(20):
+        t0 = time.monotonic()
+        req({'cmd': 'status'})
+        rt.append((time.monotonic() - t0) * 1000)
+    rp = [cli('status')[2] * 1000 for _ in range(10)]
+    rr = []
+    for _ in range(10):
+        t0 = time.monotonic()
+        req({'cmd': 'run', 'seq': 'M ping'})
+        rr.append((time.monotonic() - t0) * 1000)
+    rrp = [cli('run', 'M ping')[2] * 1000 for _ in range(10)]
+    report['3_rtt_ms'] = {'status_socket': [round(statistics.median(rt), 1), round(max(rt), 1)],
+                          'status_cli_process': [round(statistics.median(rp), 1), round(max(rp), 1)],
+                          'run_M_socket': [round(statistics.median(rr), 1), round(max(rr), 1)],
+                          'run_M_cli_process': [round(statistics.median(rrp), 1), round(max(rrp), 1)]}
+    print('      왕복 (중앙값/최대 ms): %s' % report['3_rtt_ms'])
+    check('3 클라이언트 왕복 (arm_cli.py 프로세스 status) < 200 ms', statistics.median(rp) < 200,
+          '%.0f ms' % statistics.median(rp))
+
+    # ---- 4. 손목 덜 감 → 기본 허용 오차로 도착, 허용 오차를 줄이면 시간 초과로 멈춤
+    e4 = [s['err']['joint4'] for s in r1['steps'] if s['op'] == 'A']
+    check('4a 손목 0.12 덜 감 + 기본 허용 오차 0.18 → 도착', all(0.08 < e < 0.18 for e in e4),
+          'joint4 오차 %s' % [round(e, 3) for e in e4])
+    home()
+    n0 = rx()
+    code, r, wall = cli('run', 'A 1.5 [0.3,-0.3,0.2,0.6,0.0] | A 1.0 %s' % HOME_Q, '--tol', '0.05,0.05,0.05,0.05,0.05')
+    time.sleep(0.3)
+    s1 = r['steps'][0]
+    check('4b 허용 오차 0.05 → 1단계 시간 초과 실패, 2단계 안 보냄 (궤적 + 유지 = 2개만)',
+          code == 3 and r['fail']['step'] == 1 and len(r['steps']) == 1 and s1.get('timeout') and rx() - n0 == 2,
+          '%.2f s (궤적 2.25 + 여유 1.5), 보낸 궤적 %d, 이유: %s' % (s1['elapsed_s'], rx() - n0, s1.get('why')))
+
+    # ---- 5. 0 메시지 섞임: controller_state 를 끄고 joint_states 만 (3번째마다 전부 0)
+    start_fake(FAKE_NO_CS='1', FAKE_ZERO_EVERY='3')
+    z0 = req({'cmd': 'status'})['zero_msgs_dropped']
+    r = req({'cmd': 'run', 'seq': 'A 1.5 [0.4,-0.4,0.3,0.5,0.0] | A 2.0 [0.0,0.0,0.0,0.0,0.0] | G 0.60 0 | C 0.35'})
+    st = req({'cmd': 'status'})
+    e_up = r['steps'][1].get('err', {})
+    check('5 0 메시지가 섞여도 오판 없음 (joint_states 만, 세우기 [0,0,0,0,0] 포함)',
+          r['ok'] and r['src'] == 'joint_states' and st['zero_msgs_dropped'] > z0 and e_up.get('joint4', 0) > 0.05,
+          '버린 0 메시지 %d개, 세우기 끝 joint4 실제 오차 %.3f (0 메시지를 썼다면 0.000)' % (
+              st['zero_msgs_dropped'] - z0, e_up.get('joint4', 0)))
+    start_fake()
+
+    # ---- 6. 잠금
+    home()
+    start('other_pub', [PY, '-c', "import rclpy; from trajectory_msgs.msg import JointTrajectory; rclpy.init(); "
+                        "n = rclpy.create_node('other_teleop'); n.create_publisher(JointTrajectory, '/leader/joint_trajectory', 10); "
+                        "rclpy.spin(n)"])
+    wait_for(lambda: req({'cmd': 'status'})['locked'], 10)
+    n0 = rx()
+    code, r, _ = cli('run', 'A 1.0 [0.2,-0.6,0.3,0.3,0.0]')
+    check('6a 같은 팔 토픽에 다른 퍼블리셔 → run 거부, 아무것도 안 보냄', code == 2 and '퍼블리셔' in r.get('refused', '')
+          and rx() == n0, r.get('refused', ''))
+    stop('other_pub')
+    wait_for(lambda: not req({'cmd': 'status'})['locked'], 15)
+    start('bt_srv', [PY, '-c', "import rclpy; from std_srvs.srv import Trigger; rclpy.init(); n = rclpy.create_node('fake_bt_arm'); "
+                     "n.create_service(Trigger, '/ts/fold_arm', lambda q, r: r); rclpy.spin(n)"])
+    wait_for(lambda: req({'cmd': 'status'})['locked'], 10)
+    code, r, _ = cli('run', 'A 1.0 [0.2,-0.6,0.3,0.3,0.0]')
+    check('6b BT 팔 서비스(/ts/fold_arm) 가 보임 → run 거부', code == 2 and '/ts/fold_arm' in r.get('refused', ''),
+          r.get('refused', ''))
+    stop('bt_srv')
+    unlocked = wait_for(lambda: not req({'cmd': 'status'})['locked'], 15)
+    code, r, _ = cli('run', 'A 1.0 %s' % HOME_Q)
+    check('6c 잠금 원인이 사라지면 다시 run 됨', unlocked and code == 0)
+
+    # ---- 7. stop / 연결 끊김 / disable
+    home()
+    p = subprocess.Popen([PY, os.path.join(HERE, 'arm_cli.py'), '--addr', ADDR, '--json', 'run', 'A 6.0 [0.8,-0.2,0.4,0.2,0.0]'],
+                         env=ENV, stdout=subprocess.PIPE, text=True)
+    time.sleep(2.5)
+    t0 = time.monotonic()
+    req({'cmd': 'stop'})
+    stop_ms = (time.monotonic() - t0) * 1000
+    out, _ = p.communicate(10)
+    r = json.loads(out.strip().splitlines()[-1])
+    time.sleep(0.5)
+    q1 = req({'cmd': 'status'})['q']
+    time.sleep(1.5)
+    q2 = req({'cmd': 'status'})['q']
+    drift = max(abs(a - b) for a, b in zip(q1, q2))
+    check('7a stop 이 동작 중 멈춤 (run 결과 code 4, 그 뒤 안 움직임, 목표 joint1 0.8 에 못 감)',
+          p.returncode == 4 and r['code'] == 4 and drift < 0.02 and abs(q1[0] - 0.8) > 0.2,
+          'stop 왕복 %.0f ms, 멈춘 joint1 %.3f, 1.5 s 동안 변화 %.4f' % (stop_ms, q1[0], drift))
+    home()
+    p = subprocess.Popen([PY, os.path.join(HERE, 'arm_cli.py'), '--addr', ADDR, 'run', 'A 6.0 [0.8,-0.2,0.4,0.2,0.0]'],
+                         env=ENV, stdout=subprocess.DEVNULL)
+    time.sleep(2.0)
+    p.kill()
+    p.wait()
+    time.sleep(0.8)
+    st = req({'cmd': 'status'})
+    q1 = st['q']
+    time.sleep(1.0)
+    drift = max(abs(a - b) for a, b in zip(q1, req({'cmd': 'status'})['q']))
+    check('7b 클라이언트가 죽으면 (ssh 끊김) 데몬이 멈춤', not st['busy'] and st['last_result']['code'] == 4 and drift < 0.02,
+          'last_result %s, 변화 %.4f' % (st['last_result'], drift))
+    req({'cmd': 'disable'})
+    c1, r1, _ = cli('run', 'M x')
+    req({'cmd': 'enable'})
+    c2, _, _ = cli('run', 'M x')
+    check('7c disable → run 거부, enable → 다시 됨', c1 == 2 and c2 == 0, r1.get('refused', ''))
+
+    # ---- 8. DRY_RUN + 한계 밖 거부
+    home()
+    start('daemon_dry', [PY, 'arm_daemon.py'], DRY_RUN='1', ARMD_LISTEN=DRY_ADDR, ARMD_NODE_NAME='arm_daemon_dry')
+    wait_for(lambda: req({'cmd': 'status'}, DRY_ADDR)['src'], 10)
+    time.sleep(1.0)
+    n0 = rx()
+    code, r, wall = cli('run', BUNDLE, addr=DRY_ADDR)
+    time.sleep(0.5)
+    st = req({'cmd': 'status'})
+    check('8 DRY_RUN 은 아무것도 안 보냄 (가짜 팔이 받은 궤적 0, 퍼블리셔도 없음 → 진짜 데몬 잠금 안 걸림)',
+          code == 0 and r['dry'] and rx() == n0 and not st['locked'] and req({'cmd': 'status'}, DRY_ADDR)['arm_subscribers'] is None,
+          '%.2f s, 받은 궤적 %d' % (wall, rx() - n0))
+    stop('daemon_dry')
+    n0 = rx()
+    code, r, _ = cli('run', 'A 1.0 %s | A 1.0 [3.0,0,0,0,0]' % HOME_Q)
+    check('9 묶음 안에 한계 밖 자세 → 묶음 전체 거부 (첫 단계도 안 보냄)', code == 2 and rx() == n0, r.get('refused', ''))
+
+    # ---- 10. 그리퍼 action 방식 (omx_f.launch.py: arm_controller 5관절 + GripperCommand 액션)
+    stop('daemon')
+    act = dict(RIO_ARM_TOPIC='/arm_controller/joint_trajectory', RIO_GRIPPER='action', ARMD_LISTEN='tcp:127.0.0.1:47879')
+    start('daemon_action', [PY, 'arm_daemon.py'], **act)
+    stop('fake')
+    start('fake', [PY, 'fake_arm_controller.py'], FAKE_TOPIC='/arm_controller/joint_trajectory', FAKE_GRIPPER_ACTION='1')
+    a10 = 'tcp:127.0.0.1:47879'
+    wait_for(lambda: (lambda s: s['src'] == 'controller_state' and s['arm_subscribers'] and s['g'] is not None)(
+        req({'cmd': 'status'}, a10)), 15)
+    r = req({'cmd': 'run', 'seq': 'A 1.0 %s | G 0.60 0 | G 0.30 0 | C 0.35' % HOME_Q}, a10)
+    check('10 그리퍼 action 방식 (/gripper_controller/gripper_cmd) 도 도착/멈춤 판정', r['ok'],
+          ' | '.join(step_line(x) for x in r['steps']))
+    stop('daemon_action')
+
+    stop_all()
+    with open(os.path.join(LOG, 'report.json'), 'w') as f:
+        json.dump({'checks': checks, **report}, f, ensure_ascii=False, indent=1)
+    n_ok = sum(1 for c in checks if c[1])
+    print('SUMMARY: %d/%d PASS  (로그·report.json: %s)' % (n_ok, len(checks), LOG))
+    return 0 if n_ok == len(checks) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
