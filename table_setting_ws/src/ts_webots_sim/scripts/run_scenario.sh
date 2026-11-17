@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # 11/18 새 시나리오 (자리 세팅: 접시·컵·숟가락·젓가락 x 1~2자리, 식탁 2개 중 하나) 를 Webots 창으로 실행한다.
 #   월드: scripts/gen_scenario_world.py (config/environment.yaml `scenario:`), 실행: controllers/scenario_runner.
-# usage: bash scripts/run_scenario.sh                      기본 = 1번 식탁, 2명, seat_first (설정 파일)
-#   SCEN_ORDER_TEXT="1번 테이블 1명"  주문 문장 (식탁 번호, 인원). SCEN_TABLE=2 SCEN_PEOPLE=1 로 따로 줘도 됨
+# usage: bash scripts/run_scenario.sh                      기본 = 1번 식탁, 1명 (자리 1 에 접시->컵->숟가락->젓가락), seat_first
+#   SCEN_ORDER_TEXT="1번 테이블 2명"  주문 문장 (식탁 번호, 인원). SCEN_TABLE=2 SCEN_PEOPLE=2 로 따로 줘도 됨 (2명 = 자리 1 다 차린 뒤 자리 2)
 #   SCEN_ORDER=item_first        순서 (seat_first = 한 사람씩 / item_first = 같은 물건 먼저)
 #   SCEN_WAIT_ORDER=1            /ts/order 를 기다렸다 시작 (BT 쪽 order.py 1 2 로 주문)
 #   SCEN_TASKS="cup:1"           그중 일부만 (물건:자리)
 #   SCEN_TOPSHOT=out.png         시작 때 위에서 본 캡처, SCEN_SHOT_ONLY=1 이면 캡처만
 #   SCEN_MOVIE=out.mp4           1280x720 녹화 (SCEN_MOVIE_ACCEL 배속)
-#   SCEN_RESULT=result.txt       판정 결과
+#   SCEN_RESULT=result.txt       판정 결과 + 시간 표 (TIME 줄)
+#   SCEN_VIEW="-2.7,-0.55,3.0,-0.45,-0.55,0"  고정 화면 (눈 x,y,z, 보는 점 x,y,z). 비우면 LIMO 를 따라감
 #   WEBOTS_PORT (기본 1240), ROS_DOMAIN_ID (기본 90), DISPLAY (기본 :1)
-# Webots 창과 실행기는 끝나도 그대로 둔다 (닫으려면 출력된 PID 로 kill).
+# Webots 창과 실행기는 끝나도 그대로 둔다. 닫기: kill <runner PID>; kill -TERM -- -<launch PID>  (launch 프로세스 그룹 전체)
 set +u
 PKG=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${SCEN_OUT:-/tmp/scenario_$$}; mkdir -p "$OUT"
