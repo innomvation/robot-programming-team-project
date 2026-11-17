@@ -12,10 +12,10 @@
 ## 파일 (`table_setting_ws/src/ts_webots_sim/`)
 | 파일 | 하는 일 |
 |---|---|
-| `scripts/arm_daemon.py` | 데몬 (rclpy 노드 하나 + 127.0.0.1 소켓) |
+| `scripts/arm_daemon.py` | 데몬 (rclpy 노드 하나 + 127.0.0.1 소켓 + ROS 입구 `/ts/arm/*`, 9절) |
 | `scripts/arm_cli.py` | 클라이언트, 표준 라이브러리만 |
 | `scripts/arm_daemon.sh` | 컨테이너 안에서 켜기·끄기 (`start / stop / restart / status / log`), 팔 드라이버의 RMW·도메인을 복사 |
-| `config/arm_daemon.yaml` | 허용 오차·시간 여유·잠금 목록·소켓 주소 (`ARMD_<키>` 로 덮어쓰기) |
+| `config/arm_daemon.yaml` | 허용 오차·시간 여유·잠금 목록·소켓 주소·ROS 입구·온도 경보 (`ARMD_<키>` 로 덮어쓰기) |
 | `config/robot_io.yaml` | (기존) 토픽·그리퍼 방식·`ROBOT_MODE`·`DRY_RUN`·`RIO_*` — 데몬이 그대로 읽는다 |
 | `scripts/fake_arm_controller.py`, `scripts/check_arm_daemon.py` | 시험용 가짜 팔과 시험 스크립트 (데스크탑) |
 
@@ -186,6 +186,14 @@ DRY_RUN 은 가짜 팔이 받은 궤적 0 / 한계 밖 자세가 섞인 묶음�
 **11** `G -0.14 1.0` 이 0.64 s 에 막힘으로 끝난 뒤 들기 `A` → 들기 시작 0.35 s 뒤부터 끝까지 그리퍼 명령 -0.140 (실제 0.420), `stop` 유지 궤적도 -0.140
 (고치기 전 데몬: 끝 명령 0.159 로 FAIL).
 
+**2026-11-17 다시 (ROS 입구·경보 추가 뒤, `ROS_DOMAIN_ID=87 python3 .../check_arm_daemon.py`, 약 4분 30초, **33/33 PASS**)**:
+위 시험 전부 + **12** ROS 입구 (`/ts/arm/run` 성공 1.96 s·결과 형식 같음 / 접은 자세가 아니면 경고, 접은 자세면 경고 없음 / status 1 Hz /
+실행 중 새 run → `busy` 거부 / `/ts/arm/stop` → code 4, 그 뒤 변화 0.0003 / `timeout_s 2.0` → 2.07 s 에 멈춤 / 예상 30 s 초과·깨진 JSON 거부 /
+`ros2 topic pub` 다른 프로세스로 보낸 run 도 동작) + **13** 경보 (`/dynamic_joint_states` 흉내: 값 없으면 unknown·안 막음 / raw 65497 → -39 /
+온도 50 °C → 거부 / 44 °C 는 아직 경보, 41 °C 에 풀림 / 실행 중 46 °C → stop / Hardware Error 0x20 → 거부, 0 이면 풀림 / 값이 끊기면 unknown).
+rosbridge 자체는 데스크탑에 설치돼 있지 않아 (`ros-jazzy-rosbridge-server` 없음, sudo 없음) rosbridge 경유 시험은 못 했다 — rosbridge 는
+같은 `std_msgs/String` 을 발행하므로 `ros2 topic pub` 시험(12h)으로 대신했다. 실물 rosbridge 경유는 **확인 필요**.
+
 ## 8. 실물 첫 시험 (2026-11-16 12:20~12:40, LIMO + OMX-F, 팀장 입회)
 - 준비: `omx_soft_start.py` 팔로워 모터 6개 오류 0, 한계 안 (리더 보드는 안 꽂음 → 스크립트 뒤쪽 리더 비교에서 멈춤, 팔로워만 쓸 때는 무시해도 됨. 컨테이너에서 `source /root/ros2_ws/install/setup.bash` 해야 `dynamixel_sdk` 가 보임).
   `rmw_zenohd` + `omx_f_follower_ai.launch.py` 를 `docker exec -d` 로 켬 → 드라이버는 **Fast DDS, 도메인 0** 으로 떴고 (`.bashrc` 를 안 읽어서), 데몬이 그 값을 복사해 `src: controller_state`, `arm_subscribers: 1`, 상태 나이 0.008 s.
@@ -202,6 +210,97 @@ DRY_RUN 은 가짜 팔이 받은 궤적 0 / 한계 밖 자세가 섞인 묶음�
 - 실물 오차가 기본 허용 오차 [0.06, 0.06, 0.06, 0.18, 0.08] 안이었다 (joint4 최대 0.06). joint1·2·3 은 0.03 근처라 지금 값으로 충분하고, joint4 는 0.10 정도로 줄여도 될 수 있다 — 자세를 더 모은 뒤 정한다.
 - 명령 사이 텀: 묶음 하나 = ssh 1번. 클라이언트 왕복(데몬 응답)은 묶음 시간과 거의 같음 (예: 전체 5.89 s, 왕복 5.93 s).
 
+## 9. ROS MCP 로 쓰기 (2026-11-17)
+**결론**: Claude Code 의 ROS MCP(robotmcp/ros-mcp-server)는 rosbridge(웹소켓으로 ROS 토픽을 주고받게 해 주는 다리)를 거쳐
+**데몬의 ROS 입구 토픽만** 쓴다. 팔 명령 토픽(`/leader/joint_trajectory`)은 rosbridge 에 열지 않는다. 그래서 MCP 로 보낸 동작도
+소켓 `run` 과 **같은 경로**(잠금·관절 한계·그리퍼 최대·도착 판정·`C` 쥠 확인·그리퍼 목표 기억·경보)를 지난다.
+ROS 입구는 std_msgs 만 쓴다 — 팔 컨테이너(Jazzy)에는 `ts_interfaces` 가 빌드돼 있지 않기 때문이다.
+
+### 9-1. 토픽
+| 토픽 | 방향 | 타입 | 내용 |
+|---|---|---|---|
+| `/ts/arm/run` | MCP → 데몬 | `std_msgs/String` | JSON 문자열 `{"id", "seq", "timeout_s"(선택), "scale"(선택), "tol"(선택)}` |
+| `/ts/arm/stop` | MCP → 데몬 | `std_msgs/Empty` | 지금 run 을 멈추고 지금 자세 유지 (소켓 `stop` 과 같음) |
+| `/ts/arm/result` | 데몬 → MCP | `std_msgs/String` | JSON: 소켓 응답 + `id`, `why`, `timeout_s`, `est_s`, `warnings` |
+| `/ts/arm/status` | 데몬 → MCP | `std_msgs/String` | JSON, 1초에 한 번: 소켓 `status` 응답 (`busy`, `lock_reasons`, `grip_goal`, `alarm`, `ros_run_id` ...) |
+
+- `seq` 는 3절의 묶음 문법 그대로다 (`A T [q];[q] | G g ramp from | C min | W s | M name`).
+- 실행 중에 새 run 이 오면 **거부**한다: `code 2`, `why` = `busy: 다른 run 이 실행 중 (ROS run id=...)`. 줄 세우지 않는다.
+- 결과 `code` 는 소켓과 같다: 0 성공 / 2 거부 / 3 단계 실패 / 4 멈춤. `why` 는 실패·거부 이유 (성공이면 빈 글).
+- **rosbridge 끊김 대비 시간 제한**: 소켓과 달리 rosbridge 클라이언트(MCP)가 끊겨도 데몬은 알 수 없다. 그래서 ROS 입구 run 은
+  `timeout_s` 가 지나면 `stop` 과 같게 멈춘다 (`code 4`, `why` = `멈춤 (ROS 입구 시간 제한 ... 넘음)`).
+  - 기본값 = 단계별 시간 제한의 합(A: 궤적 시간 + 여유, G: 이동 시간 + 여유, W) + 1 s, 최대 `ros_timeout_max_s` (30 s).
+  - 예상 시간(궤적·그리퍼·W 합)이 30 s 를 넘는 묶음은 **거부**한다 → 묶음을 나눠 보낸다.
+  - `timeout_s` 를 주면 그 값(30 s 넘으면 30 s 로 줄이고 경고). 예상 시간보다 짧으면 경고를 적고 그 시각에 멈춘다.
+- **접은 자세 경고**: run 이 끝났을 때 실제 자세가 접은 자세 `fold_q` [0, -1.68, 1.67, 1.20, 0] (± `fold_tol`) 가 아니면
+  `warnings` 에 경고를 적는다. **강제하지는 않는다** — 다음 묶음이 바로 이어질 수 있어서다. 그래도 사람을 기다리는 동안 팔을 뻗어 두지 않는다
+  (어깨 ID12 과부하, 11/16 기록).
+- 끄기: `ARMD_ROS_ENTRY=0` (또는 yaml `ros_entry: false`). 데몬을 두 개 켜면 둘 다 `/ts/arm/run` 을 받으므로 **하나만** 켠다.
+
+### 9-2. JSON 예
+```json
+// /ts/arm/run 의 data (String 안에 JSON 글자로)
+{"id": "plate-1", "seq": "G 0.55 1.0 | A 3.0 [-0.916,0.4,0.044,0.586,-0.976] | A 3.0 [0.0,-1.68,1.67,1.20,0.0]", "timeout_s": 15}
+```
+```json
+// /ts/arm/result
+{"id": "plate-1", "ok": true, "code": 0, "why": "", "timeout_s": 15.0, "est_s": 10.4, "warnings": [],
+ "steps": [{"i": 1, "op": "G", "ok": true, "reason": "도착", ...}, {"i": 2, "op": "A", "ok": true, "arrived": true, "err": {...}}, ...],
+ "total_s": 10.6, "q": [0.0012, -1.672, 1.664, 1.08, 0.0003], "g": 0.548, "src": "controller_state"}
+```
+MCP 에서 부르는 순서: `subscribe` `/ts/arm/result` 를 먼저 열고 → `publish_once` `/ts/arm/run` (`{"data": "<위 JSON 을 글자로>"}`) →
+같은 `id` 의 결과를 기다린다. 멈추기: `publish_once` `/ts/arm/stop` `{}`.
+가짜 팔에서 같은 일을 하는 명령 (rosbridge 없이, rosbridge 가 내보내는 것과 같은 String):
+```bash
+ros2 topic pub --once -w 1 /ts/arm/run std_msgs/msg/String '{data: "{\"id\": \"t1\", \"seq\": \"A 2.0 [0,-1.68,1.67,1.2,0]\"}"}'
+ros2 topic echo /ts/arm/result
+```
+
+### 9-3. 팔용 rosbridge (LIMO 의 `physical_ai_server` 컨테이너, 포트 9092)
+`physical_ai_server` 컨테이너는 Jazzy, host 네트워크이고 rosbridge 가 설치돼 있다. **허용 목록(glob)** 으로 데몬 입구와 관절 상태만 연다.
+LIMO 호스트 셸에서:
+```bash
+docker exec -d physical_ai_server bash -c "source /opt/ros/jazzy/setup.bash && \
+  ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9092 \
+  topics_glob:=\"['/ts/arm/*', '/joint_states', '/dynamic_joint_states']\" \
+  services_glob:=\"['/rosapi/*']\""
+```
+- `topics_glob` 에 `/leader/joint_trajectory`, `/arm_controller/*` 를 **넣지 않는다**. 넣으면 MCP 가 데몬을 건너뛰고 팔을 직접 움직일 수 있다.
+  (만약 rosbridge 가 그 토픽에 퍼블리셔를 만들면 데몬 잠금 1번 "팔 토픽에 다른 퍼블리셔" 에 걸려 데몬 run 이 거부된다.)
+- `services_glob` 은 ROS MCP 가 토픽 목록 등을 묻는 `rosapi` 서비스만 연다. 비워 두면 버전에 따라 **모든 서비스가 열릴 수 있다**
+  (rosbridge `ros2` 브랜치 소스: 빈 글 `""` = 거르지 않음, `"[]"` = 모두 막음 —
+  [rosbridge_websocket.py `parse_glob_string`](https://github.com/RobotWebTools/rosbridge_suite/blob/ros2/rosbridge_server/scripts/rosbridge_websocket.py)).
+  컨테이너에 설치된 rosbridge 버전에서 같은지는 **확인 필요** (`ros2 pkg xml rosbridge_server | grep version`).
+- rosbridge 는 데몬·팔 드라이버와 **같은 RMW·`ROS_DOMAIN_ID`** 여야 `/ts/arm/*` 가 보인다 (2절 "RMW·도메인 확인"; 11/16 실물은 Fast DDS·도메인 0).
+  위 `bash -c` 는 `.bashrc` 를 안 읽으므로, 드라이버와 다르면 `-e RMW_IMPLEMENTATION=... -e ROS_DOMAIN_ID=...` 를 붙인다.
+- 9092 포트는 Tailscale 로 데스크탑에서 닿는다. 데몬 소켓(47800)과 달리 밖에서 열리므로 **시연 때는 rosbridge 도 끈다**
+  (`docker exec physical_ai_server pkill -f rosbridge_websocket` — 이 컨테이너의 다른 rosbridge 를 쓰고 있지 않은지 먼저 확인).
+- 데스크탑 Claude Code 의 ROS MCP 를 `ws://100.74.196.60:9092` 로 연결한다 (`connect_to_robot`).
+
+### 9-4. 온도/오류 경보 (팀장 결정 11/17)
+**규칙**: 시도마다 멈춰서 온도를 읽지 않는다. 데몬이 `/dynamic_joint_states` 를 계속 보고 있다가 **넘을 때만** 멈추고 알린다.
+- 모터 온도(`Present Temperature`)가 **45 °C 이상** (`temp_warn_c`) 이거나 `Hardware Error Status` 가 0 이 아니면 (과부하 0x20, 과열 0x04 등, `stop_on_hw_error`) **경보**:
+  - 실행 중인 run 은 즉시 `stop` (결과 `code 4`, `why` 에 `경보: 온도 경보 dxl12 46 C ...`).
+  - 새 run 은 이유와 함께 거부 (`code 2`).
+  - `status` / `/ts/arm/status` 의 `alarm` 에 `state` (ok / alarm / unknown), `reasons`, 모터별 `temp_c`, `hw_error`, 참고값 `other` (Present Load·PWM·Current).
+- 온도 경보는 모든 모터가 **42 °C 이하** (`temp_warn_c - temp_clear_margin_c`) 로 식어야 풀린다 (45 근처에서 켜졌다 꺼졌다 하지 않게). 오류 경보는 오류 비트가 0 이 되면 풀린다
+  (모터 재부팅이 필요 — limo_omx_teleop.md `omx_soft_start.py`).
+- 값은 raw unsigned 16-bit 로 올 수 있어 부호 처리한다 (65497 → -39; Present Load·PWM 이 음수일 때).
+- **값이 아예 안 오면** `alarm.state = unknown` 이고 run 을 막지 않는다 (경보 기능만 "모름"). 값이 오다가 끊기면, 이미 켜진 경보는 새 값이 올 때까지 유지한다.
+- **지금 실물에서 값이 오는지**: ROBOTIS 기본 `omx_f.ros2_control.xacro` (jazzy, 데스크탑 `~/omx_ws` 확인) 의 gpio `dxl11`~`dxl16` 에는
+  `Present Position`, `Present Velocity` 만 있다. `Present Temperature`(주소 146)·`Hardware Error Status`(70) 는 모델 파일(`xl430_w250.model`, `xl330_m288*.model`)에는
+  있지만 xacro 에 state_interface 로 넣어야 `/dynamic_joint_states` 에 나온다. LIMO 컨테이너 xacro 에는 `Present Load`/`PWM`, `Present Current`/`PWM` 을
+  더했다고 하나 온도·오류는 없을 수 있다 → **확인 필요**:
+  ```bash
+  docker exec open_manipulator bash -c 'source /opt/ros/jazzy/setup.bash && ros2 topic echo --once /dynamic_joint_states' | grep -E "dxl|Temperature|Error"
+  ```
+  없으면 컨테이너 xacro 의 각 `<gpio name="dxl1N">` 에 `<state_interface name="Present Temperature"/>`, `<state_interface name="Hardware Error Status"/>` 를 더하고
+  드라이버를 다시 켠다 (xacro 줄 끝 주석 금지, limo_omx_teleop.md). joint_state_broadcaster 는 follower_ai 설정에서 joints 를 지정하지 않아 모든 state_interface
+  (gpio 포함)를 `/dynamic_joint_states` 에 낸다 (`hardware_controller_manager.yaml`). xacro 를 고치기 전까지 경보는 "모름" 이다.
+  - 참고: `Hardware Error Status` 를 state_interface 로 넣으면 드라이버(`dynamixel_hardware_interface` `CheckError`)도 그 값을 읽어 오류 로그를 낸다.
+- 다른 이름으로 오면 설정만 바꾼다: `alarm_topic`, `temp_interfaces`, `hw_error_interfaces` (`ARMD_TEMP_INTERFACES="Present Temperature,..."` — 이름에 빈칸이 있어 쉼표로만 나눈다).
+- 경보 기능 끄기: `ARMD_ALARM_TOPIC=` (빈 값).
+
 ## 알려진 한계
 - 잠금은 **데몬과 같은 RMW·도메인에서 보이는 것**과 **같은 컨테이너 안 프로세스**만 안다. LIMO 호스트(Humble)·데스크탑에서 다른 RMW 로 도는 BT 는
   못 볼 수 있다 → 시연 전에 끄는 규칙이 우선.
@@ -212,3 +311,7 @@ DRY_RUN 은 가짜 팔이 받은 궤적 0 / 한계 밖 자세가 섞인 묶음�
 - `stop` 은 0.3 s 안에 실제 자세로 가는 궤적이라 빠르게 움직이던 팔은 갑자기 선다.
 - 그리퍼 "멈춤" 판정은 0.2 s 동안 0.005 rad 미만 변화 — 실물 엔코더 잡음·느린 RAMP 에서 값이 맞는지 확인 필요 (`grip_stall_eps`).
 - 데몬은 컨테이너 재시작 때 자동으로 켜지지 않는다 (의도).
+- ROS 입구는 누가 보냈는지 모른다. rosbridge 포트(9092)에 닿는 누구나 `/ts/arm/run` 을 보낼 수 있으므로 rosbridge 는 쓸 때만 켜고 시연 때는 끈다.
+  안전 검사(잠금·한계·경보·시간 제한)는 데몬 안에서 하지만, "팔을 움직여도 되는 상황인지"(사람·물건 위치)는 데몬이 모른다.
+- ROS 입구 시간 제한은 rosbridge 가 끊겨도 **그 run 하나**만 멈춘다. 끊긴 뒤 이미 받은 run 이 끝까지 가는 동안(최대 30 s)은 막지 못한다.
+- 온도/오류 경보는 `/dynamic_joint_states` 에 온도·오류 인터페이스가 있어야 동작한다. ROBOTIS 기본 xacro 에는 없어서 컨테이너 xacro 를 고치기 전까지는 "모름" (9-4).
