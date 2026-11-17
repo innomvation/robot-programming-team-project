@@ -1,4 +1,5 @@
 # 11/18 새 시나리오용: test_launch.py 와 같지만 월드 경로를 그대로 받고 Webots 포트를 고를 수 있다 (WEBOTS_PORT, 기본 1234).
+import math
 import os
 from launch import LaunchDescription
 from launch_ros.actions import Node
@@ -51,4 +52,23 @@ def generate_launch_description():
     sp = [Node(package='controller_manager', executable='spawner', output='screen',
                arguments=['joint_state_broadcaster', 'diffdrive_controller', 'arm_controller', 'gripper_controller',
                           '--controller-manager-timeout', '50'])]
-    return LaunchDescription([webots, webots._supervisor, rsp, driver, WaitForControllerConnection(target_driver=driver, nodes_to_start=sp)])
+    nodes = [webots, webots._supervisor, rsp, driver, WaitForControllerConnection(target_driver=driver, nodes_to_start=sp)]
+    if os.environ.get('SCEN_REAL') == '1':
+        # 실물형: 라이다 + 미리 만든 지도로 AMCL. base_link -> laser_link 는 URDF 에 없어 고정 TF 로 (LimoOmx.proto: 앞 0.103 m)
+        import sys
+        sys.path.insert(0, os.path.join(S, 'scripts'))
+        import scenario_layout as L
+        hx, hy, hyaw = L.HOME
+        amcl_yaml = os.path.join(S, 'config', 'scenario_amcl.yaml')
+        nodes += [
+            Node(package='tf2_ros', executable='static_transform_publisher', output='screen',
+                 arguments=['--x', '0.103', '--z', '-0.034', '--frame-id', 'base_link', '--child-frame-id', 'laser_link'],
+                 parameters=[{'use_sim_time': True}]),
+            Node(package='nav2_map_server', executable='map_server', name='map_server', output='screen',
+                 parameters=[amcl_yaml, {'yaml_filename': os.environ['SCEN_MAP']}]),
+            Node(package='nav2_amcl', executable='amcl', name='amcl', output='screen',
+                 parameters=[amcl_yaml, {'initial_pose': {'x': hx, 'y': hy, 'z': 0.0, 'yaw': math.radians(hyaw)}}]),
+            Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_localization',
+                 output='screen', parameters=[amcl_yaml]),
+        ]
+    return LaunchDescription(nodes)

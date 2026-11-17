@@ -1,0 +1,50 @@
+# 11/18 실물형 모드(SCEN_REAL=1) 위치 추정: nav2 AMCL + 미리 만든 지도(scripts/gen_scenario_map.py).
+# 바탕: limo_ws webots_ros2_limo resource/diff/nav2_params.yaml 의 amcl (실물 wego 의 EKF·AMCL 설정 파일은 이 PC 에 없음 -> 확인 필요).
+# 바꾼 것: 시뮬 다리(종이컵)가 작아 빔을 많이 쓰고(max_beams 124), 자주 고친다(update_min_d 0.02, update_min_a 0.03).
+# odom -> base_link 는 시뮬 limo_sensors 가 바퀴 거리 + IMU 방향으로 낸다 (실물은 robot_localization EKF 가 같은 일을 함).
+amcl:
+  ros__parameters:
+    use_sim_time: true
+    alpha1: 0.05
+    alpha2: 0.05
+    alpha3: 0.05
+    alpha4: 0.05
+    alpha5: 0.05
+    base_frame_id: base_link
+    odom_frame_id: odom
+    global_frame_id: map
+    scan_topic: scan
+    laser_model_type: likelihood_field
+    laser_likelihood_max_dist: 0.5
+    laser_max_range: 6.0
+    laser_min_range: 0.12
+    max_beams: 124
+    min_particles: 500
+    max_particles: 3000
+    pf_err: 0.05
+    pf_z: 0.99
+    recovery_alpha_fast: 0.0
+    recovery_alpha_slow: 0.0
+    resample_interval: 1
+    robot_model_type: nav2_amcl::DifferentialMotionModel
+    save_pose_rate: 0.5
+    sigma_hit: 0.02
+    tf_broadcast: true
+    transform_tolerance: 0.3
+    update_min_a: 0.03
+    update_min_d: 0.02
+    z_hit: 0.9
+    z_max: 0.02
+    z_rand: 0.08
+    z_short: 0.0
+    set_initial_pose: true
+    always_reset_initial_pose: true
+    first_map_only: true
+map_server:
+  ros__parameters:
+    use_sim_time: true
+lifecycle_manager_localization:
+  ros__parameters:
+    use_sim_time: true
+    autostart: true
+    node_names: [map_server, amcl]

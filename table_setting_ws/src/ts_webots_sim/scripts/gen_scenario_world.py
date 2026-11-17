@@ -85,6 +85,12 @@ Solid {
     wx = L.WALL_X + 0.01
     w.append('Solid { name "wall" children [ %s ] boundingObject Pose { translation %s -1.3 0.25 children [ Box { size 0.02 4.8 0.5 } ] } }' % (
         box((wx, -1.3, 0.25), (0.02, 4.8, 0.5), (0.92, 0.92, 0.9)), f(wx)))
+    # 방 둘레 낮은 벽 (11/18 실물형: 라이다 위치 추정(AMCL)이 볼 것. 실물 식당 벽 위치는 확인 필요). 바닥 끝에 높이 0.3
+    for name, c, size in (('wall_w', (L.ROOM_WALLS['x0'] - 0.01, (L.ROOM_WALLS['y0'] + L.ROOM_WALLS['y1']) / 2, 0.15), (0.02, L.ROOM_WALLS['y1'] - L.ROOM_WALLS['y0'], 0.3)),
+                          ('wall_s', ((L.ROOM_WALLS['x0'] + L.WALL_X) / 2, L.ROOM_WALLS['y0'] - 0.01, 0.15), (L.WALL_X - L.ROOM_WALLS['x0'], 0.02, 0.3)),
+                          ('wall_n', ((L.ROOM_WALLS['x0'] + L.WALL_X) / 2, L.ROOM_WALLS['y1'] + 0.01, 0.15), (L.WALL_X - L.ROOM_WALLS['x0'], 0.02, 0.3))):
+        w.append('Solid { name "%s" children [ %s ] boundingObject Pose { translation %s %s %s children [ Box { size %s %s %s } ] } }' % (
+            name, box(c, size, (0.92, 0.92, 0.9)), f(c[0]), f(c[1]), f(c[2]), f(size[0]), f(size[1]), f(size[2])))
     # 식기함: 검정 판 + 종이컵 다리 4개 (다리 높이 = 윗면 - 판 두께)
     H = L.H
     th = H['thickness']

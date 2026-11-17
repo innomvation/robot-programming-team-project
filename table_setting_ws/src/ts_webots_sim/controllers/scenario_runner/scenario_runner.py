@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.join(PKG, 'scripts'))
 import scenario_layout as L  # noqa: E402
 
 import rclpy  # noqa: E402
+import rclpy.parameter  # noqa: E402
 from geometry_msgs.msg import TwistStamped  # noqa: E402
 from std_msgs.msg import Float64MultiArray, String  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
@@ -46,7 +47,12 @@ arm = limo.getField('armSlot').getMFNode(0)
 link5 = arm.getFromProtoDef('LINK5')
 
 rclpy.init()
-node = rclpy.create_node('scenario_runner')
+REAL = os.environ.get('SCEN_REAL') == '1'
+node = rclpy.create_node('scenario_runner', parameter_overrides=[rclpy.parameter.Parameter('use_sim_time', value=True)] if REAL else [])
+if REAL:
+    import tf2_ros  # noqa: E402
+    TF_BUF = tf2_ros.Buffer()
+    TF_LIS = tf2_ros.TransformListener(TF_BUF, node)
 pub_vel = node.create_publisher(TwistStamped, '/diffdrive_controller/cmd_vel', 10)
 pub_arm = node.create_publisher(JointTrajectory, '/arm_controller/joint_trajectory', 10)
 pub_grip = node.create_publisher(Float64MultiArray, '/gripper_controller/commands', 10)
@@ -109,10 +115,54 @@ def rot_to_axis_angle(R):
     return [(R[2][1] - R[1][2]) / s, (R[0][2] - R[2][0]) / s, (R[1][0] - R[0][1]) / s, a]
 
 
-def limo_pose():
+def gt_pose():
+    """감독이 읽는 정답 위치 (실물형 모드에서는 오차 기록용으로만)."""
     p = limo.getPosition()
     R = mat(limo)
     return (p[0], p[1], math.degrees(math.atan2(R[1][0], R[0][0])))
+
+
+EST = {'pose': None, 't': -1.0, 'max_err': 0.0, 'n': 0, 'sum_err': 0.0}
+
+
+def est_pose():
+    """실물형: TF map -> base_link (AMCL + 바퀴·IMU 오도메트리). 한 스텝에 한 번만 읽는다."""
+    t = sup.getTime()
+    if EST['t'] == t and EST['pose'] is not None:
+        return EST['pose']
+    try:
+        tr = TF_BUF.lookup_transform('map', 'base_link', rclpy.time.Time())
+        q = tr.transform.rotation
+        yaw = math.degrees(math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+        EST['pose'] = (tr.transform.translation.x, tr.transform.translation.y, yaw)
+    except Exception:
+        pass
+    EST['t'] = t
+    if EST['pose'] is not None:
+        g = gt_pose()
+        e = math.hypot(g[0] - EST['pose'][0], g[1] - EST['pose'][1])
+        EST['max_err'] = max(EST['max_err'], e)
+        EST['n'] += 1
+        EST['sum_err'] += e
+    return EST['pose'] if EST['pose'] is not None else gt_pose()
+
+
+def limo_pose():
+    return est_pose() if REAL else gt_pose()
+
+
+def pose_err_text():
+    if not REAL:
+        return ''
+    g, e = gt_pose(), est_pose()
+    return ' | 위치 추정 오차 %.1f cm %.1f도 (정답 대비)' % (100 * math.hypot(g[0] - e[0], g[1] - e[1]), abs(L.wrap_deg(g[2] - e[2])))
+
+
+def spin_some():
+    for _ in range(60):
+        rclpy.spin_once(node, timeout_sec=0)
+        if not REAL:
+            break
 
 
 wrap = lambda a: math.atan2(math.sin(a), math.cos(a))
@@ -238,11 +288,19 @@ ARM_BUSY = [0.0]      # 팔 궤적이 끝나는 시뮬 시각 (이동과 동시�
 ARM_SETTLE = 0.15     # 궤적 끝난 뒤 더 기다림 (s)
 
 
-ARM_SPEED = float(os.environ.get('SCEN_ARM_SPEED', '2.0'))   # 팔 동작 속도 배율 (11/18 리드 "팔도 아주 빠르게" 2.0). 실물 시범 속도보다 빠름
+ARM_SPEED = float(os.environ.get('SCEN_ARM_SPEED', '1.0' if REAL else '2.0'))   # 팔 동작 속도 배율 (빠른 버전 2.0 = 실물 시범보다 빠름, 실물형 1.0)
+# 실물형: 다이나믹셀 Profile Velocity 50 (x 0.229 rpm = 1.2 rad/s), omx_ws open_manipulator_description/ros2_control/omx_f.ros2_control.xacro
+JOINT_VMAX = 1.2 if REAL else 99.0
 
 
 def arm_send(T, qs):
     T = T / ARM_SPEED
+    prev = [JS.get(j, 0.0) for j in ARM_JOINTS]
+    need = 0.0
+    for q in qs:
+        need += max(abs(a - b) for a, b in zip(q, prev)) / JOINT_VMAX
+        prev = q
+    T = max(T, need)
     msg = JointTrajectory()
     msg.joint_names = ARM_JOINTS
     for i, q in enumerate(qs):
@@ -543,7 +601,7 @@ def setting_task():
             ABORT[0] = '%s: 식기함으로 가다 %s' % (head, r['status'])
             break
         pose = limo_pose()
-        log('%s: 주차 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1]))
+        log('%s: 주차 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도%s' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1], pose_err_text()))
         label(head + ' - pick (demo grasp pose)')
         tp = sup.getTime()
         try:
@@ -571,7 +629,7 @@ def setting_task():
             ABORT[0] = '%s: 자리로 가다 %s' % (head, r['status'])
             break
         pose = limo_pose()
-        log('%s: 자리 옆 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1]))
+        log('%s: 자리 옆 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도%s' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1], pose_err_text()))
         label(head + ' - place')
         tq = sup.getTime()
         try:
@@ -659,6 +717,9 @@ def judge(tasks, T_SET=0.0, T_HOME=None):
         lines.append('task %s -> table %d seat %d: %s %s' % r)
     SUMMARY[0] = '%d/%d PASS' % (ok_n, len(tasks))
     lines += time_table(T_SET, T_HOME)
+    if REAL and EST['n']:
+        lines.append('LOC  위치 추정(AMCL) 오차 정답 대비: 평균 %.1f cm, 최대 %.1f cm (%d 스텝)' % (
+            100 * EST['sum_err'] / EST['n'], 100 * EST['max_err'], EST['n']))
     if ABORT[0]:
         lines.append('STOPPED: %s' % ABORT[0])
     lines.append('SUMMARY: %s' % SUMMARY[0])
@@ -687,10 +748,10 @@ def main():
     # ROS 쪽 준비 (컨트롤러가 켜질 때까지)
     t0 = time.time()
     while sup.step(DT) != -1:
-        rclpy.spin_once(node, timeout_sec=0)
+        spin_some()
         obj_step()
         if 'joint1' in JS and pub_arm.get_subscription_count() > 0 and pub_vel.get_subscription_count() > 0 \
-                and pub_grip.get_subscription_count() > 0:
+                and pub_grip.get_subscription_count() > 0 and (not REAL or TF_BUF.can_transform('map', 'base_link', rclpy.time.Time())):
             break
         if time.time() - t0 > 180:
             log('FAIL: controllers not ready')
@@ -701,7 +762,7 @@ def main():
         top_shot(shot)
         if os.environ.get('SCEN_SHOT_ONLY') == '1':
             while sup.step(DT) != -1:
-                rclpy.spin_once(node, timeout_sec=0)
+                spin_some()
                 obj_step()
             return
     movie = os.environ.get('SCEN_MOVIE')
@@ -713,14 +774,14 @@ def main():
         log('/ts/order 기다리는 중 (예: order.py 1 2)')
         label('waiting for order (/ts/order)')
         while sup.step(DT) != -1 and not ORDER_MSG:
-            rclpy.spin_once(node, timeout_sec=0)
+            spin_some()
             obj_step()
             view_step()
         log('주문 받음: "%s"' % (ORDER_MSG[0] if ORDER_MSG else ''))
     task = setting_task()
     done = False
     while sup.step(DT) != -1:
-        rclpy.spin_once(node, timeout_sec=0)
+        spin_some()
         obj_step()
         view_step()
         if not done:

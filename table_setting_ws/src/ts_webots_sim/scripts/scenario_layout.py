@@ -62,6 +62,27 @@ def _items():
 ITEMS = _items()
 ITEM_STATION = {'plate': 'holder_a', 'cup': 'holder_b', 'spoon': 'holder_b', 'chopsticks': 'holder_b'}
 
+# 방 둘레 벽 (안쪽 면, 월드). 바닥(Plane 4.6 x 4.8, 가운데 (-0.6, -1.3)) 끝. 실물 위치는 확인 필요
+ROOM_WALLS = {'x0': -2.9, 'y0': -3.7, 'y1': 1.1}
+
+
+def leg_points():
+    """식기함·식탁 종이컵 다리 중심 (월드 x, y) — 라이다로 보는 것 (gen_scenario_world.py 와 같은 식)."""
+    out = []
+    cx = sum(HOLDER_X) / 2
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            out.append(('holder', (cx + sx * (H['size_x'] / 2 - 0.06), sy * (H['size_y'] / 2 - 0.06))))
+    for t, c in TABLES.items():
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                out.append(('table%d' % t, (c[0] + sx * (T['size_x'] / 2 - 0.06), c[1] + sy * (T['size_y'] / 2 - 0.06))))
+    return out
+
+
+LEG_R_LIDAR = 0.035 + (0.0265 - 0.035) * 0.111 / 0.15   # 라이다 높이(0.111 m)에서 종이컵 다리 반지름 (아래 0.035 -> 위 0.0265)
+
+
 # ---------------------------------------------------------------- 식탁·자리
 # 식탁: 긴 변(62.5)이 x(벽 쪽) 방향. 자리 1 = 식기함 쪽 긴 변(+y), 자리 2 = 반대쪽 긴 변(-y). 마주 봄
 TABLES = {i + 1: tuple(c) for i, c in enumerate(T['centers'])}
@@ -522,8 +543,11 @@ def _seg_free(seg, margin=PATH_MARGIN, step=2, curve=False):
     return True
 
 
+# 실물형 모드(SCEN_REAL=1): 라이다 위치 추정으로 달리므로 느린 버전 값 (0.5 m/s, 1.0 rad/s, 가감속 0.5: 실물 가감속 한계는 확인 필요)
+if os.environ.get('SCEN_REAL') == '1':
+    V_FAST, W_MAX, A_MAX, V_SLOW, V_DOCK, W_PLAN, A_LAT = 0.5, 1.0, 0.5, 0.15, 0.12, 0.6, 0.5
 REV_FREE, REV_PENALTY = 0.30, 2.0   # 후진은 30 cm 까지는 그대로, 넘는 부분은 시간 x2 로 쳐서 전진 경로가 고르게 (라이다·깊이 카메라가 앞을 봄)
-W_ROT = 2.0                         # 넓은 곳 제자리 돌기 (rad/s)
+W_ROT = W_MAX                       # 넓은 곳 제자리 돌기 (rad/s)
 
 
 def rot_time(y0, y1):
