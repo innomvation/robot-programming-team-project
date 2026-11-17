@@ -368,11 +368,14 @@ def plan_place(item, k, t, seat, pose, pk):
 # 예전 route() 는 항상 서쪽 줄(x = -1.41)을 거쳤다 -> 출발점(-0.40)에서 식기함(+0.30)으로 가는 첫 이동이
 # 1 m 후진으로 시작했다 (11/18 "처음 시작할 때 후진" 원인). 지금은 앞이 비면 곧장 앞으로 간다.
 V_FAST, W_MAX, A_MAX = 0.5, 1.0, 0.5
+W_PLAN = 0.6               # 곡선 속도 계획에 쓰는 회전 속도 (명령 한계 1.0 과의 차이는 따라가며 고치는 데 남겨 둠. 시뮬 4륜 미끄럼: 1.0 명령 -> 0.85)
 V_SLOW, V_DOCK = 0.15, 0.12
 SLOW_DIST = 0.30
 DOCK_LEN = 0.30
+APPROACH_CLEAR = 0.10     # 곧게 들어가기 시작점의 LIMO 바닥 사각형 ↔ 식탁·식기함 최소 거리
 CUSP_T = 0.6               # 앞뒤 바꿀 때 멈췄다 가는 데 더 드는 시간 (추정)
-PATH_MARGIN = 0.012        # 경로 확인 때 LIMO 바닥 사각형 여유 (서는 자리 틈이 3 cm 라 그보다 작게)
+PATH_MARGIN = 0.012        # 곧은 조각(빠지기·들어가기) 확인 때 LIMO 바닥 사각형 여유 (서는 자리 틈이 3 cm 라 그보다 작게)
+CURVE_MARGIN = 0.045       # 곡선 조각 여유 (따라가며 안쪽으로 몇 cm 파고들 수 있음). 굽은 정도(곡률 2.5 /m 이상이면 전부)에 비례
 ROOM = (-2.7, 0.95, -3.6, 1.0)   # 바닥 안 (x0, x1, y0, y1). 몸 모서리가 이 안에 있어야 한다
 # 장애물 사각형 (x0, x1, y0, y1): 식기함 판, 식탁, 벽
 OBSTACLES = {'holder': (HOLDER_X[0], HOLDER_X[1], HOLDER_Y[0], HOLDER_Y[1]), 'wall': (WALL_X, WALL_X + 0.5, -9.0, 9.0)}
@@ -475,7 +478,7 @@ def profile(seg):
         j0, j1 = max(0, i - 2), min(n - 1, i + 2)
         ds = S[j1] - S[j0]
         dyaw = abs(math.radians(wrap_deg(pts[j1][2] - pts[j0][2])))
-        v = V_FAST if ds < 1e-6 else min(V_FAST, W_MAX / max(dyaw / ds, 1e-6))
+        v = V_FAST if ds < 1e-6 else min(V_FAST, W_PLAN / max(dyaw / ds, 1e-6))
         if seg['kind'][i] == 'dock':
             v = min(v, V_DOCK)
         elif clearance(pts[i]) < SLOW_DIST:
@@ -498,15 +501,23 @@ def wrap_deg(a):
     return (a + 180.0) % 360.0 - 180.0
 
 
-def _seg_free(seg, margin=PATH_MARGIN, step=2):
+def _seg_free(seg, margin=PATH_MARGIN, step=2, curve=False):
+    """curve=True: 굽은 곳일수록 여유를 크게 (따라가는 오차가 굽은 곳에서 생김). 곧은 곳은 PATH_MARGIN."""
     pts = seg['pts']
-    for i in range(0, len(pts), step):
-        if blocked(pts[i], margin):
+    n = len(pts)
+    for i in list(range(0, n, step)) + [n - 1]:
+        m = margin
+        if curve:
+            j0, j1 = max(0, i - 4), min(n - 1, i + 4)
+            ds = max(1e-6, math.dist(pts[j0][:2], pts[j1][:2]))
+            kap = abs(math.radians(wrap_deg(pts[j1][2] - pts[j0][2]))) / ds
+            m = margin + (CURVE_MARGIN - margin) * min(1.0, kap / 2.5)
+        if blocked(pts[i], m):
             return False
-    return not blocked(pts[-1], margin)
+    return True
 
 
-def plan_leg(start, goals, leads=(0.0, 0.12, 0.25, 0.4), cusp=True):
+def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
     """start → goals 중 하나 (자세 x, y, yaw도). 반환 {'segs': [...], 'time': s, 'goal': 자세, 'dock_s': 마지막 조각에서 곧게 들어가기 시작 거리}.
     후보: 빠지기(앞/뒤, 길이 leads) x 들어가기(앞/뒤) x 곡선 손잡이 길이, 앞뒤가 다르면 바꾸는 점(격자) 하나."""
     start = tuple(start)
@@ -515,16 +526,23 @@ def plan_leg(start, goals, leads=(0.0, 0.12, 0.25, 0.4), cusp=True):
     for g in goals:
         g = tuple(g)
         for s1 in (1, -1):
-            h = _hd(g[2], s1 * DOCK_LEN)
+            # 곧게 들어가기 시작점: 서는 자리 30 cm 앞, 그 점이 아직 식탁·식기함 옆이면 옆을 벗어날 때까지 더 앞에서 (최대 1 m).
+            # 곡선은 장애물 옆이 아닌 곳에서 끝나고, 장애물 옆은 곧게만 지나간다 (11/18 식탁 모서리에 걸려 멈춘 것 고침)
+            ln = DOCK_LEN
+            while ln < 1.0 and clearance((g[0] - _hd(g[2], s1 * ln)[0], g[1] - _hd(g[2], s1 * ln)[1], g[2])) < APPROACH_CLEAR:
+                ln += 0.05
+            h = _hd(g[2], s1 * ln)
             pre = (g[0] - h[0], g[1] - h[1], g[2])
-            dock = _seg_straight(pre, DOCK_LEN, s1, 'dock')
+            dock = _seg_straight(pre, ln, s1, 'dock')
+            nd = int(round((ln - DOCK_LEN) / 0.01))
+            dock['kind'] = ['appr'] * nd + ['dock'] * (len(dock['pts']) - nd)
             if blocked(pre) or not _seg_free(dock, step=3):
                 continue
             for s0 in (1, -1):
                 for a in leads:
                     if a > 0:
                         lead = _seg_straight(start, a, s0, 'lead')
-                        if not _seg_free(lead, step=3):
+                        if not _seg_free(lead, margin=0.004, step=3):   # 출발점이 장애물에 1 cm 안으로 붙어 있어도 빠질 수 있게
                             continue
                         L0 = lead['pts'][-1]
                     else:
@@ -551,7 +569,7 @@ def plan_leg(start, goals, leads=(0.0, 0.12, 0.25, 0.4), cusp=True):
             if best and (d / V_FAST + DOCK_LEN / V_DOCK) > best['time']:
                 break
             bz = _seg_bezier(L0, pre, s0, k * d, k * d)
-            if _seg_free(bz):
+            if _seg_free(bz, curve=True):
                 consider([lead, bz, dock], g)
     if not cusp:
         return best
@@ -578,10 +596,10 @@ def plan_leg(start, goals, leads=(0.0, 0.12, 0.25, 0.4), cusp=True):
         g, s0, s1, a, lead, L0, pre, dock = c
         d1, d2 = math.dist(L0[:2], M[:2]), math.dist(M[:2], pre[:2])
         b1 = _seg_bezier(L0, M, s0, 0.45 * d1, 0.45 * d1)
-        if not _seg_free(b1):
+        if not _seg_free(b1, curve=True):
             continue
         b2 = _seg_bezier(M, pre, s1, 0.45 * d2, 0.45 * d2)
-        if _seg_free(b2):
+        if _seg_free(b2, curve=True):
             consider([lead, b1, b2, dock], g)
     return best
 

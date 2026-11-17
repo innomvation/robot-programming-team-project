@@ -273,6 +273,8 @@ STOPS = []
 TOL_POS, TOL_YAW = 0.010, 2.0      # 주차 허용 오차 (m, 도) — 팀장 11/18 "약 1 cm·2도"
 ALIGN_TRIES, ALIGN_TIME = 2, 30.0  # 다시 맞추기 최대 횟수, 맞추기 전체 시간 제한 (시뮬 s). 넘으면 멈추고 보고
 DOCK_T = [None]
+MAXDEV = [0.0]                     # 따라가기 최대 벗어남 (m, 경로 점까지 거리)
+REPLAN_TRIES = 2                   # 충돌 위험으로 멈췄을 때 지금 자리에서 경로를 다시 짜는 횟수 (넘으면 멈추고 보고)
 
 
 def follow(seg, t_limit, dock_s=None):
@@ -292,6 +294,7 @@ def follow(seg, t_limit, dock_s=None):
             if dd < bd:
                 bd, bj = dd, j
         i = bj
+        MAXDEV[0] = max(MAXDEV[0], math.sqrt(bd))
         if dock_s is not None and DOCK_T[0] is None and S[i] >= dock_s:
             DOCK_T[0] = sup.getTime()
         rem_end = (end[0] - x) * ue[0] + (end[1] - y) * ue[1]
@@ -304,7 +307,7 @@ def follow(seg, t_limit, dock_s=None):
             return 'timeout'
         vt = min(VL[i], max(VP[i], 0.03), math.sqrt(2 * A_DEC * max(rem, 0.0)) + 0.008)
         v = min(vt, v + A_ACC * dt) if vt > v else max(vt, v - 2 * A_DEC * dt)
-        Ld = max(0.08, min(0.30, 0.08 + 0.45 * v))
+        Ld = max(0.06, min(0.20, 0.06 + 0.28 * v))
         j = i
         while j < n - 1 and S[j] - S[i] < Ld:
             j += 1
@@ -317,8 +320,14 @@ def follow(seg, t_limit, dock_s=None):
         dx, dy = tgt[0] - x, tgt[1] - y
         xl = math.cos(hv) * dx + math.sin(hv) * dy
         yl = -math.sin(hv) * dx + math.cos(hv) * dy
-        kap = 2 * yl / max(xl * xl + yl * yl, 1e-6)
-        w = max(-L.W_MAX, min(L.W_MAX, kap * max(v, 0.03)))
+        if seg['kind'][i] in ('dock', 'appr'):
+            # 마지막 곧게 들어가기 (식탁·식기함 옆을 지나는 곧은 길 전체): 끝 직선에 대한 옆 오차·방향 오차로 (순수 추종보다 빨리 1 cm·2도 안으로 모인다)
+            cross = -(x - end[0]) * ue[1] + (y - end[1]) * ue[0]
+            herr = math.atan2(math.sin(te - hv), math.cos(te - hv))
+            w = max(-0.6, min(0.6, 3.0 * herr - 10.0 * cross))
+        else:
+            kap = 2 * yl / max(xl * xl + yl * yl, 1e-6)
+            w = max(-L.W_MAX, min(L.W_MAX, kap * max(v, 0.03)))
         ahead = (x + 0.03 * math.cos(hv), y + 0.03 * math.sin(hv), yaw)
         hit = L.blocked(ahead, 0.0)
         if hit and not L.blocked((x, y, yaw), 0.0):
@@ -367,22 +376,32 @@ def line_seg(p0, p1, yaw, d, kind):
 def drive_to(goals, what):
     """goals 중 하나로 (계획이 고름). 반환 dict: status ok|tolerance|blocked|timeout|nopath, goal, t_move, t_park, err."""
     t0 = sup.getTime()
-    plan = L.plan_leg(limo_pose(), goals)
-    if plan is None:
-        log('경로 없음: %s -> 멈춤' % what)
-        return {'status': 'nopath', 'goal': None, 't_move': 0.0, 't_park': 0.0, 'err': (0, 0)}
-    g = plan['goal']
-    log('%s: 경로 %s, 예상 %.1f s, 목표 (%.3f, %.3f, %.0f)' % (
-        what, ' -> '.join('앞' if s['dir'] > 0 else '뒤' for s in plan['segs']), plan['time'], *g))
-    DOCK_T[0] = None
-    segs = plan['segs']
-    for si, seg in enumerate(segs):
-        last = si == len(segs) - 1
-        r = yield from follow(seg, 3.0 * seg['time'] + 10.0, plan['dock_s'] if last else None)
-        if r != 'ok':
+    for replan in range(REPLAN_TRIES + 1):
+        plan = L.plan_leg(limo_pose(), goals)
+        if plan is None:
+            log('경로 없음: %s -> 멈춤' % what)
+            return {'status': 'nopath', 'goal': None, 't_move': sup.getTime() - t0, 't_park': 0.0, 'err': (0, 0)}
+        g = plan['goal']
+        log('%s: 경로 %s, 예상 %.1f s, 목표 (%.3f, %.3f, %.0f)%s' % (
+            what, ' -> '.join('앞' if s['dir'] > 0 else '뒤' for s in plan['segs']), plan['time'], *g,
+            '' if replan == 0 else ' (다시 계획 %d/%d)' % (replan, REPLAN_TRIES)))
+        DOCK_T[0] = None
+        MAXDEV[0] = 0.0
+        segs = plan['segs']
+        r = 'ok'
+        for si, seg in enumerate(segs):
+            last = si == len(segs) - 1
+            r = yield from follow(seg, 3.0 * seg['time'] + 10.0, plan['dock_s'] if last else None)
+            if r != 'ok':
+                break
+            if not last:
+                yield from wait(0.1)
+        log('  경로 따라가기 최대 벗어남 %.1f cm (%s)' % (100 * MAXDEV[0], r))
+        if r == 'ok':
+            break
+        if r != 'blocked' or replan == REPLAN_TRIES:
             return {'status': r, 'goal': g, 't_move': sup.getTime() - t0, 't_park': 0.0, 'err': (0, 0)}
-        if not last:
-            yield from wait(0.1)
+        yield from wait(0.3)
     td = DOCK_T[0] if DOCK_T[0] is not None else sup.getTime()
     tA = sup.getTime()
     status = 'ok'
@@ -616,8 +635,9 @@ def judge(tasks, T_SET=0.0, T_HOME=None):
 
 
 def top_shot(path):
-    view.getField('position').setSFVec3f([float(os.environ.get('SCEN_TOP_X', '-0.02')), float(os.environ.get('SCEN_TOP_Y', '-0.55')),
-                                          float(os.environ.get('SCEN_TOP_H', '3.6'))])
+    # 식기함(위)부터 식탁 2(오른쪽 끝)까지 다 보이게: 가로 약 3.7 m, 세로 약 2 m
+    view.getField('position').setSFVec3f([float(os.environ.get('SCEN_TOP_X', '-0.22')), float(os.environ.get('SCEN_TOP_Y', '-1.22')),
+                                          float(os.environ.get('SCEN_TOP_H', '4.7'))])
     view.getField('orientation').setSFRotation([0, 1, 0, math.pi / 2])
     view.getField('fieldOfView').setSFFloat(0.785)
     for _ in range(30):
