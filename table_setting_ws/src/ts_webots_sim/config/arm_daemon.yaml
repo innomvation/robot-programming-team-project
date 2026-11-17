@@ -46,3 +46,24 @@ lock_name_prefixes: [/ts/pick_object, /ts/place_object, /ts/fold_arm, /ts/carry_
 lock_nodes: [space_bt_bridge, act_client]
 #  4) 같은 컨테이너(같은 PID 공간) 안에 명령줄에 이 글자가 들어간 프로세스가 있음
 lock_procs: [scenarios/table_setting/config.yaml, act_client.py, omx_l_leader_ai, omx_ai.launch]
+
+# ROS 입구 (ROS MCP / rosbridge 용, std_msgs 만). 팔 명령 토픽은 rosbridge 에 열지 않고 이 토픽으로 데몬에 부탁한다
+#  run: std_msgs/String JSON {"id": "...", "seq": "<묶음>", "timeout_s": 선택} → 소켓 run 과 같은 잠금·검사·도착 판정
+#  stop: std_msgs/Empty → stop 과 같음. result: String JSON (소켓 응답 + id, why, timeout_s, warnings). status: String JSON, ros_status_hz
+# 끄기: ARMD_ROS_ENTRY=0. 데몬을 두 개 켜면 (예: DRY 와 실제) 둘 다 /ts/arm/run 을 받으니 하나만 켜 둔다
+ros_entry: true
+ros_run_topic: /ts/arm/run
+ros_stop_topic: /ts/arm/stop
+ros_result_topic: /ts/arm/result
+ros_status_topic: /ts/arm/status
+ros_status_hz: 1.0
+# rosbridge 클라이언트가 끊겨도 데몬은 모른다 → ROS run 은 시간 제한이 지나면 stop.
+# 기본 시간 제한 = 단계별 시간 제한(A: 궤적+여유, G: 이동+여유, W) 합 + ros_timeout_extra_s, 최대 ros_timeout_max_s.
+# 예상 시간(궤적·그리퍼·W 합)이 상한을 넘는 묶음은 거부 (나눠 보낸다)
+ros_timeout_max_s: 30.0
+ros_timeout_extra_s: 1.0
+# ROS run 이 이 접은 자세(±fold_tol)로 끝나지 않으면 result 의 warnings 에 경고만 (강제 안 함).
+# ts_task_manager arm_provisional.yaml fold_pose [0, -1.70, 1.68, 1.07, 0] (11/8 시범 평균) 와 11/13 시범 시작 중앙값
+# [-0.02, -1.69, 1.67, 1.25, 0] 사이. joint2 는 한계 -1.6843 안으로 -1.68. 손목 j4 는 시범마다 0.93~1.46 이라 허용 0.35
+fold_q: [0.0, -1.68, 1.67, 1.20, 0.0]
+fold_tol: [0.2, 0.15, 0.15, 0.35, 0.3]

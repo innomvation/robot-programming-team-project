@@ -5,7 +5,8 @@ usage (ROS 2 Jazzy 를 source 한 셸에서):
   python3 scripts/check_arm_daemon.py            # ROS_DOMAIN_ID 기본 77, 로그는 임시 폴더 (끝에 경로 출력)
 시험: 1 묶음 정상 완료 · 2 예전 방식(arm_seq.py + 확인 echo)과 시간 비교 · 3 클라이언트 왕복 · 4 손목 덜 감/허용 오차 ·
       5 0 메시지 섞임(controller_state 없이 joint_states 만) · 6 잠금 · 7 stop / 연결 끊김 / disable · 8 DRY_RUN · 한계 밖 거부 ·
-      11 그리퍼 닫기가 막혀 일찍 넘어간 뒤 들기·stop 에도 그리퍼 '명령' 목표 -0.14 유지 (arm_joint) · 10 action 방식 + goal 취소 안 함
+      11 그리퍼 닫기가 막혀 일찍 넘어간 뒤 들기·stop 에도 그리퍼 '명령' 목표 -0.14 유지 (arm_joint) · 10 action 방식 + goal 취소 안 함 ·
+      12 ROS 입구 (/ts/arm/run·stop·result·status: 성공, 접은 자세 경고, busy 거부, stop, 시간 제한 stop, 상한 거부, ros2 topic pub)
 가짜 팔은 JTC 처럼 궤적에 없는 관절을 받은 순간의 명령값으로 채운다 (fake_arm_controller.py 머리말의 근거 링크).
 프로세스는 이 스크립트가 띄운 것만 PID 로 끈다.
 """
@@ -129,6 +130,45 @@ try:
 except KeyboardInterrupt:
     pass
 '''
+
+
+# ROS MCP/rosbridge 흉내: /ts/arm/run·stop 에 발행하고 /ts/arm/result·status 를 파일에 적는 노드 (stdin: "run <json>" / "stop")
+ROSCLI = r'''
+import json, sys, threading, time, rclpy
+from std_msgs.msg import Empty, String
+rclpy.init(); n = rclpy.create_node('check_ros_client'); f = open(sys.argv[1], 'w', buffering=1)
+pr = n.create_publisher(String, '/ts/arm/run', 10); ps = n.create_publisher(Empty, '/ts/arm/stop', 10)
+def rec(kind):
+    return lambda m: f.write(json.dumps({'t': time.monotonic(), 'k': kind, 'd': json.loads(m.data)}, ensure_ascii=False) + '\n')
+n.create_subscription(String, '/ts/arm/result', rec('result'), 10)
+n.create_subscription(String, '/ts/arm/status', rec('status'), 10)
+def stdin():
+    for line in sys.stdin:
+        cmd, _, arg = line.strip().partition(' ')
+        if cmd == 'run':
+            pr.publish(String(data=arg))
+        elif cmd == 'stop':
+            ps.publish(Empty())
+        f.write(json.dumps({'t': time.monotonic(), 'k': 'sent', 'd': cmd}) + '\n')
+threading.Thread(target=stdin, daemon=True).start()
+while pr.get_subscription_count() == 0 or ps.get_subscription_count() == 0:
+    rclpy.spin_once(n, timeout_sec=0.1)
+f.write(json.dumps({'t': time.monotonic(), 'k': 'ready'}) + '\n')
+try:
+    rclpy.spin(n)
+except KeyboardInterrupt:
+    pass
+'''
+
+
+def ros_lines(path):
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def ros_result(path, rid, timeout=30):
+    return wait_for(lambda: next((x['d'] for x in ros_lines(path) if x['k'] == 'result' and x['d'].get('id') == rid), None),
+                    timeout, 0.05)
 
 
 def ref_samples(path):
@@ -308,7 +348,8 @@ def main():
 
     # ---- 8. DRY_RUN + 한계 밖 거부
     home()
-    start('daemon_dry', [PY, 'arm_daemon.py'], DRY_RUN='1', ARMD_LISTEN=DRY_ADDR, ARMD_NODE_NAME='arm_daemon_dry')
+    start('daemon_dry', [PY, 'arm_daemon.py'], DRY_RUN='1', ARMD_LISTEN=DRY_ADDR, ARMD_NODE_NAME='arm_daemon_dry',
+          ARMD_ROS_ENTRY='0')
     wait_for(lambda: req({'cmd': 'status'}, DRY_ADDR)['src'], 10)
     time.sleep(1.0)
     n0 = rx()
@@ -351,6 +392,88 @@ def main():
     check('11b stop 의 자세 유지 궤적에도 그리퍼 명령 -0.14', 'gripper_joint_1=-0.140' in rx11b and abs(late[-1][1] + 0.14) < 0.005,
           rx11b.strip()[-60:])
     stop('sampler')
+    home()
+
+    # ---- 12. ROS 입구 (/ts/arm/run·stop·result·status) — ROS MCP 가 rosbridge 로 쓰는 길
+    home()
+    rp = os.path.join(LOG, 'ros12.jsonl')
+    rc = subprocess.Popen([PY, '-c', ROSCLI, rp], env=ENV, stdin=subprocess.PIPE, text=True,
+                          stdout=open(os.path.join(LOG, 'roscli.log'), 'a'), stderr=subprocess.STDOUT)
+    procs['roscli'] = rc
+
+    def rsend(line):
+        rc.stdin.write(line + '\n')
+        rc.stdin.flush()
+
+    def rrun(rid, seq, **kw):
+        rsend('run ' + json.dumps(dict(id=rid, seq=seq, **kw)))
+
+    wait_for(lambda: any(x['k'] == 'ready' for x in ros_lines(rp)), 15)
+    t0 = time.monotonic()
+    rrun('r1', 'A 1.0 [0.2,-0.6,0.3,0.3,0.0] | G 0.55 0 | M done')
+    r = ros_result(rp, 'r1')
+    check('12a ROS run 성공 (/ts/arm/run → /ts/arm/result, 같은 경로·결과 형식), 접은 자세 아님 경고',
+          r and r['ok'] and r['code'] == 0 and len(r['steps']) == 3 and r['why'] == '' and r['timeout_s'] > 1.5
+          and any('접은 자세' in w for w in r['warnings']),
+          '%.2f s, timeout_s %s, 예상 %s, 경고 %s' % (time.monotonic() - t0, r and r['timeout_s'], r and r['est_s'],
+                                                  r and [w[:30] for w in r['warnings']]))
+    rrun('r2', 'A 2.0 [0.0,-1.68,1.67,1.20,0.0]')
+    r = ros_result(rp, 'r2')
+    check('12b 접은 자세로 끝나면 경고 없음', r and r['ok'] and not r['warnings'], r and str(r['warnings']))
+    st = [x for x in ros_lines(rp) if x['k'] == 'status']
+    span = st[-1]['t'] - st[0]['t'] if len(st) > 1 else 0
+    check('12c /ts/arm/status 약 1 Hz (busy, 잠금, 그리퍼 목표 포함)',
+          len(st) >= 3 and 0.7 < (len(st) - 1) / span < 1.5 and all(k in st[-1]['d'] for k in ('busy', 'lock_reasons', 'grip_goal')),
+          '%d 개 / %.1f s' % (len(st), span))
+    home()
+    rrun('r3', 'A 6.0 [0.8,-0.2,0.4,0.2,0.0]')
+    wait_for(lambda: req({'cmd': 'status'})['busy'], 5, 0.05)
+    rrun('r4', 'A 1.0 %s' % HOME_Q)
+    r4 = ros_result(rp, 'r4', 10)
+    n0 = rx()
+    code, rs, _ = cli('run', 'M x')
+    check('12d 실행 중 새 ROS run → busy 거부 (소켓 run 도 거부), 아무것도 안 보냄',
+          r4 and r4['code'] == 2 and r4['why'].startswith('busy') and 'r3' in r4['why'] and code == 2 and rx() == n0,
+          r4 and r4['why'])
+    time.sleep(1.0)
+    rsend('stop')
+    r3 = ros_result(rp, 'r3', 10)
+    time.sleep(0.5)
+    q1 = req({'cmd': 'status'})['q']
+    time.sleep(1.5)
+    q2 = req({'cmd': 'status'})['q']
+    drift = max(abs(a - b) for a, b in zip(q1, q2))
+    check('12e /ts/arm/stop → 동작 중 멈춤 (code 4), 그 뒤 안 움직임',
+          r3 and r3['code'] == 4 and 'stop (ROS)' in r3['why'] and drift < 0.02 and abs(q1[0] - 0.8) > 0.2,
+          '%s, joint1 %.3f, 변화 %.4f' % (r3 and r3['why'], q1[0], drift))
+    home()
+    t0 = time.monotonic()
+    rrun('r5', 'A 6.0 [0.8,-0.2,0.4,0.2,0.0]', timeout_s=2.0)
+    r5 = ros_result(rp, 'r5', 15)
+    el = time.monotonic() - t0
+    time.sleep(0.5)
+    q1 = req({'cmd': 'status'})['q']
+    time.sleep(1.0)
+    drift = max(abs(a - b) for a, b in zip(q1, req({'cmd': 'status'})['q']))
+    check('12f timeout_s 2.0 (rosbridge 끊김 대비) 지나면 stop (code 4), 짧다는 경고',
+          r5 and r5['code'] == 4 and '시간 제한' in r5['why'] and 1.9 < el < 3.0 and drift < 0.02
+          and any('timeout_s' in w for w in r5['warnings']),
+          '%.2f s, %s' % (el, r5 and r5['why']))
+    rrun('r6', 'W 40')
+    r6 = ros_result(rp, 'r6', 5)
+    rsend('run {not json')
+    bad = ros_result(rp, None, 5)
+    check('12g 예상 시간이 상한 30 s 를 넘으면 거부, 깨진 JSON 은 거부 (데몬 안 죽음)',
+          r6 and r6['code'] == 2 and '상한' in r6['why'] and bad and bad['code'] == 2 and req({'cmd': 'status'})['alive'],
+          '%s / %s' % (r6 and r6['why'], bad and bad['why'][:40]))
+    t0 = time.monotonic()
+    p = subprocess.run(['ros2', 'topic', 'pub', '--once', '-w', '1', '/ts/arm/run', 'std_msgs/msg/String',
+                        '{data: \'{"id": "cli1", "seq": "A 1.0 %s"}\'}' % HOME_Q], env=ENV, capture_output=True, text=True,
+                       timeout=30)
+    r = ros_result(rp, 'cli1', 15)
+    check('12h 다른 프로세스(ros2 topic pub, rosbridge 처럼 JSON 문자열)로 보낸 run 도 동작', r and r['ok'],
+          '%.2f s (ros2 CLI 시작 포함)' % (time.monotonic() - t0))
+    stop('roscli')
     home()
 
     # ---- 10. 그리퍼 action 방식 (omx_f.launch.py: arm_controller 5관절 + GripperCommand 액션)

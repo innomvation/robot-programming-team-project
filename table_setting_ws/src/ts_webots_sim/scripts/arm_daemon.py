@@ -16,6 +16,10 @@
 요청 (JSON 한 줄): {"cmd": "run", "seq": "...", "scale": 1.5?, "tol": [5개]?} | {"cmd": "status"} | {"cmd": "stop"} |
                   {"cmd": "disable"} | {"cmd": "enable"}
 응답 (JSON 한 줄): ok, code (0 성공 / 2 거부 / 3 단계 실패 / 4 멈춤), 단계별 결과 ...
+ROS 입구 (ros_entry, std_msgs 만 — ROS MCP/rosbridge 용): /ts/arm/run (String JSON {"id", "seq", "timeout_s"?, "scale"?, "tol"?})
+  → 소켓 run 과 같은 경로, 결과는 /ts/arm/result (String JSON, 소켓 응답 + id, why, timeout_s, warnings).
+  /ts/arm/stop (Empty) = stop. /ts/arm/status (String JSON, 1 Hz) = status 응답.
+  rosbridge 클라이언트가 끊겨도 데몬은 모르므로 ROS run 은 timeout_s (기본 = 단계별 시간 제한 합 + 여유, 상한 ros_timeout_max_s) 가 지나면 stop.
 설정: config/arm_daemon.yaml (ARMD_*) + config/robot_io.yaml (ROBOT_MODE, RIO_*, DRY_RUN)
 """
 import collections
@@ -37,13 +41,82 @@ DCONFIG = os.path.join(HERE, '..', 'config', 'arm_daemon.yaml')
 ARM = list(robot_io.ARM_JOINTS)
 GRIP = 'gripper_joint_1'
 LOCAL_HOSTS = ('127.0.0.1', 'localhost', '::1')
+# yaml 에 없을 때 쓰는 값 (컨테이너에 예전 yaml 만 복사된 경우에도 뜨게)
+DEFAULTS = {
+    'ros_entry': True, 'ros_run_topic': '/ts/arm/run', 'ros_stop_topic': '/ts/arm/stop',
+    'ros_result_topic': '/ts/arm/result', 'ros_status_topic': '/ts/arm/status', 'ros_status_hz': 1.0,
+    'ros_timeout_max_s': 30.0, 'ros_timeout_extra_s': 1.0,
+    'fold_q': [0.0, -1.68, 1.67, 1.20, 0.0], 'fold_tol': [0.2, 0.15, 0.15, 0.35, 0.3],
+    'alarm_topic': '/dynamic_joint_states', 'temp_interfaces': ['Present Temperature'],
+    'hw_error_interfaces': ['Hardware Error Status'],
+    'show_interfaces': ['Present Load', 'Present PWM', 'Present Current'],
+    'temp_warn_c': 45.0, 'temp_clear_margin_c': 3.0, 'stop_on_hw_error': True, 'alarm_fresh_s': 3.0,
+}
+
+
+def s16(v):
+    """raw unsigned 16-bit 로 온 값을 부호 있는 값으로 (65497 → -39). 이미 음수거나 작은 값은 그대로."""
+    i = int(round(float(v)))
+    return i - 65536 if 32768 <= i < 65536 else i
+
+
+class RosClient:
+    """ROS 입구 run 의 '클라이언트'. 연결 끊김을 알 수 없으므로 시간 제한(deadline)이 지나면 끊긴 것으로 본다."""
+
+    def __init__(self, req):
+        self.req = req
+        self.t0 = time.monotonic()
+        self.deadline = None
+        self.timeout_s = None
+        self.est_s = None
+        self.warnings = []
+
+    def arm(self, d, s, steps, scale):
+        """단계별 시간으로 예상 시간·기본 시간 제한을 정한다. 상한을 넘는 묶음은 거부."""
+        est = worst = 0.0
+        for st in steps:
+            if st['op'] == 'A':
+                T = st['t'] * scale
+                est += T + float(d['settle_s'])
+                worst += T + max(float(d['timeout_extra_s']), T * float(d['timeout_ratio']))
+            elif st['op'] == 'G':
+                T = max(st['ramp'], float(s['gripper_time']))
+                est += T
+                worst += T + float(d['grip_timeout_extra_s'])
+            elif st['op'] == 'W':
+                est += st['s']
+                worst += st['s']
+        cap = float(d['ros_timeout_max_s'])
+        self.est_s = round(est, 2)
+        if est > cap:
+            raise Refused('예상 시간 %.1f s > 상한 ros_timeout_max_s %.1f s (묶음을 나눠 보내기)' % (est, cap))
+        want = self.req.get('timeout_s')
+        if want is not None:
+            want = float(want)
+            if want <= 0:
+                raise Refused('timeout_s <= 0')
+            if want > cap:
+                self.warnings.append('timeout_s %.1f > 상한 %.1f → 상한으로 줄임' % (want, cap))
+                want = cap
+            if want < est:
+                self.warnings.append('timeout_s %.1f < 예상 시간 %.1f → 끝까지 못 가고 멈춤' % (want, est))
+            t = want
+        else:
+            t = min(cap, worst + float(d['ros_timeout_extra_s']))
+        self.timeout_s = round(t, 2)
+        self.deadline = time.monotonic() + t
+
+    def gone(self):
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            return 'ROS 입구 시간 제한 %.1f s 넘음' % self.timeout_s
+        return None
 
 
 def daemon_settings():
     """arm_daemon.yaml + ARMD_<KEY> 환경 변수 (robot_io.settings 의 RIO_* 와 같은 규칙, 목록은 쉼표)."""
     import yaml
     with open(os.environ.get('ARMD_CONFIG') or DCONFIG) as f:
-        c = yaml.safe_load(f)
+        c = dict(DEFAULTS, **(yaml.safe_load(f) or {}))
     for k, v in list(c.items()):
         e = os.environ.get('ARMD_' + k.upper())
         if e is None:
@@ -52,7 +125,8 @@ def daemon_settings():
             c[k] = e.lower() in ('1', 'true', 'yes')
         elif isinstance(v, list):
             kind = type(v[0]) if v else str
-            c[k] = [kind(x) for x in e.replace(',', ' ').split()]
+            parts = [x.strip() for x in e.split(',')] if kind is str else e.replace(',', ' ').split()   # 글자 목록은 쉼표로만 (이름에 빈칸)
+            c[k] = [kind(x) for x in parts if x]
         elif v is None:
             try:
                 c[k] = float(e)
@@ -129,6 +203,16 @@ class ArmDaemon:
                 from rclpy.action import ActionClient
                 from control_msgs.action import GripperCommand
                 self.grip_client = ActionClient(self.node, GripperCommand, self.s['gripper_action'])
+        self.ros_run_id = None
+        self.res_pub = self.stat_pub = None
+        if self.d['ros_entry']:   # ROS 입구 (ROS MCP/rosbridge). 팔 명령 토픽은 열지 않고, 이 토픽들로 데몬에 부탁만 한다
+            from std_msgs.msg import Empty, String
+            self.String = String
+            self.res_pub = self.node.create_publisher(String, self.d['ros_result_topic'], 10)
+            self.stat_pub = self.node.create_publisher(String, self.d['ros_status_topic'], 10)
+            self.node.create_subscription(String, self.d['ros_run_topic'], self._on_ros_run, 10)
+            self.node.create_subscription(Empty, self.d['ros_stop_topic'], self._on_ros_stop, 10)
+            self.node.create_timer(1.0 / float(self.d['ros_status_hz']), self._pub_status)
         self.ex = SingleThreadedExecutor()   # 콜백은 짧다. MultiThreaded 는 GIL 을 많이 잡아 소켓 응답이 늦어졌다
         self.ex.add_node(self.node)
         self.spin_thread = threading.Thread(target=self._spin, daemon=True)
@@ -362,8 +446,12 @@ class ArmDaemon:
         if not self.enabled:
             raise Refused('disable 상태 (enable 로 다시 켜기)')
         steps = self.parse(spec, tol)
+        if isinstance(conn, RosClient):
+            conn.arm(self.d, self.s, steps, scale)
         if not self.busy.acquire(blocking=False):
-            raise Refused('다른 run 이 실행 중')
+            raise Refused('busy: 다른 run 이 실행 중%s' % ('' if self.ros_run_id is None else ' (ROS run id=%s)' % self.ros_run_id))
+        if isinstance(conn, RosClient):
+            self.ros_run_id = conn.req.get('id')
         try:
             if not self.dry:
                 locks = self.lock_reasons()
@@ -380,6 +468,7 @@ class ArmDaemon:
             self.cancel_why = ''
             return self._run_steps(steps, scale, conn)
         finally:
+            self.ros_run_id = None
             self.busy.release()
 
     def _run_steps(self, steps, scale, conn):
@@ -430,19 +519,24 @@ class ArmDaemon:
         return res
 
     def _disconnected(self, conn):
+        """클라이언트가 사라졌으면 그 이유, 아니면 None. 소켓: 연결 끊김. ROS 입구: 시간 제한 지남."""
+        if isinstance(conn, RosClient):
+            return conn.gone()
         if conn is None or not self.d['stop_on_disconnect']:
-            return False
+            return None
         try:
             r, _, _ = select.select([conn], [], [], 0)
-            return bool(r) and conn.recv(1, socket.MSG_PEEK) == b''
+            gone = bool(r) and conn.recv(1, socket.MSG_PEEK) == b''
         except OSError:
-            return True
+            gone = True
+        return '클라이언트 연결 끊김' if gone else None
 
     def _wait(self, s, conn):
         t_end = time.monotonic() + s
         while time.monotonic() < t_end and not self.cancel.is_set():
-            if self._disconnected(conn):
-                self.hold('클라이언트 연결 끊김')
+            why = self._disconnected(conn)
+            if why:
+                self.hold(why)
                 return
             time.sleep(0.02)
 
@@ -479,8 +573,9 @@ class ArmDaemon:
                 return
             if now - last_check > 0.1:
                 last_check = now
-                if self._disconnected(conn):
-                    self.hold('클라이언트 연결 끊김')
+                why = self._disconnected(conn)
+                if why:
+                    self.hold(why)
                     continue
             if q is None or age > float(self.d['max_state_age_s']):
                 if self.d['hold_on_fail']:
@@ -552,8 +647,9 @@ class ArmDaemon:
             if self.cancel.is_set():
                 r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
                 return
-            if self._disconnected(conn):
-                self.hold('클라이언트 연결 끊김')
+            why = self._disconnected(conn)
+            if why:
+                self.hold(why)
                 continue
             g, gt = self.grip_sample()
             if g is None:
@@ -610,6 +706,7 @@ class ArmDaemon:
                 'q': None if q is None else [round(v, 4) for v in q], 'g': None if g is None else round(g, 4),
                 'grip_goal': self.grip_goal, 'zero_msgs_dropped': zd, 'enabled': self.enabled, 'busy': self.busy.locked(),
                 'locked': bool(locks), 'lock_reasons': locks,
+                'ros_entry': bool(self.d['ros_entry']), 'ros_run_id': self.ros_run_id,
                 'last_result': None if self.last_result is None else {
                     k: self.last_result.get(k) for k in ('ok', 'code', 'total_s', 'fail')}}
 
@@ -636,6 +733,67 @@ class ArmDaemon:
             self.enabled = True
             return {'ok': True, 'code': 0, 'enabled': True}
         return {'ok': False, 'code': 2, 'refused': '모르는 cmd %r (run status stop disable enable)' % cmd}
+
+    # ------------------------------------------------------------------ ROS 입구 (ROS MCP / rosbridge)
+    def _on_ros_run(self, msg):
+        """executor 를 막지 않게 run 마다 스레드. 같은 잠금·검사 경로(handle → run)라 동시에 두 개는 'busy' 로 거부된다."""
+        threading.Thread(target=self._ros_run, args=(msg.data,), daemon=True).start()
+
+    def _ros_run(self, data):
+        rid = None
+        try:
+            req = json.loads(data)
+            if not isinstance(req, dict):
+                raise ValueError('JSON 객체가 아님')
+            rid = req.get('id')
+            client = RosClient(req)
+            self.log('ROS run id=%s' % rid)
+            res = self.handle(dict(req, cmd='run'), client)
+            res['timeout_s'], res['est_s'] = client.timeout_s, client.est_s
+            warns = list(client.warnings)
+            if res.get('code') != 2:
+                w = self._fold_warning(res)
+                if w:
+                    warns.append(w)
+            res['warnings'] = warns
+        except Exception as e:   # 데몬은 죽지 않는다
+            self.log('ROS run 처리 실패: %r' % e)
+            res = {'ok': False, 'code': 2, 'refused': 'bad request: %s' % e, 'warnings': []}
+        res['id'] = rid
+        res['why'] = res.get('refused') or (res.get('fail') or {}).get('why', '') if not res.get('ok') else ''
+        for w in res['warnings']:
+            self.log('ROS run id=%s 경고: %s' % (rid, w))
+        self._pub_json(self.res_pub, res)
+
+    def _fold_warning(self, res):
+        """ROS 입구 run 이 접은 자세로 끝나지 않았으면 경고 글 (강제하지 않음). 끝 실제 자세 기준."""
+        q = res.get('q')
+        if q is None:
+            return '끝 자세를 모름 (관절 상태 없음) → 접었는지 확인 못 함'
+        fq, ft = [float(v) for v in self.d['fold_q']], [float(v) for v in self.d['fold_tol']]
+        off = {j: round(a - b, 3) for j, a, b, t in zip(ARM, q, fq, ft) if abs(a - b) > t}
+        if off:
+            return '접은 자세 %s 로 끝나지 않음 (차이 %s) — 기다리는 동안 팔을 뻗어 두지 말 것 (어깨 ID12 과부하)' % (fq, off)
+        return None
+
+    def _on_ros_stop(self, _msg):
+        self.log('ROS stop')
+        self.hold('stop (ROS)')
+
+    def _pub_json(self, pub, d):
+        if pub is None:
+            return
+        try:
+            pub.publish(self.String(data=json.dumps(d, ensure_ascii=False)))
+        except Exception as e:
+            self.log('ROS 발행 실패: %r' % e)
+
+    def _pub_status(self):
+        try:
+            st = self.status()
+        except Exception as e:
+            st = {'ok': False, 'alive': True, 'error': repr(e)}
+        self._pub_json(self.stat_pub, st)
 
     def close(self):
         if self.busy.locked():
