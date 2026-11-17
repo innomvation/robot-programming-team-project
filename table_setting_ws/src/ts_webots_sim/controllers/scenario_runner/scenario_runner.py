@@ -531,6 +531,166 @@ def drive_to(goals, what):
     return {'status': status, 'goal': g, 't_move': td - t0, 't_park': sup.getTime() - td, 'err': err}
 
 
+# ------------------------------------------------------------------ 실물형: 라이다로 다리를 보고 마지막 맞추기
+# 계산은 ~/rpt-aruco lidar_align.py 와 같다 (scripts/lidar_legs.py 로 옮김). "가르친 다리" = 서는 자리에서 보일 다리 위치를
+# 월드 기하로 계산 (실물은 그 자리에 세워 teach 로 저장). 움직임은 실물 설정 값: 0.03 m/s, 0.15 rad/s, 옆으로 옮길 때 비스듬히 최대 14도,
+# 판정 1 cm·1도, 최대 3번·45 s. 상대 움직임은 오도메트리(odom -> base_link) 로 잰다.
+SCAN = {'msg': None, 'seq': 0}
+if REAL:
+    import lidar_legs as LL  # noqa: E402
+    import numpy as np  # noqa: E402
+    from rclpy.qos import qos_profile_sensor_data  # noqa: E402
+    from sensor_msgs.msg import LaserScan  # noqa: E402
+
+    def _on_scan(m):
+        SCAN['msg'] = m
+        SCAN['seq'] += 1
+    node.create_subscription(LaserScan, '/scan', _on_scan, qos_profile_sensor_data)
+    LCFG = dict(LL.CFG)
+    LCFG['leg_radius_m'] = L.LEG_R_LIDAR
+ALIGN_LOG = []
+
+
+def gt_err(goal):
+    """정답 위치로 잰 주차 오차 (m, 도)."""
+    g = gt_pose()
+    return (math.hypot(g[0] - goal[0], g[1] - goal[1]), abs(L.wrap_deg(g[2] - goal[2])))
+
+
+def odom_pose():
+    try:
+        tr = TF_BUF.lookup_transform('odom', 'base_link', rclpy.time.Time())
+        q = tr.transform.rotation
+        return (tr.transform.translation.x, tr.transform.translation.y,
+                math.degrees(math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))))
+    except Exception:
+        return None
+
+
+def taught_legs(goal):
+    """서는 자리 goal 에서 라이다(앞 0.103 m)로 보일 다리 (LIMO 기준 x, y). 1 m 안, 시야 ±110도, 더 가까운 다리에 가린 것 뺌."""
+    cand = []
+    for _, w in L.leg_points():
+        b = L.to_base(w, goal)
+        rx, ry = b[0] - LCFG['lidar_offset_x_m'], b[1]
+        r, a = math.hypot(rx, ry), math.degrees(math.atan2(ry, rx))
+        if r <= LCFG['teach_range_m'] and abs(a) <= 108:
+            cand.append((r, a, b))
+    cand.sort()
+    out = []
+    for r, a, b in cand:
+        if all(abs(a - a2) > math.degrees(2.2 * L.LEG_R_LIDAR / r2) for r2, a2, _ in [(c[0], c[1], None) for c in out]):
+            out.append((r, a, b))
+    return [c[2] for c in out]
+
+
+def lidar_measure(taught, n=5, t_lim=3.0):
+    """새 스캔 n 장에서 정합한 (앞 m, 왼쪽 m, 회전 도) 의 중앙값. 안 보이면 None."""
+    got, seq0, t_end = [], SCAN['seq'], sup.getTime() + t_lim
+    while len(got) < n and sup.getTime() < t_end:
+        yield
+        if SCAN['seq'] != seq0 and SCAN['msg'] is not None:
+            seq0 = SCAN['seq']
+            m = SCAN['msg']
+            legs, _ = LL.detect_legs(m.ranges, m.angle_min, m.angle_increment, LCFG)
+            est = LL.estimate_pose(np.array(taught), legs, LCFG)
+            if est is not None:
+                got.append(est['pose'])
+    if len(got) < max(2, n // 2):
+        return None
+    p = np.median(np.array(got), axis=0)
+    return (float(p[0]), float(p[1]), math.degrees(float(p[2])))
+
+
+def odom_turn(dyaw_deg, t_lim=12.0):
+    o0 = odom_pose()
+    t_end = sup.getTime() + t_lim
+    while o0 is not None and sup.getTime() < t_end:
+        o = odom_pose()
+        err = math.radians(dyaw_deg - L.wrap_deg(o[2] - o0[2]))
+        if abs(err) < math.radians(0.2):
+            break
+        w = max(0.03, min(LCFG['max_angular'], 1.5 * abs(err)))
+        cmd(0, math.copysign(w, err))
+        yield
+    cmd(0, 0)
+    yield from wait(0.3)
+
+
+def odom_drive(s, t_lim=12.0):
+    o0 = odom_pose()
+    t_end = sup.getTime() + t_lim
+    while o0 is not None and sup.getTime() < t_end:
+        o = odom_pose()
+        h = math.radians(o0[2])
+        done = (o[0] - o0[0]) * math.cos(h) + (o[1] - o0[1]) * math.sin(h)
+        rem = s - done
+        if abs(rem) < 0.002:
+            break
+        x, y, yaw = limo_pose()
+        hv = math.radians(yaw) + (0 if rem > 0 else math.pi)
+        if L.blocked((x + 0.01 * math.cos(hv), y + 0.01 * math.sin(hv), yaw), 0.0) and not L.blocked((x, y, yaw), 0.0):
+            log('라이다 맞추기: 움직이면 닿음 -> 멈춤')
+            break
+        v = max(0.006, min(LCFG['max_linear'], 1.5 * abs(rem)))
+        cmd(math.copysign(v, rem), 2.0 * math.radians(L.wrap_deg(o0[2] - o[2])))
+        yield
+    cmd(0, 0)
+    yield from wait(0.3)
+
+
+def lidar_align(goal, what):
+    """반환 (상태, 라이다로 본 월드 자세 또는 None)."""
+    taught = taught_legs(goal)
+    t0 = sup.getTime()
+    if len(taught) < 2:
+        log('%s 라이다 맞추기: 보일 다리가 %d 개뿐 -> 건너뜀' % (what, len(taught)))
+        return 'few_legs', None
+    tol, toly = LCFG['tol_xy_m'], LCFG['tol_yaw_deg']
+    m = None
+    for rnd in range(LCFG['max_rounds'] + 1):
+        m = yield from lidar_measure(taught)
+        if m is None:
+            log('%s 라이다 맞추기: 다리 안 보임 (가르친 다리 %d 개) -> 멈추고 보고' % (what, len(taught)))
+            return 'lost', None
+        x, y, th = m
+        g = gt_pose()
+        gt_e = L.to_base((g[0], g[1]), goal)
+        log('  라이다 %d: 앞 %+.1f cm 왼쪽 %+.1f cm 회전 %+.1f도 (정답: %+.1f, %+.1f, %+.1f)' % (
+            rnd, 100 * x, 100 * y, th, 100 * gt_e[0], 100 * gt_e[1], L.wrap_deg(g[2] - goal[2])))
+        if abs(x) <= tol and abs(y) <= tol and abs(th) <= toly:
+            ALIGN_LOG.append((what, rnd, sup.getTime() - t0, 'ok'))
+            return 'ok', (L.to_world((x, y), goal) + (goal[2] + th,))
+        if rnd == LCFG['max_rounds'] or sup.getTime() - t0 > LCFG['time_limit_s']:
+            break
+        if abs(y) > tol:
+            done = False
+            for beta in (14.0, 10.0, 6.0, 3.0):
+                sgn = 1.0 if x <= 0 else -1.0            # 앞뒤 오차도 줄이는 쪽으로
+                b = beta * (1 if (-y) * sgn > 0 else -1)
+                s = -y / math.sin(math.radians(b))
+                if abs(s) > LCFG['max_fwd_m'] + 0.04:
+                    continue
+                p = L.to_world((x, y), goal) + (goal[2] + th,)
+                if not L.sweep_free(p, goal[2] + b, margin=0.003):
+                    continue
+                yield from odom_turn(b - th)
+                yield from odom_drive(s)
+                yield from odom_turn(-b)
+                done = True
+                break
+            if not done:
+                log('%s 라이다 맞추기: 옆 %.1f cm 를 고칠 수 없음 (돌면 닿음) -> 멈춤' % (what, 100 * y))
+                break
+        elif abs(x) > tol:
+            yield from odom_drive(-x)
+        else:
+            yield from odom_turn(-th)
+    ALIGN_LOG.append((what, LCFG['max_rounds'], sup.getTime() - t0, 'tolerance'))
+    log('%s 라이다 맞추기: 허용 오차 밖에서 멈춤 (%.1f, %.1f cm, %.1f도) -> 보고하고 이 자세로 계속' % (what, 100 * m[0], 100 * m[1], m[2]))
+    return 'tolerance', (L.to_world((m[0], m[1]), goal) + (goal[2] + m[2],))
+
+
 def run_steps(steps, key, expect_tool=None):
     """계획 단계 실행. 반환: 집기 확인 결과 문자열 (attach 때)."""
     note = []
@@ -601,6 +761,14 @@ def setting_task():
             ABORT[0] = '%s: 식기함으로 가다 %s' % (head, r['status'])
             break
         pose = limo_pose()
+        if REAL:
+            t_la = sup.getTime()
+            la, lp = yield from lidar_align(r['goal'], '%s 식기함' % head)
+            rec['park1'] += sup.getTime() - t_la
+            rec['lidar1'] = la
+            if lp is not None:
+                pose = lp
+            rec['err1'] = gt_err(r['goal'])
         log('%s: 주차 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도%s' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1], pose_err_text()))
         label(head + ' - pick (demo grasp pose)')
         tp = sup.getTime()
@@ -629,6 +797,14 @@ def setting_task():
             ABORT[0] = '%s: 자리로 가다 %s' % (head, r['status'])
             break
         pose = limo_pose()
+        if REAL:
+            t_la = sup.getTime()
+            la, lp = yield from lidar_align(r['goal'], '%s 자리' % head)
+            rec['park2'] += sup.getTime() - t_la
+            rec['lidar2'] = la
+            if lp is not None:
+                pose = lp
+            rec['err2'] = gt_err(r['goal'])
         log('%s: 자리 옆 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도%s' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1], pose_err_text()))
         label(head + ' - place')
         tq = sup.getTime()
