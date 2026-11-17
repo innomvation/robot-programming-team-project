@@ -50,6 +50,7 @@ def cup_bound(r_bottom, r_top, h, n=4):
 
 
 WHITE = (0.95, 0.95, 0.93)
+REAL = os.environ.get('SCEN_REAL') == '1'   # 실물형: 접시 테두리·수저통에 충돌 모양 (마찰로 쥐기, 수저는 통에 기대 섬)
 BLACK = (0.08, 0.08, 0.08)
 
 
@@ -118,11 +119,15 @@ Solid {
   translation %s %s %s
   name "plate%d"
   children [ %s %s %s ]
-  boundingObject Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] }
+  boundingObject %s
   physics Physics { density -1 mass %s }
 }''' % (k + 1, f(x), f(y), f(L.TOP + 0.0005), k + 1, cyl((0, 0, 0.002), pr * 0.72, 0.004, WHITE),
             cyl((0, 0, ph / 2 + 0.003), pr, ph - 0.006, WHITE), cyl((0, 0, ph - 0.0015), pr * 0.70, 0.0012, (0.86, 0.86, 0.84)),
-            f(L.PLATE_COLLIDE_H / 2), f(L.PLATE_FOOT_R), f(L.PLATE_COLLIDE_H), f(I['plate_mass'])))
+            ('Group { children [ Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] } '
+             'Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] } ] }' % (
+                 f(L.PLATE_COLLIDE_H / 2), f(L.PLATE_FOOT_R), f(L.PLATE_COLLIDE_H), f(L.PLATE_RIM_Z), f(pr), f(L.PLATE_RIM_T))) if REAL else
+            'Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] }' % (f(L.PLATE_COLLIDE_H / 2), f(L.PLATE_FOOT_R), f(L.PLATE_COLLIDE_H)),
+            f(I['plate_mass'])))
     # 엎은 종이컵 (입구가 아래)
     rr, rb, hc = I['cup_rim_d'] / 2, I['cup_base_d'] / 2, I['cup_h']
     for k, o in enumerate(L.ITEMS['cup']):
@@ -139,8 +144,17 @@ Solid {
     j1b = L.joint1_world(L.STATIONS['holder_b'])
     for name in ('chopsticks', 'spoon'):
         hx, hy = L.ITEMS[name][0]['holder_xy']
-        w.append('Solid { translation %s %s %s name "%s_holder" children [ %s ] }' % (
-            f(hx), f(hy), f(L.TOP), name, ' '.join(cup_stack(rb, rr, hc, (0.97, 0.97, 0.97) if name == 'spoon' else (0.93, 0.95, 0.97), 6))))
+        bo = ''
+        if REAL:   # 세운 종이컵 통: 바닥 + 벽 12 조각 (안쪽 반지름 = 아래 rb -> 위 rr 의 평균, 두께 3 mm)
+            ri = (rb + rr) / 2
+            parts = ['Pose { translation 0 0 0.0025 children [ Cylinder { radius %s height 0.005 } ] }' % f(rb)]
+            for k in range(12):
+                a_ = 2 * math.pi * k / 12
+                parts.append('Pose { translation %s %s %s rotation 0 0 1 %s children [ Box { size 0.003 %s %s } ] }' % (
+                    f((ri + 0.0015) * math.cos(a_)), f((ri + 0.0015) * math.sin(a_)), f(hc / 2), f(a_), f(2 * math.pi * ri / 12 + 0.002), f(hc)))
+            bo = ' boundingObject Group { children [ %s ] }' % ' '.join(parts)
+        w.append('Solid { translation %s %s %s name "%s_holder" children [ %s ]%s }' % (
+            f(hx), f(hy), f(L.TOP), name, ' '.join(cup_stack(rb, rr, hc, (0.97, 0.97, 0.97) if name == 'spoon' else (0.93, 0.95, 0.97), 6)), bo))
     # 수저: 원점 = 아래 끝 가운데, +z 로 길이. 얇은 쪽(x)이 손가락 닫는 방향
     wrap = [(0.95, 0.45, 0.1), (0.85, 0.12, 0.1)]
     for name, defn in (('chopsticks', 'CHOP'), ('spoon', 'SPOON')):

@@ -175,7 +175,7 @@ for item, d in DEFS.items():
         OBJ[(item, k)] = {'node': n, 'tr': n.getField('translation'), 'rot': n.getField('rotation'),
                           'p0': list(n.getField('translation').getSFVec3f()),
                           'r0': list(n.getField('rotation').getSFRotation()),
-                          'pinned': item in ('spoon', 'chopsticks'), 'held': False, 'rel': None}
+                          'pinned': item in ('spoon', 'chopsticks') and not REAL, 'held': False, 'rel': None}
 HELD = [None]
 
 
@@ -185,7 +185,7 @@ def obj_step():
             o['tr'].setSFVec3f(o['p0'])
             o['rot'].setSFRotation(o['r0'])
             o['node'].resetPhysics()
-    if HELD[0]:
+    if HELD[0] and OBJ[HELD[0]]['rel'] is not None:
         o = OBJ[HELD[0]]
         tp, TR = tool_frame()
         rp, rR = o['rel']
@@ -198,6 +198,10 @@ def obj_step():
 
 def attach(key):
     o = OBJ[key]
+    if REAL:            # 실물형: 붙이지 않는다 (마찰로 쥠). 들고 있다는 표시만
+        o['rel'] = None
+        HELD[0] = key
+        return
     tp, TR = tool_frame()
     op = o['node'].getPosition()
     OR = mat(o['node'])
@@ -691,6 +695,11 @@ def lidar_align(goal, what):
     return 'tolerance', (L.to_world((m[0], m[1]), goal) + (goal[2] + m[2],))
 
 
+GRIP_HELD_MARGIN = 0.03   # 실물형: 그리퍼가 닫기 명령보다 이만큼(rad) 덜 닫혔으면 잡음 (실물: 컵 0.40~0.46 vs 빈손 -0.06)
+PICK_RETRY = 2            # 실물형: 빈손이면 다시 시도 최대 2번
+PICKSTAT = []             # (물건, 시도 횟수, 그리퍼 판정, 정답(든 뒤 물건 높이))
+
+
 def run_steps(steps, key, expect_tool=None):
     """계획 단계 실행. 반환: 집기 확인 결과 문자열 (attach 때)."""
     note = []
@@ -699,6 +708,32 @@ def run_steps(steps, key, expect_tool=None):
             yield from arm_go(st[1], st[2])
         elif st[0] == 'grip':
             yield from grip(st[1], st[2])
+        elif st[0] == 'attach' and REAL:
+            # 실물처럼 그리퍼 위치로 잡음 판정: 빈손이면 명령 값까지 닫히고, 물건이 있으면 그 폭에서 멈춘다
+            item = key[0]
+            yield from wait(0.3)
+            g = JS.get('gripper_joint_1', 0.0)
+            c = L.GRIP[item][1]
+            held = g > c + GRIP_HELD_MARGIN
+            if os.environ.get('SCEN_SNAP_DIR'):   # 디버그: 손끝 가까이에서 찍기 (정답 위치 정보 포함 로그)
+                tp, _ = tool_frame()
+                op = OBJ[key]['node'].getPosition()
+                log('  [디버그] 손끝 (%.3f, %.3f, %.3f) 물건 (%.3f, %.3f, %.3f) 처음 (%.3f, %.3f, %.3f)' % (*tp, *op, *OBJ[key]['p0']))
+                vp, vo = view.getField('position').getSFVec3f(), view.getField('orientation').getSFRotation()
+                for nm, off in (('a', (-0.25, 0.25, 0.12)), ('b', (0.0, -0.3, 0.05))):
+                    eye = [tp[0] + off[0], tp[1] + off[1], tp[2] + off[2]]
+                    view.getField('position').setSFVec3f(eye)
+                    view.getField('orientation').setSFRotation(look_at(eye, tp))
+                    sup.step(DT)
+                    sup.step(DT)
+                    sup.exportImage(os.path.join(os.environ['SCEN_SNAP_DIR'], '%s%d_%.0f_%s.jpg' % (key[0], key[1], sup.getTime(), nm)), 90)
+                view.getField('position').setSFVec3f(vp)
+                view.getField('orientation').setSFRotation(vo)
+            note.append('그리퍼 %.3f (명령 %.3f) -> %s' % (g, c, '잡음' if held else '빈손'))
+            log('  그리퍼 판정 %s: 위치 %.3f, 닫기 명령 %.3f -> %s' % (key, g, c, '잡음' if held else '빈손'))
+            if held:
+                attach(key)
+            return note
         elif st[0] == 'attach':
             tp, _ = tool_frame()
             o = OBJ[key]
@@ -781,11 +816,35 @@ def setting_task():
             break
         steps = pk['steps']
         assert steps[-1][0] == 'arm'
-        note = yield from run_steps(steps[:-1], key, expect_tool=pk['tool'])
+        if REAL:
+            ia = [k_ for k_, st_ in enumerate(steps) if st_[0] == 'attach'][0]
+            note = []
+            tries = 0
+            for attempt in range(1 + PICK_RETRY):
+                tries += 1
+                note = yield from run_steps(steps[:ia + 1] if attempt == 0 else steps[2:ia + 1], key)
+                if HELD[0] == key:
+                    break
+                log('%s: 빈손 -> 벌리고 물러났다 다시 (%d/%d)' % (head, attempt + 1, PICK_RETRY))
+                yield from grip(L.GRIP[item][0], 0.4)
+                yield from arm_go(1.5, steps[1][2])
+            if HELD[0] == key:
+                note += (yield from run_steps(steps[ia + 1:-1], key))
+                z = OBJ[key]['node'].getPosition()[2]
+                lifted = z > OBJ[key]['p0'][2] + 0.02
+                PICKSTAT.append((item, tries, True, lifted))
+                log('%s: 든 뒤 정답 확인: 물건 높이 %+.1f cm -> %s' % (head, 100 * (z - OBJ[key]['p0'][2]), '들림' if lifted else '안 들림(놓침)'))
+            else:
+                PICKSTAT.append((item, tries, False, False))
+        else:
+            note = yield from run_steps(steps[:-1], key, expect_tool=pk['tool'])
         if HELD[0] != key:
             yield from grip(L.GRIP[item][0], 0.3)
             yield from arm_go(3.0, [L.FOLD])
             RESULT.append((item, t, seat, 'FAIL', '; '.join(note)))
+            if REAL:      # 실물형: 다시 시도까지 실패하면 보고하고 다음 물건으로 (성공률을 재려고)
+                log('%s: 집기 %d번 모두 빈손 -> 이 물건은 건너뜀' % (head, 1 + PICK_RETRY))
+                continue
             ABORT[0] = '%s: 집기 실패' % head
             break
         yield from arm_async(steps[-1][1], steps[-1][2])     # 운반 자세는 이동과 동시에
@@ -893,6 +952,14 @@ def judge(tasks, T_SET=0.0, T_HOME=None):
         lines.append('task %s -> table %d seat %d: %s %s' % r)
     SUMMARY[0] = '%d/%d PASS' % (ok_n, len(tasks))
     lines += time_table(T_SET, T_HOME)
+    if REAL:
+        for it in ('plate', 'cup', 'spoon', 'chopsticks'):
+            rows = [r_ for r_ in PICKSTAT if r_[0] == it]
+            if rows:
+                lines.append('PICK %-10s 집기 %d번: 그리퍼 판정 잡음 %d, 실제로 들림 %d, 시도 합 %d' % (
+                    it, len(rows), sum(r_[2] for r_ in rows), sum(r_[3] for r_ in rows), sum(r_[1] for r_ in rows)))
+        for a_ in ALIGN_LOG:
+            lines.append('ALIGN %s: 라이다 맞추기 %d번째에 %s (%.1f s)' % (a_[0], a_[1], a_[3], a_[2]))
     if REAL and EST['n']:
         lines.append('LOC  위치 추정(AMCL) 오차 정답 대비: 평균 %.1f cm, 최대 %.1f cm (%d 스텝)' % (
             100 * EST['sum_err'] / EST['n'], 100 * EST['max_err'], EST['n']))

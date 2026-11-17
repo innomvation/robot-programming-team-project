@@ -40,6 +40,8 @@ HOME = (-0.40, LIMO_SIDE_Y, 0.0)
 PLATE_R = I['plate_d'] / 2
 PLATE_FOOT_R = 0.045                      # 접시 충돌 모양 = 굽(지름 9 cm, 높이 6 mm). 테두리(4.5~7 cm)는 손가락이 끼운다
 PLATE_COLLIDE_H = 0.006
+PLATE_RIM_T = 0.006                       # 실물형: 테두리 충돌 원판 두께 (보이는 테두리 높이 안). 실물 접시 테두리 두께는 확인 필요
+PLATE_RIM_Z = I['plate_h'] - 0.006        # 그 원판 중심 높이 (접시 바닥 기준)
 COL_Y = HOLDER_Y[0] + H['col_edge_in']
 PLATE_Y = HOLDER_Y[1] - H['plate_edge_in'] - PLATE_R
 STICK_BOTTOM = TOP + 0.005                # 통 바닥 두께 5 mm
@@ -195,11 +197,12 @@ def cmd_for_gap(gap):
     return (lo + hi) / 2
 
 
-GRIP = {   # 그리퍼 명령 (gripper_joint_1, rad): 벌림, 닫기 (닫기 = 쥐는 폭 - 2 mm, 살살)
-    'plate': (0.55, cmd_for_gap(0.004)),      # 접시 테두리 (테두리엔 충돌 모양 없음, 보이는 테두리를 끼운다)
-    'cup': (0.70, cmd_for_gap(0.052)),        # 엎은 컵 몸통 (지름 약 5.5 cm)
-    'spoon': (0.55, cmd_for_gap(0.010)),      # 숟가락 손잡이 폭 1.2 cm
-    'chopsticks': (0.55, cmd_for_gap(0.020)), # 포장 젓가락 폭 2.2 cm
+SQUEEZE = 0.006 if os.environ.get('SCEN_REAL') == '1' else 0.002   # 실물형(마찰로 쥐기)은 6 mm 더 닫아 꽉 쥔다
+GRIP = {   # 그리퍼 명령 (gripper_joint_1, rad): 벌림, 닫기 (닫기 = 쥐는 폭 - SQUEEZE)
+    'plate': (0.55, cmd_for_gap(PLATE_RIM_T - SQUEEZE)),      # 접시 테두리 (테두리엔 충돌 모양 없음, 보이는 테두리를 끼운다)
+    'cup': (0.70, cmd_for_gap(0.054 - SQUEEZE)),        # 엎은 컵 몸통 (지름 약 5.5 cm)
+    'spoon': (0.55, cmd_for_gap(0.012 - SQUEEZE)),      # 숟가락 손잡이 폭 1.2 cm
+    'chopsticks': (0.55, cmd_for_gap(0.022 - SQUEEZE)), # 포장 젓가락 폭 2.2 cm
 }
 
 
