@@ -1,9 +1,10 @@
 """11/18 새 시나리오 실행기: Webots 감독(supervisor) + ROS 2 노드를 한 프로세스에서.
 
 하는 일 (scripts/scenario_layout.py 의 배치·계획을 그대로 쓴다):
-  - 순서 (item_first): 접시 -> 컵 -> 숟가락 -> 젓가락, 같은 물건을 자리 1, 2 에 먼저.
-  - 물건마다: 식기함 서는 자리로 이동(웨이포인트, 돌기 -> 곧게) -> 평행 주차(판 옆으로 곧게 들어감) -> 집기(IK 고정 동작)
-    -> 들고 이동 자세 -> 식탁 자리 앞으로 이동 (자리 2 는 식탁을 돌아 반대편) -> 놓기 -> 팔 접기.
+  - 순서: 기본 1명 = 자리 1 에 접시 -> 컵 -> 숟가락 -> 젓가락. 2명이면 seat_first(자리 1 다 차린 뒤 자리 2) 또는 item_first.
+  - 물건마다: 식기함 서는 자리로 이동(곡선, 빠르게) -> 주차(30 cm 앞에서 곧게, 1 cm·2도, 다시 맞추기 2번·30 s 제한)
+    -> 집기(시범 쥔 순간 관절값) -> 운반 자세는 이동과 동시에 -> 식탁 자리 옆으로 (자리 2 는 식탁을 돌아 반대편) -> 놓기
+    -> 팔 접기는 다음 이동과 동시에. 물건마다 시간(이동·주차·집기·운반·놓기·접기)을 재서 끝에 표로 출력.
   - 주행 명령 /diffdrive_controller/cmd_vel (TwistStamped), 팔 /arm_controller/joint_trajectory, 그리퍼 /gripper_controller/commands.
   - 위치: 시뮬 정답 위치(감독이 읽음)로 주행을 닫는다 (실물의 위치 추정·라이다 맞추기 대신. Nav2 안 씀).
   - 집기 보조: 그리퍼를 닫는 순간 물건을 손끝에 붙여(감독이 매 스텝 손끝 따라 옮김) 들고 다니고, 그리퍼를 열면 놓는다
@@ -223,7 +224,11 @@ def cmd(v, w):
     pub_vel.publish(m)
 
 
-def arm_go(T, qs):
+ARM_BUSY = [0.0]      # 팔 궤적이 끝나는 시뮬 시각 (이동과 동시에 팔을 움직일 때 다음 팔 명령 전에 기다린다)
+ARM_SETTLE = 0.15     # 궤적 끝난 뒤 더 기다림 (s)
+
+
+def arm_send(T, qs):
     msg = JointTrajectory()
     msg.joint_names = ARM_JOINTS
     for i, q in enumerate(qs):
@@ -234,7 +239,25 @@ def arm_go(T, qs):
         p.time_from_start.nanosec = int(round((tt - int(tt)) * 1e9))
         msg.points.append(p)
     pub_arm.publish(msg)
-    yield from wait(T + 0.3)
+    ARM_BUSY[0] = sup.getTime() + T
+
+
+def arm_wait():
+    while sup.getTime() < ARM_BUSY[0] + ARM_SETTLE:
+        yield
+
+
+def arm_go(T, qs):
+    """팔 동작 (시간 T 는 계획 값 그대로 = 스케일 1.0). 앞 동작이 아직이면 끝날 때까지 기다린 뒤."""
+    yield from arm_wait()
+    arm_send(T, qs)
+    yield from arm_wait()
+
+
+def arm_async(T, qs):
+    """팔 동작을 보내고 바로 돌아온다 (접기·운반 자세를 이동과 동시에)."""
+    yield from arm_wait()
+    arm_send(T, qs)
 
 
 def grip(g, T):
@@ -242,115 +265,158 @@ def grip(g, T):
     yield from wait(max(T, 0.3))
 
 
-V_MAX, A_MAX, W_MAX = 0.16, 0.25, 0.9
+# ------------------------------------------------------------------ 주행 (11/18: 빠르게 + 주차 맞추기 횟수·시간 제한)
+# 경로는 scenario_layout.plan_leg (곡선, 앞/뒤, 속도 계획). 여기서는 순수 추종(pure pursuit)으로 따라가고
+# 매 스텝 가는 쪽(뒤로 갈 땐 뒤) 3 cm 앞의 몸 자리가 식기함·식탁·벽·바닥 끝과 겹치는지 본다.
 DEBUG = os.environ.get('SCEN_DEBUG') == '1'
 STOPS = []
+TOL_POS, TOL_YAW = 0.010, 2.0      # 주차 허용 오차 (m, 도) — 팀장 11/18 "약 1 cm·2도"
+ALIGN_TRIES, ALIGN_TIME = 2, 30.0  # 다시 맞추기 최대 횟수, 맞추기 전체 시간 제한 (시뮬 s). 넘으면 멈추고 보고
+DOCK_T = [None]
 
 
-def turn_to(yaw_deg):
-    target = math.radians(yaw_deg)
-    t_end = sup.getTime() + 25
-    while sup.getTime() < t_end:
-        err = wrap(target - math.radians(limo_pose()[2]))
-        if abs(err) < math.radians(0.4):
+def follow(seg, t_limit, dock_s=None):
+    pts, S, VP, VL, d = seg['pts'], seg['S'], seg['v'], seg['vlim'], seg['dir']
+    n = len(pts)
+    end = pts[-1]
+    te = math.radians(end[2]) + (0.0 if d > 0 else math.pi)
+    ue = (math.cos(te), math.sin(te))
+    dt = DT / 1000.0
+    i, v = 0, 0.0
+    t_end = sup.getTime() + t_limit
+    while True:
+        x, y, yaw = limo_pose()
+        bj, bd = i, 1e9
+        for j in range(i, min(n, i + 80)):
+            dd = (pts[j][0] - x) ** 2 + (pts[j][1] - y) ** 2
+            if dd < bd:
+                bd, bj = dd, j
+        i = bj
+        if dock_s is not None and DOCK_T[0] is None and S[i] >= dock_s:
+            DOCK_T[0] = sup.getTime()
+        rem_end = (end[0] - x) * ue[0] + (end[1] - y) * ue[1]
+        rem = S[-1] - S[i] if S[-1] - S[i] > 0.05 else rem_end
+        if rem < 0.002:
             break
-        w = max(-W_MAX, min(W_MAX, 2.2 * err))
-        if abs(w) < 0.12:
-            w = math.copysign(0.12, err)
+        if sup.getTime() > t_end:
+            cmd(0, 0)
+            log('주행 시간 초과 (%.0f s) -> 멈춤' % t_limit)
+            return 'timeout'
+        vt = min(VL[i], max(VP[i], 0.03), math.sqrt(2 * A_DEC * max(rem, 0.0)) + 0.008)
+        v = min(vt, v + A_ACC * dt) if vt > v else max(vt, v - 2 * A_DEC * dt)
+        Ld = max(0.08, min(0.30, 0.08 + 0.45 * v))
+        j = i
+        while j < n - 1 and S[j] - S[i] < Ld:
+            j += 1
+        if S[j] - S[i] >= Ld:
+            tgt = pts[j]
+        else:
+            ex = Ld - (S[-1] - S[i])
+            tgt = (end[0] + ex * ue[0], end[1] + ex * ue[1])
+        hv = math.radians(yaw) + (0.0 if d > 0 else math.pi)
+        dx, dy = tgt[0] - x, tgt[1] - y
+        xl = math.cos(hv) * dx + math.sin(hv) * dy
+        yl = -math.sin(hv) * dx + math.cos(hv) * dy
+        kap = 2 * yl / max(xl * xl + yl * yl, 1e-6)
+        w = max(-L.W_MAX, min(L.W_MAX, kap * max(v, 0.03)))
+        ahead = (x + 0.03 * math.cos(hv), y + 0.03 * math.sin(hv), yaw)
+        hit = L.blocked(ahead, 0.0)
+        if hit and not L.blocked((x, y, yaw), 0.0):
+            cmd(0, 0)
+            log('충돌 위험: %s 쪽 3 cm 안에 %s -> 정지' % ('앞' if d > 0 else '뒤', hit))
+            STOPS.append(hit)
+            return 'blocked'
+        cmd(d * v, w)
+        if DEBUG and int(sup.getTime() * 100) % 50 == 0:
+            log('  pose (%.3f, %.3f, %.1f) i %d/%d rem %.3f v %.2f w %.2f' % (x, y, yaw, i, n, rem, d * v, w))
+        yield
+    cmd(0, 0)
+    return 'ok'
+
+
+A_ACC, A_DEC = L.A_MAX, L.A_MAX
+
+
+def turn_small(yaw_deg, t_lim=6.0):
+    """제자리에서 몇 도만 (주차 끝 방향 맞추기). 돌린 몸 자리가 장애물에 닿으면 하지 않는다."""
+    x, y, _ = limo_pose()
+    if L.blocked((x, y, yaw_deg), 0.0):
+        log('방향 맞추기 생략: 돌리면 닿음')
+        return
+    t_end = sup.getTime() + t_lim
+    while sup.getTime() < t_end:
+        err = math.radians(L.wrap_deg(yaw_deg - limo_pose()[2]))
+        if abs(err) < math.radians(0.3):
+            break
+        w = max(-0.5, min(0.5, 2.0 * err))
+        if abs(w) < 0.06:
+            w = math.copysign(0.06, err)
         cmd(0, w)
         yield
     cmd(0, 0)
-    yield from wait(0.3)
+    yield from wait(0.1)
 
 
-def straight(goal, backward, line=None):
-    """goal 까지 곧게. line = 따라갈 직선의 방향 (라디안, goal 을 지남). 없으면 지금 위치 -> goal."""
-    x0, y0, _ = limo_pose()
-    if line is None:
-        L_ = math.hypot(goal[0] - x0, goal[1] - y0)
-        ux, uy = (goal[0] - x0) / max(L_, 1e-9), (goal[1] - y0) / max(L_, 1e-9)
-    else:
-        ux, uy = math.cos(line), math.sin(line)
-        if backward:
-            ux, uy = -ux, -uy
-    # 진행 방향 u, 기준점 = goal
-    hd = math.atan2(-uy, -ux) if backward else math.atan2(uy, ux)
-    sgn = -1.0 if backward else 1.0
-    v = 0.0
-    t_end = sup.getTime() + math.hypot(goal[0] - x0, goal[1] - y0) / 0.05 + 20
-    while sup.getTime() < t_end:
-        x, y, yaw = limo_pose()
-        rem = (goal[0] - x) * ux + (goal[1] - y) * uy
-        if rem < 0.003:
-            break
-        # 가는 쪽(뒤로 갈 땐 뒤) 2 cm 앞의 몸 자리가 식기함·식탁·벽과 겹치면 멈춘다 (지도 기준 거리 확인)
-        ahead = (x + 0.02 * ux, y + 0.02 * uy, yaw)
-        hit = L.footprint_hit(ahead, margin=0.0)
-        if hit and not L.footprint_hit((x, y, yaw), margin=0.0):
-            cmd(0, 0)
-            log('충돌 위험: %s 쪽 %s 2 cm 안 -> 정지' % ('뒤' if backward else '앞', hit))
-            STOPS.append(hit)
-            break
-        cross = -(x - goal[0]) * uy + (y - goal[1]) * ux     # 진행 방향 기준 왼쪽 +
-        herr = wrap(hd - math.radians(yaw))
-        v = min(V_MAX, v + A_MAX * DT / 1000.0, max(0.02, math.sqrt(2 * A_MAX * 0.8 * rem)))
-        w = 2.5 * herr - 6.0 * cross          # 뒤로 갈 때도 같은 부호 (진행 방향이 머리와 같이 돈다)
-        cmd(sgn * v, max(-0.6, min(0.6, w)))
-        if DEBUG and int(sup.getTime() * 100) % 50 == 0:
-            log('  drive pose (%.3f, %.3f, %.1f) cross %.3f herr %.1f v %.2f w %.2f' % (x, y, yaw, cross, math.degrees(herr), sgn * v, w))
-        yield
-    cmd(0, 0)
-    yield from wait(0.4)
+def line_seg(p0, p1, yaw, d, kind):
+    n = max(2, int(math.ceil(math.dist(p0[:2], p1[:2]) / 0.01)) + 1)
+    s = {'dir': d, 'kind': [kind] * n,
+         'pts': [(p0[0] + (p1[0] - p0[0]) * i / (n - 1), p0[1] + (p1[1] - p0[1]) * i / (n - 1), yaw) for i in range(n)]}
+    return L.profile(s)
 
 
-PRE = 0.35     # 마지막 구간: 도착 방향으로 이만큼 앞에서부터 곧게 들어간다 (제자리 돌기로 생긴 옆 오차를 주행으로 지움)
-
-
-TOL_POS, TOL_YAW = 0.015, 2.0    # 도착 허용 오차 (m, 도). 팔 계획은 실제 선 자세로 다시 계산하므로 이 정도면 충분
-ALIGN_TRIES, ALIGN_TIME = 2, 60.0   # 맞추기 다시 시도 횟수, 맞추기 전체 시간 제한 (시뮬 s)
-
-
-def go(wps, final_yaw):
-    """웨이포인트를 돌기 -> 곧게로 따라간 뒤, 마지막 점은 도착 방향 직선으로 곧게 들어간다.
-    도착 오차가 TOL 을 넘으면 같은 직선 위에서 뒤로 빠졌다 다시 들어가기를 ALIGN_TRIES 번까지, ALIGN_TIME 안에서만.
-    넘으면 멈추고 보고한다 (반복하지 않음). 반환: 'ok' / 'tolerance' / 'blocked'."""
-    g = wps[-1]
-    fy = math.radians(final_yaw)
-    pre = (g[0] - PRE * math.cos(fy), g[1] - PRE * math.sin(fy))
-    prev = wps[-2] if len(wps) > 1 else limo_pose()[:2]
-    along = (prev[0] - g[0]) * math.cos(fy) + (prev[1] - g[1]) * math.sin(fy)
-    cross = -(prev[0] - g[0]) * math.sin(fy) + (prev[1] - g[1]) * math.cos(fy)
-    path = list(wps[:-1])
-    if not (along < -PRE + 0.02 and abs(cross) < 0.02):
-        path.append(pre)
-    n0 = len(STOPS)
-    for wp in path:
-        x, y, yaw = limo_pose()
-        if math.hypot(wp[0] - x, wp[1] - y) < 0.01:
-            continue
-        b = math.atan2(wp[1] - y, wp[0] - x)
-        backward = abs(wrap(b - math.radians(yaw))) > math.radians(100)
-        yield from turn_to(math.degrees(wrap(b + math.pi)) if backward else math.degrees(b))
-        yield from straight(wp, backward)
-        if len(STOPS) > n0:
-            return 'blocked'
-    yield from turn_to(final_yaw)
-    yield from straight(g, False, line=fy)
+def drive_to(goals, what):
+    """goals 중 하나로 (계획이 고름). 반환 dict: status ok|tolerance|blocked|timeout|nopath, goal, t_move, t_park, err."""
     t0 = sup.getTime()
-    for i in range(ALIGN_TRIES + 1):
+    plan = L.plan_leg(limo_pose(), goals)
+    if plan is None:
+        log('경로 없음: %s -> 멈춤' % what)
+        return {'status': 'nopath', 'goal': None, 't_move': 0.0, 't_park': 0.0, 'err': (0, 0)}
+    g = plan['goal']
+    log('%s: 경로 %s, 예상 %.1f s, 목표 (%.3f, %.3f, %.0f)' % (
+        what, ' -> '.join('앞' if s['dir'] > 0 else '뒤' for s in plan['segs']), plan['time'], *g))
+    DOCK_T[0] = None
+    segs = plan['segs']
+    for si, seg in enumerate(segs):
+        last = si == len(segs) - 1
+        r = yield from follow(seg, 3.0 * seg['time'] + 10.0, plan['dock_s'] if last else None)
+        if r != 'ok':
+            return {'status': r, 'goal': g, 't_move': sup.getTime() - t0, 't_park': 0.0, 'err': (0, 0)}
+        if not last:
+            yield from wait(0.1)
+    td = DOCK_T[0] if DOCK_T[0] is not None else sup.getTime()
+    tA = sup.getTime()
+    status = 'ok'
+    dd = segs[-1]['dir']
+    hx, hy = math.cos(math.radians(g[2])) * dd, math.sin(math.radians(g[2])) * dd
+    for attempt in range(ALIGN_TRIES + 1):
+        yield from wait(0.15)
         x, y, yaw = limo_pose()
-        e = math.hypot(g[0] - x, g[1] - y)
-        ey = abs(math.degrees(wrap(fy - math.radians(yaw))))
+        e, ey = math.hypot(g[0] - x, g[1] - y), abs(L.wrap_deg(g[2] - yaw))
         if e <= TOL_POS and ey <= TOL_YAW:
-            return 'ok'
-        if len(STOPS) > n0 or i == ALIGN_TRIES or sup.getTime() - t0 > ALIGN_TIME:
-            log('맞추기 멈춤: 오차 %.1f cm, %.1f 도 (시도 %d, %.0f s) -> 이 자세로 계속' % (100 * e, ey, i, sup.getTime() - t0))
-            return 'blocked' if len(STOPS) > n0 else 'tolerance'
-        log('도착 오차 %.1f cm, %.1f 도 -> 같은 줄에서 뒤로 빠졌다 다시 들어감 (%d/%d)' % (100 * e, ey, i + 1, ALIGN_TRIES))
-        yield from straight(pre, True, line=fy)
-        yield from turn_to(final_yaw)
-        yield from straight(g, False, line=fy)
-    return 'ok'
+            break
+        if attempt == ALIGN_TRIES or sup.getTime() - tA > ALIGN_TIME:
+            status = 'tolerance'
+            log('주차 맞추기 멈춤: 오차 %.1f cm, %.1f 도 (다시 %d 번, %.0f s) -> 더 하지 않고 보고, 팔 계획은 실제 자세로 다시 계산' % (
+                100 * e, ey, attempt, sup.getTime() - tA))
+            break
+        if e <= TOL_POS:
+            log('주차: 방향만 %.1f 도 -> 제자리에서 맞춤' % ey)
+            yield from turn_small(g[2])
+            continue
+        log('주차 오차 %.1f cm, %.1f 도 -> 같은 줄에서 25 cm 빠졌다 다시 (%d/%d)' % (100 * e, ey, attempt + 1, ALIGN_TRIES))
+        pre = (g[0] - 0.25 * hx, g[1] - 0.25 * hy)
+        r = yield from follow(line_seg((x, y), pre, g[2], -dd, 'dock'), 15.0)
+        if r != 'ok':
+            status = r
+            break
+        x, y, _ = limo_pose()
+        r = yield from follow(line_seg((x, y), g, g[2], dd, 'dock'), 15.0)
+        if r != 'ok':
+            status = r
+            break
+    x, y, yaw = limo_pose()
+    err = (math.hypot(g[0] - x, g[1] - y), abs(L.wrap_deg(g[2] - yaw)))
+    return {'status': status, 'goal': g, 't_move': td - t0, 't_park': sup.getTime() - td, 'err': err}
 
 
 def run_steps(steps, key, expect_tool=None):
@@ -392,6 +458,10 @@ def order_from_env():
     return table, people, order
 
 
+TIMES = []
+ABORT = [None]
+
+
 def setting_task():
     table, people, order = order_from_env()
     tasks = L.tasks(order, people, table)
@@ -404,69 +474,105 @@ def setting_task():
         tasks = [t for t in tasks if (t[0], t[3]) in keep]
     log('주문: %d번 테이블 %d명 (%s) -> 작업 %d개 (%s)' % (table, people, order, len(tasks),
                                                      ', '.join('%s>자리%d' % (NAMES_KO[t[0]], t[3]) for t in tasks)))
-    yield from arm_go(3.0, [L.FOLD])
-    yield from grip(0.0, 0.3)
     T0 = sup.getTime()
+    pub_grip.publish(Float64MultiArray(data=[0.0, -0.0]))
+    yield from arm_async(2.0, [L.FOLD])          # 처음 팔 접기도 이동과 동시에
     for n, (item, k, t, seat) in enumerate(tasks):
         key = (item, k)
+        rec = {'item': item, 'table': t, 'seat': seat, 't0': sup.getTime()}
         head = '%d/%d table %d seat %d: %s' % (n + 1, len(tasks), t, seat, NAMES_EN[item])
         st_name = L.ITEM_STATION[item]
-        st = L.STATIONS[st_name]
         label(head + ' - go to ' + st_name)
-        log('%s: %s 로 이동' % (head, st_name))
-        t_a = sup.getTime()
-        wps, yaw = L.route(limo_pose(), st)
-        r = yield from go(wps, yaw)
+        r = yield from drive_to([L.STATIONS[st_name]], '%s: %s 로' % (head, st_name))
+        rec['move'], rec['park1'], rec['err1'] = r['t_move'], r['t_park'], r['err']
+        if r['status'] not in ('ok', 'tolerance'):
+            ABORT[0] = '%s: 식기함으로 가다 %s' % (head, r['status'])
+            break
         pose = limo_pose()
-        log('%s: 주차 %s (%.3f, %.3f, %.1f) 목표 (%.3f, %.3f, %.1f)' % (head, r, *pose, *st))
+        log('%s: 주차 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1]))
         label(head + ' - pick (demo grasp pose)')
+        tp = sup.getTime()
         try:
             pk = L.plan_pick(item, k, pose)
         except ValueError as e:
             log('PICK PLAN REFUSED %s: %s' % (key, e))
             RESULT.append((item, t, seat, 'FAIL', 'pick plan: %s' % e))
-            continue
-        note = yield from run_steps(pk['steps'], key, expect_tool=pk['tool'])
+            ABORT[0] = '%s: 집기 계획 실패' % head
+            break
+        steps = pk['steps']
+        assert steps[-1][0] == 'arm'
+        note = yield from run_steps(steps[:-1], key, expect_tool=pk['tool'])
         if HELD[0] != key:
             yield from grip(L.GRIP[item][0], 0.3)
             yield from arm_go(3.0, [L.FOLD])
             RESULT.append((item, t, seat, 'FAIL', '; '.join(note)))
-            continue
-        t_b = sup.getTime()
-        goal = L.seat_pose(item, k, t, seat)
+            ABORT[0] = '%s: 집기 실패' % head
+            break
+        yield from arm_async(steps[-1][1], steps[-1][2])     # 운반 자세는 이동과 동시에
+        rec['pick'] = sup.getTime() - tp
         label(head + ' - carry to table %d seat %d' % (t, seat))
-        log('%s: %d번 식탁 자리 %d 옆으로 (%s)' % (head, t, seat, '식기함 쪽 긴 변' if seat == 1 else '식탁을 돌아 반대쪽 긴 변'))
-        wps, yaw = L.route(limo_pose(), goal)
-        r = yield from go(wps, yaw)
+        r = yield from drive_to(L.seat_goals(item, k, t, seat), '%s: %d번 식탁 자리 %d 옆으로' % (head, t, seat))
+        rec['carry'], rec['park2'], rec['err2'] = r['t_move'], r['t_park'], r['err']
+        if r['status'] not in ('ok', 'tolerance'):
+            ABORT[0] = '%s: 자리로 가다 %s' % (head, r['status'])
+            break
         pose = limo_pose()
-        log('%s: 자리 옆 %s (%.3f, %.3f, %.1f) 목표 (%.3f, %.3f, %.1f)' % (head, r, *pose, *goal))
+        log('%s: 자리 옆 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1]))
         label(head + ' - place')
+        tq = sup.getTime()
         try:
             pl = L.plan_place(item, k, t, seat, pose, pk)
         except ValueError as e:
-            log('PLACE PLAN REFUSED %s: %s -> 그 자리에서 놓지 않고 팔을 접은 채 다음으로' % (key, e))
+            log('PLACE PLAN REFUSED %s: %s' % (key, e))
             RESULT.append((item, t, seat, 'FAIL', 'place plan: %s' % e))
-            continue
+            ABORT[0] = '%s: 놓기 계획 실패' % head
+            break
         if pl.get('tilt'):
             note.append('놓기 기울기 시범보다 %d도 덜 숙임' % pl['tilt'])
-        yield from run_steps(pl['steps'], key)
+        steps = pl['steps']
+        yield from run_steps(steps[:-1], key)
+        rec['place'] = sup.getTime() - tq
+        rec['fold'] = steps[-1][1]
+        yield from arm_async(steps[-1][1], steps[-1][2])     # 팔 접기는 다음 이동과 동시에 (팔은 이미 식탁 위로 들려 있음)
+        rec['t1'] = sup.getTime()
+        TIMES.append(rec)
+        RESULT.append((item, t, seat, 'DONE', '; '.join(note)))
+    T_SET = sup.getTime() - T0
+    if ABORT[0]:
+        log('중단: %s (반복하지 않고 멈춤)' % ABORT[0])
+        label('STOPPED: %s' % ABORT[0])
         yield from wait(1.0)
-        t_c = sup.getTime()
-        RESULT.append((item, t, seat, 'DONE', '; '.join(note) + '; 이동+집기 %.0f s, 운반+놓기 %.0f s' % (t_b - t_a, t_c - t_b)))
+        judge(tasks, T_SET, None)
+        return
     label('done - go home')
-    log('홈으로')
-    wps, yaw = L.route(limo_pose(), L.HOME)
-    yield from go(wps, yaw)
-    log('전체 %.0f s (시뮬)' % (sup.getTime() - T0))
-    yield from wait(2.0)
-    judge(tasks)
-    label('done: %s' % SUMMARY[0])
+    r = yield from drive_to([L.HOME], '홈으로')
+    yield from arm_wait()
+    T_HOME = sup.getTime() - T0
+    log('세팅 %.1f s, 홈까지 %.1f s (시뮬)' % (T_SET, T_HOME))
+    yield from wait(1.0)
+    judge(tasks, T_SET, T_HOME)
+    label('done: %s, %.0f s' % (SUMMARY[0], T_SET))
 
 
 SUMMARY = ['']
 
 
-def judge(tasks):
+def time_table(T_SET, T_HOME):
+    cols = ('move', 'park1', 'pick', 'carry', 'park2', 'place', 'fold')
+    lines = ['TIME (sim s)  item        move  park(holder)  pick  carry  park(seat)  place  fold(동시)  item total  park err holder/seat']
+    for r in TIMES:
+        tot = r['t1'] - r['t0']
+        lines.append('TIME  t%d seat%d %-10s %5.1f  %5.1f  %5.1f  %5.1f  %5.1f  %5.1f  %5.1f   %5.1f   %.1fcm/%.1fdeg  %.1fcm/%.1fdeg' % (
+            r['table'], r['seat'], r['item'], *[r.get(c, 0.0) for c in cols], tot,
+            100 * r['err1'][0], r['err1'][1], 100 * r['err2'][0], r['err2'][1]))
+    if TIMES:
+        s = {c: sum(r.get(c, 0.0) for r in TIMES) for c in cols}
+        lines.append('TIME  sum              %5.1f  %5.1f  %5.1f  %5.1f  %5.1f  %5.1f  (%5.1f)' % tuple(s[c] for c in cols))
+    lines.append('TIME  setting total (start -> last place) %.1f s%s' % (T_SET, '' if T_HOME is None else ', with return home %.1f s' % T_HOME))
+    return lines
+
+
+def judge(tasks, T_SET=0.0, T_HOME=None):
     lines = []
     ok_n = 0
     for (item, k, t, seat) in tasks:
@@ -498,6 +604,9 @@ def judge(tasks):
     for r in RESULT:
         lines.append('task %s -> table %d seat %d: %s %s' % r)
     SUMMARY[0] = '%d/%d PASS' % (ok_n, len(tasks))
+    lines += time_table(T_SET, T_HOME)
+    if ABORT[0]:
+        lines.append('STOPPED: %s' % ABORT[0])
     lines.append('SUMMARY: %s' % SUMMARY[0])
     for l_ in lines:
         log(l_)

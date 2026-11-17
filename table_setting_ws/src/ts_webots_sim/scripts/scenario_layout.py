@@ -82,7 +82,6 @@ def seat_frame(t, seat):
 
 SIDE_GAP = R['table_gap'] + R['half_width']   # 식탁 가장자리 → LIMO 중심 (긴 변 옆에 나란히 섬)
 SEAT_YAW = 0.0                            # 자리 앞에서는 벽 쪽(+x)을 보고 식탁 긴 변과 나란히
-WEST_X = min(table_rect(t)[0] for t in TABLES) - 0.45   # 식탁 서쪽 끝에서 45 cm: 돌아가는 줄
 
 
 def seat_lane_y(t, seat):
@@ -304,10 +303,12 @@ def place_tool_xy(item, k, t, seat, a1=None):
     return (c[0] + d * s['v'][0], c[1] + d * s['v'][1])
 
 
-def seat_pose(item, k, t, seat):
-    """자리 앞 서는 자세: 식탁 긴 변 옆에 나란히(+x 를 봄), joint1 이 놓을 손끝 점과 옆으로 일직선 (팔 ±90도)."""
+def seat_pose(item, k, t, seat, yaw=SEAT_YAW):
+    """자리 앞 서는 자세: 식탁 긴 변 옆에 나란히(yaw 0 = 벽 쪽 +x 를 봄, 180 = 반대), joint1 이 놓을 손끝 점과 옆으로 일직선 (팔 ±90도).
+    두 방향 다 놓기 계획이 되면 주행 계획이 시간이 덜 드는 쪽을 고른다."""
     tool = place_tool_xy(item, k, t, seat)
-    return (tool[0] - omx_ik.J1[0], seat_lane_y(t, seat), SEAT_YAW)
+    c = math.cos(math.radians(yaw))
+    return (tool[0] - c * omx_ik.J1[0], seat_lane_y(t, seat), float(yaw))
 
 
 def stick_place_pose(pg):
@@ -359,42 +360,249 @@ def plan_place(item, k, t, seat, pose, pk):
     return {'steps': steps, 'tool': tool, 'zp': zp}
 
 
-# ---------------------------------------------------------------- 경로 (웨이포인트, 월드)
-# 지금 줄을 따라 곧게 서쪽 줄(WEST_X)까지 → 서쪽 줄을 따라 남북으로 → 목표 줄에서 +x 로 곧게 들어간다.
-# 서쪽 줄은 식탁·식기함에서 45 cm 이상 떨어져 있어 거기서 제자리 돌기를 해도 아무것에도 안 닿는다.
-def route(start, goal):
-    sx, sy = start[0], start[1]
-    wps = []
-    if abs(sx - WEST_X) > 0.02:
-        wps.append((WEST_X, sy))
-    wps.append((WEST_X, goal[1]))
-    wps.append((goal[0], goal[1]))
-    out = []
-    for p in wps:
-        if not out or math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) > 0.01:
-            out.append(p)
-    return out, goal[2]
-
-
-# 충돌 확인용 장애물 사각형 (x0, x1, y0, y1): 식기함 판, 식탁, 벽
+# ---------------------------------------------------------------- 주행 계획 (11/18 팀장: 시간 최우선)
+# 한 구간 = [곧게 빠지기] + 베지어 곡선 1개 (또는 앞뒤를 한 번 바꾸는 점을 낀 곡선 2개) + [자리 앞 30 cm 곧게 들어가기].
+#   - 넓은 곳은 0.5 m/s 직진·1.0 rad/s 회전 (실물 LIMO 최대 1 m/s: AgileX LIMO 사양서, 그 절반), 가감속 0.5 m/s^2
+#   - 식기함·식탁에서 30 cm 안(LIMO 바닥 사각형 기준)은 0.15 m/s, 마지막 곧게 들어가기는 0.12 m/s
+#   - 곡선으로 이어 가서 제자리 돌기를 없앤다. 후보 경로를 여러 개 만들어 충돌 없는 것 중 예상 시간이 가장 짧은 것.
+# 예전 route() 는 항상 서쪽 줄(x = -1.41)을 거쳤다 -> 출발점(-0.40)에서 식기함(+0.30)으로 가는 첫 이동이
+# 1 m 후진으로 시작했다 (11/18 "처음 시작할 때 후진" 원인). 지금은 앞이 비면 곧장 앞으로 간다.
+V_FAST, W_MAX, A_MAX = 0.5, 1.0, 0.5
+V_SLOW, V_DOCK = 0.15, 0.12
+SLOW_DIST = 0.30
+DOCK_LEN = 0.30
+CUSP_T = 0.6               # 앞뒤 바꿀 때 멈췄다 가는 데 더 드는 시간 (추정)
+PATH_MARGIN = 0.012        # 경로 확인 때 LIMO 바닥 사각형 여유 (서는 자리 틈이 3 cm 라 그보다 작게)
+ROOM = (-2.7, 0.95, -3.6, 1.0)   # 바닥 안 (x0, x1, y0, y1). 몸 모서리가 이 안에 있어야 한다
+# 장애물 사각형 (x0, x1, y0, y1): 식기함 판, 식탁, 벽
 OBSTACLES = {'holder': (HOLDER_X[0], HOLDER_X[1], HOLDER_Y[0], HOLDER_Y[1]), 'wall': (WALL_X, WALL_X + 0.5, -9.0, 9.0)}
 for _t in TABLES:
     OBSTACLES['table%d' % _t] = table_rect(_t)
+SLOW_OBS = [k for k in OBSTACLES if k != 'wall']
 
 
-def footprint_hit(pose, margin=0.01):
-    """LIMO 바닥 사각형(322 x 220 mm) + margin 이 장애물과 겹치면 그 이름, 아니면 None."""
+def _fp_pts(pose, margin=0.0):
     hl, hw = R['front'] + margin, R['half_width'] + margin
-    pts = []
+    out = []
     for a in (-1.0, -0.5, 0.0, 0.5, 1.0):
         for b in (-1.0, -0.5, 0.0, 0.5, 1.0):
             if abs(a) == 1.0 or abs(b) == 1.0:
-                pts.append(to_world((a * hl, b * hw), pose))
+                out.append(to_world((a * hl, b * hw), pose))
+    return out
+
+
+def blocked(pose, margin=PATH_MARGIN):
+    """장애물 이름 또는 'room' (바닥 밖), 아니면 None."""
+    pts = _fp_pts(pose, margin)
     for name, (x0, x1, y0, y1) in OBSTACLES.items():
         for p in pts:
             if x0 < p[0] < x1 and y0 < p[1] < y1:
                 return name
+    for p in pts:
+        if not (ROOM[0] < p[0] < ROOM[1] and ROOM[2] < p[1] < ROOM[3]):
+            return 'room'
     return None
+
+
+def clearance(pose):
+    """LIMO 바닥 사각형 → 식기함·식탁 가장 가까운 거리 (m)."""
+    best = 9.0
+    for p in _fp_pts(pose):
+        for k in SLOW_OBS:
+            x0, x1, y0, y1 = OBSTACLES[k]
+            best = min(best, math.hypot(max(x0 - p[0], 0.0, p[0] - x1), max(y0 - p[1], 0.0, p[1] - y1)))
+    return best
+
+
+def _hd(yaw_deg, d):
+    a = math.radians(yaw_deg)
+    return (d * math.cos(a), d * math.sin(a))
+
+
+def _seg_straight(pose, length, d, kind):
+    t = _hd(pose[2], d)
+    n = max(2, int(math.ceil(length / 0.01)) + 1)
+    return {'dir': d, 'kind': [kind] * n,
+            'pts': [(pose[0] + t[0] * length * i / (n - 1), pose[1] + t[1] * length * i / (n - 1), pose[2]) for i in range(n)]}
+
+
+def _seg_bezier(p0, p1, d, k0, k1):
+    """p0 → p1 (자세 x, y, yaw도). d = +1 앞으로 / -1 뒤로. 로봇 yaw 는 진행 방향(뒤로 갈 땐 반대)."""
+    t0, t1 = _hd(p0[2], d), _hd(p1[2], d)
+    P = [(p0[0], p0[1]), (p0[0] + k0 * t0[0], p0[1] + k0 * t0[1]), (p1[0] - k1 * t1[0], p1[1] - k1 * t1[1]), (p1[0], p1[1])]
+    est = math.dist(P[0], P[1]) + math.dist(P[1], P[2]) + math.dist(P[2], P[3])
+    n = max(3, int(math.ceil(est / 0.01)) + 1)
+    pts = []
+    for i in range(n):
+        u = i / (n - 1)
+        a, b, c, e = (1 - u) ** 3, 3 * u * (1 - u) ** 2, 3 * u * u * (1 - u), u ** 3
+        x = a * P[0][0] + b * P[1][0] + c * P[2][0] + e * P[3][0]
+        y = a * P[0][1] + b * P[1][1] + c * P[2][1] + e * P[3][1]
+        dx = 3 * ((1 - u) ** 2 * (P[1][0] - P[0][0]) + 2 * u * (1 - u) * (P[2][0] - P[1][0]) + u * u * (P[3][0] - P[2][0]))
+        dy = 3 * ((1 - u) ** 2 * (P[1][1] - P[0][1]) + 2 * u * (1 - u) * (P[2][1] - P[1][1]) + u * u * (P[3][1] - P[2][1]))
+        if math.hypot(dx, dy) < 1e-9:
+            yaw = p0[2] if u < 0.5 else p1[2]
+        else:
+            yaw = math.degrees(math.atan2(dy, dx) + (0.0 if d > 0 else math.pi))
+        pts.append((x, y, yaw))
+    pts[0], pts[-1] = tuple(p0), tuple(p1)
+    return {'dir': d, 'kind': ['drive'] * n, 'pts': pts}
+
+
+def _merge(segs):
+    """같은 방향으로 이어지는 조각을 하나로 (멈추지 않고 이어 달림)."""
+    out = []
+    for s in segs:
+        if s is None or len(s['pts']) < 2:
+            continue
+        if out and out[-1]['dir'] == s['dir']:
+            out[-1]['pts'] += s['pts'][1:]
+            out[-1]['kind'] += s['kind'][1:]
+        else:
+            out.append({'dir': s['dir'], 'pts': list(s['pts']), 'kind': list(s['kind'])})
+    return out
+
+
+def profile(seg):
+    """조각의 누적 거리 s, 속도 한계 vlim, 가감속을 넣은 속도 v (시작·끝 0), 예상 시간."""
+    pts = seg['pts']
+    n = len(pts)
+    S = [0.0]
+    for i in range(1, n):
+        S.append(S[-1] + math.dist(pts[i][:2], pts[i - 1][:2]))
+    vl = []
+    for i in range(n):
+        j0, j1 = max(0, i - 2), min(n - 1, i + 2)
+        ds = S[j1] - S[j0]
+        dyaw = abs(math.radians(wrap_deg(pts[j1][2] - pts[j0][2])))
+        v = V_FAST if ds < 1e-6 else min(V_FAST, W_MAX / max(dyaw / ds, 1e-6))
+        if seg['kind'][i] == 'dock':
+            v = min(v, V_DOCK)
+        elif clearance(pts[i]) < SLOW_DIST:
+            v = min(v, V_SLOW)
+        vl.append(v)
+    v = list(vl)
+    v[0] = v[-1] = 0.0
+    for i in range(1, n):
+        v[i] = min(v[i], math.sqrt(v[i - 1] ** 2 + 2 * A_MAX * (S[i] - S[i - 1])))
+    for i in range(n - 2, -1, -1):
+        v[i] = min(v[i], math.sqrt(v[i + 1] ** 2 + 2 * A_MAX * (S[i + 1] - S[i])))
+    t = 0.0
+    for i in range(1, n):
+        t += (S[i] - S[i - 1]) / max((v[i] + v[i - 1]) / 2, 0.02)
+    seg['S'], seg['vlim'], seg['v'], seg['time'] = S, vl, v, t
+    return seg
+
+
+def wrap_deg(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def _seg_free(seg, margin=PATH_MARGIN, step=2):
+    pts = seg['pts']
+    for i in range(0, len(pts), step):
+        if blocked(pts[i], margin):
+            return False
+    return not blocked(pts[-1], margin)
+
+
+def plan_leg(start, goals, leads=(0.0, 0.12, 0.25, 0.4), cusp=True):
+    """start → goals 중 하나 (자세 x, y, yaw도). 반환 {'segs': [...], 'time': s, 'goal': 자세, 'dock_s': 마지막 조각에서 곧게 들어가기 시작 거리}.
+    후보: 빠지기(앞/뒤, 길이 leads) x 들어가기(앞/뒤) x 곡선 손잡이 길이, 앞뒤가 다르면 바꾸는 점(격자) 하나."""
+    start = tuple(start)
+    best = None
+    cands = []
+    for g in goals:
+        g = tuple(g)
+        for s1 in (1, -1):
+            h = _hd(g[2], s1 * DOCK_LEN)
+            pre = (g[0] - h[0], g[1] - h[1], g[2])
+            dock = _seg_straight(pre, DOCK_LEN, s1, 'dock')
+            if blocked(pre) or not _seg_free(dock, step=3):
+                continue
+            for s0 in (1, -1):
+                for a in leads:
+                    if a > 0:
+                        lead = _seg_straight(start, a, s0, 'lead')
+                        if not _seg_free(lead, step=3):
+                            continue
+                        L0 = lead['pts'][-1]
+                    else:
+                        lead, L0 = None, start
+                    cands.append((g, s0, s1, a, lead, L0, pre, dock))
+
+    def consider(segs, g):
+        nonlocal best
+        m = _merge(segs)
+        T = sum(profile(s)['time'] for s in m) + CUSP_T * (len(m) - 1)
+        if best is None or T < best['time']:
+            last = m[-1]
+            best = {'segs': m, 'time': T, 'goal': g, 'dock_s': last['S'][-1] - DOCK_LEN}
+
+    # 1) 앞뒤를 바꾸지 않는 곡선
+    for g, s0, s1, a, lead, L0, pre, dock in cands:
+        if s0 != s1:
+            continue
+        d = math.dist(L0[:2], pre[:2])
+        if d < 0.01 and abs(wrap_deg(L0[2] - pre[2])) < 1:
+            consider([lead, dock], g)
+            continue
+        for k in (0.3, 0.45, 0.6):
+            if best and (d / V_FAST + DOCK_LEN / V_DOCK) > best['time']:
+                break
+            bz = _seg_bezier(L0, pre, s0, k * d, k * d)
+            if _seg_free(bz):
+                consider([lead, bz, dock], g)
+    if not cusp:
+        return best
+    # 2) 앞뒤를 한 번 바꾸는 곡선 (바꾸는 점 M: 격자). 아래쪽 시간 추정이 지금 최선보다 작은 것만 계산
+    mids = []
+    for ix in range(-12, 4):
+        for iy in range(-17, 5):
+            x, y = 0.2 * ix, 0.2 * iy
+            for yaw in range(-180, 180, 45):
+                if not blocked((x, y, yaw), 0.03):
+                    mids.append((x, y, float(yaw)))
+    tries = []
+    for c in cands:
+        g, s0, s1, a, lead, L0, pre, dock = c
+        if s0 == s1:
+            continue
+        for M in mids:
+            lb = (math.dist(L0[:2], M[:2]) + math.dist(M[:2], pre[:2])) / V_FAST + DOCK_LEN / V_DOCK + CUSP_T + a / V_SLOW
+            tries.append((lb, c, M))
+    tries.sort(key=lambda r: r[0])
+    for lb, c, M in tries[:4000]:
+        if best and lb > best['time']:
+            break
+        g, s0, s1, a, lead, L0, pre, dock = c
+        d1, d2 = math.dist(L0[:2], M[:2]), math.dist(M[:2], pre[:2])
+        b1 = _seg_bezier(L0, M, s0, 0.45 * d1, 0.45 * d1)
+        if not _seg_free(b1):
+            continue
+        b2 = _seg_bezier(M, pre, s1, 0.45 * d2, 0.45 * d2)
+        if _seg_free(b2):
+            consider([lead, b1, b2, dock], g)
+    return best
+
+
+def seat_goals(item, k, t, seat):
+    """자리 옆 서는 자세 후보 (yaw 0, 180) 중 놓기 계획이 되는 것."""
+    out = []
+    pk = pick_ref(item, k)
+    for yaw in (0.0, 180.0):
+        p = seat_pose(item, k, t, seat, yaw)
+        try:
+            plan_place(item, k, t, seat, p, pk)
+            out.append(p)
+        except ValueError:
+            pass
+    return out
+
+
+# 충돌 확인용 (실행기에서 매 스텝): 가는 쪽으로 앞당긴 자세의 바닥 사각형이 장애물과 겹치는지
+def footprint_hit(pose, margin=0.01):
+    return blocked(pose, margin)
 
 
 # ---------------------------------------------------------------- 작업 순서
@@ -461,7 +669,7 @@ def check():
 
 
 def show():
-    print('holder x %s y %s top %.3f, wall x %.3f, west lane x %.3f' % (HOLDER_X, HOLDER_Y, TOP, WALL_X, WEST_X))
+    print('holder x %s y %s top %.3f, wall x %.3f' % (HOLDER_X, HOLDER_Y, TOP, WALL_X))
     for k, v in STATIONS.items():
         print('station %s %s' % (k, v))
     for k, v in ITEMS.items():
