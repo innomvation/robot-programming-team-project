@@ -36,6 +36,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import robot_io  # noqa: E402  (settings() 만 쓴다: ROBOT_MODE, RIO_*, DRY_RUN)
+import arm_traj  # noqa: E402  (traj 명령 검사·계획, ROS 없음)
 
 DCONFIG = os.path.join(HERE, '..', 'config', 'arm_daemon.yaml')
 ARM = list(robot_io.ARM_JOINTS)
@@ -51,7 +52,11 @@ DEFAULTS = {
     'hw_error_interfaces': ['Hardware Error Status'],
     'show_interfaces': ['Present Load', 'Present PWM', 'Present Current'],
     'temp_warn_c': 45.0, 'temp_clear_margin_c': 3.0, 'stop_on_hw_error': True, 'alarm_fresh_s': 3.0,
+    'ros_traj_topic': '/ts/arm/traj', 'traj_timeout_max_s': 120.0, 'traj_fold_pause_s': 0.5, 'traj_judge_settle_s': 0.3,
+    'rec_dir': '/tmp/armd_rec', 'rec_mjpeg_url': 'http://127.0.0.1:8090/stream.mjpg', 'rec_fps': 30.0,
+    'rec_task': 'pick up the object', 'rec_max_s': 150.0,
 }
+DEFAULTS.update(arm_traj.DEFAULTS)   # traj_* 검사 한계 (출처는 arm_traj.py). yaml·ARMD_<키> 로 덮어씀
 
 
 def s16(v):
@@ -89,10 +94,12 @@ class RosClient:
             elif st['op'] == 'W':
                 est += st['s']
                 worst += st['s']
-        cap = float(d['ros_timeout_max_s'])
+        self.set_times(est, worst, float(d['ros_timeout_max_s']), float(d['ros_timeout_extra_s']))
+
+    def set_times(self, est, worst, cap, extra):
         self.est_s = round(est, 2)
         if est > cap:
-            raise Refused('예상 시간 %.1f s > 상한 ros_timeout_max_s %.1f s (묶음을 나눠 보내기)' % (est, cap))
+            raise Refused('예상 시간 %.1f s > 상한 %.1f s (나눠 보내기, traj 는 until·put_back false·speed_scale 로 줄이기)' % (est, cap))
         want = self.req.get('timeout_s')
         if want is not None:
             want = float(want)
@@ -105,7 +112,7 @@ class RosClient:
                 self.warnings.append('timeout_s %.1f < 예상 시간 %.1f → 끝까지 못 가고 멈춤' % (want, est))
             t = want
         else:
-            t = min(cap, worst + float(d['ros_timeout_extra_s']))
+            t = min(cap, worst + extra)
         self.timeout_s = round(t, 2)
         self.deadline = time.monotonic() + t
 
@@ -124,7 +131,9 @@ def daemon_settings():
         e = os.environ.get('ARMD_' + k.upper())
         if e is None:
             continue
-        if isinstance(v, bool):
+        if isinstance(v, dict):
+            c[k] = json.loads(e)
+        elif isinstance(v, bool):
             c[k] = e.lower() in ('1', 'true', 'yes')
         elif isinstance(v, list):
             kind = type(v[0]) if v else str
@@ -184,6 +193,11 @@ class ArmDaemon:
         self.st_lock = threading.Lock()
         self.grip_goal = None      # arm_joint: 마지막으로 명령한 그리퍼 목표 (G 단계의 G1). 팔 궤적마다 함께 보낸다
         self.grip_ref = None       # (t, controller_state reference 의 gripper_joint_1) = 컨트롤러의 지금 명령값
+        self.cmd_ref = None        # (t, {관절: controller_state reference}) = 컨트롤러가 지금 모터에 보내는 명령 (녹화 action)
+        self.tc = arm_traj.settings(self.d)
+        self.folding = False       # traj 가 멈춘 뒤 접는 중 (경보로 다시 멈추지 않음, stop 은 멈춤)
+        self.stop_seq = 0          # hold() 횟수. 멈춘 뒤 잠깐 기다리는 사이 stop 이 또 오면 접지 않는다
+        self.recorder = None
 
         import rclpy
         from rclpy.signals import SignalHandlerOptions
@@ -220,10 +234,15 @@ class ArmDaemon:
         if self.d['ros_entry']:   # ROS 입구 (ROS MCP/rosbridge). 팔 명령 토픽은 열지 않고, 이 토픽들로 데몬에 부탁만 한다
             from std_msgs.msg import Empty, String
             self.String = String
-            self.res_pub = self.node.create_publisher(String, self.d['ros_result_topic'], 10)
+            from rclpy.qos import DurabilityPolicy, QoSProfile
+            # result 는 남겨 두는(transient local) 발행: MCP 가 publish 뒤에 subscribe_once 해도 마지막 결과 1개를 받게
+            # (rosbridge 가 이 QoS 를 따라 구독하는지는 확인 필요 → status 의 last_result 에도 id·why 를 넣음)
+            self.res_pub = self.node.create_publisher(
+                String, self.d['ros_result_topic'], QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
             self.stat_pub = self.node.create_publisher(String, self.d['ros_status_topic'], 10)
             self.node.create_subscription(String, self.d['ros_run_topic'], self._on_ros_run, 10)
             self.node.create_subscription(Empty, self.d['ros_stop_topic'], self._on_ros_stop, 10)
+            self.node.create_subscription(String, self.d['ros_traj_topic'], self._on_ros_traj, 10)
             self.node.create_timer(1.0 / float(self.d['ros_status_hz']), self._pub_status)
         self.ex = SingleThreadedExecutor()   # 콜백은 짧다. MultiThreaded 는 GIL 을 많이 잡아 소켓 응답이 늦어졌다
         self.ex.add_node(self.node)
@@ -260,8 +279,12 @@ class ArmDaemon:
 
     def _on_cs(self, m):
         self._store('cs', m.joint_names, m.feedback.positions)
-        if GRIP in m.joint_names and len(m.reference.positions) == len(m.joint_names):
-            self.grip_ref = (time.monotonic(), float(m.reference.positions[list(m.joint_names).index(GRIP)]))
+        if len(m.reference.positions) == len(m.joint_names):
+            now = time.monotonic()
+            ref = {n: float(v) for n, v in zip(m.joint_names, m.reference.positions)}
+            self.cmd_ref = (now, ref)
+            if GRIP in ref:
+                self.grip_ref = (now, ref[GRIP])
 
     def _on_js(self, m):
         self._store('js', m.name, m.position)
@@ -312,7 +335,7 @@ class ArmDaemon:
         with self.alarm_lock:
             self.motor = (time.monotonic(), temps, errs, show)
         al = self.alarm_state()
-        if al['reasons'] and self.running and not self.cancel.is_set():
+        if al['reasons'] and self.running and not self.cancel.is_set() and not self.folding:
             self.hold('경보: ' + ' / '.join(al['reasons']))
 
     def alarm_state(self):
@@ -448,6 +471,7 @@ class ArmDaemon:
         action 방식은 건드리지 않음. 다음 run 전까지 발행 막힘은 cancel 로."""
         q, _, src, age = self.state()
         with self.pub_lock:
+            self.stop_seq += 1
             self.cancel_why = self.cancel_why or why
             self.cancel.set()
             if self.dry or q is None:
@@ -521,20 +545,7 @@ class ArmDaemon:
         if isinstance(conn, RosClient):
             self.ros_run_id = conn.req.get('id')
         try:
-            if not self.dry:
-                locks = self.lock_reasons()
-                if locks:
-                    raise Refused('잠금: ' + ' / '.join(locks))
-                al = self.alarm_state()
-                if al['reasons']:
-                    raise Refused('경보: ' + ' / '.join(al['reasons']))
-                q, _, src, age = self.state()
-                if q is None or age > float(self.d['max_state_age_s']):
-                    raise Refused('관절 상태가 없음/오래됨 (%s, %s s) - 팔 드라이버·RMW·ROS_DOMAIN_ID 확인' % (
-                        src, None if age is None else round(age, 2)))
-                if self.pub.get_subscription_count() == 0:
-                    raise Refused('%s 에 구독자 없음 (팔 컨트롤러가 안 떠 있음? follower_ai 면 RIO_ARM_TOPIC=/leader/joint_trajectory)'
-                                  % self.arm_topic)
+            self._prechecks()
             self.cancel.clear()
             self.cancel_why = ''
             self.running = True
@@ -543,6 +554,212 @@ class ArmDaemon:
             self.running = False
             self.ros_run_id = None
             self.busy.release()
+
+    def _prechecks(self):
+        """run·traj 공통: 잠금·경보·관절 상태·구독자. DRY 는 건너뜀."""
+        if self.dry:
+            return
+        locks = self.lock_reasons()
+        if locks:
+            raise Refused('잠금: ' + ' / '.join(locks))
+        al = self.alarm_state()
+        if al['reasons']:
+            raise Refused('경보: ' + ' / '.join(al['reasons']))
+        q, _, src, age = self.state()
+        if q is None or age > float(self.d['max_state_age_s']):
+            raise Refused('관절 상태가 없음/오래됨 (%s, %s s) - 팔 드라이버·RMW·ROS_DOMAIN_ID 확인' % (
+                src, None if age is None else round(age, 2)))
+        if self.pub.get_subscription_count() == 0:
+            raise Refused('%s 에 구독자 없음 (팔 컨트롤러가 안 떠 있음? follower_ai 면 RIO_ARM_TOPIC=/leader/joint_trajectory)'
+                          % self.arm_topic)
+
+    # ------------------------------------------------------------------ traj (관절값 목록 따라가기)
+    def traj(self, req, conn):
+        """검사(arm_traj.plan)를 모두 지나야 실행. 끝은 접기 (end hold 는 hold_s 뒤 접기). 멈춤·경보·실패 뒤에도 접는다."""
+        if not self.enabled:
+            raise Refused('disable 상태 (enable 로 다시 켜기)')
+        if not self.busy.acquire(blocking=False):
+            raise Refused('busy: 다른 run 이 실행 중%s' % ('' if self.ros_run_id is None else ' (ROS run id=%s)' % self.ros_run_id))
+        try:
+            if isinstance(conn, RosClient):
+                self.ros_run_id = conn.req.get('id')
+            self._prechecks()
+            q, g, _, _ = self.state()
+            fold_q = [float(v) for v in self.d['fold_q']]
+            warn = []
+            if q is None:   # DRY 이고 상태가 없을 때만 여기 온다
+                q = list(fold_q)
+                warn.append('관절 상태 없음 → 접은 자세에서 시작한다고 보고 검사 (DRY)')
+            g0 = self.grip_goal if self.grip_goal is not None else g
+            try:
+                p = arm_traj.plan(req, q, g0, fold_q, self.tc, float(self.s['gripper_open_max']))
+            except arm_traj.TrajRefused as e:
+                raise Refused('traj 검사: %s' % e)
+            if isinstance(conn, RosClient):
+                n = sum(1 for x in p['steps'] if x['kind'] in ('arm', 'grip'))
+                worst = p['est_s'] * (1 + float(self.d['timeout_ratio'])) + n * float(self.d['timeout_extra_s'])
+                conn.set_times(p['est_s'], worst, float(self.d['traj_timeout_max_s']), float(self.d['ros_timeout_extra_s']))
+                conn.warnings.extend(warn)
+            self.cancel.clear()
+            self.cancel_why = ''
+            self.running = True
+            return self._run_traj(p, q, conn, req)
+        finally:
+            self.running = False
+            self.folding = False
+            self.ros_run_id = None
+            self.busy.release()
+
+    def _judge(self, where, obj, override):
+        if not self.dry:
+            time.sleep(float(self.d['traj_judge_settle_s']))
+        _, g, _, _ = self.state()
+        h, note = arm_traj.hold_judge(None if self.dry else g, obj, self.tc, override)
+        if self.dry:
+            note = 'DRY - 판정 안 함'
+        return {'at': where, 'holding_object': h, 'grip_pos': None if g is None else round(g, 4), 'note': note}
+
+    def _run_traj(self, p, q_start, conn, req):
+        t0 = time.monotonic()
+        out = []
+        tol = [float(v) for v in req['tol']] if req.get('tol') else list(self.tol)
+        res = {'ok': True, 'code': 0, 'kind': 'traj', 'dry': self.dry, 'speed_scale': p['speed_scale'], 'est_s': p['est_s'],
+               'preset': p['preset'], 'dx': p['dx'], 'dz': p['dz'], 'pitch_changes': p['pitch_changes'], 'object': p['object'], 'end': p['end'],
+               'n_waypoints': p['n_waypoints'], 'steps': out, 'judgements': [], 'holding_object': None, 'grip_pos': None}
+        override = req.get('hold_min')
+        rec = None
+        if req.get('record'):
+            rec = self._rec_start(req, p)
+            res['record'] = rec.info() if rec else {'ok': False, 'why': '녹화 시작 실패 (로그)'}
+        self.log('traj %s %d 웨이포인트, speed_scale %.2f, 예상 %.1f s' % (p['preset'] or '', p['n_waypoints'], p['speed_scale'], p['est_s']))
+        passed = []
+        failed = False
+        for i, st in enumerate(p['steps']):
+            r = {'i': i + 1, 'op': {'arm': 'A', 'grip': 'G', 'check': 'J', 'wait': 'W'}[st['kind']]}
+            out.append(r)
+            ts = time.monotonic()
+            if self.cancel.is_set():
+                r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
+            elif st['kind'] == 'arm':
+                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol}
+                r['labels'] = st['labels']
+                self._step_arm(a, 1.0, r, conn)
+                if r['ok']:
+                    passed.extend(st['qs'])
+                elif a.get('t_sent'):
+                    el = time.monotonic() - a['t_sent']
+                    passed.extend(q for q, t in zip(st['qs'], st['times']) if t <= el)
+            elif st['kind'] == 'grip':
+                self._step_grip({'g': st['g'], 'ramp': st['T'], 'from': None}, r, conn)
+                r['label'] = st['label']
+                if r['ok'] and st['closing']:
+                    j = self._judge(st['label'] + ' 닫은 뒤', p['object'], override)
+                    res['judgements'].append(j)
+                    r['judge'] = j
+            elif st['kind'] == 'check':
+                j = self._judge(st['label'], p['object'], override)
+                res['judgements'].append(j)
+                r.update(ok=True, judge=j)
+            elif st['kind'] == 'wait':
+                if not self.dry:
+                    self._wait(st['s'], conn)
+                r.update(ok=not self.cancel.is_set(), s=st['s'])
+                if self.cancel.is_set():
+                    r['why'] = '멈춤 (%s)' % self.cancel_why
+            r['elapsed_s'] = round(time.monotonic() - ts, 3)
+            self.log('  %d %s %s %.2f s%s' % (i + 1, r['op'], 'OK' if r['ok'] else 'FAIL', r['elapsed_s'],
+                                             '' if r['ok'] else ' - ' + r.get('why', '')))
+            if not r['ok']:
+                stopped = self.cancel.is_set() and not r.get('timeout')
+                res.update(ok=False, code=4 if stopped else 3, fail={'step': i + 1, 'op': r['op'], 'why': r.get('why', '')})
+                failed = True
+                break
+        if res['judgements']:
+            last = res['judgements'][-1]
+            res['holding_object'], res['grip_pos'] = last['holding_object'], last['grip_pos']
+        if not failed and p['end'] == 'hold' and p['hold_s'] > 0:
+            self.log('  hold %.1f s 뒤 접기' % p['hold_s'])
+            if not self.dry:
+                self._wait(p['hold_s'], conn)
+            if self.cancel.is_set():
+                res.update(ok=False, code=4, fail={'step': 'hold', 'op': 'hold', 'why': '멈춤 (%s)' % self.cancel_why})
+                failed = True
+        res['fold'] = self._traj_fold(p, q_start, passed, failed)
+        if rec:
+            res['record'] = self._rec_stop(rec)
+        res['total_s'] = round(time.monotonic() - t0, 3)
+        q, g, src, _ = self.state()
+        res.update(q=None if q is None else [round(v, 4) for v in q], g=None if g is None else round(g, 4), src=src)
+        return res
+
+    def _traj_fold(self, p, q_start, passed, failed):
+        """끝 접기. 정상 끝: 검사한 '마지막 → 접은 자세' 구간. 멈춤·경보·실패: 지나온 웨이포인트를 거꾸로 → 시작 자세 → 접은 자세.
+        멈춘 뒤 traj_fold_pause_s 안에 stop 이 또 오면 (두 번 누름) 접지 않고 그 자리에 둔다."""
+        fold_q = [float(v) for v in self.d['fold_q']]
+        info = {'done': False}
+        if self.cancel.is_set():
+            seq = self.stop_seq
+            time.sleep(float(self.d['traj_fold_pause_s']))
+            if self.stop_seq != seq:
+                info['why'] = '멈춘 뒤 stop 이 또 와서 접지 않음 (그 자리 유지)'
+                self.log('  접기 안 함: ' + info['why'])
+                return info
+        q, _, _, age = self.state()
+        if q is None and not self.dry:
+            info['why'] = '관절 상태 없음 → 접기 못 함'
+            return info
+        if q is None:
+            q = passed[-1] if passed else q_start
+        if not failed:
+            if p['fold'] is None:
+                info.update(done=True, why='이미 접은 자세')
+                return info
+            qs, ts, warn = [p['fold']['q']], [p['fold']['T']], None
+        else:
+            qs, ts, warn = arm_traj.reverse_path(passed, q, q_start, fold_q, self.tc)
+            if not qs:
+                info.update(done=True, why='움직일 것 없음')
+                return info
+        info.update(path='direct' if not failed else 'reverse', points=len(qs), warn=warn)
+        times, acc = [], 0.0
+        for t in ts:
+            acc += t
+            times.append(acc)
+        with self.pub_lock:
+            self.cancel.clear()
+            self.cancel_why = ''
+        self.folding = True
+        r = {'op': 'A'}
+        self.log('  접기 (%s, %d 점, %.1f s)%s' % (info['path'], len(qs), times[-1], ' - ' + warn if warn else ''))
+        self._step_arm({'op': 'A', 't': times[-1], 'times': times, 'qs': qs, 'tol': list(self.tol)}, 1.0, r, None)
+        self.folding = False
+        info.update(done=bool(r.get('ok')) and warn is None, ok=bool(r.get('ok')), t_s=round(times[-1], 2),
+                    why=r.get('why', '') or (warn or ''))
+        return info
+
+    # ------------------------------------------------------------------ 녹화 (record: true)
+    def _rec_start(self, req, p):
+        try:
+            import arm_recorder
+            rid = str(req.get('id') or 'traj').replace('/', '_')[:40]
+            rec = arm_recorder.Recorder(self, os.path.join(self.d['rec_dir'], time.strftime('%Y%m%d_%H%M%S_') + rid),
+                                        self.d['rec_mjpeg_url'], float(self.d['rec_fps']),
+                                        req.get('task') or self.d['rec_task'], float(self.d['rec_max_s']),
+                                        meta={'request': req, 'preset': p['preset'], 'object': p['object']})
+            rec.start()
+            self.recorder = rec
+            return rec
+        except Exception as e:
+            self.log('녹화 시작 실패: %r' % e)
+            return None
+
+    def _rec_stop(self, rec):
+        self.recorder = None
+        try:
+            return rec.stop()
+        except Exception as e:
+            self.log('녹화 끝내기 실패: %r' % e)
+            return {'ok': False, 'why': repr(e)}
 
     def _run_steps(self, steps, scale, conn):
         t0 = time.monotonic()
@@ -617,6 +834,7 @@ class ArmDaemon:
         qs, tol = st['qs'], st['tol']
         T = st['t'] * scale
         goal = qs[-1]
+        times = [x * scale for x in st['times']] if st.get('times') else [T * (k + 1) / len(qs) for k in range(len(qs))]
         timeout = T + max(float(self.d['timeout_extra_s']), T * float(self.d['timeout_ratio']))
         r.update(t_req=st['t'], t_traj=round(T, 3), points=len(qs), goal=goal)
         if self.dry:
@@ -624,13 +842,14 @@ class ArmDaemon:
             r.update(ok=True, arrived=None, dry=True)
             return
         q_now, _, _, _ = self.state()
-        msg, g_hold = self._arm_traj(qs, [T * (k + 1) / len(qs) for k in range(len(qs))], q_now)
+        msg, g_hold = self._arm_traj(qs, times, q_now)
         if g_hold is not None:
             r['grip_hold'] = round(g_hold, 4)
         if not self._publish(msg):
             r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
             return
         t0 = time.monotonic()
+        st['t_sent'] = t0
         settle = float(self.d['settle_s'])
         in_since = None
         last_check = 0.0
@@ -781,7 +1000,8 @@ class ArmDaemon:
                 'locked': bool(locks), 'lock_reasons': locks,
                 'ros_entry': bool(self.d['ros_entry']), 'ros_run_id': self.ros_run_id, 'alarm': self.alarm_state(),
                 'last_result': None if self.last_result is None else {
-                    k: self.last_result.get(k) for k in ('ok', 'code', 'total_s', 'fail')}}
+                    k: self.last_result.get(k) for k in ('id', 'kind', 'ok', 'code', 'why', 'total_s', 'fail', 'holding_object',
+                                                         'grip_pos', 'fold')}}
 
     def handle(self, req, conn):
         cmd = req.get('cmd')
@@ -791,6 +1011,14 @@ class ArmDaemon:
             except Refused as e:
                 self.log('거부: %s' % e)
                 return {'ok': False, 'code': 2, 'refused': str(e)}
+            self.last_result = res
+            return res
+        if cmd == 'traj':
+            try:
+                res = self.traj(req, conn)
+            except Refused as e:
+                self.log('traj 거부: %s' % e)
+                return {'ok': False, 'code': 2, 'kind': 'traj', 'refused': str(e)}
             self.last_result = res
             return res
         if cmd == 'status':
@@ -805,14 +1033,17 @@ class ArmDaemon:
         if cmd == 'enable':
             self.enabled = True
             return {'ok': True, 'code': 0, 'enabled': True}
-        return {'ok': False, 'code': 2, 'refused': '모르는 cmd %r (run status stop disable enable)' % cmd}
+        return {'ok': False, 'code': 2, 'refused': '모르는 cmd %r (run traj status stop disable enable)' % cmd}
 
     # ------------------------------------------------------------------ ROS 입구 (ROS MCP / rosbridge)
     def _on_ros_run(self, msg):
         """executor 를 막지 않게 run 마다 스레드. 같은 잠금·검사 경로(handle → run)라 동시에 두 개는 'busy' 로 거부된다."""
         threading.Thread(target=self._ros_run, args=(msg.data,), daemon=True).start()
 
-    def _ros_run(self, data):
+    def _on_ros_traj(self, msg):
+        threading.Thread(target=self._ros_run, args=(msg.data, 'traj'), daemon=True).start()
+
+    def _ros_run(self, data, cmd='run'):
         rid = None
         try:
             req = json.loads(data)
@@ -820,10 +1051,12 @@ class ArmDaemon:
                 raise ValueError('JSON 객체가 아님')
             rid = req.get('id')
             client = RosClient(req)
-            self.log('ROS run id=%s' % rid)
-            res = self.handle(dict(req, cmd='run'), client)
+            self.log('ROS %s id=%s' % (cmd, rid))
+            res = self.handle(dict(req, cmd=cmd), client)
             res['timeout_s'], res['est_s'] = client.timeout_s, client.est_s
             warns = list(client.warnings)
+            if res.get('code') != 2 and cmd == 'traj' and not (res.get('fold') or {}).get('done'):
+                warns.append('접기 못 함: %s' % (res.get('fold') or {}).get('why', ''))
             if res.get('code') != 2:
                 w = self._fold_warning(res)
                 if w:
@@ -836,6 +1069,7 @@ class ArmDaemon:
         res['why'] = res.get('refused') or (res.get('fail') or {}).get('why', '') if not res.get('ok') else ''
         for w in res['warnings']:
             self.log('ROS run id=%s 경고: %s' % (rid, w))
+        self.last_result = res   # 거부도 남긴다 (status.last_result 로 id·why 확인)
         self._pub_json(self.res_pub, res)
 
     def _fold_warning(self, res):
@@ -869,6 +1103,8 @@ class ArmDaemon:
         self._pub_json(self.stat_pub, st)
 
     def close(self):
+        if self.recorder is not None:
+            self._rec_stop(self.recorder)
         if self.busy.locked():
             self.hold('데몬 종료')
             time.sleep(0.2)

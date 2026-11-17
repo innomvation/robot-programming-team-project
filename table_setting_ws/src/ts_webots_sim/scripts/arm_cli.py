@@ -3,6 +3,7 @@
 
 usage:
   arm_cli.py run "<묶음>" [--scale X] [--tol a,b,c,d,e]   묶음 실행 (문법 = arm_seq.py: A / G / C / M / W, '|' 로 이음)
+  arm_cli.py traj '<JSON>'                                관절값 목록 따라가기 (예: '{"preset": "cup_1", "speed_scale": 0.3}', 문서 9-5)
   arm_cli.py status                                       데몬 상태 (상태 메시지 나이, 관절값, 잠금 ...)
   arm_cli.py stop                                         지금 위치 유지 궤적 → 멈춤
   arm_cli.py disable | enable                             run 받지 않기 / 다시 받기 (disable 은 stop 도 함)
@@ -98,10 +99,16 @@ def main(argv):
             tol = [float(v) for v in next(it).replace(',', ' ').split()]
         else:
             args.append(a)
-    if not args or args[0] not in ('run', 'status', 'stop', 'disable', 'enable') or (args[0] == 'run' and len(args) < 2):
+    if not args or args[0] not in ('run', 'traj', 'status', 'stop', 'disable', 'enable') or (args[0] in ('run', 'traj') and len(args) < 2):
         print(__doc__)
         return 2
     req = {'cmd': args[0]}
+    if args[0] == 'traj':
+        try:
+            req = dict(json.loads(' '.join(args[1:])), cmd='traj')
+        except ValueError as e:
+            print('traj JSON 이 깨짐: %s' % e)
+            return 2
     if args[0] == 'run':
         req['seq'] = ' '.join(args[1:])
         if scale is not None:
@@ -126,6 +133,12 @@ def main(argv):
         print(json.dumps(r, ensure_ascii=False))
     elif args[0] == 'run':
         print(fmt_run(r))
+    elif args[0] == 'traj':
+        print(fmt_run(r))
+        for j in r.get('judgements') or []:
+            print('  판정 %s: holding_object=%s 그리퍼 %s (%s)' % (j['at'], j['holding_object'], j['grip_pos'], j['note']))
+        if r.get('fold') is not None:
+            print('  접기: %s' % r['fold'])
     elif args[0] == 'status':
         keys = ['alive', 'uptime_s', 'mode', 'dry', 'rmw', 'domain', 'arm_topic', 'arm_subscribers', 'gripper', 'scale',
                 'tol', 'src', 'state_age_s', 'age_controller_state_s', 'age_joint_states_s', 'q', 'g',

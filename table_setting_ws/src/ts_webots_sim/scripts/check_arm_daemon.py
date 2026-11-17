@@ -3,11 +3,15 @@
 
 usage (ROS 2 Jazzy 를 source 한 셸에서):
   python3 scripts/check_arm_daemon.py            # ROS_DOMAIN_ID 기본 77, 로그는 임시 폴더 (끝에 경로 출력)
+  CHECK_ONLY=14 python3 scripts/check_arm_daemon.py   # traj 시험만
 시험: 1 묶음 정상 완료 · 2 예전 방식(arm_seq.py + 확인 echo)과 시간 비교 · 3 클라이언트 왕복 · 4 손목 덜 감/허용 오차 ·
       5 0 메시지 섞임(controller_state 없이 joint_states 만) · 6 잠금 · 7 stop / 연결 끊김 / disable · 8 DRY_RUN · 한계 밖 거부 ·
       11 그리퍼 닫기가 막혀 일찍 넘어간 뒤 들기·stop 에도 그리퍼 '명령' 목표 -0.14 유지 (arm_joint) · 10 action 방식 + goal 취소 안 함 ·
       12 ROS 입구 (/ts/arm/run·stop·result·status: 성공, 접은 자세 경고, busy 거부, stop, 시간 제한 stop, 상한 거부, ros2 topic pub) ·
-      13 온도/오류 경보 (/dynamic_joint_states 흉내: 모름이면 안 막음, 45 C 넘으면 거부·실행 중 stop, 식으면 풀림, 오류 비트)
+      13 온도/오류 경보 (/dynamic_joint_states 흉내: 모름이면 안 막음, 45 C 넘으면 거부·실행 중 stop, 식으면 풀림, 오류 비트) ·
+      14 traj 관절값 목록 따라가기 (시퀀스 파일 검증, 한계·그리퍼·점프·속도·바닥/몸통 거부, 미리 만든 시퀀스 실행·잡음 판정,
+         빈손 판정, stop → 접기, stop 두 번 → 그 자리, 경보 중 거부·실행 중 경보 → 접기, hold 자동 접기, ROS /ts/arm/traj·시간 제한 → 접기,
+         녹화 → LeRobot v2.1 변환)
 가짜 팔은 JTC 처럼 궤적에 없는 관절을 받은 순간의 명령값으로 채운다 (fake_arm_controller.py 머리말의 근거 링크).
 프로세스는 이 스크립트가 띄운 것만 PID 로 끈다.
 """
@@ -24,6 +28,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import arm_cli  # noqa: E402
+import arm_traj  # noqa: E402
 
 PY = sys.executable
 LOG = os.environ.get('CHECK_LOG') or tempfile.mkdtemp(prefix='armd_check_')
@@ -33,6 +38,8 @@ ENV = dict(os.environ, ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '77'), ROS_
            PYTHONUNBUFFERED='1', ARMD_LISTEN=ADDR, FAKE_OBJECT='0.42')
 ENV.pop('DRY_RUN', None)
 HOME_Q = '[0.0,-0.6,0.3,0.3,0.0]'
+FOLD = [0.0, -1.68, 1.67, 1.20, 0.0]
+FOLD_INIT = '0.0,-1.68,1.67,1.2,0.0,0.55'
 BUNDLE = ('A 2.0 [0.0,-0.6,0.3,0.3,0.0];[0.3,-0.3,0.2,0.6,0.0] | A 1.5 [0.5,0.2,0.3,-0.4,0.1] | '
           'A 1.5 [0.0,-0.6,0.3,0.3,0.0] | G 0.60 0 | G 0.30 1.5 0.60 | C 0.35')
 procs = {}
@@ -204,6 +211,9 @@ def main():
     print('로그: %s  (ROS_DOMAIN_ID=%s)' % (LOG, ENV['ROS_DOMAIN_ID']), flush=True)
     start('daemon', [PY, 'arm_daemon.py'])
     start_fake()
+    if os.environ.get('CHECK_ONLY') == '14':   # traj 시험만 (약 6분)
+        traj_tests()
+        return summary()
 
     # ---- 1. 묶음 정상 완료
     home()
@@ -542,6 +552,9 @@ def main():
     check('13g 경보 값이 끊기면 (경보가 꺼져 있었으면) unknown 으로', stale)
     start_fake()
 
+    # ---- 14. traj
+    traj_tests()
+
     # ---- 10. 그리퍼 action 방식 (omx_f.launch.py: arm_controller 5관절 + GripperCommand 액션)
     stop('daemon')
     act = dict(RIO_ARM_TOPIC='/arm_controller/joint_trajectory', RIO_GRIPPER='action', ARMD_LISTEN='tcp:127.0.0.1:47879')
@@ -561,12 +574,223 @@ def main():
           r['ok'] and 'CANCEL' not in flog and 'gripper_joint_1' not in last_rx(), last_rx().strip()[:60])
     stop('daemon_action')
 
+    return summary()
+
+
+def summary():
     stop_all()
     with open(os.path.join(LOG, 'report.json'), 'w') as f:
         json.dump({'checks': checks, **report}, f, ensure_ascii=False, indent=1)
     n_ok = sum(1 for c in checks if c[1])
     print('SUMMARY: %d/%d PASS  (로그·report.json: %s)' % (n_ok, len(checks), LOG))
     return 0 if n_ok == len(checks) else 1
+
+
+def near_fold(q, tol=0.25):
+    return q is not None and all(abs(a - b) <= t for a, b, t in zip(q, FOLD, [0.2, 0.15, 0.15, tol, 0.3]))
+
+
+MJPEG = r'''
+import sys, time, http.server
+jpg = open(sys.argv[1], 'rb').read()
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+        self.end_headers()
+        try:
+            while True:
+                self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(jpg) + jpg + b'\r\n')
+                time.sleep(1 / 30.)
+        except OSError:
+            pass
+http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[2])), H).serve_forever()
+'''
+
+
+def traj_tests():
+    """14: traj (관절값 목록 따라가기). 가짜 팔은 접은 자세에서 시작, 그리퍼 0.42 에서 물건에 막힘 (FAKE_OBJECT)."""
+    def treq(d, timeout=200):
+        return req(dict(d, cmd='traj'), timeout=timeout)
+
+    def why(r):
+        return r.get('refused') or (r.get('fail') or {}).get('why', '')
+
+    # 14a 시퀀스 파일 검증 (ROS 없이): 모든 시퀀스가 접은 자세에서 시작해 한계·속도·점프·바닥/몸통 검사를 통과
+    c = arm_traj.settings()
+    bad, n, est = [], 0, {}
+    for name, w, _ in arm_traj.check_all_presets(FOLD, c):
+        if w:
+            bad.append((name, w))
+            continue
+        for kw in ({'speed_scale': 1.0}, {'speed_scale': 0.3}, {'speed_scale': 0.3, 'put_back': False}, {'until': 'lift'},
+                   {'dx': 0.01, 'dz': -0.01}, {'dz': 0.01}):
+            n += 1
+            try:
+                p = arm_traj.plan(dict(kw, preset=name), FOLD, 0.55, FOLD, c, 0.70)
+                if kw == {'speed_scale': 0.3}:
+                    est[name] = p['est_s']
+            except arm_traj.TrajRefused as e:
+                bad.append((name, kw, str(e)))
+    names = sorted(est)
+    check('14a 시퀀스 파일 %d 개 × 변형 6 (속도 1.0/0.3, 안 되놓기, until lift, dx/dz 오프셋) 모두 검사 통과' % len(names),
+          not bad and len(names) >= 8, '%d 계획, 0.3 예상 %s' % (n, {k: est[k] for k in names}) if not bad else str(bad[:3]))
+    report['14_presets_est_s_at_0.3'] = est
+
+    start_fake(FAKE_INIT=FOLD_INIT)
+    n0 = rx()
+    rs = [treq({'waypoints': [{'q': [0.0, -1.70, 1.67, 1.20, 0.0]}]}),
+          treq({'waypoints': [{'q': FOLD, 'g': 0.9}]}),
+          treq({'waypoints': [{'q': [1.4, -1.68, 1.67, 1.20, 0.0]}]}),
+          treq({'waypoints': [{'q': [0.0, -1.68, 1.67, 1.20, 1.0], 't': 0.4}]}),
+          treq({'waypoints': [{'q': [0.0, -1.0, 1.6, 1.5, 0.0]}]}),
+          treq({'waypoints': [{'q': [0.008, 1.474, -0.527, 0.624, 0.008]}]}),
+          treq({'waypoints': [{'q': FOLD}], 'speed_scale': 1.5}),
+          treq({'waypoints': [{'q': [0.0, -1.2, 1.67, 1.20, 0.0]}], 'end': 'hold', 'hold_s': 11})]
+    time.sleep(0.3)
+    keys = ['joint2=-1.7000 outside', '그리퍼 0.900', '최대 점프', '속도', 'LIMO 몸통', '바닥', 'speed_scale', 'hold_s']
+    okk = [r['code'] == 2 and k in why(r) for r, k in zip(rs, keys)]
+    check('14b 실행 전 거부: 관절 한계(joint2 -1.70) · 그리퍼 0.9 · 점프 1.4 · 속도 2.5 rad/s · 몸통 · 바닥 · speed_scale 1.5 · hold_s 11, 아무것도 안 보냄',
+          all(okk) and rx() == n0, ' | '.join(why(r)[:38] for r in rs) if not all(okk) else '보낸 궤적 %d' % (rx() - n0))
+
+    # 14c 미리 만든 시퀀스 (컵 2, 쥐고 들기까지) → 잡음 true, 끝은 접기
+    t0 = time.monotonic()
+    r = treq({'preset': 'cup_2', 'until': 'lift'})
+    j = [x for x in r.get('judgements', []) if '닫은 뒤' in x['at']]
+    check('14c 시퀀스 cup_2 (until lift) 실행 → 닫은 뒤 holding_object true (그리퍼 0.42), 끝 접은 자세',
+          r['ok'] and j and j[-1]['holding_object'] is True and r['holding_object'] is True and r['fold']['done']
+          and near_fold(r['q']), '%.1f s (예상 %.1f), 판정 %s, 접기 %s' % (
+              time.monotonic() - t0, r.get('est_s', 0), [(x['at'][-8:], x['holding_object'], x['grip_pos']) for x in r.get('judgements', [])],
+              r.get('fold')))
+    report['14c'] = {k: r.get(k) for k in ('total_s', 'est_s', 'judgements', 'fold', 'q')}
+
+    # 14d 시퀀스 전체 (되놓기 포함, 접시는 기준 없음 → null + 값 기록)
+    t0 = time.monotonic()
+    r = treq({'preset': 'plate_1'})
+    check('14d 시퀀스 plate_1 전체 (보여주기·되놓기) → 접시는 판정 null (확인 필요) + 그리퍼 값 기록, 끝 접은 자세',
+          r['ok'] and r['holding_object'] is None and r['grip_pos'] is not None and '확인 필요' in r['judgements'][0]['note']
+          and near_fold(r['q']), '%.1f s (예상 %.1f), 판정 %d 번' % (time.monotonic() - t0, r.get('est_s', 0), len(r.get('judgements', []))))
+
+    # 14e 빈손: 물건 없음 → 그리퍼 -0.14 까지 닫힘 → false
+    start_fake(FAKE_INIT=FOLD_INIT, FAKE_OBJECT='')
+    r = treq({'preset': 'cup_2', 'until': 'grasp'})
+    check('14e 빈손 (물건 없음) → holding_object false, 끝 접기', r['ok'] and r['holding_object'] is False and near_fold(r['q']),
+          '그리퍼 %s, %s' % (r.get('grip_pos'), r['judgements'][-1]['note'] if r.get('judgements') else ''))
+    start_fake(FAKE_INIT=FOLD_INIT)
+
+    # 14f 실행 중 stop → 멈춤 (code 4) → 지나온 길 거꾸로 → 접기
+    import threading
+    box = {}
+    th = threading.Thread(target=lambda: box.update(r=treq({'preset': 'cup_1'})))
+    th.start()
+    time.sleep(5.0)
+    q_stop = req({'cmd': 'status'})['q']
+    req({'cmd': 'stop'})
+    th.join(120)
+    r = box.get('r', {})
+    check('14f 실행 중 stop → code 4, 거꾸로 접기 (reverse) 로 접은 자세', r.get('code') == 4 and r['fold'].get('path') == 'reverse'
+          and r['fold']['done'] and near_fold(r['q']), 'stop 때 q %s, 접기 %s' % (q_stop, r.get('fold')))
+
+    # 14g stop 두 번 (0.5 s 안) → 접지 않고 그 자리
+    box = {}
+    th = threading.Thread(target=lambda: box.update(r=treq({'preset': 'cup_1'})))
+    th.start()
+    time.sleep(5.0)
+    req({'cmd': 'stop'})
+    time.sleep(0.15)
+    req({'cmd': 'stop'})
+    th.join(60)
+    r = box.get('r', {})
+    q1 = req({'cmd': 'status'})['q']
+    time.sleep(1.0)
+    drift = max(abs(a - b) for a, b in zip(q1, req({'cmd': 'status'})['q']))
+    check('14g stop 두 번 → 접지 않고 그 자리 유지', r.get('code') == 4 and not r['fold']['done'] and drift < 0.02 and not near_fold(q1),
+          '%s, 변화 %.4f' % (r.get('fold', {}).get('why'), drift))
+    r = treq({'waypoints': [{'q': FOLD}]}) if not near_fold(q1) else {}
+    # 그 자리에서 접기 (일반 traj 로): 큰 점프면 거부되므로 데몬이 만든 길을 쓰려고 stop → 다시 traj 대신 until 0 을 쓸 수 없어 run 으로
+    if not r.get('ok'):
+        req({'cmd': 'run', 'seq': 'A 4.0 [%s]' % ','.join(str(v) for v in FOLD)})
+
+    # 14h 경보 중 거부, 실행 중 경보 → 멈추고 (경보 때문에 다시 멈추지 않고) 접기
+    mf = os.path.join(LOG, 'motor14.txt')
+    with open(mf, 'w') as f:
+        f.write('dxl12 temp 50\n')
+    start_fake(FAKE_INIT=FOLD_INIT, FAKE_DJS='1', FAKE_MOTOR_FILE=mf)
+    wait_for(lambda: req({'cmd': 'status'})['alarm']['state'] == 'alarm', 8, 0.1)
+    n0 = rx()
+    r1 = treq({'preset': 'cup_2', 'until': 'lift'})
+    ok1 = r1['code'] == 2 and '온도 경보' in why(r1) and rx() == n0
+    with open(mf, 'w') as f:
+        f.write('dxl12 temp 40\n')
+    wait_for(lambda: req({'cmd': 'status'})['alarm']['state'] == 'ok', 8, 0.1)
+    box = {}
+    th = threading.Thread(target=lambda: box.update(r=treq({'preset': 'cup_2', 'until': 'lift'})))
+    th.start()
+    time.sleep(4.0)
+    with open(mf, 'w') as f:
+        f.write('dxl12 temp 47\n')
+    th.join(90)
+    r = box.get('r', {})
+    check('14h 경보 중 traj 거부 (아무것도 안 보냄), 실행 중 47 C → 멈춤 (code 4) 후 접기 (경보 중에도 접기는 끝까지)',
+          ok1 and r.get('code') == 4 and '온도 경보' in why(r) and r['fold']['done'] and near_fold(r['q']),
+          '%s / %s / 접기 %s' % (why(r1)[:30], why(r)[:40], r.get('fold')))
+    with open(mf, 'w') as f:
+        f.write('')
+    wait_for(lambda: req({'cmd': 'status'})['alarm']['state'] == 'ok', 8, 0.1)   # 켜진 경보는 새 값이 와야 풀림
+    start_fake(FAKE_INIT=FOLD_INIT)
+
+    # 14i end hold → hold_s 뒤 자동 접기
+    t0 = time.monotonic()
+    r = treq({'waypoints': [{'q': [0.0, -1.0, 1.2, 1.0, 0.0]}], 'end': 'hold', 'hold_s': 2.0})
+    el = time.monotonic() - t0
+    check('14i end hold, hold_s 2 → 2 s 기다린 뒤 자동 접기', r['ok'] and r['fold']['done'] and r['fold']['path'] == 'direct'
+          and near_fold(r['q']) and el > 2.0 + r['fold']['t_s'], '%.1f s, 접기 %.1f s' % (el, r['fold']['t_s']))
+
+    # 14j ROS /ts/arm/traj → /ts/arm/result, timeout_s 지나면 멈추고 접기
+    rp = os.path.join(LOG, 'ros14.jsonl')
+    rcli = ROSCLI.replace("'/ts/arm/run'", "'/ts/arm/traj'")
+    rc = subprocess.Popen([PY, '-c', rcli, rp], env=ENV, stdin=subprocess.PIPE, text=True,
+                          stdout=open(os.path.join(LOG, 'roscli14.log'), 'a'), stderr=subprocess.STDOUT)
+    procs['roscli14'] = rc
+    wait_for(lambda: any(x['k'] == 'ready' for x in ros_lines(rp)), 15)
+    rc.stdin.write('run ' + json.dumps({'id': 't1', 'preset': 'spoon_1', 'until': 'grasp', 'speed_scale': 0.5}) + '\n')
+    rc.stdin.flush()
+    r = ros_result(rp, 't1', 90)
+    ok1 = r and r['ok'] and r['kind'] == 'traj' and r['why'] == '' and r['fold']['done'] and r['timeout_s'] > r['est_s']
+    rc.stdin.write('run ' + json.dumps({'id': 't2', 'preset': 'cup_1', 'timeout_s': 4.0}) + '\n')
+    rc.stdin.flush()
+    r2 = ros_result(rp, 't2', 90)
+    lr = req({'cmd': 'status'})['last_result'] or {}
+    check('14j ROS /ts/arm/traj → result (같은 id), timeout_s 4 → 멈추고 거꾸로 접기, status.last_result 에 id·why',
+          ok1 and lr.get('id') == 't2' and '시간 제한' in (lr.get('why') or '') and r2 and r2['code'] == 4 and '시간 제한' in r2['why'] and r2['fold']['done'] and near_fold(r2['q']),
+          't1 %.1f s (timeout %s), t2 %s / %s' % (r and r['total_s'], r and r['timeout_s'], r2 and r2['why'][:30], r2 and r2['fold']))
+    stop('roscli14')
+
+    # 14k 녹화: 가짜 MJPEG 서버 → record true → 프레임·행 → (있으면) LeRobot v2.1 변환
+    jpg = os.path.join(LOG, 'frame.jpg')
+    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x480', '-frames:v', '1', jpg], check=True)
+    start('mjpeg', [PY, '-c', MJPEG, jpg, '47890'])
+    stop('daemon')
+    start('daemon', [PY, 'arm_daemon.py'], ARMD_REC_MJPEG_URL='http://127.0.0.1:47890/stream.mjpg',
+          ARMD_REC_DIR=os.path.join(LOG, 'rec'))
+    wait_for(lambda: req({'cmd': 'status'})['src'] == 'controller_state', 15)
+    r = treq({'preset': 'chopsticks_1', 'until': 'grasp', 'record': True, 'task': 'pick up chopsticks'})
+    rec = r.get('record') or {}
+    conv = None
+    venv = os.path.expanduser('~/lerobot-venv/bin/python')
+    if rec.get('ok') and os.path.exists(venv):
+        ds = os.path.join(LOG, 'ds14')
+        p = subprocess.run([venv, '-I', os.path.join(HERE, 'rec_to_lerobot.py'), ds, rec['dir']], capture_output=True, text=True)
+        info = json.load(open(os.path.join(ds, 'meta', 'info.json'))) if p.returncode == 0 else {}
+        conv = (p.returncode == 0 and info.get('codebase_version') == 'v2.1' and info.get('total_frames') == rec['frames']
+                and os.path.exists(os.path.join(ds, 'videos', 'chunk-000', 'observation.images.wrist', 'episode_000000.mp4')))
+        if not conv:
+            print(p.stdout[-500:], p.stderr[-500:])
+    check('14k record true → 손목 영상 + follower 관절 + 보낸 명령 (controller reference) 녹화, LeRobot v2.1 로 변환',
+          r['ok'] and rec.get('ok') and rec['frames'] > 30 * (r['total_s'] - 1.5) * 0.8 and conv is not False,
+          '프레임 %s / %.1f s, 변환 %s' % (rec.get('frames'), r.get('total_s', 0), {None: '건너뜀 (lerobot-venv 없음)', True: 'OK'}.get(conv, 'FAIL')))
+    stop('mjpeg')
 
 
 if __name__ == '__main__':
