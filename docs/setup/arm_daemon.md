@@ -18,6 +18,9 @@
 | `config/arm_daemon.yaml` | 허용 오차·시간 여유·잠금 목록·소켓 주소·ROS 입구·온도 경보 (`ARMD_<키>` 로 덮어쓰기) |
 | `config/robot_io.yaml` | (기존) 토픽·그리퍼 방식·`ROBOT_MODE`·`DRY_RUN`·`RIO_*` — 데몬이 그대로 읽는다 |
 | `scripts/fake_arm_controller.py`, `scripts/check_arm_daemon.py` | 시험용 가짜 팔과 시험 스크립트 (데스크탑) |
+| `scripts/arm_traj.py`, `config/grasp_seqs/*.json`, `scripts/gen_grasp_seqs.py` | traj 명령 검사·계획, 미리 만든 잡기 시퀀스와 생성기 (9-5, 9-6) |
+| `scripts/arm_recorder.py`, `scripts/rec_to_lerobot.py` | traj 녹화와 LeRobot v2.1 변환 (9-9) |
+| `scripts/rb9092.sh`, `scripts/deploy_arm_daemon.sh` | 팔용 rosbridge 9092, 한 번에 배포 (9-3, 9-8) |
 
 ## 1. 컨테이너에 넣기 (LIMO 호스트에서)
 ```bash
@@ -26,7 +29,8 @@ tar -C table_setting_ws/src/ts_webots_sim -czf - scripts config | tailscale ssh 
 # LIMO 에서 컨테이너로 (컨테이너를 새로 만들면 다시)
 docker cp ~/ts_sim open_manipulator:/root/ts_sim
 ```
-- 데몬이 쓰는 것: `scripts/{arm_daemon.py, arm_cli.py, arm_daemon.sh, robot_io.py, omx_ik.py, env_config.py}`, `config/{arm_daemon.yaml, robot_io.yaml, environment.yaml}`.
+- 데몬이 쓰는 것: `scripts/{arm_daemon.py, arm_cli.py, arm_daemon.sh, robot_io.py, omx_ik.py, env_config.py, arm_traj.py, arm_recorder.py}`, `config/{arm_daemon.yaml, robot_io.yaml, environment.yaml, grasp_seqs/}`.
+  한 번에 올리고 켜기는 `scripts/deploy_arm_daemon.sh` (9-8).
   컨테이너의 ROS Jazzy 에 있는 `python3-yaml`, `control_msgs`, `trajectory_msgs` 만 쓴다 (pip 설치 없음).
 - 컨테이너 사용자 홈이 `/root` 가 아니면 경로만 바꾼다.
 
@@ -194,6 +198,14 @@ DRY_RUN 은 가짜 팔이 받은 궤적 0 / 한계 밖 자세가 섞인 묶음�
 rosbridge 자체는 데스크탑에 설치돼 있지 않아 (`ros-jazzy-rosbridge-server` 없음, sudo 없음) rosbridge 경유 시험은 못 했다 — rosbridge 는
 같은 `std_msgs/String` 을 발행하므로 `ros2 topic pub` 시험(12h)으로 대신했다. 실물 rosbridge 경유는 **확인 필요**.
 
+**2026-11-18 다시 (traj 추가 뒤, `ROS_DOMAIN_ID=95 python3 .../check_arm_daemon.py`, 약 10분, **44/44 PASS**; traj 만: `CHECK_ONLY=14`, 11개)**:
+위 33개 + **14** traj: 시퀀스 파일 8개 × 변형 6 (속도 1.0·0.3, 안 되놓기, until lift, dx/dz) 48 계획 모두 검사 통과 / 실행 전 거부 8가지 (joint2 -1.70 한계,
+그리퍼 0.9, 점프 1.4, 속도 2.5 rad/s, 몸통, 바닥, speed_scale 1.5, hold_s 11) 보낸 궤적 0 / cup_2 until lift 14.2 s (예상 13.3) → 닫은 뒤 holding_object true (0.42), 접기 /
+plate_1 전체 (보여주기·되놓기) 31.9 s → 판정 null + 값 기록 / 빈손 → false (-0.14) / 실행 중 stop → code 4, 거꾸로 접기 / stop 두 번 → 그 자리 /
+경보 중 거부, 실행 중 47 °C → 멈춤 후 접기 / hold_s 2 → 자동 접기 / ROS `/ts/arm/traj` → result·status.last_result 같은 id, timeout_s 4 → 멈추고 접기 /
+녹화 (가짜 MJPEG 서버) 12.1 s 360 프레임, action = controller reference → `rec_to_lerobot.py` 로 v2.1 변환 OK.
+가짜 팔이라 FK 의 바닥·몸통 검사가 실물 물체(식기함·식탁)와 부딪힘을 막는지는 시험하지 못했다 (식기함·식탁은 검사에 없음).
+
 ## 8. 실물 첫 시험 (2026-11-16 12:20~12:40, LIMO + OMX-F, 팀장 입회)
 - 준비: `omx_soft_start.py` 팔로워 모터 6개 오류 0, 한계 안 (리더 보드는 안 꽂음 → 스크립트 뒤쪽 리더 비교에서 멈춤, 팔로워만 쓸 때는 무시해도 됨. 컨테이너에서 `source /root/ros2_ws/install/setup.bash` 해야 `dynamixel_sdk` 가 보임).
   `rmw_zenohd` + `omx_f_follower_ai.launch.py` 를 `docker exec -d` 로 켬 → 드라이버는 **Fast DDS, 도메인 0** 으로 떴고 (`.bashrc` 를 안 읽어서), 데몬이 그 값을 복사해 `src: controller_state`, `arm_subscribers: 1`, 상태 나이 0.008 s.
@@ -220,6 +232,7 @@ ROS 입구는 std_msgs 만 쓴다 — 팔 컨테이너(Jazzy)에는 `ts_interfac
 | 토픽 | 방향 | 타입 | 내용 |
 |---|---|---|---|
 | `/ts/arm/run` | MCP → 데몬 | `std_msgs/String` | JSON 문자열 `{"id", "seq", "timeout_s"(선택), "scale"(선택), "tol"(선택)}` |
+| `/ts/arm/traj` | MCP → 데몬 | `std_msgs/String` | JSON 관절값 목록 따라가기 / 미리 만든 시퀀스 (9-5, 11/18). 결과는 `/ts/arm/result` |
 | `/ts/arm/stop` | MCP → 데몬 | `std_msgs/Empty` | 지금 run 을 멈추고 지금 자세 유지 (소켓 `stop` 과 같음) |
 | `/ts/arm/result` | 데몬 → MCP | `std_msgs/String` | JSON: 소켓 응답 + `id`, `why`, `timeout_s`, `est_s`, `warnings` |
 | `/ts/arm/status` | 데몬 → MCP | `std_msgs/String` | JSON, 1초에 한 번: 소켓 `status` 응답 (`busy`, `lock_reasons`, `grip_goal`, `alarm`, `ros_run_id` ...) |
@@ -258,24 +271,28 @@ ros2 topic echo /ts/arm/result
 
 ### 9-3. 팔용 rosbridge (LIMO 의 `physical_ai_server` 컨테이너, 포트 9092)
 `physical_ai_server` 컨테이너는 Jazzy, host 네트워크이고 rosbridge 가 설치돼 있다. **허용 목록(glob)** 으로 데몬 입구와 관절 상태만 연다.
-LIMO 호스트 셸에서:
+시작 스크립트는 저장소 `scripts/rb9092.sh` (데스크탑에 예전 사본이 없어 새로 만듦, 11/18). `deploy_arm_daemon.sh` 가 LIMO `~/ts_sense/rb9092.sh` 와
+컨테이너 `/root/rb9092.sh` 로 복사한다. LIMO 호스트 셸에서:
 ```bash
-docker exec -d physical_ai_server bash -c "source /opt/ros/jazzy/setup.bash && \
-  ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=9092 \
-  topics_glob:=\"['/ts/arm/*', '/joint_states', '/dynamic_joint_states']\" \
-  services_glob:=\"['/rosapi/*']\""
+docker exec -e RB_RMW=rmw_fastrtps_cpp -e RB_DOMAIN=0 physical_ai_server bash /root/rb9092.sh start   # status / log / stop
 ```
-- `topics_glob` 에 `/leader/joint_trajectory`, `/arm_controller/*` 를 **넣지 않는다**. 넣으면 MCP 가 데몬을 건너뛰고 팔을 직접 움직일 수 있다.
-  (만약 rosbridge 가 그 토픽에 퍼블리셔를 만들면 데몬 잠금 1번 "팔 토픽에 다른 퍼블리셔" 에 걸려 데몬 run 이 거부된다.)
+- 허용 토픽: `['/ts/arm/*', '/joint_states', '/dynamic_joint_states', '/arm_controller/controller_state']`. `/ts/arm/*` 에 새 입구 `/ts/arm/traj` 가 들어 있어
+  목록을 바꿀 필요는 없었다. `/leader/*`(팔 명령 토픽)와 `/arm_controller/joint_trajectory` 는 **넣지 않는다**. 넣으면 MCP 가 데몬을 건너뛰고 팔을 직접 움직일 수 있다
+  (만약 rosbridge 가 그 토픽에 퍼블리셔를 만들면 데몬 잠금 1번 "팔 토픽에 다른 퍼블리셔" 에 걸려 데몬 run 이 거부된다).
+  **주의: rosbridge 는 막힌 토픽에 publish 해도 MCP 에 "success" 를 돌려준다** (11/17 확인). 그래서 보낸 명령이 실제로 갔는지는 반드시 `/ts/arm/result`
+  (또는 `/ts/arm/status` 의 `last_result.id`) 로 본다.
 - `services_glob` 은 ROS MCP 가 토픽 목록 등을 묻는 `rosapi` 서비스만 연다. 비워 두면 버전에 따라 **모든 서비스가 열릴 수 있다**
   (rosbridge `ros2` 브랜치 소스: 빈 글 `""` = 거르지 않음, `"[]"` = 모두 막음 —
   [rosbridge_websocket.py `parse_glob_string`](https://github.com/RobotWebTools/rosbridge_suite/blob/ros2/rosbridge_server/scripts/rosbridge_websocket.py)).
-  컨테이너에 설치된 rosbridge 버전에서 같은지는 **확인 필요** (`ros2 pkg xml rosbridge_server | grep version`).
-- rosbridge 는 데몬·팔 드라이버와 **같은 RMW·`ROS_DOMAIN_ID`** 여야 `/ts/arm/*` 가 보인다 (2절 "RMW·도메인 확인"; 11/16 실물은 Fast DDS·도메인 0).
-  위 `bash -c` 는 `.bashrc` 를 안 읽으므로, 드라이버와 다르면 `-e RMW_IMPLEMENTATION=... -e ROS_DOMAIN_ID=...` 를 붙인다.
-- 9092 포트는 Tailscale 로 데스크탑에서 닿는다. 데몬 소켓(47800)과 달리 밖에서 열리므로 **시연 때는 rosbridge 도 끈다**
-  (`docker exec physical_ai_server pkill -f rosbridge_websocket` — 이 컨테이너의 다른 rosbridge 를 쓰고 있지 않은지 먼저 확인).
-- 데스크탑 Claude Code 의 ROS MCP 를 `ws://100.74.196.60:9092` 로 연결한다 (`connect_to_robot`).
+  `params_glob` 은 `[]` (모두 막음). 컨테이너에 설치된 rosbridge 버전에서 같은지는 **확인 필요** (`ros2 pkg xml rosbridge_server | grep version`).
+- `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` 를 스크립트가 넣는다 (컨테이너끼리 Fast DDS 공유 메모리로 붙으면 메시지가 안 오는 문제, 11/17).
+- rosbridge 는 데몬·팔 드라이버와 **같은 RMW·`ROS_DOMAIN_ID`** 여야 `/ts/arm/*` 가 보인다 (2절; 11/16 실물은 Fast DDS·도메인 0). `deploy_arm_daemon.sh` 는
+  드라이버 프로세스 환경에서 값을 읽어 `RB_RMW`·`RB_DOMAIN` 으로 넘긴다.
+- 끄기는 PID 파일의 프로세스 그룹만 (이름으로 죽이지 않음 — 이 컨테이너의 다른 rosbridge 를 건드리지 않게). 9092 포트는 Tailscale 로 데스크탑에서 닿으므로
+  **시연 때는 rosbridge 도 끈다** (`rb9092.sh stop` 또는 `deploy_arm_daemon.sh stop`).
+- 데스크탑 Claude Code 의 ROS MCP 를 `ws://100.74.196.60:9092` 로 연결한다 (`connect_to_robot ip=100.74.196.60 port=9092`).
+- `/ts/arm/result` 는 마지막 1개를 남겨 두는(transient local) 발행이다 — publish 뒤에 subscribe 해도 받게. rosbridge 가 그 QoS 로 구독하는지는 **확인 필요**라서
+  못 받으면 `/ts/arm/status` 의 `last_result` (`id`, `ok`, `code`, `why`, `holding_object`, `grip_pos`, `fold`) 를 본다.
 
 ### 9-4. 온도/오류 경보 (팀장 결정 11/17)
 **규칙**: 시도마다 멈춰서 온도를 읽지 않는다. 데몬이 `/dynamic_joint_states` 를 계속 보고 있다가 **넘을 때만** 멈추고 알린다.
@@ -300,6 +317,144 @@ docker exec -d physical_ai_server bash -c "source /opt/ros/jazzy/setup.bash && \
   - 참고: `Hardware Error Status` 를 state_interface 로 넣으면 드라이버(`dynamixel_hardware_interface` `CheckError`)도 그 값을 읽어 오류 로그를 낸다.
 - 다른 이름으로 오면 설정만 바꾼다: `alarm_topic`, `temp_interfaces`, `hw_error_interfaces` (`ARMD_TEMP_INTERFACES="Present Temperature,..."` — 이름에 빈칸이 있어 쉼표로만 나눈다).
 - 경보 기능 끄기: `ARMD_ALARM_TOPIC=` (빈 값).
+
+### 9-5. traj: 관절값 목록 따라가기 (2026-11-18)
+**결론**: `/ts/arm/traj` (std_msgs/String JSON, 소켓은 `{"cmd": "traj", ...}`, `arm_cli.py traj '<JSON>'`) 로 웨이포인트 목록을 보내면,
+데몬이 **전부 검사한 뒤에만** 움직이고 **끝은 항상 접는다**. 결과는 `run` 과 같은 `/ts/arm/result` (같은 `id`). 기존 `run` 의 `seq` 문법과 섞지 않으려고
+`/ts/arm/run` 의 id 로 나누지 않고 토픽을 따로 열었다 (rosbridge 허용 목록 `/ts/arm/*` 에 이미 들어 있음). 검사·계획 코드는 `scripts/arm_traj.py` (ROS 없음).
+
+요청 형식:
+```json
+{"id": "t1",
+ "waypoints": [{"q": [0.0, -1.2, 1.4, 1.2, 0.0], "t": 2.0},
+               {"q": [2.05, 0.66, -0.58, 1.26, 0.19], "g": 0.55, "tag": "pre"},
+               {"q": [2.06, 0.72, -0.49, 1.11, 0.19], "t": 1.0, "g": -0.14, "grip_t": 1.0, "tag": "grasp"},
+               {"q": [2.06, 0.67, -0.78, 1.45, 0.19], "t": 1.0, "check": true}],
+ "speed_scale": 0.3, "timeout_s": 60, "end": "fold", "hold_s": 0, "object": "cup", "record": false}
+```
+- 웨이포인트 = 팔을 `q` (joint1..5, rad) 로 `t` 초(`/ speed_scale`, 없으면 속도 한계 × 0.6 으로 계산) → 도착하면 `g` 가 있으면 그리퍼를 `g` 로
+  (`grip_t` 초, 없으면 그리퍼 속도 한계로) → `check: true` 면 잡음 판정 → `wait` 초 기다림. 그리퍼·check·wait 이 없는 연속 웨이포인트는 **궤적 하나**로 보내
+  중간에 서지 않는다 (도착 판정은 묶음 끝에서만).
+- 닫는 `g` (지금 그리퍼 목표보다 0.02 이상 작음) 뒤에는 0.3 s 뒤 그리퍼 위치로 잡음 판정을 한다 → `judgements` 목록과 마지막 판정 `holding_object` (true/false/null), `grip_pos`.
+- `end`: `"fold"` (기본) = 마지막 웨이포인트 → 접은 자세 `fold_q`. `"hold"` = `hold_s` (최대 10 s) 기다린 뒤 자동으로 접기 (리드 규칙: 팔을 뻗은 채로 기다리지 않는다).
+- 미리 만든 시퀀스: `{"id", "preset": "cup_2", "dx": 0.0, "dz": -0.01, "speed_scale": 0.3, "put_back": true, "until": "lift"}` (9-6).
+- `speed_scale`: 1.0 기본, 0.1~**1.0** (상한 근거: 아래 속도 한계가 사람 시범 속도 수준이고, 그보다 빠른 실물 동작은 시험한 적 없음). 웨이포인트의 `t` 와 그리퍼 시간을 나눈다 (`wait`·`hold_s` 는 안 나눔).
+- 시간 제한: 기본 = 예상 × 1.3 + 단계마다 1.5 s, 상한 `traj_timeout_max_s` **120 s** (run 의 30 s 와 다름 — traj 는 시간 제한이 지나면 그 자리 유지가 아니라
+  **스스로 접기** 때문. 미리 만든 시퀀스 전체를 speed_scale 0.3 으로 하면 88~114 s 다. 30 s 로 줄이려면 `until`·`put_back: false` 로 나눈다 → 리드 확인 필요).
+
+**검사** (하나라도 어기면 아무것도 안 보내고 `code 2`, `why` 에 이유):
+| 검사 | 값 | 출처·근거 |
+|---|---|---|
+| 관절 한계 | joint1 ±2.6047, joint2 -1.6843~1.6582, joint3 -1.5708~1.6751, joint4 -1.8224~1.5217, joint5 -3.1416~3.1401 | `omx_ik.LIMITS` = 실물 `omx_f.ros2_control.xacro` Min/Max Position Limit (11-02 수정: ID11 353~3743, ID12 min 950, ID14 860~3040), limo_omx_teleop.md |
+| 그리퍼 | -0.15 ~ 0.70 | 최대 = robot_io `gripper_open_max`; 최소 = 리더 그리퍼 offset -0.15 (텔레오퍼레이션에서 팔로워가 받는 가장 닫힌 명령), 시범 action 최소 -0.142 |
+| 관절 속도 | [1.5, 1.2, 1.5, 1.5, 1.5] rad/s | 실물 설정에는 쓸 만한 한계가 없다 (URDF velocity 4.8 = 모든 관절 같은 자리 표시 값, xacro Drive Mode 4 = 시간 기반 프로파일이라 Profile Velocity 50 은 '50 ms 안에'). 그래서 실물 시범 182개(컵 51·접시 58·수저 99, follower state)의 속도 99 백분위수 [1.72, 1.63, 1.72, 1.45, 1.17] 이하로, 어깨(ID12 과부하 기록)는 더 낮게 |
+| 관절 가속 | [6, 5, 6, 6, 4] rad/s² | 같은 시범의 가속 99 백분위수 [6.4, 8.8, 7.7, 6.4, 4.1] 이하. 웨이포인트에서 속도가 바뀌는 양 / 앞뒤 구간 평균 시간, 처음·끝·그리퍼 단계 앞뒤는 정지로 봄 |
+| 한 번의 점프 | 관절마다 1.3 rad / 구간 (지금 자세 → 첫 웨이포인트 포함) | 오타·엉뚱한 값 방지. 큰 이동은 중간 웨이포인트를 넣는다 |
+| 바닥 | 손끝·손목 z ≥ 바닥 + 3 cm | FK (`omx_ik.fk`, 손목은 같은 식). 바닥 = 기준점 아래 0.145 (environment.yaml) |
+| LIMO 몸통 | 몸통 상자 x -0.17~0.17, y -0.12~0.12 안에서는 z ≥ 0.07 | 상자 = AgileX LIMO 사양 322×220 mm 를 기준점 중심에 둔 값, 윗면 0.06 = 팔 받침 높이(추정) → **실측 확인 필요**. 접은 자세 손끝 z 0.076 이 통과 |
+| 경로 | 구간마다 중간 8점 FK (관절 공간 직선 = JTC 위치만 궤적의 보간) | 끝 접기 구간도 같은 검사 (통과 못 하면 접는 웨이포인트를 직접 넣으라고 거부) |
+| 경보·잠금·상태 | run 과 같음 (온도 45 °C·하드웨어 오류 비트면 거부) | 9-4, 5절 |
+| `hold_s` ≤ 10, `wait` ≤ 10, 웨이포인트 ≤ 60, `dx`·`dz` ≤ ±5 cm | | |
+
+**멈춤·경보·실패 뒤 접기**: 실행 중 `/ts/arm/stop` (또는 소켓 stop, 클라이언트 끊김, 시간 제한, 온도/오류 경보, 도착 실패) → 그 자리 유지 궤적으로 **즉시 멈춤**
+(`code 4`/`3`) → 0.5 s 뒤 **지나온 웨이포인트를 거꾸로** (이미 검사한 구간의 역방향) → 시작 자세 → 접은 자세로 천천히 (속도 한계 × 0.5) 접는다.
+접는 동안은 경보로 다시 멈추지 않고 (경보 중에도 접는 쪽이 어깨 부하가 작다), **stop 은 멈춘다**. 멈춘 뒤 0.5 s 안에 stop 을 **한 번 더** 보내면
+접지 않고 그 자리에 둔다 (사람이 '정말 그대로 둬' 라고 할 때). 결과의 `fold` = `{done, path: direct|reverse, t_s, why}`.
+
+### 9-6. 미리 만든 직접 잡기 시퀀스 (`config/grasp_seqs/*.json`)
+`scripts/gen_grasp_seqs.py` 가 실물 시범의 **"쥔 순간" follower 관절값 중앙값** (observation.state — leader action 이 아님. 쥔 순간 = action 그리퍼 < 0.2 가 된
+프레임 + 9, `extract_demo_grasp.py` 와 같은 규칙) 으로 만든다. 다른 자세는 그 손끝에서 IK 로 올린 점이다 (손가락 방향 유지, 팔이 거의 다 펴져 안 닿으면 손 기울기를 조금 바꿈).
+순서: 접기 → 돌리기(접은 채 joint1·5) → 높이(+8 cm, 그리퍼 0.55 벌림) → **쥐기 직전 `pre`**(+3 cm) → **쥐기 `grasp`**(1 s, 닫기 -0.14, 판정) → 들기 `lift`(+6 cm, 판정)
+→ 웅크리기 → 앞 웅크리기 → **보여주기 `show`** (본체 카메라 앞, 2 s, 판정) → [되놓기: 거꾸로 → 쥔 자리 5 mm 위에서 벌림 → 위로 → 돌리기] → 접기.
+
+| 이름 | 시범 (n) | 쥐기 q (joint1..5) | 손끝 (x, y, z m) | 닫고 1 s 뒤 그리퍼 (최소/중앙/최대) |
+|---|---|---|---|---|
+| cup_1 | 11/16 컵 2~24 (23) | [2.4544, 0.948, -0.9817, 1.1014, 0.3129] | (-0.270, 0.214, 0.090) | 0.39 / 0.41 / 0.45 |
+| cup_2 | 11/16 컵 26~50 (25) | [2.0586, 0.7225, -0.4939, 1.1137, 0.1902] | (-0.146, 0.258, 0.061) | 0.38 / 0.40 / 0.45 |
+| plate_1 | 11/16 접시 0,4~29 (25) | [-1.2226, 0.4525, 0.3329, 0.273, -1.3668] | (0.078, -0.246, 0.021) | -0.06 / -0.03 / 0.07 |
+| plate_2 | 11/16 접시 30~57 (27) | [-1.9159, 0.5154, 0.1733, 0.2592, -1.9819] | (-0.108, -0.272, 0.035) | -0.06 / -0.03 / 0.03 |
+| chopsticks_1 | 11/17 수저 0~24 (25, 안쪽) | [1.3652, 0.5752, -0.836, 1.376, 0.0966] | (0.053, 0.299, 0.163) | -0.04 / -0.03 / -0.01 |
+| chopsticks_2 | 11/17 수저 25~49 (25) | [1.1167, 0.6811, -0.9679, 1.4404, -0.092] | (0.125, 0.276, 0.155) | -0.06 / -0.02 / 0.02 |
+| spoon_1 | 11/17 수저 50~72 (23, 바깥쪽) | [1.0477, 0.7302, -1.017, 1.3898, -0.135] | (0.148, 0.273, 0.152) | -0.03 / -0.03 / -0.01 |
+| spoon_2 | 11/17 수저 73~98 (26) | [0.8567, 0.7317, -1.0124, 1.1443, -0.036] | (0.213, 0.256, 0.167) | -0.03 / 0.01 / 0.02 |
+데이터: 컵·접시 `~/lerobot_data/raw1116b/omx_f_{cup,plate}_pick_black_1116`, 수저 `~/Downloads/hamin_1117/extracted/omx_f_11_17_2` (LeRobot v2.1, 데스크탑, 읽기만).
+뺀 시범·위치 구분은 `~/sim_grasp_positions_1117.yaml`·raw1116b 메모와 같다. 모든 시범 쥐기 joint2 가 한계 안이라 자르지 않았다 (11/17 재생의 -1.694 는 시작 자세).
+
+- 보여주기 q = [-0.0404, 0.6472, -0.0933, 0.1443, -0.0404] → 손끝 (0.32, -0.015, 0.06), 손 아래로 40°. 본체 색 카메라 (0.096, -0.015, 0.03), 정면 →
+  **카메라 앞 22.4 cm**, 화면 가운데 위쪽 (약 u 318, v 152). 카메라 위치 출처: `~/limo_ws/src/webots_ros2_limo/launch/robot_launch.py` 주석
+  ("same frames and chain as the real robot (wego/camera_tilt_launch.py, degree:=0)", camera_link = LIMO 몸체 메시의 카메라 블록 (0.096, 0.015, 0.03)) 과
+  `limo_sensors.py` `CAMERA_TFS` (color 는 camera_link 의 y -0.03), 내부 값 fx 490.9, cx 317.5, cy 217.4. **실물 wego `camera_tilt_launch.py` 의 degree·정적 TF 는
+  LIMO 를 켜고 읽기만 해서 확인 필요** (wego_ws 는 수정 금지).
+- 요청 인자: `dx` (팔 joint1 축에서 멀어지는 수평 +, m), `dz` (위 +) 가 `pre`·`grasp`·`lift`·`putback` 에 같이 적용된다 (IK, 손 기울기 유지가 먼저, 안 닿으면 ±0.3 안에서
+  조금 바꾸고 결과 `pitch_changes` 에 남김). 11/17 재생처럼 얕게 잡히면 `dz: -0.01` (1 cm 더 깊게), 너무 앞이면 `dx: -0.01`.
+- `until: "lift"` = 들기까지만 하고 끝 (접기). `put_back: false` = 되놓지 않고 쥔 채 접기 (손으로 빼 준다).
+  예상 시간 (speed_scale 1.0 / 0.3): 전체 29~38 s / 88~114 s, until lift 약 13 s / 36 s.
+- 잡음 판정: **컵만 기준 있음** (그리퍼 ≥ 0.30 = 잡음; 시범 0.38~0.46, 빈손 약 -0.06). 접시·수저는 시범 쥔 값이 -0.06~0.07 로 빈손(11/16 실물 -0.055,
+  텔레오퍼레이션 끝까지 쥐면 -0.06~-0.09)과 **겹쳐 그리퍼 위치만으로는 구분 못 함** → `holding_object: null` + 값 기록, **확인 필요** (9-9).
+- 다시 만들기: `~/lerobot-venv/bin/python scripts/gen_grasp_seqs.py` (pandas 필요) → `python3 scripts/arm_traj.py` (모든 시퀀스 검사, 속도 1.0·0.3).
+
+### 9-7. ROS MCP 사용 카드 (Claude 가 실물에서 잡기 시험할 때)
+**전제**: LIMO 연결 → `scripts/deploy_arm_daemon.sh` (9-8) → 리드가 옆에 있음 (리드 없으면 팔을 움직이지 않는다).
+
+1. 연결: `connect_to_robot(ip="100.74.196.60", port=9092)` → `subscribe_once(topic="/ts/arm/status", msg_type="std_msgs/msg/String", timeout=3)`.
+   `data` 의 JSON 에서 `src: controller_state`, `state_age_s` < 0.1, `busy: false`, `locked: false`, `alarm.state` (ok 또는 unknown), `q` ≈ 접은 자세 확인.
+2. 보내기 (publish_once 는 막혀도 "success" 라서 **결과로만** 판단):
+   ```
+   publish_once(topic="/ts/arm/traj", msg_type="std_msgs/msg/String",
+                msg={"data": "{\"id\": \"cup2-01\", \"preset\": \"cup_2\", \"speed_scale\": 0.3, \"until\": \"lift\"}"})
+   ```
+   직접 웨이포인트: `msg={"data": "{\"id\": \"w1\", \"waypoints\": [{\"q\": [0.0, -1.2, 1.4, 1.2, 0.0], \"t\": 2.0}], \"speed_scale\": 0.3}"}`
+   멈추기: `publish_once(topic="/ts/arm/stop", msg_type="std_msgs/msg/Empty", msg={})` (멈춘 뒤 스스로 접음, 0.5 s 안에 한 번 더 = 그 자리).
+3. 결과: `subscribe_once(topic="/ts/arm/result", msg_type="std_msgs/msg/String", timeout=<예상 시간 + 10>)` → `id` 가 같은지,
+   `ok`, `code` (0 성공 / 2 거부 / 3 실패 / 4 멈춤), `why`, `holding_object`, `grip_pos`, `judgements`, `fold.done`, `pitch_changes`, `warnings`.
+   못 받았으면 (rosbridge 가 남겨 둔 결과를 안 줄 때) `/ts/arm/status` 의 `last_result.id` 가 보낸 id 인지 본다. **id 가 안 바뀌었으면 명령이 안 간 것.**
+4. 본체 카메라로 직접 보기 (보여주기 자세 2 s 동안 — `until` 없이 보내거나 `until: "show"`):
+   `connect_to_robot(ip="100.74.196.60", port=9091)` (본체 rosbridge) → `subscribe_once(topic="/camera/color/image_raw", msg_type="sensor_msgs/msg/Image", expects_image="true", timeout=5)`
+   → `view_saved_image()` 로 Claude 가 손끝 사이에 물건이 있는지 본다 → 다시 `connect_to_robot(... port=9092)`.
+   토픽 이름 `/camera/color/image_raw` 는 시뮬(ts_bringup README)과 orbbec_camera 기본값 기준이고, wego teleop launch 의 실제 이름·압축 토픽 여부는 **확인 필요**
+   (`get_topics` 로 `/camera` 아래를 먼저 본다). MCP 연결이 하나라 9091 로 바꾼 동안에는 `/ts/arm/*` 가 안 보인다 → 보여주기 `wait` 2 s 안에 바꾸기 어렵다면
+   `end: "hold", hold_s: 8, until: "show"` 로 보내고 그 동안 본다 (8 s 뒤 자동 접기).
+5. **첫 실물 시험 순서** (리드 입회, arm_daemon.md 6절 + 리드 안전 규칙):
+   1. `deploy_arm_daemon.sh --dry` → MCP 로 시퀀스 하나를 보내 `code 0`·`dry: true`·검사 통과만 확인 (팔 안 움직임) → `deploy_arm_daemon.sh` (실제).
+   2. 물건 없이 `{"preset": "cup_2", "speed_scale": 0.3, "until": "pre"}` → 쥐기 직전 자세가 식기함·컵과 맞는지 손목 카메라·눈으로 본다.
+   3. 물건 놓고 `until: "lift"` (speed_scale **0.3** 부터) → `holding_object`·`grip_pos` (컵 0.38~0.46 기대). 얕게 잡히면 `dz` -0.01 씩, 앞뒤는 `dx`.
+   4. 잘 되면 `until` 없이 (보여주기·되놓기), 그다음 speed_scale 0.5 → 1.0.
+   5. **매 시도는 접기로 끝난다** (데몬이 강제). 다음 시도 전에 `status` 의 `q` 가 접은 자세인지 본다. 팔을 뻗은 채로 생각하지 않는다.
+   6. **30회마다 휴식** (토크 끄고 식힘, ID12 온도 확인 — 리드 규칙). 45 °C 경보가 켜지면 데몬이 거부·멈춤·접기를 한다 → 42 °C 이하로 식을 때까지 쉰다.
+      경보가 `unknown` 이면 (xacro 에 온도 인터페이스 없음, 9-4) 데몬이 온도를 모른다 → 30회마다 `dxl_read.py` 로 직접 읽는다.
+
+### 9-8. 배포 (`scripts/deploy_arm_daemon.sh`, 데스크탑에서)
+```bash
+table_setting_ws/src/ts_webots_sim/scripts/deploy_arm_daemon.sh --dry   # 처음: 올리기 + DRY 데몬 + rosbridge 9092 + 확인
+table_setting_ws/src/ts_webots_sim/scripts/deploy_arm_daemon.sh         # 실제 데몬으로 다시 켜기 (올리기 포함)
+table_setting_ws/src/ts_webots_sim/scripts/deploy_arm_daemon.sh check   # 확인만
+table_setting_ws/src/ts_webots_sim/scripts/deploy_arm_daemon.sh stop    # 시연 전: 데몬·rosbridge 9092 끄기
+```
+하는 일: Tailscale SSH 로 LIMO 에 닿는지 → `scripts`·`config` 를 LIMO `~/ts_sim` → `open_manipulator:/root/ts_sim` 에 덮어쓰기 → `rb9092.sh` 를 `~/ts_sense/`·`physical_ai_server:/root/`
+→ 컨테이너 python 으로 시퀀스 파일 검사 → **팔 드라이버(ros2_control_node)가 없으면 여기서 멈춤** (드라이버는 리드가 있을 때 사람이 켠다) →
+`arm_daemon.sh restart` → 드라이버의 RMW·도메인으로 `rb9092.sh start` → 데몬 status, `physical_ai_server` 에서 `/ts/arm/status` 한 번, 9092 포트.
+하지 않는 것: wego_ws 수정, apt/dpkg/pip, 이름으로 프로세스 죽이기 (각 스크립트의 PID 파일만).
+확인 순서: ① 출력의 `src: controller_state`, `arm_subscribers: 1`, `state_age_s` 0.0x ② `/ts/arm/status` 가 physical_ai_server 에서 보임 (안 보이면 RMW·도메인)
+③ 데스크탑 MCP `connect_to_robot` 9092 → `get_topics` 에 `/ts/arm/traj` 있음, `/leader/joint_trajectory` 없음 ④ 9-7 의 1번.
+
+### 9-9. 녹화 (`record: true`) 와 잡음 판정 합치기 (설계)
+**녹화 (구현, 가짜 팔로 시험)**: traj 에 `"record": true` (선택 `"task": "pick up one paper cup"`) 를 주면 실행~접기 동안 30 Hz 로
+손목 카메라 JPEG + follower 관절값 6개 (observation.state) + **보낸 follower 명령** 6개 (action = `/arm_controller/controller_state` 의 reference,
+즉 컨트롤러가 그 순간 모터에 보내는 값; 없으면 기억한 목표) 를 컨테이너 `/tmp/armd_rec/<날짜_id>/` 에 쓴다 (`scripts/arm_recorder.py`, 표준 라이브러리만 —
+팔 컨테이너에 pandas·ffmpeg 가 있는지 몰라서). 손목 카메라는 LIMO 호스트 `~/mjpeg_server.py` (:8090, `/dev/video2` 640x480) 를 컨테이너(host 네트워크)에서
+`rec_mjpeg_url` 로 읽는다 — **URL 경로 (`/stream.mjpg`) 는 mjpeg_server.py 에서 확인 필요**. 데스크탑으로 가져와
+`~/lerobot-venv/bin/python scripts/rec_to_lerobot.py <데이터셋> <녹화 폴더...>` 로 LeRobot **v2.1** (parquet + libx264 mp4 + meta, 11/16 데이터셋과 같은 모양) 로 바꾼다.
+데스크탑 lerobot 은 v3.0 이라 v2.1 을 바로 못 읽는다 (11/16 데이터와 같은 처지) — 학습 전에 v3.0 변환이 필요한지 **확인 필요**.
+
+**잡음 판정 세 가지 합치기 (설계, 자동 판정은 아직 없음)**:
+1. 그리퍼 위치 (구현): 닫은 뒤·들기 뒤·보여주기에서 `grip_pos`. 컵은 확실 (0.38~0.46 vs -0.06). 접시·수저는 빈손과 겹침 → 이것만으로는 null.
+2. 손목 카메라 (설계): 들기 전(쥐기 직전) 과 들기 뒤 손목 영상을 비교 — 손가락 사이 영역에 물건 색(종이컵 흰색, 젓가락 포장 주황·빨강)이 남아 있으면 잡음.
+   녹화를 켜면 같은 프레임이 이미 남으므로 나중에 이 비교로 기준을 정할 수 있다.
+3. 본체 카메라 (보여주기 자세): Claude 가 MCP 로 색 영상을 직접 본다 (9-7 4번, 지금 가능). 깊이 자동 판정은 손끝 주변 깊이 영역에서 가까운 화소 수를 빈손 기준과 비교하는 방식인데,
+   **Dabai 깊이 최소 거리 0.3 m** (`limo_sensors.py` DEPTH_MIN) 보다 보여주기 거리(0.22 m)가 가깝다. 0.3 m 이상은 팔이 다 펴져야 해서 (어깨 부하) 지금 자세로는 깊이를 못 쓴다 → 색 영상만, 깊이는 **확인 필요**.
+합치는 규칙 (제안): 컵 = 그리퍼만으로 판정. 접시·수저 = 그리퍼가 빈손 값(-0.06 근처)보다 확실히 크면(≥ 0.0, 기준은 실물 빈손 10회 측정 뒤) 잡음 후보 →
+손목 카메라 전후 비교 또는 본체 카메라 확인이 하나라도 "있음" 이면 잡음, 둘 다 "없음" 이면 빈손, 엇갈리면 사람에게 묻는다.
+그 전에 실물에서 빈손 닫기 10회·접시/수저 쥐기 10회의 `grip_pos` 를 모아 겹침을 다시 본다.
 
 ## 알려진 한계
 - 잠금은 **데몬과 같은 RMW·도메인에서 보이는 것**과 **같은 컨테이너 안 프로세스**만 안다. LIMO 호스트(Humble)·데스크탑에서 다른 RMW 로 도는 BT 는
