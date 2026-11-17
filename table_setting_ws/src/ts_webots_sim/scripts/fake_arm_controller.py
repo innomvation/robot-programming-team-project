@@ -19,6 +19,9 @@ JointTrajectory (FAKE_TOPIC, 기본 /leader/joint_trajectory = follower_ai) 를 
 - FAKE_GRIPPER_ACTION=1: 그리퍼는 GripperCommand 액션 /gripper_controller/gripper_cmd (omx_f.launch.py 흉내).
   팔 컨트롤러(5관절)와 따로라서 팔 궤적이 그리퍼를 안 건드린다. 막힘(stall)으로 끝난 goal 은 명령을 그대로 두고,
   취소되면 지금 실제 값을 명령으로 (GripperActionController cancel_callback → set_hold_position, "CANCEL" 출력)
+- FAKE_DJS=1: /dynamic_joint_states (control_msgs/DynamicJointState, 10 Hz) 에 관절 + gpio dxl11..dxl16 (Present Position/Velocity,
+  Present Temperature, Hardware Error Status, Present Load = raw 65497 (-39)). 온도·오류는 FAKE_MOTOR_FILE 의 줄
+  "dxl12 temp 50" / "dxl12 err 32" 로 바꾼다 (매번 다시 읽음, 기본 온도 30, 오류 0). 온도 경보 시험용
 받은 궤적마다 "RX n names=... T=... end=..." 를 찍는다 (시험이 개수와 마지막 목표를 본다).
 """
 import os
@@ -49,6 +52,8 @@ OBJ = float(E('FAKE_OBJECT')) if E('FAKE_OBJECT') else None
 GACT = E('FAKE_GRIPPER_ACTION', '0') == '1'
 FROM_DESIRED = E('FAKE_FROM_DESIRED', '0') == '1'
 CTRL = ARM if GACT else J        # arm_controller 관절
+DJS = E('FAKE_DJS', '0') == '1'
+MOTOR_FILE = E('FAKE_MOTOR_FILE', '')
 INIT = [float(v) for v in E('FAKE_INIT', '0.0,-1.0,1.3,0.6,0.0,0.55').split(',')]
 DT = 0.01
 
@@ -67,6 +72,9 @@ class Fake:
         self.n.create_subscription(JointTrajectory, TOPIC, self.on_traj, 10, callback_group=cb)
         self.pub_cs = self.n.create_publisher(JointTrajectoryControllerState, '/arm_controller/controller_state', 10)
         self.pub_js = self.n.create_publisher(JointState, '/joint_states', 10)
+        if DJS:
+            from control_msgs.msg import DynamicJointState
+            self.pub_djs = self.n.create_publisher(DynamicJointState, '/dynamic_joint_states', 10)
         if GACT:
             ActionServer(self.n, GripperCommand, '/gripper_controller/gripper_cmd', self.on_grip, callback_group=cb,
                          cancel_callback=self.on_cancel)
@@ -174,6 +182,33 @@ class Fake:
             else:
                 js.name, js.position = list(J), act
             self.pub_js.publish(js)
+        if DJS and self.k % 10 == 0:
+            self.pub_djs.publish(self.djs(stamp, act))
+
+    def djs(self, stamp, act):
+        from control_msgs.msg import DynamicJointState, InterfaceValue
+        temp, err = {}, {}
+        try:
+            with open(MOTOR_FILE) as f:
+                for line in f:
+                    a = line.split()
+                    if len(a) == 3:
+                        (temp if a[1] == 'temp' else err)[a[0]] = float(a[2])
+        except OSError:
+            pass
+        m = DynamicJointState()
+        m.header.stamp = stamp
+        for j, v in zip(J, act):
+            m.joint_names.append(j)
+            m.interface_values.append(InterfaceValue(interface_names=['position', 'velocity'], values=[v, 0.0]))
+        for i, v in zip(range(11, 17), act):
+            n = 'dxl%d' % i
+            m.joint_names.append(n)
+            m.interface_values.append(InterfaceValue(
+                interface_names=['Present Position', 'Present Velocity', 'Present Temperature', 'Hardware Error Status',
+                                 'Present Load'],
+                values=[v, 0.0, temp.get(n, 30.0), err.get(n, 0.0), 65497.0]))
+        return m
 
 
 def main():

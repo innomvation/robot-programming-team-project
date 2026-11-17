@@ -60,6 +60,9 @@ def s16(v):
     return i - 65536 if 32768 <= i < 65536 else i
 
 
+HW_ERR_BITS = {0x01: '입력 전압', 0x04: '과열', 0x08: '엔코더', 0x10: '전기 충격', 0x20: '과부하(Overload)'}   # XL430/XL330 Hardware Error Status(70)
+
+
 class RosClient:
     """ROS 입구 run 의 '클라이언트'. 연결 끊김을 알 수 없으므로 시간 제한(deadline)이 지나면 끊긴 것으로 본다."""
 
@@ -203,6 +206,15 @@ class ArmDaemon:
                 from rclpy.action import ActionClient
                 from control_msgs.action import GripperCommand
                 self.grip_client = ActionClient(self.node, GripperCommand, self.s['gripper_action'])
+        self.running = False       # 검사를 다 지나 단계를 실행 중 (경보 stop 은 이때만: 거부될 run 에 유지 궤적을 보내지 않게)
+        self.alarm_lock = threading.Lock()
+        self.motor = None          # (t, {이름: 온도 C}, {이름: 오류 비트}, {이름: {인터페이스: 값}}) — /dynamic_joint_states
+        self.temp_alarm = False    # 온도 경보 (temp_warn_c 이상에서 켜지고, temp_warn_c - temp_clear_margin_c 이하에서 꺼짐)
+        self.temp_hot = {}
+        self.hw_bad = {}
+        if self.d['alarm_topic']:
+            from control_msgs.msg import DynamicJointState
+            self.node.create_subscription(DynamicJointState, self.d['alarm_topic'], self._on_djs, 10)
         self.ros_run_id = None
         self.res_pub = self.stat_pub = None
         if self.d['ros_entry']:   # ROS 입구 (ROS MCP/rosbridge). 팔 명령 토픽은 열지 않고, 이 토픽들로 데몬에 부탁만 한다
@@ -280,6 +292,62 @@ class ArmDaemon:
             if c and GRIP in c[1] and now - c[1]['_gt'] <= float(self.d['max_state_age_s']):
                 return c[1][GRIP], c[1]['_gt']
         return None, None
+
+    # ------------------------------------------------------------------ 온도/오류 경보 (/dynamic_joint_states)
+    def _on_djs(self, m):
+        """모터 온도·Hardware Error Status 를 받는다. 이 인터페이스가 하나도 없으면 아무것도 안 함 (경보 = 모름).
+        경보가 켜져 있고 run 이 실행 중이면 stop (팀장 결정 11/17: 매번 읽지 말고 넘을 때만 멈추고 알림)."""
+        ti, ei, si = set(self.d['temp_interfaces']), set(self.d['hw_error_interfaces']), set(self.d['show_interfaces'])
+        temps, errs, show = {}, {}, {}
+        for name, iv in zip(m.joint_names, m.interface_values):
+            for k, v in zip(iv.interface_names, iv.values):
+                if k in ti:
+                    temps[name] = s16(v)
+                elif k in ei:
+                    errs[name] = int(round(float(v))) & 0xFFFF
+                elif k in si:
+                    show.setdefault(name, {})[k] = s16(v)
+        if not temps and not errs:
+            return
+        with self.alarm_lock:
+            self.motor = (time.monotonic(), temps, errs, show)
+        al = self.alarm_state()
+        if al['reasons'] and self.running and not self.cancel.is_set():
+            self.hold('경보: ' + ' / '.join(al['reasons']))
+
+    def alarm_state(self):
+        """state: ok / alarm / unknown (값이 안 옴 → run 을 막지 않음). 값이 끊겨도 이미 켜진 경보는 새 값이 올 때까지 유지."""
+        warn, clear = float(self.d['temp_warn_c']), float(self.d['temp_warn_c']) - float(self.d['temp_clear_margin_c'])
+        now = time.monotonic()
+        with self.alarm_lock:
+            m = self.motor
+            fresh = bool(m) and now - m[0] <= float(self.d['alarm_fresh_s'])
+            if fresh:
+                temps, errs = m[1], m[2]
+                if temps:
+                    mx = max(temps.values())
+                    if mx >= warn:
+                        self.temp_alarm = True
+                    elif mx <= clear:
+                        self.temp_alarm = False
+                    self.temp_hot = {n: t for n, t in temps.items() if t > clear} if self.temp_alarm else {}
+                else:
+                    self.temp_alarm, self.temp_hot = False, {}
+                self.hw_bad = {n: e for n, e in errs.items() if e} if self.d['stop_on_hw_error'] else {}
+            reasons = []
+            if self.temp_alarm:
+                reasons.append('온도 경보 %s (>= %.0f C, %.0f C 이하로 식으면 풀림)' % (
+                    ', '.join('%s %d C' % kv for kv in sorted(self.temp_hot.items())), warn, clear))
+            for n, e in sorted(self.hw_bad.items()):
+                bits = [t for b, t in HW_ERR_BITS.items() if e & b] or ['알 수 없는 비트']
+                reasons.append('하드웨어 오류 %s=0x%02X (%s) - 원인 제거 후 모터 재부팅' % (n, e, ', '.join(bits)))
+            if reasons and not fresh:
+                reasons = [r + ' [값 끊김, 마지막 값 기준]' for r in reasons]
+            return {'state': 'alarm' if reasons else ('ok' if fresh else 'unknown'), 'reasons': reasons,
+                    'age_s': None if m is None else round(now - m[0], 2),
+                    'temp_known': bool(m and m[1]), 'hw_error_known': bool(m and m[2]), 'temp_warn_c': warn,
+                    'temp_c': dict(m[1]) if m else {}, 'hw_error': dict(m[2]) if m else {},
+                    'other': dict(m[3]) if m else {}}
 
     # ------------------------------------------------------------------ 잠금
     def lock_reasons(self):
@@ -457,6 +525,9 @@ class ArmDaemon:
                 locks = self.lock_reasons()
                 if locks:
                     raise Refused('잠금: ' + ' / '.join(locks))
+                al = self.alarm_state()
+                if al['reasons']:
+                    raise Refused('경보: ' + ' / '.join(al['reasons']))
                 q, _, src, age = self.state()
                 if q is None or age > float(self.d['max_state_age_s']):
                     raise Refused('관절 상태가 없음/오래됨 (%s, %s s) - 팔 드라이버·RMW·ROS_DOMAIN_ID 확인' % (
@@ -466,8 +537,10 @@ class ArmDaemon:
                                   % self.arm_topic)
             self.cancel.clear()
             self.cancel_why = ''
+            self.running = True
             return self._run_steps(steps, scale, conn)
         finally:
+            self.running = False
             self.ros_run_id = None
             self.busy.release()
 
@@ -706,7 +779,7 @@ class ArmDaemon:
                 'q': None if q is None else [round(v, 4) for v in q], 'g': None if g is None else round(g, 4),
                 'grip_goal': self.grip_goal, 'zero_msgs_dropped': zd, 'enabled': self.enabled, 'busy': self.busy.locked(),
                 'locked': bool(locks), 'lock_reasons': locks,
-                'ros_entry': bool(self.d['ros_entry']), 'ros_run_id': self.ros_run_id,
+                'ros_entry': bool(self.d['ros_entry']), 'ros_run_id': self.ros_run_id, 'alarm': self.alarm_state(),
                 'last_result': None if self.last_result is None else {
                     k: self.last_result.get(k) for k in ('ok', 'code', 'total_s', 'fail')}}
 

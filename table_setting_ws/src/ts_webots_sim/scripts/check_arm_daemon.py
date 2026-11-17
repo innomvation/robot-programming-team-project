@@ -6,7 +6,8 @@ usage (ROS 2 Jazzy 를 source 한 셸에서):
 시험: 1 묶음 정상 완료 · 2 예전 방식(arm_seq.py + 확인 echo)과 시간 비교 · 3 클라이언트 왕복 · 4 손목 덜 감/허용 오차 ·
       5 0 메시지 섞임(controller_state 없이 joint_states 만) · 6 잠금 · 7 stop / 연결 끊김 / disable · 8 DRY_RUN · 한계 밖 거부 ·
       11 그리퍼 닫기가 막혀 일찍 넘어간 뒤 들기·stop 에도 그리퍼 '명령' 목표 -0.14 유지 (arm_joint) · 10 action 방식 + goal 취소 안 함 ·
-      12 ROS 입구 (/ts/arm/run·stop·result·status: 성공, 접은 자세 경고, busy 거부, stop, 시간 제한 stop, 상한 거부, ros2 topic pub)
+      12 ROS 입구 (/ts/arm/run·stop·result·status: 성공, 접은 자세 경고, busy 거부, stop, 시간 제한 stop, 상한 거부, ros2 topic pub) ·
+      13 온도/오류 경보 (/dynamic_joint_states 흉내: 모름이면 안 막음, 45 C 넘으면 거부·실행 중 stop, 식으면 풀림, 오류 비트)
 가짜 팔은 JTC 처럼 궤적에 없는 관절을 받은 순간의 명령값으로 채운다 (fake_arm_controller.py 머리말의 근거 링크).
 프로세스는 이 스크립트가 띄운 것만 PID 로 끈다.
 """
@@ -475,6 +476,71 @@ def main():
           '%.2f s (ros2 CLI 시작 포함)' % (time.monotonic() - t0))
     stop('roscli')
     home()
+
+    # ---- 13. 온도/오류 경보 (/dynamic_joint_states 의 Present Temperature, Hardware Error Status)
+    al = req({'cmd': 'status'})['alarm']
+    check('13a 경보 값이 안 오면 state=unknown, run 은 안 막음 (위 시험들이 그 상태로 통과)',
+          al['state'] == 'unknown' and not al['reasons'], str({k: al[k] for k in ('state', 'temp_known')}))
+    mf = os.path.join(LOG, 'motor13.txt')
+
+    def motor(text):
+        with open(mf, 'w') as f:
+            f.write(text)
+
+    def alarm_is(state):
+        return wait_for(lambda: req({'cmd': 'status'})['alarm']['state'] == state, 8, 0.1)
+
+    motor('')
+    start_fake(FAKE_DJS='1', FAKE_MOTOR_FILE=mf)
+    alarm_is('ok')
+    al = req({'cmd': 'status'})['alarm']
+    check('13b 값이 오면 state=ok, 온도 읽음, raw 65497 → -39 (부호 처리)',
+          al['state'] == 'ok' and al['temp_c'].get('dxl12') == 30 and al['other'].get('dxl12', {}).get('Present Load') == -39,
+          'dxl12 온도 %s, Present Load %s' % (al['temp_c'].get('dxl12'), al['other'].get('dxl12')))
+    home()
+    motor('dxl12 temp 50\n')
+    alarm_is('alarm')
+    n0 = rx()
+    code, r, _ = cli('run', 'A 1.0 [0.2,-0.6,0.3,0.3,0.0]')
+    check('13c 온도 50 C >= 45 → 새 run 이유와 함께 거부, 아무것도 안 보냄',
+          code == 2 and '온도 경보' in r.get('refused', '') and 'dxl12 50' in r.get('refused', '') and rx() == n0,
+          r.get('refused', ''))
+    motor('dxl12 temp 44\n')
+    time.sleep(1.0)
+    still = req({'cmd': 'status'})['alarm']['state']
+    motor('dxl12 temp 41\n')
+    cleared = alarm_is('ok')
+    code, r, _ = cli('run', 'A 1.0 %s' % HOME_Q)
+    check('13d 44 C 는 아직 경보 (되풀이 방지 3 C), 42 C 이하로 식으면 풀리고 run 됨',
+          still == 'alarm' and cleared and code == 0, '44 C: %s' % still)
+    p = subprocess.Popen([PY, os.path.join(HERE, 'arm_cli.py'), '--addr', ADDR, '--json', 'run', 'A 6.0 [0.8,-0.2,0.4,0.2,0.0]'],
+                         env=ENV, stdout=subprocess.PIPE, text=True)
+    time.sleep(2.0)
+    motor('dxl12 temp 46\n')
+    out, _ = p.communicate(10)
+    r = json.loads(out.strip().splitlines()[-1])
+    time.sleep(0.5)
+    q1 = req({'cmd': 'status'})['q']
+    time.sleep(1.0)
+    drift = max(abs(a - b) for a, b in zip(q1, req({'cmd': 'status'})['q']))
+    check('13e 실행 중 온도가 넘으면 stop (code 4, 이유에 온도), 그 뒤 안 움직임',
+          r['code'] == 4 and '온도 경보' in r['fail']['why'] and drift < 0.02 and abs(q1[0] - 0.8) > 0.2,
+          '%s, 변화 %.4f' % (r['fail']['why'][:60], drift))
+    motor('')
+    alarm_is('ok')
+    motor('dxl12 err 32\n')
+    alarm_is('alarm')
+    code, r, _ = cli('run', 'A 1.0 %s' % HOME_Q)
+    ok1 = code == 2 and '0x20' in r.get('refused', '') and '과부하' in r.get('refused', '')
+    motor('')
+    cleared = alarm_is('ok')
+    code2, _, _ = cli('run', 'A 1.0 %s' % HOME_Q)
+    check('13f Hardware Error Status 0x20 (과부하) → 거부, 0 으로 돌아오면 다시 됨', ok1 and cleared and code2 == 0,
+          r.get('refused', ''))
+    stop('fake')
+    stale = wait_for(lambda: req({'cmd': 'status'})['alarm']['state'] == 'unknown', 8, 0.2)
+    check('13g 경보 값이 끊기면 (경보가 꺼져 있었으면) unknown 으로', stale)
+    start_fake()
 
     # ---- 10. 그리퍼 action 방식 (omx_f.launch.py: arm_controller 5관절 + GripperCommand 액션)
     stop('daemon')

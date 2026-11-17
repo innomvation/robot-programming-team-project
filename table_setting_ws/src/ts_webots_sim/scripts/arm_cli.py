@@ -129,7 +129,8 @@ def main(argv):
     elif args[0] == 'status':
         keys = ['alive', 'uptime_s', 'mode', 'dry', 'rmw', 'domain', 'arm_topic', 'arm_subscribers', 'gripper', 'scale',
                 'tol', 'src', 'state_age_s', 'age_controller_state_s', 'age_joint_states_s', 'q', 'g',
-                'zero_msgs_dropped', 'enabled', 'busy', 'locked', 'lock_reasons', 'last_result']
+                'zero_msgs_dropped', 'enabled', 'busy', 'locked', 'lock_reasons', 'alarm', 'ros_entry', 'ros_run_id',
+                'last_result']
         print('\n'.join('%s: %s' % (k, r.get(k)) for k in keys))
     else:
         print(json.dumps(r, ensure_ascii=False))
