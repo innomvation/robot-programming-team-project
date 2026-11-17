@@ -13,7 +13,7 @@
 
 환경 변수: SCEN_TASKS (예 "cup:1" = 컵을 자리 1 에만, 비우면 8개 전체), SCEN_TOPSHOT (시작 때 위에서 본 캡처 png),
   SCEN_SHOT_ONLY=1 (캡처만 하고 끝), SCEN_MOVIE (mp4 경로, 1280x720), SCEN_MOVIE_ACCEL (기본 1), SCEN_RESULT (결과 txt),
-  SCEN_FOLLOW=1 (화면이 LIMO 를 따라감, 기본 1)
+  SCEN_FOLLOW=1 (화면이 LIMO 를 따라감, 기본 1), SCEN_VIEW (고정 화면 "ex,ey,ez,tx,ty,tz")
 """
 import math
 import os
@@ -193,7 +193,17 @@ def look_at(eye, tgt):
     return rot_to_axis_angle(R)
 
 
+FIXED_VIEW = os.environ.get('SCEN_VIEW', '')   # "눈x,눈y,눈z,보는x,보는y,보는z": 고정 화면 (영상용 전체 보기). 비우면 LIMO 를 따라감
+
+
 def view_step():
+    if FIXED_VIEW:
+        if cam['p'] is None:
+            v = [float(a) for a in FIXED_VIEW.split(',')]
+            cam['p'] = v[3:]
+            view.getField('position').setSFVec3f(v[:3])
+            view.getField('orientation').setSFRotation(look_at(v[:3], v[3:]))
+        return
     if not FOLLOW:
         return
     lp = limo.getPosition()
@@ -266,7 +276,7 @@ def grip(g, T):
 
 
 # ------------------------------------------------------------------ 주행 (11/18: 빠르게 + 주차 맞추기 횟수·시간 제한)
-# 경로는 scenario_layout.plan_leg (곡선, 앞/뒤, 속도 계획). 여기서는 순수 추종(pure pursuit)으로 따라가고
+# 경로는 scenario_layout.plan_leg (곡선, 앞/뒤, 속도 계획). 여기서는 경로 곡률 앞먹임 + 방향·옆 오차 되먹임으로 따라가고
 # 매 스텝 가는 쪽(뒤로 갈 땐 뒤) 3 cm 앞의 몸 자리가 식기함·식탁·벽·바닥 끝과 겹치는지 본다.
 DEBUG = os.environ.get('SCEN_DEBUG') == '1'
 STOPS = []
@@ -285,6 +295,10 @@ def follow(seg, t_limit, dock_s=None):
     ue = (math.cos(te), math.sin(te))
     dt = DT / 1000.0
     i, v = 0, 0.0
+    KAP = []
+    for k in range(n):
+        j0, j1 = max(0, k - 3), min(n - 1, k + 3)
+        KAP.append(math.radians(L.wrap_deg(pts[j1][2] - pts[j0][2])) / max(S[j1] - S[j0], 1e-6))
     t_end = sup.getTime() + t_limit
     while True:
         x, y, yaw = limo_pose()
@@ -307,27 +321,23 @@ def follow(seg, t_limit, dock_s=None):
             return 'timeout'
         vt = min(VL[i], max(VP[i], 0.03), math.sqrt(2 * A_DEC * max(rem, 0.0)) + 0.008)
         v = min(vt, v + A_ACC * dt) if vt > v else max(vt, v - 2 * A_DEC * dt)
-        Ld = max(0.06, min(0.20, 0.06 + 0.28 * v))
-        j = i
-        while j < n - 1 and S[j] - S[i] < Ld:
-            j += 1
-        if S[j] - S[i] >= Ld:
-            tgt = pts[j]
-        else:
-            ex = Ld - (S[-1] - S[i])
-            tgt = (end[0] + ex * ue[0], end[1] + ex * ue[1])
         hv = math.radians(yaw) + (0.0 if d > 0 else math.pi)
-        dx, dy = tgt[0] - x, tgt[1] - y
-        xl = math.cos(hv) * dx + math.sin(hv) * dy
-        yl = -math.sin(hv) * dx + math.cos(hv) * dy
         if seg['kind'][i] in ('dock', 'appr'):
             # 마지막 곧게 들어가기 (식탁·식기함 옆을 지나는 곧은 길 전체): 끝 직선에 대한 옆 오차·방향 오차로 (순수 추종보다 빨리 1 cm·2도 안으로 모인다)
             cross = -(x - end[0]) * ue[1] + (y - end[1]) * ue[0]
             herr = math.atan2(math.sin(te - hv), math.cos(te - hv))
             w = max(-0.6, min(0.6, 3.0 * herr - 10.0 * cross))
         else:
-            kap = 2 * yl / max(xl * xl + yl * yl, 1e-6)
-            w = max(-L.W_MAX, min(L.W_MAX, kap * max(v, 0.03)))
+            # 곡선: 경로 곡률로 미리 돌리고(앞먹임) + 가까운 경로 점 기준 방향·옆 오차로 고친다.
+            # (순수 추종만 쓰면 굽은 곳 안쪽으로 4~5 cm 파고들어 식탁 옆 충돌 확인에 걸렸다)
+            jp = i
+            while jp < n - 1 and S[jp] - S[i] < v * 0.08:     # 명령 지연(제어 25 Hz) 만큼 앞 점
+                jp += 1
+            th = math.radians(pts[jp][2]) + (0.0 if d > 0 else math.pi)
+            cross = -(x - pts[i][0]) * math.sin(th) + (y - pts[i][1]) * math.cos(th)
+            herr = math.atan2(math.sin(th - hv), math.cos(th - hv))
+            w = KAP[jp] * v + 2.5 * herr - 6.0 * cross
+            w = max(-L.W_MAX, min(L.W_MAX, w))
         ahead = (x + 0.03 * math.cos(hv), y + 0.03 * math.sin(hv), yaw)
         hit = L.blocked(ahead, 0.0)
         if hit and not L.blocked((x, y, yaw), 0.0):
