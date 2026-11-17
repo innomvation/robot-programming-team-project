@@ -27,6 +27,17 @@ renderingDevicePerspectives: LIMO:wrist_camera;0;0.601563;0;0
 ''')
 
 
+# 창을 최소화한 채로 띄우기 (11/18 리드: 화면에 안 뜨게, 렌더링은 켜 둠 -> 영상은 그대로). SCEN_MINIMIZE=0 이면 보통 창
+if os.environ.get('SCEN_MINIMIZE', '1') == '1':
+    _CS = _wl._ConditionalSubstitution
+
+    def _cond(condition=None, false_value='', true_value=''):
+        if false_value == '--minimize':
+            return '--minimize'
+        return _CS(condition=condition, false_value=false_value, true_value=true_value)
+    _wl._ConditionalSubstitution = _cond
+
+
 def generate_launch_description():
     port = os.environ.get('WEBOTS_PORT', '1234')
     world = os.environ.get('WEBOTS_WORLD', os.path.join(S, 'worlds', 'generated', 'scenario_2seat.wbt'))

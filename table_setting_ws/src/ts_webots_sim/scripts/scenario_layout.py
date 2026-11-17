@@ -362,14 +362,15 @@ def plan_place(item, k, t, seat, pose, pk):
 
 # ---------------------------------------------------------------- 주행 계획 (11/18 팀장: 시간 최우선)
 # 한 구간 = [곧게 빠지기] + 베지어 곡선 1개 (또는 앞뒤를 한 번 바꾸는 점을 낀 곡선 2개) + [자리 앞 30 cm 곧게 들어가기].
-#   - 넓은 곳은 0.5 m/s 직진·1.0 rad/s 회전 (실물 LIMO 최대 1 m/s: AgileX LIMO 사양서, 그 절반), 가감속 0.5 m/s^2
-#   - 식기함·식탁에서 30 cm 안(LIMO 바닥 사각형 기준)은 0.15 m/s, 마지막 곧게 들어가기는 0.12 m/s
+#   - 넓은 곳은 1.0 m/s 직진·2.0 rad/s 회전 (실물 LIMO 최대 1 m/s: AgileX LIMO 사양서), 가감속 1.0 m/s^2
+#   - 식기함·식탁에서 30 cm 안(LIMO 바닥 사각형 기준)은 0.3 m/s, 마지막 곧게 들어가기는 0.25 m/s
 #   - 곡선으로 이어 가서 제자리 돌기를 없앤다. 후보 경로를 여러 개 만들어 충돌 없는 것 중 예상 시간이 가장 짧은 것.
 # 예전 route() 는 항상 서쪽 줄(x = -1.41)을 거쳤다 -> 출발점(-0.40)에서 식기함(+0.30)으로 가는 첫 이동이
 # 1 m 후진으로 시작했다 (11/18 "처음 시작할 때 후진" 원인). 지금은 앞이 비면 곧장 앞으로 간다.
-V_FAST, W_MAX, A_MAX = 0.5, 1.0, 0.5
-W_PLAN = 0.6               # 곡선 속도 계획에 쓰는 회전 속도 (명령 한계 1.0 과의 차이는 따라가며 고치는 데 남겨 둠. 시뮬 4륜 미끄럼: 1.0 명령 -> 0.85)
-V_SLOW, V_DOCK = 0.15, 0.12
+V_FAST, W_MAX, A_MAX = 1.0, 2.0, 1.0     # 11/18 리드 "아주 빠르게": 실물 LIMO 최대 1 m/s (전: 0.5 m/s·1.0 rad/s·0.5 m/s^2)
+A_LAT = 0.8                # 곡선 옆 가속도 한계 (m/s^2, 4륜 미끄럼 줄이기)
+W_PLAN = 1.3               # 곡선 속도 계획에 쓰는 회전 속도 (명령 한계 1.0 과의 차이는 따라가며 고치는 데 남겨 둠. 시뮬 4륜 미끄럼: 1.0 명령 -> 0.85)
+V_SLOW, V_DOCK = 0.30, 0.25               # 같은 요청 (전: 0.15·0.12)
 SLOW_DIST = 0.30
 DOCK_LEN = 0.30
 APPROACH_CLEAR = 0.10     # 곧게 들어가기 시작점의 LIMO 바닥 사각형 ↔ 식탁·식기함 최소 거리
@@ -458,6 +459,9 @@ def _merge(segs):
     for s in segs:
         if s is None or len(s['pts']) < 2:
             continue
+        if s['dir'] == 0:          # 제자리 돌기 조각은 따로
+            out.append(s)
+            continue
         if out and out[-1]['dir'] == s['dir']:
             out[-1]['pts'] += s['pts'][1:]
             out[-1]['kind'] += s['kind'][1:]
@@ -478,7 +482,8 @@ def profile(seg):
         j0, j1 = max(0, i - 2), min(n - 1, i + 2)
         ds = S[j1] - S[j0]
         dyaw = abs(math.radians(wrap_deg(pts[j1][2] - pts[j0][2])))
-        v = V_FAST if ds < 1e-6 else min(V_FAST, W_PLAN / max(dyaw / ds, 1e-6))
+        kap = dyaw / ds if ds > 1e-6 else 0.0
+        v = min(V_FAST, W_PLAN / max(kap, 1e-6), math.sqrt(A_LAT / max(kap, 1e-6)))   # 회전 속도·옆 가속도 한계
         if seg['kind'][i] == 'dock':
             v = min(v, V_DOCK)
         elif clearance(pts[i]) < SLOW_DIST:
@@ -517,6 +522,22 @@ def _seg_free(seg, margin=PATH_MARGIN, step=2, curve=False):
     return True
 
 
+REV_FREE, REV_PENALTY = 0.30, 2.0   # 후진은 30 cm 까지는 그대로, 넘는 부분은 시간 x2 로 쳐서 전진 경로가 고르게 (라이다·깊이 카메라가 앞을 봄)
+W_ROT = 2.0                         # 넓은 곳 제자리 돌기 (rad/s)
+
+
+def rot_time(y0, y1):
+    a = abs(math.radians(wrap_deg(y1 - y0)))
+    return a / W_ROT + 0.5          # 가감속 몫
+
+
+def sweep_free(p, yaw, margin=0.02):
+    """p 자리에서 yaw 까지 제자리로 돌 때 몸이 장애물에 안 닿는지 (5도 간격)."""
+    dy = wrap_deg(yaw - p[2])
+    n = max(1, int(abs(dy) / 5))
+    return all(not blocked((p[0], p[1], p[2] + dy * i / n), margin) for i in range(n + 1))
+
+
 def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
     """start → goals 중 하나 (자세 x, y, yaw도). 반환 {'segs': [...], 'time': s, 'goal': 자세, 'dock_s': 마지막 조각에서 곧게 들어가기 시작 거리}.
     후보: 빠지기(앞/뒤, 길이 leads) x 들어가기(앞/뒤) x 곡선 손잡이 길이, 앞뒤가 다르면 바꾸는 점(격자) 하나."""
@@ -552,10 +573,20 @@ def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
     def consider(segs, g):
         nonlocal best
         m = _merge(segs)
-        T = sum(profile(s)['time'] for s in m) + CUSP_T * (len(m) - 1)
-        if best is None or T < best['time']:
+        T = CUSP_T * (len(m) - 1)
+        cost = 0.0
+        for s_ in m:
+            if s_['dir'] == 0:
+                s_['time'] = rot_time(s_['from'], s_['to'])
+            else:
+                profile(s_)
+                if s_['dir'] < 0 and s_['S'][-1] > REV_FREE:   # 후진 벌점: 30 cm 넘는 부분의 시간을 두 배로 친다
+                    cost += (REV_PENALTY - 1.0) * s_['time'] * (s_['S'][-1] - REV_FREE) / s_['S'][-1]
+            T += s_['time']
+        cost += T
+        if best is None or cost < best['cost']:
             last = m[-1]
-            best = {'segs': m, 'time': T, 'goal': g, 'dock_s': last['S'][-1] - DOCK_LEN}
+            best = {'segs': m, 'time': T, 'cost': cost, 'goal': g, 'dock_s': last['S'][-1] - DOCK_LEN}
 
     # 1) 앞뒤를 바꾸지 않는 곡선
     for g, s0, s1, a, lead, L0, pre, dock in cands:
@@ -566,11 +597,29 @@ def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
             consider([lead, dock], g)
             continue
         for k in (0.3, 0.45, 0.6):
-            if best and (d / V_FAST + DOCK_LEN / V_DOCK) > best['time']:
+            if best and (d / V_FAST + DOCK_LEN / V_DOCK) > best['cost']:
                 break
             bz = _seg_bezier(L0, pre, s0, k * d, k * d)
             if _seg_free(bz, curve=True):
                 consider([lead, bz, dock], g)
+    # 1b) 곧게 빠진 뒤(식기함·식탁에서는 후진 허용) 넓은 곳에서 제자리 돌기 -> 앞으로 곡선 -> 앞으로 들어가기 (11/18 리드: 긴 이동은 전진)
+    for g, s0, s1, a, lead, L0, pre, dock in cands:
+        if s1 != 1:
+            continue
+        for yaw in range(-180, 180, 15):
+            R = (L0[0], L0[1], float(yaw))
+            if abs(wrap_deg(yaw - L0[2])) < 10 or not sweep_free(L0, yaw):
+                continue
+            d = math.dist(R[:2], pre[:2])
+            lb = rot_time(L0[2], yaw) + d / V_FAST + DOCK_LEN / V_DOCK + (a / V_SLOW if a else 0.0)
+            if best and lb > best['cost']:
+                continue
+            rot = {'dir': 0, 'from': L0[2], 'to': float(yaw), 'pts': [L0, R], 'kind': ['rot', 'rot']}
+            for k in (0.3, 0.45):
+                bz = _seg_bezier(R, pre, 1, k * d, k * d)
+                if _seg_free(bz, curve=True):
+                    consider([lead, rot, bz, dock], g)
+                    break
     if not cusp:
         return best
     # 2) 앞뒤를 한 번 바꾸는 곡선 (바꾸는 점 M: 격자). 아래쪽 시간 추정이 지금 최선보다 작은 것만 계산
@@ -591,7 +640,7 @@ def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
             tries.append((lb, c, M))
     tries.sort(key=lambda r: r[0])
     for lb, c, M in tries[:4000]:
-        if best and lb > best['time']:
+        if best and lb > best['cost']:
             break
         g, s0, s1, a, lead, L0, pre, dock = c
         d1, d2 = math.dist(L0[:2], M[:2]), math.dist(M[:2], pre[:2])

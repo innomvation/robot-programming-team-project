@@ -238,7 +238,11 @@ ARM_BUSY = [0.0]      # 팔 궤적이 끝나는 시뮬 시각 (이동과 동시�
 ARM_SETTLE = 0.15     # 궤적 끝난 뒤 더 기다림 (s)
 
 
+ARM_SPEED = float(os.environ.get('SCEN_ARM_SPEED', '2.0'))   # 팔 동작 속도 배율 (11/18 리드 "팔도 아주 빠르게" 2.0). 실물 시범 속도보다 빠름
+
+
 def arm_send(T, qs):
+    T = T / ARM_SPEED
     msg = JointTrajectory()
     msg.joint_names = ARM_JOINTS
     for i, q in enumerate(qs):
@@ -258,7 +262,7 @@ def arm_wait():
 
 
 def arm_go(T, qs):
-    """팔 동작 (시간 T 는 계획 값 그대로 = 스케일 1.0). 앞 동작이 아직이면 끝날 때까지 기다린 뒤."""
+    """팔 동작 (시간 = 계획 값 / ARM_SPEED). 앞 동작이 아직이면 끝날 때까지 기다린 뒤."""
     yield from arm_wait()
     arm_send(T, qs)
     yield from arm_wait()
@@ -272,7 +276,7 @@ def arm_async(T, qs):
 
 def grip(g, T):
     pub_grip.publish(Float64MultiArray(data=[float(g), -float(g)]))
-    yield from wait(max(T, 0.3))
+    yield from wait(max(T / ARM_SPEED, 0.3))
 
 
 # ------------------------------------------------------------------ 주행 (11/18: 빠르게 + 주차 맞추기 횟수·시간 제한)
@@ -326,7 +330,7 @@ def follow(seg, t_limit, dock_s=None):
             # 마지막 곧게 들어가기 (식탁·식기함 옆을 지나는 곧은 길 전체): 끝 직선에 대한 옆 오차·방향 오차로 (순수 추종보다 빨리 1 cm·2도 안으로 모인다)
             cross = -(x - end[0]) * ue[1] + (y - end[1]) * ue[0]
             herr = math.atan2(math.sin(te - hv), math.cos(te - hv))
-            w = max(-0.6, min(0.6, 3.0 * herr - 10.0 * cross))
+            w = max(-1.0, min(1.0, 3.0 * herr - 10.0 * cross))
         else:
             # 곡선: 경로 곡률로 미리 돌리고(앞먹임) + 가까운 경로 점 기준 방향·옆 오차로 고친다.
             # (순수 추종만 쓰면 굽은 곳 안쪽으로 4~5 cm 파고들어 식탁 옆 충돌 확인에 걸렸다)
@@ -376,6 +380,24 @@ def turn_small(yaw_deg, t_lim=6.0):
     yield from wait(0.1)
 
 
+def turn_fast(yaw_deg, t_lim=8.0):
+    """넓은 곳 제자리 돌기 (계획이 돌 자리 몸 쓸림을 확인함). 최대 L.W_ROT rad/s, 가감속 4 rad/s^2."""
+    t_end = sup.getTime() + t_lim
+    w = 0.0
+    dt = DT / 1000.0
+    while sup.getTime() < t_end:
+        err = math.radians(L.wrap_deg(yaw_deg - limo_pose()[2]))
+        if abs(err) < math.radians(1.0):
+            break
+        wt = min(L.W_ROT, math.sqrt(2 * 3.0 * abs(err)), max(0.15, 2.5 * abs(err)))
+        w = min(wt, w + 4.0 * dt) if wt > w else wt
+        cmd(0, math.copysign(w, err))
+        yield
+    cmd(0, 0)
+    yield from wait(0.1)
+    return 'ok'
+
+
 def line_seg(p0, p1, yaw, d, kind):
     n = max(2, int(math.ceil(math.dist(p0[:2], p1[:2]) / 0.01)) + 1)
     s = {'dir': d, 'kind': [kind] * n,
@@ -393,7 +415,7 @@ def drive_to(goals, what):
             return {'status': 'nopath', 'goal': None, 't_move': sup.getTime() - t0, 't_park': 0.0, 'err': (0, 0)}
         g = plan['goal']
         log('%s: 경로 %s, 예상 %.1f s, 목표 (%.3f, %.3f, %.0f)%s' % (
-            what, ' -> '.join('앞' if s['dir'] > 0 else '뒤' for s in plan['segs']), plan['time'], *g,
+            what, ' -> '.join({1: '앞', -1: '뒤', 0: '돌기'}[s['dir']] + ('%.2fm' % s['S'][-1] if s['dir'] else '') for s in plan['segs']), plan['time'], *g,
             '' if replan == 0 else ' (다시 계획 %d/%d)' % (replan, REPLAN_TRIES)))
         DOCK_T[0] = None
         MAXDEV[0] = 0.0
@@ -401,6 +423,9 @@ def drive_to(goals, what):
         r = 'ok'
         for si, seg in enumerate(segs):
             last = si == len(segs) - 1
+            if seg['dir'] == 0:
+                r = yield from turn_fast(seg['to'])
+                continue
             r = yield from follow(seg, 3.0 * seg['time'] + 10.0, plan['dock_s'] if last else None)
             if r != 'ok':
                 break
@@ -561,7 +586,7 @@ def setting_task():
         steps = pl['steps']
         yield from run_steps(steps[:-1], key)
         rec['place'] = sup.getTime() - tq
-        rec['fold'] = steps[-1][1]
+        rec['fold'] = steps[-1][1] / ARM_SPEED
         yield from arm_async(steps[-1][1], steps[-1][2])     # 팔 접기는 다음 이동과 동시에 (팔은 이미 식탁 위로 들려 있음)
         rec['t1'] = sup.getTime()
         TIMES.append(rec)
