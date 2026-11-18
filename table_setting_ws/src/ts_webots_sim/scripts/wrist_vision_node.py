@@ -70,6 +70,12 @@ class Vision(Node):
         # 저장한 손목 사진을 같은 이름으로 토픽에도 낸다 (header.frame_id = 파일 이름). 실행기(ts_apps 컨테이너)는 docker cp 를 못 쓰고,
         # 이 컨테이너(ROBOTIS physical_ai_server)에 공유 폴더를 붙이려면 컨테이너를 새로 만들어야 해서, Jazzy 한 그래프 위의 토픽으로 넘긴다 (11/19).
         self.photo_pub = self.create_publisher(CompressedImage, '/ts/arm/wrist_photo', 20)
+        # 실행기가 팔 동작과 주행을 겹치게 (11/19 실행기 요청): 잡음·놓음·비킴 순간을 따로 낸다. 형식은 docs/setup/arm_daemon.md 9-19
+        self.phase_pub = self.create_publisher(String, '/ts/arm/vision_events', 20)
+        self.watch = {}             # traj id → {'role': grasp|lift|place, 'rid': 노드 요청 id, 'gmin', 'carry'}
+        self.queued = None          # 바쁠 때 받아 둔 다음 요청 하나
+        self.phases = {}            # 노드 요청 id → 지금까지 낸 순간들
+        self.create_subscription(String, '/ts/arm/events', self.on_arm_event, 50)
         self.create_subscription(String, '/ts/arm/status', self.on_arm, 10)
         self.arm = None; self.arm_t = 0.0
         self.create_subscription(String, '/ts/arm/result', self.on_result, 10)
@@ -78,7 +84,7 @@ class Vision(Node):
         self.model = None; self.model_name = None
         self.state = {}                      # 물체 → servo state
         self.frame = None; self.still_since = None; self.last_motion = 0.0; self.bad = 0
-        self.lock = threading.Lock(); self.busy = False
+        self.lock = threading.Lock(); self.busy = False; self.qlock = threading.Lock()
         os.makedirs(OUT_DIR, exist_ok=True)
         threading.Thread(target=self.cam_loop, daemon=True).start()
         threading.Thread(target=self.preload, daemon=True).start()
@@ -152,10 +158,56 @@ class Vision(Node):
             req = json.loads(msg.data)
         except ValueError:
             self.last = {'id': None, 'ok': False, 'why': 'JSON 이 아님', 't': time.time()}; return
-        if self.busy:
-            self.last = {'id': req.get('id'), 'ok': False, 'why': '앞 요청 처리 중', 't': time.time()}; return
-        self.busy = True
+        with self.qlock:
+            if self.busy:
+                # 바쁘면 하나는 받아 두었다가 지금 것이 끝나면 바로 한다 (11/19 실행기 요청). 둘째부터는 거부하되 무엇 때문에 바쁜지 알린다
+                cur = self.last or {}
+                if self.queued is None:
+                    self.queued = req
+                    self.emit(req.get('id'), 'queued', after=cur.get('id'))
+                    return
+                self.emit(req.get('id'), 'refused', why='busy: %s 처리 중 (%.0f s 째, %s), 대기열도 참 (%s)' % (
+                    cur.get('id'), time.time() - float(cur.get('t') or time.time()), cur.get('note', ''), self.queued.get('id')))
+                return
+            self.busy = True
         threading.Thread(target=self._serve, args=(req,), daemon=True).start()
+
+    def emit(self, rid, phase, **kw):
+        """/ts/arm/vision_events 한 줄 + 지금 상태(self.last)에도 남긴다 (5 Hz /ts/arm/vision 으로도 보이게)."""
+        d = dict(kw, id=rid, phase=phase, t=round(time.time(), 3))
+        self.phase_pub.publish(String(data=json.dumps(d, ensure_ascii=False)))
+        self.phases.setdefault(rid, []).append(phase)
+        if (self.last or {}).get('id') == rid:
+            self.last = dict(self.last, phase=phase, phases=list(self.phases[rid]))
+
+    def mark(self, tr, role, rid, gmin=None, carry=True):
+        """이 traj 의 데몬 단계 이벤트를 실행기용 순간(held·grasped·released·clear)으로 바꾸도록 적어 둔다."""
+        self.watch[tr['id']] = {'role': role, 'rid': rid, 'gmin': gmin, 'carry': carry}
+        return tr
+
+    def on_arm_event(self, msg):
+        try:
+            e = json.loads(msg.data)
+        except ValueError:
+            return
+        w = self.watch.get(e.get('id'))
+        if not w:
+            return
+        role, rid, ph = w['role'], w['rid'], e.get('phase')
+        if ph == 'step_end' and role in ('grasp', 'lift') and e.get('op') == 'J':
+            g = e.get('g'); held = None if g is None or w['gmin'] is None else bool(g > float(w['gmin']))
+            w['held'] = held
+            self.emit(rid, 'held', held=held, grip=g, traj=e['id'])            # 쥔 채 들어 올림 (아직 식기함 위)
+        elif ph == 'step_end' and role == 'place' and e.get('op') == 'G' and not e.get('closing') and e.get('ok'):
+            self.emit(rid, 'released', grip=e.get('g'), traj=e['id'])           # 놓고 그리퍼를 연 순간 (팔은 아직 식탁 위)
+        elif ph == 'end':
+            self.watch.pop(e['id'], None)
+            if not e.get('ok'):
+                return
+            if role in ('grasp', 'lift') and w['carry']:
+                self.emit(rid, 'grasped', held=w.get('held'), traj=e['id'])    # 쥔 채 운반 자세에 들어감
+            if e.get('fold_done') or role in ('grasp', 'lift', 'place'):
+                self.emit(rid, 'clear', traj=e['id'])                           # 팔이 가구에서 빠짐 → 주행해도 됨
 
     def _serve(self, req):
         t0 = time.time(); out = {'id': req.get('id'), 'cmd': req.get('cmd'), 'object': req.get('object', 'plate')}
@@ -165,7 +217,14 @@ class Vision(Node):
         except Exception as e:     # 노드는 죽지 않고 이유를 낸다
             out.update(ok=False, why=repr(e))
         out['t_s'] = round(time.time() - t0, 2); out['t'] = time.time(); out['bad_reads'] = self.bad
-        self.last = out; self.busy = False
+        out['phases'] = self.phases.pop(req.get('id'), [])
+        self.last = out
+        with self.qlock:
+            nxt, self.queued = self.queued, None
+            if nxt is None:
+                self.busy = False
+        if nxt is not None:
+            self._serve(nxt)
 
     def wait_still(self, t0, timeout, need_motion):
         """팔이 (요청 뒤에) 움직였다가 0.8 s 멈출 때까지. 반환 (사진, 움직임을 봤나)."""
@@ -319,6 +378,7 @@ class Vision(Node):
         put = (0.03, 0.0) if preset == 'plate_1' else (None, None)       # 접시는 정해진 자리에 되놓는다 (잡은 자리에 놓으면 매번 밀려남). 다른 물체는 잡은 자리에
         gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, mode, put[0], put[1], from_high=True, open_g=t.get('open_g'))
         gr['speed_scale'] = float(req.get('speed', 0.8))
+        self.mark(gr, 'grasp', rid, {'plate': -0.04, 'cup': 0.30}.get(obj), carry=(mode == 'carry'))
         self.send_chained(gr)                                    # 앞 look 의 hold 창으로 들어가 그 자리에서 이어진다
         self.arm_wait(lambda a: gr['id'] in self.results and not a.get('busy'), 110, '잡기 끝', rid=gr['id'])
         r = self.results[gr['id']]
@@ -379,6 +439,7 @@ class Vision(Node):
             else:
                 gr = vr.grasp('%s_grasp%d' % (rid, k), preset, gdx, gj1, mode, from_high=True, open_g=og)
             gr['speed_scale'] = float(req.get('speed', 0.6)); gr['timeout_s'] = 110
+            self.mark(gr, 'grasp', rid, gmin, carry=(mode == 'carry'))
             self.traj_pub.publish(String(data=json.dumps(gr)))       # 보는 자세의 hold 창으로 이어진다 (왕복 없음)
             try:
                 self.arm_wait(lambda a: a.get('ros_run_id') == gr['id'] and (a.get('grip_goal') or 1.0) < 0.0, 60, '쥐기 시작', rid=gr['id'])
@@ -583,6 +644,7 @@ class Vision(Node):
             self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d 판단: %s' % (k, '잡음' if held else '못 잡음'), 'tries': tries, 't': time.time()}
             if held or held is None:
                 lf = vr.taught_lift('%s_lift' % rid, T, gq, dj1, speed=float(req.get('speed', 0.4)))
+                self.mark(lf, 'lift', rid, gmin)
                 self.send_chained(lf)                                         # 쥔 자리의 hold 창으로 이어진다
                 self.arm_wait(lambda a: lf['id'] in self.results and not a.get('busy'), 90, '들기 끝', rid=lf['id'])
                 r = self.results[lf['id']]
@@ -680,6 +742,7 @@ class Vision(Node):
         import visual_req as vr
         tr = vr.place((req.get('id') or 'place') + '_place', req['side'], float(req['x']), float(req['y']), float(req.get('z_top', 0.162)),
                       req.get('preset', 'plate_1'), float(req.get('radius', 0.07)), req.get('at', 'center'), float(req.get('speed', 0.5)))
+        self.mark(tr, 'place', req.get('id'))
         r = self.arm_send(tr, 80)
         return {'ok': True, 'placed': tr['place'], 'place_s': r.get('total_s'), 'grip_after': (self.arm or {}).get('g')}
 
