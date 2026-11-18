@@ -46,6 +46,12 @@ layout:
   max_shift_m: 0.20            # 면 따라 옮기기 최대
 
 # 주행 (넓은 곳 / 목표 50 cm 안)
+speed:                         # 속도 계획 (리드 11/19): 등록 가구에서 near_furniture_m 밖·쥔 물체가 라이다를 안 가릴 때만 빠르게 (깊이 카메라도 봄)
+  fast_linear: 0.25
+  fast_angular: 0.6
+  near_furniture_m: 1.0
+overlap: {enabled: false}      # 팔 동작 겹치기 (집은 뒤 빠지는 동안 운반 자세, 놓은 뒤 빠지는 동안 접기). 팔 데몬이 '쥠 완료' 를 먼저 알리거나
+                               #   놓기 끝 자세를 남겨 두는 명령이 있어야 함 -> 팔 세션 확인 전에는 끔 (팔이 움직이는 동안 바퀴 안 움직임 규칙 유지)
 max_linear: 0.15
 max_angular: 0.4
 near_m: 0.5
@@ -221,7 +227,6 @@ pick:                          # 보내는 것: {cmd: get, object, mode: carry} 
 place: {side: right, z_top: 0.162, at: tip}   # 보내는 것: {cmd: place, object, preset, side, x, y (주차 뒤 계산), z_top, at}
 #   11/18 실물 성공: place right x 0.078 ~ 0.16, y -0.27 ~ -0.32, z_top 0.162, at tip (간격 약 8~10 cm 일 때)
 arm_timeout_s: 150
-wrist_dir: ~/ts_vision            # 손목 사진 공유 폴더 (physical_ai_server WV_OUT_DIR 와 같은 호스트 폴더를 두 컨테이너에 -v 로 붙임, 확인 필요)
 
 # 안전
 obstacle_m: 0.25               # 진행 방향 이 거리 안에 라이다 점 -> 정지

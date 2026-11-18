@@ -77,47 +77,140 @@ def _clear(p, W, keys=('holder', 'table', 'table2'), m=0.3):
     return True
 
 
-def make_world(rng):
-    """무작위 배치 하나 (벽 없음, 강의실 바닥). 반환 dict (세상 좌표).
-    식기함 + 식탁 2개 (시뮬 scenario: 1번 (-0.65, -1.30), 2번 (-0.65, -2.50)) 각각 ±0.3 m, ±20°.
-    의자: 식탁마다 건너편 1개. 책상 2개 (1.2 x 0.6, 다리 4개) 를 작업 구역 가운데에서 1.5~4 m. 사람 3명 (다리 2개) 이 왔다 갔다."""
-    while True:
+AREA = (4.0, 5.0)              # 강의실 빈 바닥 (리드 11/19: 실제 시연도 식기함·식탁 2개를 아무 위치·방향으로)
+MIN_GAP = 0.8                  # 가구끼리 최소 사이: LIMO 회전 지름 0.39 + 쥔 접시가 몸 밖으로 약 0.10 + 양쪽 여유 0.15 x 2 ≈ 0.8 m
+FACE_CLEAR = 0.6               # 집기·놓기 면 앞 비어 있어야 할 깊이 (리드 기준)
+
+
+def rect_gap(A, B):
+    """두 직사각형(꼭짓점 4개) 사이 최소 거리 (겹치면 0)."""
+    def segs(P):
+        return [(P[k], P[(k + 1) % 4]) for k in range(4)]
+
+    def pd(p, a, b):
+        ab = b - a
+        t = np.clip((p - a) @ ab / (ab @ ab), 0, 1)
+        return float(np.linalg.norm(p - (a + ab * t)))
+    for P, Q in ((A, B), (B, A)):           # 한 점이 다른 사각형 안이면 겹침
+        c = Q.mean(axis=0)
+        for p in P:
+            u = Q[1] - Q[0]
+            v = Q[3] - Q[0]
+            q = p - Q[0]
+            if 0 <= q @ u <= u @ u and 0 <= q @ v <= v @ v:
+                return 0.0
+    return min(min(pd(p, a, b) for a, b in segs(B)) for p in A)
+
+
+def work_faces(W):
+    """집기·놓기 면 [(가구 이름, 변 가운데, 바깥 방향, 변 길이)]: 식기함 긴 변 둘, 식탁마다 자리 1·2 변 (식기함 가까운 변과 맞은편)."""
+    out = []
+    hc, hy = W['holder']
+    u = np.array([math.cos(hy), math.sin(hy)])
+    v = np.array([-u[1], u[0]])
+    for sgn in (1, -1):
+        out.append(('holder', hc + sgn * v * HOLDER_TRUE[1] / 2, sgn * v, HOLDER_TRUE[0]))
+    for key in ('table', 'table2'):
+        t = {'center': W[key][0], 'yaw': W[key][1], 'dims': list(TABLE_TRUE)}
+        for seat, (mid, n_out, L) in dr.seat_sides(t, np.asarray(hc)).items():
+            out.append((key, mid, n_out, L))
+    return out
+
+
+def layout_ok(W):
+    """리드 최소 조건: 가구끼리 MIN_GAP 이상, 각 집기·놓기 면 앞 FACE_CLEAR 직사각형이 다른 가구와 안 겹침, 모두 바닥 안. 반환 (ok, 이유)."""
+    keys = ('holder', 'table', 'table2')
+    P = {k: np.array(dr.rect_corners(W[k][0], W[k][1], HOLDER_TRUE if k == 'holder' else TABLE_TRUE)) for k in keys}
+    for k in keys:
+        if P[k][:, 0].min() < 0 or P[k][:, 0].max() > AREA[0] or P[k][:, 1].min() < 0 or P[k][:, 1].max() > AREA[1]:
+            return False, '%s 가 바닥 밖' % k
+    for a in range(3):
+        for b in range(a + 1, 3):
+            g = rect_gap(P[keys[a]], P[keys[b]])
+            if g < MIN_GAP:
+                return False, '%s-%s 사이 %.2f m < %.1f' % (keys[a], keys[b], g, MIN_GAP)
+    for key, mid, n_out, L in work_faces(W):
+        strip_c = mid + n_out * FACE_CLEAR / 2
+        yaw = math.atan2(n_out[1], n_out[0])
+        S = np.array(dr.rect_corners(strip_c, yaw, (FACE_CLEAR, L)))
+        for k in keys:
+            if k != key and rect_gap(S, P[k]) <= 0.0:
+                return False, '%s 면 앞 %.1f m 에 %s' % (key, FACE_CLEAR, k)
+    return True, ''
+
+
+def layout_type(W):
+    """배치 유형: 일렬 (세 가운데가 거의 한 줄), ㄱ자 (두 변이 약 90°), 흩어짐 (나머지)."""
+    C = np.array([W[k][0] for k in ('holder', 'table', 'table2')])
+    c = C.mean(axis=0)
+    w, V = np.linalg.eigh(np.cov((C - c).T))
+    if math.sqrt(max(w[0], 0)) < 0.25:
+        return '일렬'
+    a, b = C[1] - C[0], C[2] - C[1]
+    ang = math.degrees(math.acos(abs(float(a @ b)) / (np.linalg.norm(a) * np.linalg.norm(b))))
+    return 'ㄱ자' if ang > 60 else '흩어짐'
+
+
+def make_world(rng, mode=None):
+    """무작위 배치 하나 (벽 없음, 4 x 5 m 바닥). 식기함·식탁 2개 아무 위치·방향 (0~360°), 출발도 무작위.
+    mode 'ok' = 리드 최소 조건을 맞춘 배치만, 'bad' = 못 맞춘 배치만 (불가능 배치 시험), 'scenario' = 예전 시뮬 배치 ±0.3 m.
+    의자: 식탁마다 자리 아닌 두 변 앞. 책상 1개 (바닥 밖 가장자리 근처, 다리만). 사람 3명 (다리 2개) 이 왔다 갔다."""
+    mode = mode or os.environ.get('FAKE_LAYOUT', 'ok')
+    for _ in range(20000):
         W = {}
-        W['holder'] = (np.array([0.30, 0.0]) + rng.uniform(-0.3, 0.3, 2), math.radians(rng.uniform(-20, 20)))
-        W['table'] = (np.array([-0.65, -1.30]) + rng.uniform(-0.3, 0.3, 2), math.radians(rng.uniform(-20, 20)))
-        W['table2'] = (np.array([-0.65, -2.50]) + rng.uniform(-0.3, 0.3, 2), math.radians(rng.uniform(-20, 20)))
-        polys = {k: np.array(dr.rect_corners(W[k][0], W[k][1], HOLDER_TRUE if k == 'holder' else TABLE_TRUE)) for k in ('holder', 'table', 'table2')}
-        if min(np.linalg.norm(a - b) for a in polys['holder'] for b in polys['table']) < 0.55:
-            continue           # 식탁이 식기함 컵 자리(판 왼쪽 LIMO)를 막지 않게
-        if min(np.linalg.norm(a - b) for a in polys['table'] for b in polys['table2']) < 0.45:
+        if mode == 'scenario':
+            W['holder'] = (np.array([2.6, 3.8]) + rng.uniform(-0.3, 0.3, 2), math.radians(rng.uniform(-20, 20)))
+            W['table'] = (np.array([1.65, 2.5]) + rng.uniform(-0.3, 0.3, 2), math.radians(rng.uniform(-20, 20)))
+            W['table2'] = (np.array([1.65, 1.3]) + rng.uniform(-0.3, 0.3, 2), math.radians(rng.uniform(-20, 20)))
+        else:
+            for k in ('holder', 'table', 'table2'):
+                W[k] = (np.array([rng.uniform(0.45, AREA[0] - 0.45), rng.uniform(0.45, AREA[1] - 0.45)]), rng.uniform(0, 2 * math.pi))
+        ok, why = layout_ok(W)
+        if mode == 'bad':
+            keys = ('holder', 'table', 'table2')
+            P = [np.array(dr.rect_corners(W[k][0], W[k][1], HOLDER_TRUE if k == 'holder' else TABLE_TRUE)) for k in keys]
+            if ok or any(rect_gap(P[a], P[b]) <= 0.05 for a in range(3) for b in range(a + 1, 3)) or '바닥 밖' in why:
+                continue                   # 불가능 배치 = 조건은 못 맞추지만 겹치거나 바닥 밖은 아님 (사람이 놓을 수 있는 좁은 배치)
+        elif mode != 'scenario' and not ok:
             continue
-        legs = []              # (중심, 반지름)
-        for key in ('table', 'table2'):         # 의자: 식탁 건너편 (식기함 반대쪽)
-            tc, ty = W[key]
-            n_t = np.array([math.sin(ty), -math.cos(ty)])
-            c = tc + n_t * (TABLE_TRUE[1] / 2 + 0.28) + rng.uniform(-0.1, 0.1, 2)
-            legs += [(p, CHAIR_R) for p in dr.rect_corners(c, ty + rng.uniform(-0.3, 0.3), (CHAIR_S - 0.04, CHAIR_S - 0.04))]
-        center = np.array([-0.5, -1.2])
-        desks = []
-        for _ in range(2):     # 책상 (다리 반지름 2 cm) 1.5~4 m
-            for _t in range(50):
-                a, d = rng.uniform(-math.pi, math.pi), rng.uniform(1.5, 4.0)
-                c = center + d * np.array([math.cos(a), math.sin(a)])
-                if _clear(c, W, m=0.9) and all(np.linalg.norm(c - q) > 1.4 for q in desks):
-                    desks.append(c)
-                    legs += [(p, 0.02) for p in dr.rect_corners(c, rng.uniform(-math.pi, math.pi), (1.15, 0.55))]
-                    ch = c + rng.uniform(0.55, 0.7) * np.array([math.cos(a + 1.0), math.sin(a + 1.0)])      # 책상 옆 의자
-                    legs += [(p, CHAIR_R) for p in dr.rect_corners(ch, rng.uniform(-math.pi, math.pi), (CHAIR_S - 0.04, CHAIR_S - 0.04))]
-                    break
-        start = (rng.uniform(-2.6, -1.7), rng.uniform(-0.5, 0.6), rng.uniform(-math.pi, math.pi))
-        if any(np.linalg.norm(np.array(start[:2]) - np.asarray(q)) < 0.6 for q, _ in legs):
+        W['ok'], W['why'] = ok, why
+        W['type'] = layout_type(W)
+        legs = []
+        for key in ('table', 'table2'):              # 의자: 자리 아닌 두 변 앞 0.28 m
+            t = {'center': W[key][0], 'yaw': W[key][1], 'dims': list(TABLE_TRUE)}
+            ss = dr.seat_sides(t, np.asarray(W['holder'][0]))
+            for k4 in range(4):
+                a = W[key][1] + k4 * math.pi / 2
+                n_out = np.array([math.cos(a), math.sin(a)])
+                if any(abs(float(n_out @ sd[1]) - 1) < 1e-6 for sd in ss.values()):
+                    continue
+                if rng.uniform() < 0.5:
+                    continue
+                depth = TABLE_TRUE[0] / 2 if k4 % 2 == 0 else TABLE_TRUE[1] / 2
+                c = W[key][0] + n_out * (depth + 0.28)
+                legs += [(p, CHAIR_R) for p in dr.rect_corners(c, a, (CHAIR_S - 0.04, CHAIR_S - 0.04))]
+        # 책상 하나: 바닥 가장자리 바깥 쪽 0.3~1 m
+        side = rng.integers(4)
+        d = rng.uniform(0.3, 1.0)
+        dc = {0: (rng.uniform(0, AREA[0]), -d), 1: (rng.uniform(0, AREA[0]), AREA[1] + d), 2: (-d, rng.uniform(0, AREA[1])),
+              3: (AREA[0] + d, rng.uniform(0, AREA[1]))}[int(side)]
+        legs += [(p, 0.02) for p in dr.rect_corners(np.array(dc), rng.uniform(0, math.pi), (1.15, 0.55))]
+        start = None
+        for _t in range(200):
+            q = np.array([rng.uniform(0.3, AREA[0] - 0.3), rng.uniform(0.3, AREA[1] - 0.3)])
+            if all(not dr.seg_hits_rect(q, q + np.array([1e-6, 0.0]), W[k][0], W[k][1], HOLDER_TRUE if k == 'holder' else TABLE_TRUE, 0.45)
+                   for k in ('holder', 'table', 'table2')) and all(np.linalg.norm(q - np.asarray(c)) > 0.6 for c, _ in legs):
+                start = (float(q[0]), float(q[1]), float(rng.uniform(-math.pi, math.pi)))
+                break
+        if start is None:
             continue
-        people = []            # 사람: 두 점 사이를 0.4~0.6 m/s 로 왕복, 다리 2개 (반지름 5 cm, 걸음마다 앞뒤로 흔들림)
+        people = []                                 # 사람: 바닥 둘레를 지나가는 줄 (가구 사이를 가로지르지 않음)
+        center = np.array(AREA) / 2
         for _ in range(3):
-            for _t in range(100):
+            for _t in range(200):
                 a0, a1 = rng.uniform(-math.pi, math.pi, 2)
-                p0 = center + rng.uniform(1.2, 3.0) * np.array([math.cos(a0), math.sin(a0)])
-                p1 = center + rng.uniform(1.2, 3.0) * np.array([math.cos(a1), math.sin(a1)])
+                p0 = center + rng.uniform(1.6, 2.6) * np.array([math.cos(a0), math.sin(a0)])
+                p1 = center + rng.uniform(1.6, 2.6) * np.array([math.cos(a1), math.sin(a1)])
                 if np.linalg.norm(p1 - p0) < 1.5:
                     continue
                 if any(dr.seg_hits_rect(p0, p1, W[k][0], W[k][1], HOLDER_TRUE if k == 'holder' else TABLE_TRUE, 0.35)
@@ -125,8 +218,9 @@ def make_world(rng):
                     continue
                 people.append((p0, p1, rng.uniform(0.4, 0.6), rng.uniform(0, 100)))
                 break
-        W.update(legs=legs, people=people, start=start, desks=desks)
+        W.update(legs=legs, people=people, start=start, desks=[np.array(dc)])
         return W
+    raise RuntimeError('배치를 못 만듦')
 
 
 def people_legs(W, t, robot=None):
@@ -345,6 +439,8 @@ class FakeIO:
         self.parks, self.placed_true = [], {}
         self.J = Judge()
         self.t_start = time.time()
+        self.assign_sent = False
+        self.num_map = {1: 'table', 2: 'table2'}      # 실행기 식탁 번호 -> 참 식탁 (FAKE_ASSIGN=swap 이면 바뀜)
         self.orders_sent = set()
         self.statuses = []
         # 식기함 위 물건이 판 가운데에서 면을 따라 어긋난 양 (FAKE_OBJ_OFF=plate:0.08,cup:-0.1 또는 rand = 물건마다 ±6~12 cm, 기본 없음)
@@ -360,9 +456,7 @@ class FakeIO:
         self.n_need = 0
         self.last_scan_pose = self.true
         self.min_clear = 9.0                      # 참: LIMO 몸(322 x 220)과 식기함·식탁 윤곽 사이 가장 가까운 거리 (닿았나)
-        self.T_MID, self.T_U, self.T_N = side_frame(self.W)
-        self.T_IN = -self.T_N                                       # 식탁 안쪽 (LIMO 오른쪽)
-        self.T_R = np.array([self.T_IN[1], -self.T_IN[0]])          # 손님 오른쪽 (demo_runner.seat_axes 와 같은 틀)
+        self.set_seat('table1_seat1')
         self.running = True
         threading.Thread(target=self._sim, daemon=True).start()
         hc, hy = self.W['holder']
@@ -471,10 +565,11 @@ class FakeIO:
                 self.n_need += 1
         if req['cmd'] == 'place' and not fail:
             p = dr.compose(self.true, (req['x'] + RNG.normal(0, 0.003), req['y'] + RNG.normal(0, 0.003), 0.0))[:2]
-            self.placed_true[req['object']] = np.array(p)
+            self.placed_true['_last'] = np.array(p)
 
         def done():
-            time.sleep(15.0)       # 실물 pick carry 17 s, place 18.6 s (11/18)
+            time.sleep(float(os.environ.get('FAKE_PICK_S' if req['cmd'] == 'pick' else 'FAKE_PLACE_S', '17' if req['cmd'] == 'pick' else '18.6')))
+            # 팔 시간 = 설정 (기본 실물 11/18: 집기 17 s, 놓기 18.6 s. 팔 세션이 줄이는 중)
             if req['cmd'] == 'pick':
                 self.holding = None if fail else req.get('object')
             self.vis = {'id': req['id'], 'cmd': req['cmd'], 'ok': not fail, 'held': not fail, 'n_looks': 1,
@@ -502,6 +597,25 @@ class FakeIO:
                 print('[fake] /ts/order "%s"' % v, flush=True)
                 return v
         return None
+
+    def next_assign(self, rn=None):
+        """FAKE_ASSIGN=swap: 실행기가 식탁 둘을 등록한 뒤 (40 s 넘어서) '리드' 가 앱에서 번호를 바꿔 지정
+        (참 2번 식탁(=식기함에서 먼 쪽을 만든 것)을 1번으로). 실행기가 붙인 id 를 참 위치로 찾아 보낸다."""
+        if rn is not None:
+            self.rn_ref = rn
+        if os.environ.get('FAKE_ASSIGN') != 'swap' or self.assign_sent or rn is None or time.time() - self.t_start < 40:
+            return None
+        tabs = {v.get('uid'): np.asarray(v['center'], float) for v in rn.reg.values() if v.get('kind') == 'table' and v.get('uid')}
+        if len(tabs) < 2:
+            return None
+        near = lambda key: min(tabs, key=lambda u: float(np.linalg.norm(tabs[u] - np.asarray(self.W[key][0]))))
+        a = {'table1': near('table2'), 'table2': near('table')}
+        if a['table1'] == a['table2']:
+            return None
+        self.assign_sent = True
+        self.num_map = {1: 'table2', 2: 'table'}
+        print('[fake] /ts/demo/assign %s' % json.dumps(a), flush=True)
+        return json.dumps(a)
 
     def serve_done(self, n_runs):
         return n_runs >= 1
@@ -534,45 +648,69 @@ class FakeIO:
         yaw = math.degrees(dr.yaw_near(rel[2], 0.0, math.pi))
         return {'gap': round(abs(rel[1]) - HOLDER_TRUE[1] / 2 - 0.11, 4), 'along': round(rel[0], 4), 'yaw': round(yaw, 2)}
 
+    def set_seat(self, base):
+        """참 자리 변 (tableN_seatM): 변 가운데 T_MID, 바깥 T_N, 안쪽 T_IN, 손님 오른쪽 T_R."""
+        m_ = dr.SEAT_RE.match(base)
+        n, seat = (int(m_.group(1)), int(m_.group(2))) if m_ else (1, 1)
+        key = self.num_map.get(n, 'table')
+        rn = getattr(self, 'rn_ref', None)
+        if rn is not None and rn.reg.get(dr.table_key(n)):          # 실행기가 n번이라 부르는 식탁 = 그 등록 위치에 가장 가까운 참 식탁
+            c = np.asarray(rn.reg[dr.table_key(n)]['center'], float)
+            key = min(('table', 'table2'), key=lambda k: float(np.linalg.norm(np.asarray(self.W[k][0]) - c)))
+        t = {'center': self.W[key][0], 'yaw': self.W[key][1], 'dims': list(TABLE_TRUE)}
+        mid, n_out, L = dr.seat_sides(t, np.asarray(self.W['holder'][0]))[seat]
+        self.cur_seat = base
+        self.T_MID, self.T_N = mid, n_out
+        self.T_IN = -n_out
+        self.T_R = np.array([self.T_IN[1], -self.T_IN[0]])
+
     def true_gap(self):
-        """지금 LIMO 와 식탁 자리 변: (간격 m = 바퀴 바깥 ~ 면, 면 따라 LIMO 위치 (면 가운데 기준, 앞 +), 면과 각도 °)."""
+        """지금 LIMO 와 자리 변: (간격 m = 바퀴 바깥 ~ 면, LIMO 위치의 면 따라 값 (LIMO 앞 방향), 면과 각도 °)."""
         p = np.array(self.true[:2])
         lat = float((p - self.T_MID) @ self.T_N)
-        return lat - 0.11, float((p - self.T_MID) @ self.T_U), math.degrees(dr.la.wrap(self.true[2] - math.atan2(self.T_U[1], self.T_U[0])))
+        h = np.array([math.cos(self.true[2]), math.sin(self.true[2])])
+        side_dir = np.array([self.T_N[1], -self.T_N[0]])
+        yaw = math.degrees(dr.yaw_near(self.true[2], math.atan2(side_dir[1], side_dir[0]), math.pi) - math.atan2(side_dir[1], side_dir[0]))
+        return lat - 0.11, float((p - self.T_MID) @ h), yaw
 
     def parked(self, name):
         arm_x = float(self.cfg['layout']['arm_x'])
         if name.startswith('table'):
+            self.set_seat(dr.base_name(name))
             g, a, yaw = self.true_gap()
             it = dr.item_of(name)
-            want = -arm_x - (float(self.cfg['items'][it]['uv'][0]) if it else 0.0)
-            self.parks.append({'name': name, 'gap': g, 'along_err': a - want, 'yaw': yaw})
-            print('[fake] %s 참 주차: 간격 %.1f cm (목표 3), 면 따라 %+.1f cm, 각도 %+.2f°' % (name, g * 100, (a - want) * 100, yaw))
+            uv = self.cfg['items'][it]['uv'] if it else [0.0, 0.0]
+            obj = self.T_MID + uv[0] * self.T_R + uv[1] * self.T_IN           # 그 물건 놓을 참 자리
+            h = np.array([math.cos(self.true[2]), math.sin(self.true[2])])
+            along_err = float((obj - np.array(self.true[:2])) @ h) - arm_x      # 물건이 팔 앞(arm_x)에서 앞뒤로 얼마나
+            self.parks.append({'name': name, 'gap': g, 'along_err': along_err, 'yaw': yaw})
+            print('[fake] %s 참 주차: 간격 %.1f cm (목표 3), 물건 앞뒤 %+.1f cm, 각도 %+.2f°' % (name, g * 100, along_err * 100, yaw))
         else:
             e = self.holder_err()
             self.parks.append({'name': name, 'gap': e['gap'], 'along_err': e['along'], 'yaw': e['yaw']})
             print('[fake] %s 참 주차: 간격 %.1f cm (목표 3), 판 가운데 기준 앞뒤 %+.1f cm, 각도 %+.2f°' % (name, e['gap'] * 100, e['along'] * 100, e['yaw']))
 
     def placed(self, it, pl):
-        p = self.placed_true.get(it)
-        if p is None or isinstance(p, dict):
+        p = self.placed_true.pop('_last', None)
+        if p is None:
             return
         uv = self.cfg['items'][it]['uv']
         ideal = self.T_MID + uv[0] * self.T_R + uv[1] * self.T_IN
         e = p - ideal
         inset = float((p - self.T_MID) @ self.T_IN)
         g, a, yaw = self.true_gap()
-        self.placed_true[it] = {'err_u': float(e @ self.T_R), 'err_v': float(e @ self.T_IN), 'inset': inset, 'gap': g, 'yaw': yaw}
-        print('[fake] %s 놓인 자리: 배치 오차 손님 좌우 %+.1f cm, 안쪽 %+.1f cm, 가장자리에서 %.1f cm (간격 %.1f cm)' % (
-            it, 100 * e @ self.T_R, 100 * e @ self.T_IN, 100 * inset, 100 * g))
+        self.placed_true['%s@%s' % (it, self.cur_seat)] = {'err_u': float(e @ self.T_R), 'err_v': float(e @ self.T_IN), 'inset': inset, 'gap': g, 'yaw': yaw}
+        print('[fake] %s 놓인 자리 (%s): 배치 오차 손님 좌우 %+.1f cm, 안쪽 %+.1f cm, 가장자리에서 %.1f cm (간격 %.1f cm)' % (
+            it, self.cur_seat, 100 * e @ self.T_R, 100 * e @ self.T_IN, 100 * inset, 100 * g))
 
     def report(self, rn):
         print('\n[fake] ===== 1명 자리 결과 (씨앗 %d, 시계 %.0f 배, 시간은 가짜 세상 초) =====' % (SEED, time.k))
         print('| 물건 | 결과 | 식기함 주차 s | 집기 s | 식탁 주차 s | 놓기 s | 물건 전체 s | 참 간격 cm | 배치 오차 좌우/안쪽 cm | 가장자리에서 cm |')
         print('|---|---|---|---|---|---|---|---|---|---|')
         items = getattr(rn, 'items_done', [])
+        tno = int(rn.st.get('table', 1))
         for r in items:
-            p = self.placed_true.get(r['item'])
+            p = self.placed_true.get('%s@table%d_seat%d' % (r['item'], tno, int(r.get('seat', 1))))
             p = p if isinstance(p, dict) else {}
             print('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
                 r['item'], '성공' if r.get('ok') else '실패: %s' % r.get('why'), r.get('holder_s', '-'), r.get('pick_s', '-'),
@@ -589,8 +727,12 @@ class FakeIO:
         if out:
             reg = {k: {kk: v[kk] for kk in ('center', 'yaw')} for k, v in rn.reg.items()}
             with open(out, 'w') as f:
-                json.dump({'seed': SEED, 'ok': all(r.get('ok') for r in items) and len(items) == len(rn.c['objects']) and
+                n_need = len(rn.c['objects']) * int(rn.st.get('people', 1))
+                json.dump({'seed': SEED, 'ok': all(r.get('ok') for r in items) and len(items) == n_need and
                            not any(r.get('stage') == 'abort' for r in rn.results),
+                           'table_no': tno, 'people': int(rn.st.get('people', 1)), 'assign': self.assign_sent, 'numbering': rn.numbering, 'layout_ok': bool(self.W.get('ok', True)),
+                           'layout_why': self.W.get('why', ''), 'layout_type': self.W.get('type', ''), 'state': rn.st.get('state'),
+                           'bad_seats': getattr(rn, 'bad_seats', []), 'last_status': rn.st.get('message'),
                            'items': [{k: v for k, v in r.items() if k != 'plan'} for r in items],
                            'placed': {k: v for k, v in self.placed_true.items() if isinstance(v, dict)},
                            'parks': self.parks, 'judge': js, 'min_clear': self.min_clear, 'total_s': time.time() - rn.t0,
@@ -616,7 +758,7 @@ def bench(n, seed=100):
     while k < n:
         W = make_world(rng)
         for _ in range(10):
-            pose = (rng.uniform(-3.0, 1.2), rng.uniform(-2.6, 1.2), rng.uniform(-math.pi, math.pi))
+            pose = (rng.uniform(0, AREA[0]), rng.uniform(0, AREA[1]), rng.uniform(-math.pi, math.pi))
             P = np.array(pose[:2])
             ok = True
             for key, dims in (('holder', HOLDER_TRUE), ('table', TABLE_TRUE), ('table2', TABLE_TRUE)):
