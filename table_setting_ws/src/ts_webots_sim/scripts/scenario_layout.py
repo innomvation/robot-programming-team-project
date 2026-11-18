@@ -944,9 +944,10 @@ def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
     mids = []
     # 바꾸는 점 격자: 주행 바닥 범위(ROOM) 전체 (예전엔 옛 방 크기 x -2.4~0.6, y -3.4~0.8 로 고정이라
     # 벽 없는 시연장 지도(식기함 기준)에서 그 밖 가구 둘레는 후보가 없었다)
-    for ix in range(int(math.ceil((ROOM[0] + 0.2) / 0.2)), int(math.floor((ROOM[1] - 0.2) / 0.2)) + 1):
-        for iy in range(int(math.ceil((ROOM[2] + 0.2) / 0.2)), int(math.floor((ROOM[3] - 0.2) / 0.2)) + 1):
-            x, y = 0.2 * ix, 0.2 * iy
+    gs = 0.3 if NOWALLS else 0.2       # 벽 없는 바닥은 넓어(6 x 7 m) 0.2 m 격자면 계획이 20 s 걸림 -> 0.3 m
+    for ix in range(int(math.ceil((ROOM[0] + 0.2) / gs)), int(math.floor((ROOM[1] - 0.2) / gs)) + 1):
+        for iy in range(int(math.ceil((ROOM[2] + 0.2) / gs)), int(math.floor((ROOM[3] - 0.2) / gs)) + 1):
+            x, y = gs * ix, gs * iy
             for yaw in range(-180, 180, 45):
                 if not blocked((x, y, yaw), 0.03):
                     mids.append((x, y, float(yaw)))
