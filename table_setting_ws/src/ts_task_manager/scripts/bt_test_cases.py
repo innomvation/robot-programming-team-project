@@ -345,7 +345,7 @@ def suite_replan(ck, only):
         c = common(a) + common(b) + [
             (ta and ta['result'] == 'success' and ta['attempts'] == 2 and ta['strategies'] == ['normal', 'reapproach'],
              f'켬: 2번째 시도에 reapproach 로 성공해야 함: {ta}'),
-            (any(e[4].startswith('(0.65, 1.20)') for e in a.starts('nav')), '켬: 경유점(approach_alt)으로 가지 않음'),
+            (any(e[4].startswith('(0.00, 0.34)') for e in a.starts('nav')), '켬: 경유점(approach_alt)으로 가지 않음'),
             ((a.record or {}).get('done') == 4, f'켬: 4/4 아님: {a.done_line()}'),
             (tb and tb['result'] == 'giveup' and tb['attempts'] == 3 and set(tb['strategies']) == {'normal'},
              f'끔: 같은 방법 3번 뒤 포기해야 함: {tb}'),
@@ -416,7 +416,7 @@ def suite_replan(ck, only):
         ck.case('7 seat_first 순서', r, c, ' '.join(f'{s}:{i[:2]}' for s, i in got))
 
     if want('8_budget'):
-        r = run_case(S, '8_budget', {'TS_ITEMS': ALL4, 'TS_CFG': json.dumps({'replan': {'time_budget_s': 14, 'home_reserve_s': 0}})})
+        r = run_case(S, '8_budget', {'TS_ITEMS': ALL4, 'TS_CFG': json.dumps({'replan': {'time_budget_s': 14, 'home_reserve_s': 0, 'order': 'item_first'}})})
         rec = r.record or {}
         dropped = rec.get('dropped', [])
         done_p = [PRIO[t['item']] for t in succ(rec)]

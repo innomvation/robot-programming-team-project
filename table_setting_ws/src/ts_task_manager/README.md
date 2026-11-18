@@ -192,7 +192,7 @@ src/ts_task_manager/scripts/test_safety.sh 3_ignore_cancel    # 하나만
 |---|---|---|
 | R-empty (`rules.empty`) | 찾기가 "식기함에 없음"(`item_absent`)을 `empty_after`(2)번 보고 | 그 물건 작업을 모두 맨 뒤로 미루고, 사람에게 한 번 말한다 ("식기함에 숟가락이 없습니다. 숟가락을 식기함에 채워 주세요."). 미룬 작업 차례가 오면 한 번만 찾아보고, 여전히 없으면 그 물건 작업을 모두 포기 (작업마다 3번씩 쓰지 않음) |
 | R-seat (`rules.seat`) | 자리 이동·맞추기가 `seat_block_after`(2)번 실패 | 그 자리를 막힘으로 보고 다른 자리 작업을 먼저 한다. 들고 있던 물건은 같은 물건이 필요한 다른 자리에 먼저 놓는다. 마지막에 한 번 더 가 보고, 그래도 안 되면 그 자리를 콕 집어 보고 |
-| R-order (`order`) | 항상 | `item_first`(기본: 접시를 자리마다 → 컵 → 수저) 또는 `seat_first`(한 자리를 다 차리고 다음 자리) |
+| R-order (`order`) | 항상 | `seat_first`(기본, 11/18 팀장: 한 사람 자리를 다 차리고 다음 사람) 또는 `item_first`(접시를 자리마다 → 컵 → 수저) |
 | R-budget (`rules.budget`) | `time_budget_s`를 넘을 것 같거나 배터리가 `battery_drop_v` 아래 | 우선순위 낮은 물건부터 남은 작업을 뺀다 (`dropped`, 실패와 따로 기록). 무엇을 뺐는지 말하고 홈으로 (팔 상태가 안전할 때만) |
 | R-requeue (`rules.requeue`) | 완료 확인에서 빠졌다고 나옴 | 시도 기록을 이어서 다시 넣고 `recheck_attempts`(1)번, 안 쓴 방법부터. 포기한 빈 물건·막힌 자리·뺀 작업은 다시 넣지 않는다 |
 

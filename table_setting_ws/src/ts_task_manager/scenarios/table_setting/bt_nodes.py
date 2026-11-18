@@ -68,7 +68,7 @@ DEFAULTS = {
     # 리플랜 = 실패 원인에 따라 다음 시도를 다르게 하고, 남은 작업 순서를 다시 짠다 (README "리플랜"). Nav2 경로 재계획과는 다르다
     'replan': {
         'enabled': True,                   # false (또는 환경 변수 TS_REPLAN=0) 면 예전 방식: 같은 방법으로 다시, 순서 고정
-        'order': 'item_first',             # item_first: 접시를 자리마다 → 컵 → … (기본) | seat_first: 한 자리를 다 차리고 다음 자리
+        'order': 'seat_first',             # seat_first: 한 자리를 다 차리고 다음 자리 (기본, 11/18 팀장) | item_first: 접시를 자리마다 → 컵 → …
         # 실패한 단계 → 다음 시도에 쓸 방법 (앞에서부터, 이 작업에서 이미 쓴 방법은 건너뜀. 다 썼으면 normal)
         'strategies': {
             'find': ['reapproach', 'next_candidate'], 'pick': ['reapproach', 'next_candidate'],
