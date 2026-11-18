@@ -15,8 +15,8 @@ data class SceneObject(val kind: String, val name: String, val x: Double, val y:
                        val numberBy: String = "",     // 번호를 누가 붙였나: app | auto | default | ""
                        val merged: Boolean = false,   // 식탁 두 개를 붙여 하나로 본 것 (번호는 작은 번호, 큰 번호는 없어짐)
                        val seats: Int? = null) {      // 실행기가 주면 그대로 들고만 있음 (앱 인원 선택은 1·2 고정)
-    /** 지도에 번호 옆 작게: 앱/자동 (map = 미리 정해진 지도 번호라 따로 안 적음) */
-    val numberByKo: String get() = when (numberBy) { "app", "manual" -> "앱"; "auto" -> "자동"; "default" -> "기본"; "map", "" -> ""; else -> numberBy }
+    /** 지도에 번호 옆 작게: 맵(미리 저장한 맵의 번호, 기본)/앱/자동 */
+    val numberByKo: String get() = when (numberBy) { "map" -> "맵"; "app", "manual" -> "앱"; "auto" -> "자동"; "default" -> "기본"; else -> numberBy }
 
     /** 화면 이름: 식탁은 번호가 있으면 "1번 식탁", 없으면 "식탁 ?" */
     val label: String get() = when {

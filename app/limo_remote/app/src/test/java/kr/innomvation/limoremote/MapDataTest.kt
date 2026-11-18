@@ -69,7 +69,7 @@ class RunnerFormatTest {
             {"id":"tB","number":null,"number_by":null,"merged":false,"kind":"table","x":2.9,"y":0.5,"yaw":0.0,"w":0.65,"h":0.61,"confirmed":false}],
             "goal":null,"path":[],"table_numbering":"map","assign":{},"home":null,"robot":null,"seq":3,"t":1.0}""")!!
         assertEquals("", sc.objects[0].numberBy)          // null 이 "null" 글자가 되면 안 됨
-        assertEquals("", sc.objects[1].numberByKo)        // map 번호는 따로 안 적음
+        assertEquals("맵", sc.objects[1].numberByKo)      // 실행기 c9be746: map = 맵에서 정한 번호 (기본)
         assertEquals(null, sc.objects[2].number)
         assertEquals(null, sc.robot)
     }

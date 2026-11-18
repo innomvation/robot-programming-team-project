@@ -60,7 +60,7 @@ LIMO 의 앱 전용 rosbridge(ROS 토픽을 웹소켓으로 열어 주는 프로
 - 좌표는 **출발 자리(home) 기준** (x 앞, y 왼쪽, m, yaw rad). `w` 긴 변, `h` 짧은 변
 - `/odometry/filtered` 는 odom 기준이라 원점이 home 과 다를 수 있다. 앱은 `robot`(home 기준)과 같은 때의 odom 자세를 비교해 둘을 맞춘 뒤 그린다 (5 Hz 로 부드럽게 움직이면서도 가구와 어긋나지 않게)
 - `confirmed: false` (아직 가까이서 모서리까지 맞추지 않은 가구) 는 점선 테두리
-- 식탁: `id` (tA·tB 처럼 번호와 무관), `number` (1·2, 없으면 null → "?"), `number_by` (map = 미리 정해진 지도 → 안 적음, app·auto → 번호 옆에 "앱"·"자동", 번호 없으면 null),
+- 식탁: `id` (tA·tB 처럼 번호와 무관), `number` (1·2, 없으면 null → "?"), `number_by` (map·app·auto → 번호 옆에 "맵"·"앱"·"자동", 번호 없으면 null. map = 미리 저장한 맵의 번호로 기본),
   `merged: true` = 두 식탁을 붙여 하나로 본 것 (번호는 작은 번호, 지도에 "합쳐짐", 없어진 번호의 주문 버튼은 비활성). 인원은 합쳐도 1·2
 - 기본은 미리 정해진 지도(식탁 번호 고정). 번호 지정은 예비 기능
 
@@ -89,6 +89,15 @@ echo "sdk.dir=$HOME/Android/sdk" > local.properties     # 처음 한 번
 ./gradlew testDebugUnitTest                              # 주문 문장·상태·지도 형식·좌표 맞추기 시험
 ```
 팀 안에서만 쓰는 앱이라 release 도 디버그 키로 서명했다 (스토어에 올리지 않음).
+
+## 시연 준비 순서 (실물, 리드 입회)
+1. LIMO 를 출발 자리에 세우고 자리 기록: `demo.sh pose home`
+2. **맵 저장**: 식기함·식탁을 시연 배치대로 놓고 `demo.sh map save` (지금 보이는 가구를 맵 파일로, 읽기만 — 바퀴·팔 안 움직임). 확인은 `demo.sh map show`.
+   식탁 번호는 이 맵에서 정해진다 (앱 지도에 번호 옆 "맵"). 배치를 바꾸면 다시 저장
+3. 앱 전용 rosbridge: `limo_jazzy.sh app-bridge-up` (boot 에 들어 있어 보통은 이미 켜져 있음)
+4. 실행기 주문 대기: `demo.sh serve` (DRY, 명령 안 보냄) → 확인 뒤 `demo.sh serve --live`
+5. 휴대폰 앱: 연결 설정에 LIMO IP·9093 → 초록 "연결됨", 지도에 식기함·식탁 번호가 맵대로 보이는지 확인 → 주문
+명령 위치·자세한 것은 실행기 `docs/setup/limo_demo_runner.md` (feature/limo-demo-runner c9be746) 가 기준.
 
 ## LIMO 없이 시험
 ```bash
