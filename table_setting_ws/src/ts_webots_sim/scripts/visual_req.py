@@ -286,7 +286,9 @@ def taught_approach(rid, T, dr=0.0, dj1=0.0, start_q=None, from_pre=False, speed
 
 def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
     """못 잡았을 때: 그 자리에서 그리퍼를 열고 pre 로 올라가 3 s 기다림 (그 안에 다시 잡기를 이어 보냄, 안 오면 데몬이 스스로 접는다)."""
-    return _taught_req(rid, [{'q': grasp_q, 'g': float(T.get('open_g', 0.55)), 'grip_t': 0.8}, {'q': shift_pose(T['pre'], 0.0, dj1), 'tag': 'pre', 't': 3.0}], speed=speed, T=T)
+    r = _taught_req(rid, [{'q': grasp_q, 'g': float(T.get('open_g', 0.55)), 'grip_t': 0.8}, {'q': shift_pose(T['pre'], 0.0, dj1), 'tag': 'pre', 't': 3.0}], speed=speed, T=T)
+    r['tol'] = [0.12, 0.15, 0.12, 0.2, 0.15]   # 빗나간 손이 컵·판을 누르고 있으면 쥐는 자세에 '도착' 이 안 나 물러나기가 멈췄다 (11/18 21:58: joint2 0.063) → 물러날 때는 넓게
+    return r
 
 
 def taught_lift(rid, T, grasp_q, dj1=0.0, speed=0.4):
