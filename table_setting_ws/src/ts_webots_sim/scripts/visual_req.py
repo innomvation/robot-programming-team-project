@@ -38,22 +38,26 @@ def subdivide(wps, max_step=1.0):
     return out
 
 
-def elbow_first(wps, min_dq2=0.3, eps=0.02):
-    """12번 모터(joint2, 어깨)가 돌기 전에 13번(joint3, 팔꿈치)을 먼저 올린다 (11/18 리드 지시: ID12 과부하 이력 + 낮게 뻗은 채 어깨를 돌리면 주변 물건을 친다).
-    이웃한 두 자세 a → b 에서 joint2 가 min_dq2 넘게 움직이면 셋으로 나눈다:
-      ① 그 자리에서 joint3 만 둘 중 더 올라간 값으로 (joint3 는 작을수록 팔뚝이 올라간다)  ② joint3 를 그대로 둔 채 나머지 관절을 b 로  ③ joint3 를 b 값으로 내림.
-    작은 움직임 (쥐기 직전 → 쥐기 → 들기) 까지 나누면 동작이 뚝뚝 끊겨 거추장스럽다 (11/18 리드) → 어깨가 0.3 rad 넘게 도는 큰 구간만 나눈다.
-    그래서 올라갈 때는 팔꿈치가 먼저 올라가고, 내려갈 때는 어깨가 다 돈 뒤에 팔꿈치가 마지막에 내려간다. 그리퍼·대기 같은 표시는 마지막 점(b)에만 둔다."""
+def elbow_first(wps, min_dq2=0.3, eps=0.02, lead=0.3, tail=0.85):
+    """12번 모터(joint2, 어깨)보다 13번(joint3, 팔꿈치)이 먼저 움직이게 한다 (11/18 리드 지시: ID12 과부하 이력 + 낮게 뻗은 채 어깨를 돌리면 주변 물건을 친다).
+    이웃한 두 자세 a → b 에서 joint2 가 min_dq2 넘게 움직이면 중간 점을 넣는다:
+      ① 팔꿈치는 둘 중 더 올라간 값(joint3 가 작은 쪽)까지 다 올리고, 그동안 나머지 관절은 lead (30 %) 만큼만 간다
+      ② (내려가야 하면) 팔꿈치는 올린 채로 나머지 관절이 tail (85 %) 까지 간다  ③ b 에서 팔꿈치를 내림.
+    처음에는 한 모터씩 다 끝난 뒤 다음이 시작하게 나눴더니 점마다 멈춰 뚝뚝 끊겼다 (11/18 리드: "왜 뚝뚝 끊기냐").
+    어깨가 중간 점들을 같은 방향으로 지나가게 하면 궤적(arm_traj.Smooth)이 그 점에서 멈추지 않고 이어 간다 → 순서는 지키면서 연속으로 움직인다."""
     out = []
     for w in wps:
         if out:
             a, b = out[-1]['q'], w['q']
             if abs(b[1] - a[1]) > min_dq2:
                 up = min(a[2], b[2])
+                mix = lambda f: [x + (y - x) * f for x, y in zip(a, b)]  # noqa: E731
                 if a[2] - up > eps:
-                    out.append({'q': [a[0], a[1], up, a[3], a[4]], 'tag': '%s_elbow_up' % (w.get('tag') or 'wp')})
+                    q = mix(lead); q[2] = up
+                    out.append({'q': [round(v, 4) for v in q], 'tag': '%s_elbow_up' % (w.get('tag') or 'wp')})
                 if b[2] - up > eps:
-                    out.append({'q': [b[0], b[1], up, b[3], b[4]], 'tag': '%s_shoulder' % (w.get('tag') or 'wp')})
+                    q = mix(tail); q[2] = up
+                    out.append({'q': [round(v, 4) for v in q], 'tag': '%s_shoulder' % (w.get('tag') or 'wp')})
         out.append(w)
     return out
 
@@ -110,12 +114,15 @@ def _clean(wps):
     return subdivide(elbow_first(out))
 
 
-def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None, name='plate_1'):
+def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None, name='plate_1', dq3=0.0, open_g=0.55):
     """chain: None = 가서 wait 초 보고 든 자세로 돌아옴. 'first' = 든 자세에서 가서 3 s 안에 다음 traj 를 기다림 (데몬의 chain).
-    'next' = 이미 high 근처에 있음 → 그 자리에서 조금만 옮김 (앞 traj 의 hold 창에 보낸다)."""
+    'next' = 이미 high 근처에 있음 → 그 자리에서 조금만 옮김 (앞 traj 의 hold 창에 보낸다).
+    dq3: 보는 자세에서 팔꿈치(joint3)를 더 올리는 양 (음수 = 올림). 컵은 high 에서 너무 가까워 화면 절반을 채워서 -0.5 로 올려 컵 전체를 본다 (11/18).
+    open_g: 내려가기 전에 벌려 둘 그리퍼 값."""
     p, approach, _, _, _, _ = parts(name)
     hi = _shift([_bare(approach[-1], 'high')], dx, dj1, ('high',))[0]
-    hi = {'q': hi['q'], 'tag': 'high_c', 'g': 0.55}
+    q = list(hi['q']); q[2] += dq3
+    hi = {'q': q, 'tag': 'high_c', 'g': open_g}
     pre = [_bare(w) for w in approach[:-1]]
     base = {'id': rid, 'speed_scale': speed, 'object': p.get('object', 'plate'), 'tol': TOL, 'timeout_s': 60}
     if chain is None:
