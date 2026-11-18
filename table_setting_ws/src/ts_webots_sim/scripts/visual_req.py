@@ -365,6 +365,18 @@ def taught_approach(rid, T, dr=0.0, dj1=0.0, start_q=None, from_pre=False, speed
     return _taught_req(rid, wps, speed=speed, T=T)
 
 
+def taught_look(rid, T, look_q, start_q=None, speed=0.4):
+    """보기 자세로 가서 멈춤 (그 뒤 사진·판단, 다음 traj 를 이어 보낸다). 빈손이라 가는 동안 그리퍼를 연다.
+    start_q 가 있으면 (운반 자세 쪽에서 출발) 운반 자세 → 그 모양으로 회전 → pre → look. 없으면 (pre 근처에서 이어 감) pre → look.
+    pre 를 거치는 것은 리드가 보여 준 길 (뒤로 빠진 위에서 내려옴) 을 벗어나지 않으려고."""
+    og = float(T.get('open_g', 0.55)); carry, pre = T['carry'], list(T['pre'])
+    wps = []
+    if start_q is not None:
+        wps += [{'q': start_q}, {'q': carry, 'blend': BLEND}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]], 'blend': BLEND}]
+    wps += [{'q': pre, 'tag': 'pre', 'g': og, 'g_move': True}, {'q': list(look_q), 'tag': 'look', 't': 2.5}]
+    return _taught_req(rid, wps, speed=speed, T=T, hold_s=6.0)
+
+
 def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
     """못 잡았을 때: 그 자리에서 그리퍼를 열고 pre 로 올라가 3 s 기다림 (그 안에 다시 잡기를 이어 보냄, 안 오면 데몬이 스스로 접는다)."""
     r = _taught_req(rid, [{'q': grasp_q, 'g': float(T.get('open_g', 0.55)), 'grip_t': 0.8}, {'q': shift_pose(T['pre'], 0.0, dj1), 'tag': 'pre', 't': 3.0}], speed=speed, T=T, hold_s=6.0)
