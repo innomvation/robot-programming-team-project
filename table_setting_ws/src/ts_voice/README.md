@@ -44,7 +44,7 @@ cd ~/table_setting_ws
 source /opt/ros/humble/setup.bash
 colcon build --packages-select ts_voice
 source install/setup.bash
-ros2 run ts_voice say_node --ros-args -p voice_dir:=/home/wego/.local/share/ts_voice 
+ros2 run ts_voice say_node --ros-args -p voice_dir:=/home/wego/.local/share/ts_voice
 ```
 
 **실행 순서:** LIMO의 `ts_voice`를 먼저 켠다 → 데스크탑 BT와 LIMO의 `ROS_DOMAIN_ID`가 같은지 확인한다 → 데스크탑에서 `ros2 topic info /ts/say -v`로 구독자가 보이는지 확인한다 → BT를 켠다. 늦게 켜진 구독자는 앞선 안내를 다시 받을 수 없다. 노드는 `/proc/asound/cards`에서 `alsa_card_name`(기본 `GeneralPlus,USB PnP Audio Device` — 쉼표로 여러 개)이 들어간 카드를 모두 찾아 각 `plughw:<번호>,0`에 **동시에** 재생하고, 시작 로그에 출력 장치를 남긴다 (11/18 리드: 스피커 두 대에서 동시에 들림 확인). 카드 번호는 USB 연결 순서에 따라 바뀌므로 번호를 고정하지 않는다. 다른 스피커를 쓰면 `-p alsa_card_name:=<카드 이름 일부>`로 바꾸고, 이름으로 찾지 않으려면 `-p alsa_card_name:="" -p alsa_device:=plughw:<카드>,<장치>`를 준다. 11/18 점검에서 `USB PnP Audio Device`(카드 0)로 재생하면 소리가 나지 않았고, `GeneralPlus`로 재생한 소리만 마이크에 잡혔다. ALSA 기본 장치(`default`)는 `/etc/asound.conf`에서 Jetson 내부 APE로 잡혀 있어 스피커로 나가지 않는다.
@@ -54,6 +54,18 @@ ros2 run ts_voice say_node --ros-args -p voice_dir:=/home/wego/.local/share/ts_v
 BT의 안내 문구는 송우주가 관리한다. PR #45의 `speech` 주문 확인·시작·완료·사람 접근 문구와 `ReportDone` 도움 요청 틀을 11/18에 확인했고 현재는 그대로 사용한다. `{people}`은 주문 자리 수(현재 한 사람당 한 자리)다. 문구가 바뀌면 `--bt-config`를 지정해 WAV를 다시 만들고 LIMO에 다시 복사한다.
 
 ## 3. 시험
+
+노트북의 3.5 mm 스피커를 사용할 때는 USB 카드 자동 검색을 끄고 PulseAudio 출력으로 실행한다. 빈 문자열은 YAML 문자열로 전달해야 하므로 아래 따옴표를 유지한다.
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/robot-project-review-20261104/table_setting_ws/install/setup.bash
+ROS_DOMAIN_ID=223 ros2 run ts_voice say_node --ros-args \
+  -p voice_dir:=/home/songwoojoo/ts_voice_wav \
+  -p "alsa_card_name:=''" -p alsa_device:=pulse
+```
+
+발행 터미널에서도 `ROS_DOMAIN_ID=223`을 지정한다. 이 값은 노트북 시험용이며 팀 BT 연결 때는 양쪽 도메인을 맞춘다. 11/18 노트북에서 시작·주문 확인·단일 컵 도움 요청·완료 문장을 `/ts/say`로 발행했고 송우주가 실제 청취를 확인했다. BT가 실제 상황을 판단해 자동으로 발행하는 통합 시험은 별도다.
 
 ```bash
 python3 scripts/test_voice.py
