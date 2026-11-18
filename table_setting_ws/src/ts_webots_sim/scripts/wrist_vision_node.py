@@ -395,6 +395,8 @@ class Vision(Node):
             self.traj_pub.publish(String(data=json.dumps(ap)))
             self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d (dr %.3f dj1 %.3f)' % (k, dr, dj1), 'tries': tries, 't': time.time()}
             # 쥐기가 시작되면 (그리퍼 목표가 닫힘) 그리퍼가 멎을 때까지 보고 판단한다
+            # 앞 동작에서 그리퍼가 닫힌 채로 끝났으면 grip_goal 이 처음부터 음수라 바로 '쥐기 시작' 으로 착각했다 (11/18 21:51) → pre 에서 연 것을 먼저 본 뒤 닫히기를 기다린다
+            self.arm_wait(lambda a: a.get('ros_run_id') == ap['id'] and (a.get('grip_goal') or 0.0) > 0.3, 90, 'pre 에서 그리퍼 열기', rid=ap['id'])
             self.arm_wait(lambda a: a.get('ros_run_id') == ap['id'] and (a.get('grip_goal') or 1.0) < 0.0, 90, '쥐기 시작', rid=ap['id'])
             t1 = time.time(); prev = None
             while time.time() - t1 < 3.0:

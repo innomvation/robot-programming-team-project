@@ -263,7 +263,7 @@ def _taught_req(rid, wps, end='hold', hold_s=3.0, chain=True, speed=0.4, T=None)
     for w in wps:
         o = dict(w); o['q'] = [round(float(v), 4) for v in w['q']]; out.append(o)
     req = {'id': rid, 'waypoints': subdivide(out), 'speed_scale': speed, 'end': end, 'object': (T or {}).get('object', 'cup'),
-           'tol': [0.05, 0.05, 0.05, 0.10, 0.08], 'timeout_s': 110, 'body_margin': float((T or {}).get('body_margin', 0.015))}
+           'tol': [0.06, 0.06, 0.06, 0.18, 0.08], 'timeout_s': 110, 'body_margin': float((T or {}).get('body_margin', 0.015))}
     if end == 'hold':
         req.update(hold_s=hold_s, chain=chain)
     return req
