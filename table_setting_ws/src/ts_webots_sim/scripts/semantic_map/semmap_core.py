@@ -681,8 +681,14 @@ def see_through(pts_all, sensor, pose, hx, hy, shrink=0.025, end_margin=0.03):
     판 자리를 지나 뒤(벽 등)에 닿은 빔이 있으면 그 자리에 그 크기의 물체가 없다는 뜻 (예: 식기함 40 cm 변 너머를 61 cm 식탁으로 맞춤)."""
     if pts_all is None or len(pts_all) == 0:
         return 0
-    S = to_local(np.asarray(sensor, float).reshape(1, 2), pose)[0]
+    sensor = np.asarray(sensor, float)
     Q = to_local(np.asarray(pts_all, float).reshape(-1, 2), pose)
+    if sensor.ndim == 2 and len(sensor) == len(Q):
+        # 점마다 찍은 라이다 자리 (한 바퀴 돌며 모은 점: 라이다가 몸 가운데에서 10 cm 앞이라 돌면서 원을 그림.
+        # 가운데 한 점으로 보면 모서리를 스치는 빔이 판을 뚫은 것처럼 셈 -> 진짜 식탁을 버렸다)
+        S = to_local(sensor, pose)
+    else:
+        S = to_local(sensor.reshape(1, 2), pose)[0]
     D = Q - S
     L = np.linalg.norm(D, axis=1)
     ok = L > end_margin + 0.05
@@ -690,16 +696,18 @@ def see_through(pts_all, sensor, pose, hx, hy, shrink=0.025, end_margin=0.03):
     tmax = (L - end_margin) / L
     t0 = np.zeros(len(D))
     t1 = tmax.copy()
+    S = np.broadcast_to(S, Q.shape)[ok]
     for ax, h in ((0, hx - shrink), (1, hy - shrink)):
         d = D[:, ax]
+        sa = S[:, ax]
         with np.errstate(divide='ignore', invalid='ignore'):
-            ta = (-h - S[ax]) / d
-            tb = (h - S[ax]) / d
+            ta = (-h - sa) / d
+            tb = (h - sa) / d
         lo, hi = np.minimum(ta, tb), np.maximum(ta, tb)
         par = np.abs(d) < 1e-9
-        inside_slab = abs(S[ax]) < h
-        lo = np.where(par, -np.inf if inside_slab else np.inf, lo)
-        hi = np.where(par, np.inf if inside_slab else -np.inf, hi)
+        inside_slab = np.abs(sa) < h
+        lo = np.where(par, np.where(inside_slab, -np.inf, np.inf), lo)
+        hi = np.where(par, np.where(inside_slab, np.inf, -np.inf), hi)
         t0 = np.maximum(t0, lo)
         t1 = np.minimum(t1, hi)
     return int(np.sum(t0 < t1))
@@ -761,7 +769,7 @@ def face_lengths(pts_all, sensor, pose, hx, hy, faces, beyond_deg=2.5, gap=0.03,
     return n_meas, n_bad
 
 
-def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, exclude=None, pts_all=None):
+def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, exclude=None, pts_all=None, sensors_all=None):
     """치마 식탁 자세 측정. pts_w = 지도 좌표 라이다 점 (벽 근처 뺀 것). prior = (x, y, th rad).
     global_search: 사전 위치 제한 없이 (방 어디든, 다른 물체에 속한 점 exclude 마스크 뺀 것). 반환 dict 또는 None."""
     hx, hy = model['size'][0] / 2, model['size'][1] / 2
@@ -787,7 +795,7 @@ def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, ex
         r = refine_skirt(h, P, hx, hy)
         if not global_search and np.linalg.norm(r[:2] - prior[:2]) > gate + 0.05:
             continue
-        sc = rect_score(P, r, hx, hy) - 2.0 * see_through(pts_all, sensor_xy, r, hx, hy)
+        sc = rect_score(P, r, hx, hy) - 2.0 * see_through(pts_all, sensor_xy if sensors_all is None else sensors_all, r, hx, hy)
         if best is None or sc > best[0]:
             best = (sc, r)
     if best is None:
@@ -804,8 +812,9 @@ def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, ex
     perp = any(k[1] == 'x' for k in big) and any(k[1] == 'y' for k in big)
     full = any((v[2] - v[1]) >= 2 * (hy if k[1] == 'x' else hx) - 0.07 for k, v in big.items())
     over = face_overrun(P, r, hx, hy, big)
-    thru = see_through(pts_all, sensor_xy, r, hx, hy)
-    n_len, n_badlen = face_lengths(pts_all, sensor_xy, r, hx, hy, big)
+    thru = see_through(pts_all, sensor_xy if sensors_all is None else sensors_all, r, hx, hy)
+    # 변 길이 확인은 한 자리 스캔에서만 (끝 바깥 빔 방향을 한 센서 자리로 봄). 돌며 모은 점은 건너뜀
+    n_len, n_badlen = face_lengths(pts_all, sensor_xy, r, hx, hy, big) if sensors_all is None else (0, 0)
     return {'pose': r, 'score': sc, 'n_near': int(near.sum()), 'rms': rms, 'faces': faces, 'inside': inside, 'overrun': over, 'thru': thru, 'n_len': n_len, 'bad_len': n_badlen, 'global': bool(global_search),
             'corner': bool(perp), 'full_face': bool(full), 'n_legs': 0, 'edge_out': 0.0, 'n_edge': 0,
             'n_skirt': int(near.sum()), 'skirt_med': float(np.median(d[near])) if near.any() else None, 'kind': 'skirt'}

@@ -34,7 +34,7 @@ def sym_steps(model):
     return [0.0, math.pi] + ([math.pi / 2, -math.pi / 2] if abs(sx - sy) < 0.06 else [])
 
 
-def detect_rects(P, sensor_xy, models, pts_all=None, max_per_model=3):
+def detect_rects(P, sensor_xy, models, pts_all=None, max_per_model=3, sensors_all=None):
     """점 P (N,2) 에서 모델별 치마 직사각형 찾기. 반환 [(모델 이름, (x, y, th), fit)] (점수 높은 것부터, 겹치면 하나만)."""
     P = np.asarray(P, float).reshape(-1, 2)
     out = []
@@ -45,7 +45,7 @@ def detect_rects(P, sensor_xy, models, pts_all=None, max_per_model=3):
         for _ in range(max_per_model):
             best = None
             for th0 in (0.0, math.pi / 2):     # fit_skirt 찾기 모드는 사전 방향 ±50도 안만 -> 두 번이면 모든 방향
-                f = C.fit_skirt(m, (0.0, 0.0, th0), P, sensor_xy, global_search=True, exclude=used, pts_all=pts_all)
+                f = C.fit_skirt(m, (0.0, 0.0, th0), P, sensor_xy, global_search=True, exclude=used, pts_all=pts_all, sensors_all=sensors_all)
                 if f is not None and C.good_skirt(f) and (best is None or f['score'] > best['score']):
                     best = f
             if best is None:
@@ -195,10 +195,10 @@ def _candidates(dets, objects, models, tol_xy=0.45, tol_yaw=math.radians(25), ke
     return out
 
 
-def localize(P, sensor_xy, objects, models, pts_all=None, gate=0.45):
+def localize(P, sensor_xy, objects, models, pts_all=None, gate=0.45, sensors_all=None):
     """한 자리에서 모은 점(odom)으로 map<-odom 구하기. 후보마다 지도의 모든 가구를 예측 자세 근처에서 다시 맞춰(fit_skirt) 확인하고,
     식기함 + 다른 가구 하나 이상이 확인되는 후보 중 확인 수가 많고 오차가 작은 것. 반환 dict (match_layout 과 같은 꼴) 또는 None."""
-    dets = detect_rects(P, sensor_xy, models, pts_all=pts_all)
+    dets = detect_rects(P, sensor_xy, models, pts_all=pts_all, sensors_all=sensors_all)
     cands = _candidates(dets, objects, models)
     best = None
     no_holder = []          # 식기함이 안 보였지만 가구 2개 이상이 맞은 후보 (식탁 2개만 보이면 180도 바꾼 배치와 구분이 안 됨)
@@ -208,10 +208,17 @@ def localize(P, sensor_xy, objects, models, pts_all=None, gate=0.45):
             m = models[o['model']]
             op = (o["pose"][0], o['pose'][1], math.radians(o['pose'][2]))
             pred = compose(inverse(T), op)
-            f = C.fit_skirt(m, pred, P, sensor_xy, gate=gate, pts_all=pts_all)
-            if f is None or not C.good_skirt(f):
-                continue
-            dp = tuple(float(v) for v in f['pose'])
+            f = C.fit_skirt(m, pred, P, sensor_xy, gate=gate, pts_all=pts_all, sensors_all=sensors_all)
+            if f is not None and C.good_skirt(f):
+                dp = tuple(float(v) for v in f['pose'])
+            else:
+                # 다시 맞추기가 안 되면 처음 찾은 직사각형 중 같은 모양이 예측 자리 45 cm·25도 안에 있으면 그것 (옮겨진 가구)
+                near = [d for d in dets if d[0] == o['model'] and math.hypot(d[1][0] - pred[0], d[1][1] - pred[1]) < gate
+                        and _ang_err(d[1][2], pred[2], sym_steps(m)) < math.radians(25)]
+                if not near:
+                    continue
+                dp = min(near, key=lambda d: math.hypot(d[1][0] - pred[0], d[1][1] - pred[1]))[1]
+                f = {'rms': 0.01}
             s_best = min(sym_steps(m), key=lambda st: abs(C.wrap(dp[2] + st - pred[2])))
             Ti.append((n, compose(op, inverse((dp[0], dp[1], C.wrap(dp[2] + s_best)))), f['rms']))
         names_ok = [n for n, _, _ in Ti]
@@ -224,7 +231,8 @@ def localize(P, sensor_xy, objects, models, pts_all=None, gate=0.45):
                     continue
                 m = models[o['model']]
                 pred = compose(inverse(T), (o['pose'][0], o['pose'][1], math.radians(o['pose'][2])))
-                thru += C.see_through(pts_all if pts_all is not None else P, sensor_xy, pred, m['size'][0] / 2, m['size'][1] / 2)
+                thru += C.see_through(pts_all if pts_all is not None else P, sensor_xy if sensors_all is None else sensors_all, pred,
+                                      m['size'][0] / 2, m['size'][1] / 2)
             no_holder.append((len(Ti), thru, T, Ti))
             continue
         if len(Ti) < 2:
@@ -259,11 +267,21 @@ def localize(P, sensor_xy, objects, models, pts_all=None, gate=0.45):
                 g = [(n2, T2) for n2, T2, _ in Ti if math.hypot(T2[0] - Tn[0], T2[1] - Tn[1]) < 0.06 and abs(C.wrap(T2[2] - Tn[2])) < math.radians(4)]
                 if len(g) > len(group):
                     group = g
-            if len(group) >= 2:
-                th = math.atan2(sum(math.sin(t[2]) for _, t in group), sum(math.cos(t[2]) for _, t in group))
-                Tf = (float(np.mean([t[0] for _, t in group])), float(np.mean([t[1] for _, t in group])), th)
-                gn = {n for n, _ in group}
-                return {'T': Tf, 'n': len(Ti), 'verified': [n for n, _, _ in Ti], 'anchor': sorted(gn),
-                        'moved': [n for n, _, _ in Ti if n not in gn], 'relative': False, 'ok': True, 'n_dets': len(dets),
-                        'n_cands': len(cands), 'holder_unseen': True}
+            provisional = len(group) < 2
+            if provisional:
+                # 식탁 2개가 서로 안 맞음 = 하나가 옮겨졌는데 식기함이 안 보여 어느 것인지 모름 -> 가까운(잘 잰) 식탁을 임시 기준으로,
+                # 식기함이 보이면 노드가 다시 정한다 (furniture_localizer._track)
+                sx, sy = float(np.mean(np.asarray(sensor_xy).reshape(-1, 2)[:, 0])), float(np.mean(np.asarray(sensor_xy).reshape(-1, 2)[:, 1]))
+                def dist_(n):
+                    o = objects[n]['pose']
+                    q = compose(inverse(T), (o[0], o[1], 0.0))
+                    return math.hypot(q[0] - sx, q[1] - sy)
+                n0 = min((n for n, _, _ in Ti), key=dist_)
+                group = [(n, Tn) for n, Tn, _ in Ti if n == n0]
+            th = math.atan2(sum(math.sin(t[2]) for _, t in group), sum(math.cos(t[2]) for _, t in group))
+            Tf = (float(np.mean([t[0] for _, t in group])), float(np.mean([t[1] for _, t in group])), th)
+            gn = {n for n, _ in group}
+            return {'T': Tf, 'n': len(Ti), 'verified': [n for n, _, _ in Ti], 'anchor': sorted(gn),
+                    'moved': [] if provisional else [n for n, _, _ in Ti if n not in gn], 'relative': False, 'ok': True,
+                    'n_dets': len(dets), 'n_cands': len(cands), 'holder_unseen': True, 'provisional': provisional}
     return best[1] if best else None

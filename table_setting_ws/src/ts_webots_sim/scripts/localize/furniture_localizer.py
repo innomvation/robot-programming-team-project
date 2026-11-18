@@ -70,6 +70,7 @@ class FurnitureLocalizer(Node):
         self.create_subscription(String, '/localize/start', lambda m: self.start(m.data or 'furniture'), 10)
         self.T = (0.0, 0.0, 0.0)          # map <- odom
         self.converged = False
+        self.provisional = False
         self.lock = threading.Lock()
         self.state = {'state': 'idle', 'method': 'furniture'}
         self.busy = False
@@ -153,6 +154,23 @@ class FurnitureLocalizer(Node):
         ok = np.isfinite(r) & (r > 0.12) & (r < 8.0) & ~((r < 0.25) & (np.abs(a) < math.radians(45)))
         return np.stack([self.p('lidar_x') + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
 
+    def free_rays_odom(self, m, o, reach=6.0):
+        """되돌아오지 않은 빔(벽 없는 곳)의 끝을 reach 거리 점으로 (odom). 판 자리를 '뚫고 지나간' 반대 증거로만 쓴다."""
+        r = np.asarray(m.ranges, float)
+        a = m.angle_min + m.angle_increment * np.arange(len(r))
+        # LIMO 드라이버(시뮬·실물)는 안 돌아온 빔을 0 으로 낸다 (inf·최대 거리도 같이 봄). 0 이 너무 가까운 물체(0.1 m 안) 때문일 수도 있어
+        # 양옆 빔도 비었거나 0.5 m 보다 멀 때만 '아무것도 안 맞음' 으로 본다
+        r0 = np.where(np.isfinite(r), r, 0.0)
+        empty = (r0 <= 0.0) | (r0 >= min(float(m.range_max), 30.0) - 1e-3)
+        far = empty | (r0 > 0.5)
+        nb = np.roll(far, 1) & np.roll(far, -1)
+        no = empty & nb
+        if not no.any():
+            return np.zeros((0, 2))
+        rr = np.full(int(no.sum()), reach)
+        Pb = np.stack([self.p('lidar_x') + rr * np.cos(a[no]), rr * np.sin(a[no])], axis=1)
+        return F.C.to_world(Pb, o)
+
     def scan_odom(self, m):
         """(odom 기준 점, odom 기준 라이다 위치) 또는 None (그 시각 TF 없음)."""
         o = self.lookup('odom', self.p('base_frame'), rclpy.time.Time.from_msg(m.header.stamp))
@@ -189,21 +207,23 @@ class FurnitureLocalizer(Node):
                 self._set(state='matching')
                 objs, models = self.objmap()
                 if len(P) >= 30 and objs:
-                    res = F.localize(P, sensor, objs, models, pts_all=P)
+                    res = F.localize(P, sensor, objs, models, pts_all=self.spin_all, sensors_all=self.spin_all_sensors)
                 if os.environ.get('SEMMAP_FLOC_DUMP'):     # 디버그: 모은 점 저장 (furniture_loc 를 따로 시험)
-                    np.savez(os.path.join(os.environ['SEMMAP_FLOC_DUMP'], 'spin_%d.npz' % attempt), P=P, sensor=sensor,
+                    np.savez(os.path.join(os.environ['SEMMAP_FLOC_DUMP'], 'spin_%d.npz' % attempt), P=P, sensor=sensor, sensors=self.spin_sensors,
+                             all=self.spin_all, all_sensors=self.spin_all_sensors,
                              objects=json.dumps(objs), models=json.dumps(models))
-                dets = F.detect_rects(P, sensor, models) if res is None and len(P) >= 30 and models else []
+                dets = F.detect_rects(P, sensor, models, pts_all=self.spin_all, sensors_all=self.spin_all_sensors) if res is None and len(P) >= 30 and models else []
                 self.get_logger().info('시도 %d: 점 %d, 찾은 직사각형 %s -> %s' % (attempt + 1, len(P),
                                        [(d[0], [round(v, 2) for v in d[1][:2]]) for d in dets], 'ok' if res else '안 됨'))
                 if res is not None:
+                    self.provisional = bool(res.get('provisional'))
                     with self.lock:
                         self.T = tuple(res['T'])
                     self.converged = True
                     ok = True
                     break
-                self._set(state='recovering', info='식기함 + 가구 하나가 안 보임 -> 트인 쪽으로 옮겨 다시')
-                self._move_open(last)
+                self._set(state='recovering', info='식기함 + 가구 하나가 안 보임 -> 보이는 가구 옆으로 돌아가 다시')
+                self._move_open(last, dets, sensor)
         except Exception as e:  # noqa: BLE001
             self.get_logger().error('위치 찾기 오류: %r' % e)
         self.cmd(0, 0)
@@ -212,7 +232,7 @@ class FurnitureLocalizer(Node):
         if ok and o is not None:
             q = F.compose(self.T, o)
             pose = [round(q[0], 4), round(q[1], 4), round(math.degrees(q[2]), 2)]
-        match = None if res is None else {k: res[k] for k in ('n', 'verified', 'anchor', 'moved', 'relative', 'n_dets', 'n_cands')}
+        match = None if res is None else {k: res.get(k) for k in ('n', 'verified', 'anchor', 'moved', 'relative', 'n_dets', 'n_cands', 'provisional', 'holder_unseen')}
         self._set(state='converged' if ok else 'failed', t_end=self.now(), duration=round(self.now() - t0, 2), pose=pose,
                   spread=[0.0, 0.0], match=match)
         self.get_logger().info('가구 기준 위치 찾기 %s (%.1f s): %s %s' % (self.state['state'], self.now() - t0, pose, match))
@@ -224,7 +244,7 @@ class FurnitureLocalizer(Node):
         while o0 is None:
             o0 = self.lookup('odom', self.p('base_frame'))
             self.sleep(0.05)
-        pts, sens = [], []
+        pts, sens, frees, fsens = [], [], [], []
         seq = self.scan_seq
         turned, prev = 0.0, o0[2]
         target = 2 * math.pi
@@ -245,29 +265,48 @@ class FurnitureLocalizer(Node):
             turned += abs(C.wrap(o[2] - prev))
             prev = o[2]
             pts.append(Po)
-            sens.append(s)
+            sens.append(np.repeat(s.reshape(1, 2), len(Po), axis=0))
+            fr = self.free_rays_odom(m, o)
+            frees.append(fr)
+            fsens.append(np.repeat(s.reshape(1, 2), len(fr), axis=0))
             last = m
         self.cmd(0, 0)
         self.sleep(0.3)
         P = np.concatenate(pts) if pts else np.zeros((0, 2))
-        S = np.mean(sens, axis=0) if sens else np.zeros(2)
+        SA = np.concatenate(sens) if sens else np.zeros((0, 2))       # 점마다 라이다 자리
+        self.spin_sensors = SA
+        # 반대 증거용: 맞은 점 + 안 돌아온 빔 끝, 점마다 라이다 자리
+        FR = np.concatenate(frees) if frees else np.zeros((0, 2))
+        self.spin_all = np.concatenate([P, FR]) if len(FR) else P
+        self.spin_all_sensors = np.concatenate([SA, np.concatenate(fsens)]) if len(FR) else SA
+        S = SA.mean(axis=0) if len(SA) else np.zeros(2)
         return P, S, last
 
-    def _move_open(self, m):
-        """가장 트인 쪽(빔 거리 가장 긴 30도 묶음)으로 돌아 0.7 m 곧게 (앞 0.4 m 안에 무엇이 있으면 멈춤)."""
+    def _move_open(self, m, dets=(), sensor=None):
+        """다시 볼 자리로 0.8 m. 가구가 하나라도 보였으면 그 가구 쪽 방향에서 ±70도(더 트인 쪽)로 옆걸음 -> 그 뒤에 가려진 가구가 보이게.
+        아무것도 안 보였으면 가장 트인 쪽. 앞 0.4 m 안에 무엇이 있으면 멈춤 (사람·책상)."""
         if m is None:
+            return
+        o0 = self.lookup('odom', self.p('base_frame'))
+        if o0 is None:
             return
         r = np.asarray(m.ranges, float)
         a = m.angle_min + m.angle_increment * np.arange(len(r))
         r = np.where(np.isfinite(r), r, 8.0)
-        best, ab = -1, 0.0
-        for c in np.radians(np.arange(-100, 101, 10)):
-            sel = np.abs(a - c) < math.radians(15)
-            if sel.any() and np.min(r[sel]) > best:
-                best, ab = float(np.min(r[sel])), float(c)
-        o0 = self.lookup('odom', self.p('base_frame'))
-        if o0 is None:
-            return
+
+        def free(c_rel):
+            sel = np.abs(np.arctan2(np.sin(a - c_rel), np.cos(a - c_rel))) < math.radians(15)
+            return float(np.min(r[sel])) if sel.any() else 0.0
+        cands = []
+        if len(dets):
+            near = min(dets, key=lambda d: math.hypot(d[1][0] - o0[0], d[1][1] - o0[1]))
+            bear = math.atan2(near[1][1] - o0[1], near[1][0] - o0[0])
+            cands = [C.wrap(bear + math.radians(70) - o0[2]), C.wrap(bear - math.radians(70) - o0[2])]
+            cands = [c for c in cands if abs(c) < math.radians(105)] or cands
+        if not cands:
+            cands = list(np.radians(np.arange(-100, 101, 10)))
+        ab = max(cands, key=free)
+        best = free(ab)
         want = C.wrap(o0[2] + ab)
         t_end = self.now() + 10
         while self.now() < t_end:
@@ -278,7 +317,16 @@ class FurnitureLocalizer(Node):
             self.cmd(0.0, math.copysign(max(S2R.W_MIN, min(0.6, abs(e) * 1.5)), e))
             threading.Event().wait(0.02)
         self.cmd(0, 0)
-        dist = min(0.7, max(0.0, best - 0.5))
+        # 돈 뒤 새 스캔으로 앞(±15도) 빈 거리를 다시 잰다 (돌기 전에는 그 방향이 라이다 시야 밖일 수 있음)
+        self.sleep(0.4)
+        sc = self.scan
+        if sc is not None:
+            rr = np.asarray(sc.ranges, float)
+            aa = sc.angle_min + sc.angle_increment * np.arange(len(rr))
+            fr = np.isfinite(rr) & (np.abs(aa) < math.radians(15)) & (rr > 0.12)
+            best = float(np.min(rr[fr])) if fr.any() else 8.0
+        dist = min(0.8, max(0.0, best - 0.5))
+        self.get_logger().info('다시 볼 자리로: 돌기 %.0f도, 앞 빈 거리 %.2f m -> %.2f m 감' % (math.degrees(ab), best, dist))
         o1 = self.lookup('odom', self.p('base_frame'))
         t_end = self.now() + 10
         while self.now() < t_end:
@@ -331,6 +379,15 @@ class FurnitureLocalizer(Node):
                 continue
             s_best = min(F.sym_steps(mdl), key=lambda st_: abs(C.wrap(dp[2] + st_ - pred[2])))
             Ti = F.compose(op, F.inverse((dp[0], dp[1], C.wrap(dp[2] + s_best))))
+            if self.provisional and ob['model'] == 'holder':
+                # 임시 기준(식탁 하나)으로 시작했으면 식기함이 처음 보일 때 식기함 기준으로 다시 정한다 (어느 식탁이 옮겨졌는지 그때 알 수 있음)
+                with self.lock:
+                    self.T = Ti
+                self.provisional = False
+                self.get_logger().info('임시 기준 -> 식기함 기준으로 다시 정함: 차 %.1f cm %.1f도' % (
+                    100 * math.hypot(Ti[0] - T[0], Ti[1] - T[1]), math.degrees(C.wrap(Ti[2] - T[2]))))
+                self._set(reanchor=[round(Ti[0] - T[0], 4), round(Ti[1] - T[1], 4), round(math.degrees(C.wrap(Ti[2] - T[2])), 2)])
+                return
             if math.hypot(Ti[0] - T[0], Ti[1] - T[1]) < 0.12 and abs(C.wrap(Ti[2] - T[2])) < math.radians(8):
                 Ts.append(Ti)
                 self.track['disagree'][n] = 0

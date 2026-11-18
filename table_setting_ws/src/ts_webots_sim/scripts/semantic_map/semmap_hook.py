@@ -558,6 +558,11 @@ def then(first, make_second, log):
     yield from first
     if ST.get('abort'):
         log('중단: %s' % ST['abort'])
+        G = ST.get('G') or {}
+        if 'judge' in G and ST['abort'] != 'clock mismatch':      # 위치 찾기 실패도 결과(시험 한 번)로 남긴다: 판정·요약을 쓴다
+            G['ABORT'][0] = '시작: %s' % ST['abort']
+            table, people, order = G['order_from_env']()
+            G['judge'](ST['L'].tasks(order, people, table), 0.0, None)
         return
     yield from make_second()
 

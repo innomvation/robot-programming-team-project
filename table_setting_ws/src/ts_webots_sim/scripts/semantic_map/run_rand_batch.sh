@@ -9,14 +9,15 @@ OUTROOT=${OUTROOT:-/tmp/semmap_rand}
 mkdir -p "$OUTROOT"
 for i in $(seq "$1" "$2"); do
   for TRY in 1 2 3; do
-    rm -rf "$OUTROOT/$i"
+    rm -rf "$OUTROOT/$i"; mkdir -p "$OUTROOT/dump_$i"
     RND=$i; [ -n "$BATCH_MOVES" ] && RND=
-    SEMMAP_FLOC_DUMP=$OUTROOT/$i SCEN_CLUTTER_SEED=${CLUTTER_SEED:-$i} SCEN_OUT=$OUTROOT/$i SEMMAP_RANDOM=$RND SEMMAP_MOVES="$BATCH_MOVES" SEMMAP_SEED=$((1000 + i)) SCEN_FAST=1 SCEN_PLATE_VERTICAL=1 SCEN_PEOPLE=1 SCEN_TABLE=1 \
+    SEMMAP_FLOC_DUMP=$OUTROOT/dump_$i SCEN_CLUTTER_SEED=${CLUTTER_SEED:-$i} SCEN_OUT=$OUTROOT/$i SEMMAP_RANDOM=$RND SEMMAP_MOVES="$BATCH_MOVES" SEMMAP_SEED=$((1000 + i)) SCEN_FAST=1 SCEN_PLATE_VERTICAL=1 SCEN_PEOPLE=1 SCEN_TABLE=1 \
       timeout 1500 bash "$HERE/run_semmap.sh" scenario > /dev/null 2>&1 &
     BP=$!
     sleep 5
     while [ ! -f "$OUTROOT/$i/pids" ] && kill -0 $BP 2>/dev/null; do sleep 2; done
     wait $BP
+    # 다시 띄우는 것은 시작 실패(결과 파일 없음·남의 /clock)만. 위치 찾기 실패 등은 결과로 센다
     grep -q "SUMMARY" "$OUTROOT/$i/result.txt" 2>/dev/null && ! grep -q "clock mismatch" "$OUTROOT/$i/result.txt" && break
     echo "$i 다시 ($TRY)" >> "$OUTROOT/retries.txt"
     sleep 5
