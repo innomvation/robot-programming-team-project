@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ts_voice.audio import find_card_device  # noqa: E402
 from ts_voice.catalog import DEFAULT_SPEECH, normalize, phrases, priority  # noqa: E402
 from ts_voice.queueing import SpeechQueue  # noqa: E402
 
@@ -35,6 +36,17 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual([q.get() for _ in range(5)],
                          [person, help_one, help_two, '주문 확인', '시작'])
         q.close()
+
+    def test_find_card_by_name_not_number(self):
+        cards = (' 0 [Device         ]: USB-Audio - USB PnP Audio Device\n'
+                 '                      USB PnP Audio Device at usb-3610000.usb-2.3.3, full speed\n'
+                 ' 2 [APE            ]: tegra-ape - NVIDIA Jetson Orin NX APE\n'
+                 '                      NVIDIA-Jetson\n'
+                 ' 3 [Device_1       ]: USB-Audio - USB Audio Device\n'
+                 '                      GeneralPlus USB Audio Device at usb-3610000.usb-2.3.1.4, full speed\n')
+        self.assertEqual(find_card_device('GeneralPlus', cards), 'plughw:3,0')
+        self.assertEqual(find_card_device('PnP', cards), 'plughw:0,0')
+        self.assertIsNone(find_card_device('Razer', cards))
 
 
 if __name__ == '__main__':

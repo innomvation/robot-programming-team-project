@@ -36,17 +36,18 @@ LIMO에서 `ls /home/wego/table_setting_ws/src/ts_voice/package.xml`과 `ls /hom
 
 ```bash
 aplay -l
-AUDIO_CARD=0  # 11/18 확인한 USB 카드 번호; 재연결 뒤 aplay -l로 다시 확인
+cat /proc/asound/cards  # USB 오디오가 두 개다: "USB PnP Audio Device"(JMTek)와 스피커가 꽂힌 "GeneralPlus USB Audio Device"
+AUDIO_CARD=$(grep -B1 GeneralPlus /proc/asound/cards | head -1 | awk '{print $1}')  # 카드 번호는 연결 순서마다 바뀐다
 amixer -c "$AUDIO_CARD" scontrols
 aplay -D "plughw:$AUDIO_CARD,0" /home/wego/.local/share/ts_voice/434abf0cd9e09606cd03.wav  # "안내 내용을 확인해 주세요"
 cd ~/table_setting_ws
 source /opt/ros/humble/setup.bash
 colcon build --packages-select ts_voice
 source install/setup.bash
-ros2 run ts_voice say_node --ros-args -p voice_dir:=/home/wego/.local/share/ts_voice -p alsa_device:="plughw:$AUDIO_CARD,0"
+ros2 run ts_voice say_node --ros-args -p voice_dir:=/home/wego/.local/share/ts_voice 
 ```
 
-**실행 순서:** LIMO의 `ts_voice`를 먼저 켠다 → 데스크탑 BT와 LIMO의 `ROS_DOMAIN_ID`가 같은지 확인한다 → 데스크탑에서 `ros2 topic info /ts/say -v`로 구독자가 보이는지 확인한다 → BT를 켠다. 늦게 켜진 구독자는 앞선 안내를 다시 받을 수 없다. `alsa_device`가 다르면 `plughw:<카드번호>,<장치번호>`를 사용한다. 실제 카드 번호는 `aplay -l`로 확인한다.
+**실행 순서:** LIMO의 `ts_voice`를 먼저 켠다 → 데스크탑 BT와 LIMO의 `ROS_DOMAIN_ID`가 같은지 확인한다 → 데스크탑에서 `ros2 topic info /ts/say -v`로 구독자가 보이는지 확인한다 → BT를 켠다. 늦게 켜진 구독자는 앞선 안내를 다시 받을 수 없다. 노드는 `/proc/asound/cards`에서 `alsa_card_name`(기본 `GeneralPlus`)이 들어간 카드를 찾아 `plughw:<번호>,0`으로 재생하고, 시작 로그에 출력 장치를 남긴다. 카드 번호는 USB 연결 순서에 따라 바뀌므로 번호를 고정하지 않는다. 다른 스피커를 쓰면 `-p alsa_card_name:=<카드 이름 일부>`로 바꾸고, 이름으로 찾지 않으려면 `-p alsa_card_name:="" -p alsa_device:=plughw:<카드>,<장치>`를 준다. 11/18 점검에서 `USB PnP Audio Device`(카드 0)로 재생하면 소리가 나지 않았고, `GeneralPlus`로 재생한 소리만 마이크에 잡혔다. ALSA 기본 장치(`default`)는 `/etc/asound.conf`에서 Jetson 내부 APE로 잡혀 있어 스피커로 나가지 않는다.
 
 `aplay -l`에서 장치 번호가 0이 아니면 위 `plughw:$AUDIO_CARD,0`의 마지막 숫자도 바꾼다. 믹서가 있다면 `amixer -c "$AUDIO_CARD" scontrols`에 나온 이름으로 출력 50%에서 시작한다. 믹서 항목이 없다면 스피커 본체의 음량 조절부를 사용한다. 실제로 들은 뒤 1 m·3 m에서 알아들을 수 있는 가장 낮은 음량을 기록한다.
 

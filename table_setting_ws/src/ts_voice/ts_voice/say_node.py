@@ -10,6 +10,7 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
 
+from ts_voice.audio import find_card_device
 from ts_voice.catalog import DEFAULT_SPEECH, normalize, priority
 from ts_voice.queueing import SpeechQueue
 
@@ -19,12 +20,15 @@ class SayNode(Node):
         super().__init__('ts_voice')
         self.declare_parameter('voice_dir', '~/.local/share/ts_voice')
         self.declare_parameter('alsa_device', 'default')
+        self.declare_parameter('alsa_card_name', 'GeneralPlus')
         self.declare_parameter('queue_size', 10)
         self.declare_parameter('dynamic_voice', 'ko')
         self.declare_parameter('dynamic_speed', 145)
         self.declare_parameter('person_near', DEFAULT_SPEECH['person_near'])
         self._voice_dir = Path(str(self.get_parameter('voice_dir').value)).expanduser()
-        self._device = str(self.get_parameter('alsa_device').value)
+        self._device = self._resolve_device(
+            str(self.get_parameter('alsa_card_name').value),
+            str(self.get_parameter('alsa_device').value))
         self._voice = str(self.get_parameter('dynamic_voice').value)
         self._speed = int(self.get_parameter('dynamic_speed').value)
         self._person_near = str(self.get_parameter('person_near').value)
@@ -48,7 +52,21 @@ class SayNode(Node):
         self._worker = threading.Thread(target=self._speak_loop, daemon=True)
         self.create_subscription(String, '/ts/say', self._on_say, 10)
         self._worker.start()
-        self.get_logger().info('/ts/say 음성 안내 준비 완료')
+        self.get_logger().info(f'/ts/say 음성 안내 준비 완료 (출력 장치: {self._device})')
+
+    def _resolve_device(self, card_name, fallback):
+        """카드 번호는 USB 연결 순서에 따라 바뀌므로 카드 이름으로 출력 장치를 찾는다."""
+        if not card_name:
+            return fallback
+        try:
+            device = find_card_device(card_name, Path('/proc/asound/cards').read_text())
+        except OSError:
+            device = None
+        if device is None:
+            self.get_logger().warning(
+                f"'{card_name}' 오디오 카드를 찾지 못해 alsa_device({fallback})를 사용합니다")
+            return fallback
+        return device
 
     def _on_say(self, message):
         phrase = message.data.strip()
