@@ -115,6 +115,26 @@ Solid {
     pr, ph = L.PLATE_R, I['plate_h']
     for k, o in enumerate(L.ITEMS['plate']):
         x, y = o['xy']
+        if L.PLATE_DISH:   # 오목한 접시: 바닥판 + 테두리 벽 24 조각 (보이는 모양 = 충돌 모양). scenario_layout.PLATE_VERTICAL 주석
+            parts, vis = ['Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] }' % (
+                f(L.PLATE_FLOOR_T / 2), f(L.PLATE_WALL_R - L.PLATE_WALL_T / 2), f(L.PLATE_FLOOR_T))], []
+            vis.append(cyl((0, 0, L.PLATE_FLOOR_T / 2), L.PLATE_WALL_R - L.PLATE_WALL_T / 2, L.PLATE_FLOOR_T, WHITE))
+            hw = ph - L.PLATE_FLOOR_T
+            for i in range(24):
+                a_ = 2 * math.pi * i / 24
+                seg = 'Pose { translation %s %s %s rotation 0 0 1 %s children [ %%s ] }' % (
+                    f(L.PLATE_WALL_R * math.cos(a_)), f(L.PLATE_WALL_R * math.sin(a_)), f(L.PLATE_FLOOR_T + hw / 2), f(a_))
+                size = 'Box { size %s %s %s }' % (f(L.PLATE_WALL_T), f(2 * math.pi * L.PLATE_WALL_R / 24 + 0.002), f(hw))
+                parts.append(seg % size)
+                vis.append(seg % ('Shape { appearance %s geometry %s }' % (app(WHITE), size)))
+            w.append('''DEF PLATE%d Solid {
+  translation %s %s %s
+  name "plate%d"
+  children [ %s ]
+  boundingObject Group { children [ %s ] }
+  physics Physics { density -1 mass %s }
+}''' % (k + 1, f(x), f(y), f(L.TOP + 0.0005), k + 1, ' '.join(vis), ' '.join(parts), f(I['plate_mass'])))
+            continue
         w.append('''DEF PLATE%d Solid {
   translation %s %s %s
   name "plate%d"

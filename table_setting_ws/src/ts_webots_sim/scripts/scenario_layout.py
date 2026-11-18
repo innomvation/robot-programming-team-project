@@ -43,6 +43,15 @@ PLATE_FOOT_R = 0.045                      # 접시 충돌 모양 = 굽(지름 9 
 PLATE_COLLIDE_H = 0.006
 PLATE_RIM_T = 0.006                       # 실물형: 테두리 충돌 원판 두께 (보이는 테두리 높이 안). 실물 접시 테두리 두께는 확인 필요
 PLATE_RIM_Z = I['plate_h'] - 0.006        # 그 원판 중심 높이 (접시 바닥 기준)
+# 실물형 접시 수직 집기 (SCEN_PLATE_VERTICAL=1, 11/18 리드 ④): 손을 수직으로 세워 테두리 바로 위에서 곧게 내려가 테두리 벽을
+# 손가락 사이에 끼우고 (손목 돌림으로 손가락 닫는 방향 = 접시 반지름 방향) 곧게 든다. 이때 접시 충돌 모양은 '오목한 접시'
+# (바닥판 + 테두리 벽 24 조각) 로 바꾼다 — 안쪽 손가락이 테두리 안으로 내려갈 자리가 있어야 하기 때문. 실물 접시 테두리 모양은 확인 필요.
+PLATE_VERTICAL = os.environ.get('SCEN_PLATE_VERTICAL') == '1'
+PLATE_DISH = PLATE_VERTICAL or os.environ.get('SCEN_PLATE_DISH') == '1'   # 오목한 접시 모양만 (비교 시험: 예전 시범 자세 + 오목한 접시)
+PLATE_WALL_R = 0.066                      # 테두리 벽 가운데 반지름 (벽 0.064~0.068)
+PLATE_WALL_T = 0.004                      # 벽 두께 (반지름 방향)
+PLATE_FLOOR_T = 0.004                     # 바닥판 두께 (반지름 0.064)
+PLATE_PINCH_Z = 0.010                     # 손끝 기준점 높이 (접시 바닥 기준). 손가락 패드 = 손끝 -2.6 ~ +9.4 mm → 벽 7.4~18 mm 를 끼움
 COL_Y = HOLDER_Y[0] + H['col_edge_in']
 PLATE_Y = HOLDER_Y[1] - H['plate_edge_in'] - PLATE_R
 STICK_BOTTOM = TOP + 0.005                # 통 바닥 두께 5 mm
@@ -200,7 +209,8 @@ def cmd_for_gap(gap):
 
 SQUEEZE = 0.006 if os.environ.get('SCEN_REAL') == '1' else 0.002   # 실물형(마찰로 쥐기)은 6 mm 더 닫아 꽉 쥔다
 GRIP = {   # 그리퍼 명령 (gripper_joint_1, rad): 벌림, 닫기 (닫기 = 쥐는 폭 - SQUEEZE)
-    'plate': (0.55, cmd_for_gap(PLATE_RIM_T - SQUEEZE)),      # 접시 테두리 (테두리엔 충돌 모양 없음, 보이는 테두리를 끼운다)
+    'plate': ((cmd_for_gap(0.030), cmd_for_gap(PLATE_WALL_T - SQUEEZE)) if PLATE_VERTICAL else   # 수직 집기: 벽 4 mm 를 3 cm 벌려 끼움
+              (0.55, cmd_for_gap(PLATE_RIM_T - SQUEEZE))),      # 접시 테두리 (테두리엔 충돌 모양 없음, 보이는 테두리를 끼운다)
     'cup': (0.70, cmd_for_gap(0.054 - SQUEEZE)),        # 엎은 컵 몸통 (지름 약 5.5 cm)
     'spoon': (0.55, cmd_for_gap(0.012 - SQUEEZE)),      # 숟가락 손잡이 폭 1.2 cm
     'chopsticks': (0.55, cmd_for_gap(0.022 - SQUEEZE)), # 포장 젓가락 폭 2.2 cm
@@ -233,8 +243,59 @@ def grasp_target(item, k, pose):
     return tgt, fw
 
 
+def _vq5(pose, p_world, zw, rad_angle):
+    """수직 손(pitch 90도)에서 손가락 닫는 방향이 월드 각 rad_angle (접시 반지름 방향) 이 되는 q5 와 그 IK.
+    omx_ik.ik: yaw 0 = 손가락이 LIMO y 로 닫힘 → 닫는 방향 = yaw + 90도. 같은 방향(180도 반대도 같음) 중 한계 안인 쪽."""
+    b = to_base(p_world, pose)
+    last = None
+    for flip in (0.0, math.pi):
+        yaw = rad_angle - math.radians(pose[2]) - math.pi / 2 + flip
+        yaw = math.atan2(math.sin(yaw), math.cos(yaw))
+        try:
+            return omx_ik.ik(b[0], b[1], zw - LIMO_Z, yaw=yaw, pitch=math.pi / 2)
+        except ValueError as e:
+            last = e
+    raise ValueError(last)
+
+
+def plan_pick_plate_vertical(k, pose):
+    """접시 수직 집기 계획 (SCEN_PLATE_VERTICAL=1). 테두리 위 점 = 접시 중심에서 joint1 쪽 (닿지 않으면 ±30·60도 돌린 점)."""
+    obj = ITEMS['plate'][k]
+    c = obj['xy']
+    j1 = joint1_world(pose)
+    a0 = math.atan2(j1[1] - c[1], j1[0] - c[0])
+    zg = TOP + 0.0005 + PLATE_PINCH_Z
+    last = None
+    for da in (0, 30, -30, 60, -60):
+        a = a0 + math.radians(da)
+        tgt = (c[0] + PLATE_WALL_R * math.cos(a), c[1] + PLATE_WALL_R * math.sin(a), zg)
+        try:
+            qg = _vq5(pose, tgt, zg, a)
+            q5 = qg[4]
+            q_hi = _ik(pose, tgt, zg + 0.08, math.pi / 2, q5)
+            q_pre = _ik(pose, tgt, zg + 0.04, math.pi / 2, q5)
+            approach = _line(pose, tgt, zg + 0.04, tgt, zg, math.pi / 2, q5, step=0.01)
+            up = _line(pose, tgt, zg, tgt, zg + 0.06, math.pi / 2, q5, step=0.02)
+            side = 1 if to_base(tgt, pose)[1] > 0 else -1
+            carry = _carry_q(pose, side, 0.33, math.pi / 2, q5)
+            break
+        except ValueError as e:
+            last = e
+    else:
+        raise ValueError('plate %d vertical: %s' % (k + 1, last))
+    o, cl = GRIP['plate']
+    steps = [('grip', o, 0.4), ('arm', 3.0, [q_hi]), ('arm', 1.2, [q_pre]), ('arm', 1.6, approach), ('grip', cl, 1.0),
+             ('attach',), ('arm', 1.8, up), ('arm', 2.5, [carry])]
+    a1 = math.atan2(tgt[1] - j1[1], tgt[0] - j1[0])
+    off = _rot((c[0] - tgt[0], c[1] - tgt[1]), -a1)
+    return {'steps': steps, 'carry': carry, 'pitch': math.pi / 2, 'q5': q5, 'tool': tgt, 'zg': zg, 'demo_fk': tgt,
+            'shift': 0.0, 'off': off, 'dz': zg - TOP, 'rim_angle_deg': da}
+
+
 def plan_pick(item, k, pose):
     """식기함 자리에서 물건 k 를 집는 계획. steps = [('arm', T, [q..]) | ('grip', g, T) | ('attach',) ...]."""
+    if item == 'plate' and PLATE_VERTICAL:
+        return plan_pick_plate_vertical(k, pose)
     d = DEMO[item][k]
     tgt, fw = grasp_target(item, k, pose)
     pg, q5g = pitch_of(d['grasp']), d['grasp'][4]
