@@ -7,12 +7,13 @@
 # 센서:   host-status | host-stop | create | up [launch 인자...] | down | status | log [줄] | check [초] [--arm] | remove
 # 프로그램: apps-create | apps-remove | apps-status
 #         voice-up | voice-down | voice-log [줄]
+#         app-bridge-up | app-bridge-down | app-bridge-log [줄]   휴대폰 리모컨 앱 전용 rosbridge 9093 (허용 목록만, apps/rosbridge_app.launch.py)
 #         demo <demo.sh 인자...>     예: demo check / demo dry --items plate / demo live --steps holder / demo stop / demo log
 #         move turn <도> | move drive <m> [속도] [self_r]     (safe_move, 닫힌 고리 + 장애물 정지)
 # 점검:   host-ros      호스트에 남은 ROS 프로그램 (0 개여야 끝 상태)
 #         ros-env       지금 통신 설정과 팔 드라이버 설정 비교
 #         load [초]     CPU·메모리 (docker stats, tegrastats, free)
-#         boot          부팅 자동 시작용 (limo_boot.sh 끝에서 부름): 호스트 센서가 장치를 안 잡았을 때만 센서 -> 음성 순서로 켬
+#         boot          부팅 자동 시작용 (limo_boot.sh 끝에서 부름): 호스트 센서가 장치를 안 잡았을 때만 센서 -> 음성 -> 앱 rosbridge 순서로 켬
 #
 # 설정 파일 (있으면 읽음): ~/limo_jazzy/limo_jazzy.env   예)
 #   LIMO_BASE_DEV=/dev/ttyTHS1
@@ -26,6 +27,7 @@
 #   FASTDDS_BUILTIN_TRANSPORTS 기본 UDPv4 (컨테이너끼리 공유 메모리로는 안 넘어가는 문제, 11/02·11/17)
 #   TS_VOICE_SRC (기본 ~/table_setting_ws/src/ts_voice)  TS_VOICE_DIR (기본 ~/.local/share/ts_voice)
 #   TS_VOICE_CARDS (기본 'GeneralPlus,USB PnP Audio Device')
+#   APP_PORT (기본 9093) 앱 전용 rosbridge 포트. 9091 = 센서 컨테이너(모든 토픽, 개발용), 9092 = 팔
 #   IMAGE (기본 limo-jazzy:0.2)  NAME (기본 limo_jazzy)  APPS (기본 ts_apps)
 #   LOCAL=1  docker 없이 이 컴퓨터에서 바로 실행 (데스크탑 시험용: demo·move·voice-up)
 set -u
@@ -46,6 +48,7 @@ FDDS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
 TS_VOICE_SRC=${TS_VOICE_SRC:-$HOME/table_setting_ws/src/ts_voice}
 TS_VOICE_DIR=${TS_VOICE_DIR:-$HOME/.local/share/ts_voice}
 TS_VOICE_CARDS=${TS_VOICE_CARDS:-GeneralPlus,USB PnP Audio Device}
+APP_PORT=${APP_PORT:-9093}
 SRC='source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install/setup.bash'
 ASRC='source /opt/ros/jazzy/setup.bash'
 say() { echo "$(date '+%T') $*"; }
@@ -107,6 +110,14 @@ check_lidar_dev() {
 }
 
 port_busy() { ss -ltn 2>/dev/null | awk '{print $4}' | grep -q -E "[:.]$1\$"; }
+
+# 앱 rosbridge 가 웹소켓으로 답하는지 (HTTP 101). 호스트 bash 만 씀 (호스트에 아무것도 안 깖)
+app_bridge_ok() {
+  exec 3<>"/dev/tcp/127.0.0.1/$APP_PORT" 2>/dev/null || return 1
+  printf 'GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n' >&3
+  local line=""; read -r -t 3 line <&3; exec 3>&-
+  echo "$line" | grep -q ' 101 '
+}
 
 case "${1:-status}" in
   host-status)
@@ -179,7 +190,10 @@ case "${1:-status}" in
   log)
     docker exec "$NAME" tail -n "${2:-60}" /tmp/bringup.log ;;
   check)
-    shift; docker exec "${ROSENV[@]}" "$NAME" bash -c "$SRC && python3 /root/limo_jazzy_tools/check_limo_topics.py $*" ;;
+    shift; docker exec "${ROSENV[@]}" "$NAME" bash -c "$SRC && python3 /root/limo_jazzy_tools/check_limo_topics.py $*"; rc=$?
+    if app_bridge_ok; then say "앱 rosbridge $APP_PORT: 웹소켓 응답 OK"
+    else say "앱 rosbridge $APP_PORT: 응답 없음 (app-bridge-up 으로 켬. 앱이 안 붙음)"; [ $rc = 0 ] && rc=4; fi
+    exit $rc ;;
   remove)
     "$0" down >/dev/null 2>&1; docker rm -f "$NAME" && say "$NAME 지움 (이미지 $IMAGE 는 남김)" ;;
 
@@ -202,7 +216,7 @@ case "${1:-status}" in
       -e PYTHONPATH=/opt/ts_voice_src/ts_voice_pkg -v /etc/localtime:/etc/localtime:ro \
       "${mnt[@]}" "${snd[@]}" "$IMAGE" sleep infinity && say "$APPS 만듦 (uid $(id -u), domain $DOMAIN, $RANGE)" ;;
   apps-remove)
-    "$0" voice-down >/dev/null 2>&1; "$0" demo stop >/dev/null 2>&1; docker rm -f "$APPS" && say "$APPS 지움" ;;
+    "$0" app-bridge-down >/dev/null 2>&1; "$0" voice-down >/dev/null 2>&1; "$0" demo stop >/dev/null 2>&1; docker rm -f "$APPS" && say "$APPS 지움" ;;
   apps-status)
     docker ps -a --filter "name=^${APPS}$" --format '{{.Names}} {{.Status}}'
     in_apps 'for f in /tmp/ts_voice.pid /tmp/ts_demo_runner.pid; do p=$(cat $f 2>/dev/null); kill -0 $p 2>/dev/null && echo "$f PID $p 살아 있음" || echo "$f 꺼짐"; done; cat /proc/asound/cards 2>&1 | grep -E "^ ?[0-9]" ; id' ;;
@@ -217,6 +231,21 @@ case "${1:-status}" in
     in_apps 'p=$(cat /tmp/ts_voice.pid 2>/dev/null); [ -n "$p" ] && kill -INT $p 2>/dev/null; for i in $(seq 5); do kill -0 $p 2>/dev/null || { echo 꺼짐; exit 0; }; sleep 1; done; kill -TERM $p; echo "SIGTERM"' ;;
   voice-log)
     in_apps "tail -n ${2:-40} /tmp/ts_voice.log" ;;
+  app-bridge-up)
+    # 휴대폰 리모컨 앱 전용 rosbridge. 허용 목록(보내기 /ts/order·/ts/demo/stop, 받기 상태·말·지도·자세·라이다) 밖은 모두 막힘
+    in_apps "p=\$(cat /tmp/ts_app_bridge.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "이미 켜져 있음 (포트 $APP_PORT)"; exit 0; }
+    port_busy "$APP_PORT" && { say "포트 $APP_PORT 를 이미 누가 씀 -> 확인 뒤 PID 로 끈다"; ss -ltnp 2>/dev/null | grep ":$APP_PORT "; exit 3; }
+    in_apps "source /opt/ros/jazzy/setup.bash; [ -f \$HOME/limo_jazzy_ws/deps_env.sh ] && source \$HOME/limo_jazzy_ws/deps_env.sh
+      setsid nohup ros2 launch \$TS_APPS_DIR/rosbridge_app.launch.py port:=$APP_PORT > /tmp/ts_app_bridge.log 2>&1 < /dev/null & echo \$! > /tmp/ts_app_bridge.pid
+      for i in \$(seq 30); do grep -q 'started on port' /tmp/ts_app_bridge.log && break; sleep 0.5; done; tail -n 3 /tmp/ts_app_bridge.log"
+    app_bridge_ok && say "앱 rosbridge $APP_PORT 켜짐" || { say "앱 rosbridge $APP_PORT 응답 없음 -> app-bridge-log"; exit 2; } ;;
+  app-bridge-down)
+    # setsid 로 켰으므로 프로세스 묶음(ros2 launch + rosbridge)을 한 번에 끈다. rosbridge 는 끝나는 데 몇 초 걸림
+    in_apps 'p=$(cat /tmp/ts_app_bridge.pid 2>/dev/null); [ -z "$p" ] && { echo 꺼져 있음; exit 0; }
+      kill -TERM -- -$p 2>/dev/null; for i in $(seq 20); do kill -0 -- -$p 2>/dev/null || { rm -f /tmp/ts_app_bridge.pid; echo 꺼짐; exit 0; }; sleep 0.5; done
+      kill -KILL -- -$p 2>/dev/null; rm -f /tmp/ts_app_bridge.pid; echo SIGKILL' ;;
+  app-bridge-log)
+    in_apps "tail -n ${2:-40} /tmp/ts_app_bridge.log" ;;
   demo)
     shift
     D=$HOME/ts_demo
@@ -241,7 +270,8 @@ case "${1:-status}" in
     "$0" up || exit 2
     docker inspect "$APPS" >/dev/null 2>&1 || "$0" apps-create || exit 2
     docker start "$APPS" >/dev/null && "$0" voice-up
-    say "boot 끝 (센서 + 음성). 실행기는 사람이 demo.sh 로 켠다" ;;
+    "$0" app-bridge-up || say "앱 rosbridge 를 못 켬 (센서·음성은 그대로). app-bridge-log 확인"
+    say "boot 끝 (센서 + 음성 + 앱 rosbridge $APP_PORT). 실행기는 사람이 demo.sh 로 켠다" ;;
   load)
     s=${2:-10}
     say "부하 ${s} s (팔 YOLO + Orbbec + 컨테이너들이 다 켜진 상태에서 잰다)"
@@ -249,5 +279,5 @@ case "${1:-status}" in
     free -m | head -2
     if command -v tegrastats >/dev/null; then timeout "$s" tegrastats --interval 1000 | tail -n 3; else top -b -n 2 -d "$s" | grep -E '^(%Cpu|MiB)' | tail -n 3; fi
     top -b -n 1 -o %CPU | sed -n 7,17p ;;
-  *) sed -n 2,35p "$0"; exit 1 ;;
+  *) sed -n 2,32p "$0"; exit 1 ;;
 esac

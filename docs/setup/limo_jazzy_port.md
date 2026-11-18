@@ -249,17 +249,18 @@ source /opt/ros/humble/setup.bash && source ~/wego_ws/install/setup.bash && ros2
   `rmw_zenoh` 는 이 설정을 지원하지 않는다 (같은 문서) — 팔 컨테이너의 zenohd 는 켜져 있지만 RMW 는 fastrtps 라 상관없다.
 - **같은 컴퓨터 안에서는 범위가 달라도 서로 보인다** (데스크탑 Jazzy, 도메인 38, 메시지 수): 보내는 쪽 SUBNET → 받는 쪽 LOCALHOST 59, LOCALHOST→SUBNET 58, LOCALHOST↔LOCALHOST 59, SUBNET↔SUBNET 61 (UDPv4·기본 전송 둘 다).
   그래서 **팔 컨테이너는 그대로(SUBNET) 둬도** 실행기가 `/ts/arm/*` 를 보고 팔이 `/tf` 를 본다 (데스크탑: SUBNET 가짜 팔 데몬의 `/ts/arm/status` 5.1 Hz 를 LOCALHOST 점검기·실행기가 받음).
-- 바깥에서 들어오는 길은 **rosbridge 웹소켓만**: 9091 (센서 컨테이너, RViz·앱 주문 `/ts/order` 등), 9092 (팔, MCP). 둘 다 DDS 가 아니라 TCP 라 발견 범위와 무관하다. 데스크탑 BT 가 `/ts/say` 를 DDS 로 바로 보내던 방식은 LOCALHOST 에서는 안 된다 → rosbridge 로 보내거나, 꼭 DDS 로 해야 하면 그 컴퓨터만 `ROS_STATIC_PEERS` 로 지정한다.
+- 바깥에서 들어오는 길은 **rosbridge 웹소켓만**: 9091 (센서 컨테이너, 모든 토픽 — RViz·데스크탑 디버그 **개발용**), 9092 (팔, MCP), **9093 (`ts_apps`, 휴대폰 리모컨 앱 전용, 허용 목록만)**. 셋 다 DDS 가 아니라 TCP 라 발견 범위와 무관하다.
+  9093 은 `limo_jazzy/apps/rosbridge_app.launch.py` 로 띄운다 — 앱이 보낼 수 있는 것 `/ts/order`·`/ts/demo/stop`, 받을 수 있는 것 `/ts/demo/status`·`/ts/say`·`/ts/demo/scene`·`/odometry/filtered`·`/scan` 뿐이고 바퀴·팔 토픽과 서비스·액션은 막힌다 (데스크탑에서 `/cmd_vel`·`/ts/arm/stop` 보내기, `/ts/order` 엿듣기, 서비스 호출이 모두 거부됨을 확인). 비밀번호가 없어 같은 와이파이의 누구나 주문·정지는 보낼 수 있다. 토픽·JSON 형식은 앱 브랜치 `feature/limo-remote-app` 의 `app/limo_remote/README.md` 와 실행기 `limo_demo_runner.md` "리모컨 앱과 붙기" 가 기준. 데스크탑 BT 가 `/ts/say` 를 DDS 로 바로 보내던 방식은 LOCALHOST 에서는 안 된다 → rosbridge 로 보내거나, 꼭 DDS 로 해야 하면 그 컴퓨터만 `ROS_STATIC_PEERS` 로 지정한다.
 - **남는 노출 (팔 세션에 제안):** 팔 컨테이너는 도메인 0·SUBNET 이라 같은 와이파이의 다른 ROS(도메인 0)가 `/ts/arm/run` 등을 볼 수 있다. `limo_boot.sh` 의 팔 드라이버·rb9092·손목 노드 `docker exec` 에 `-e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` 를 더하면 막힌다 (데몬은 드라이버 환경을 복사하므로 따라옴). 위 시험대로 우리 쪽과는 계속 통한다.
 - 확인: `limo_jazzy.sh ros-env` (우리 값과 팔 드라이버 값 비교), `limo_jazzy.sh check 15 --arm` (`/ts/arm/status` 보임).
 
 ### 9-6. 부팅 순서와 장치 충돌
 1. 부팅 40 s 뒤 `limo_boot.sh` (팔): 컨테이너 대기 → zenohd → follower_ai → arm_daemon → rb9092 → wrist_vision_node (팔 세션, `~/rpt-armd` `docs/setup/arm_daemon.md` 9-12).
 2. 그 **끝에 한 줄** (팔 세션이 `limo_boot.sh` 에 추가, 제안): `bash ~/limo_jazzy/docker/limo_jazzy.sh boot >> ~/ts_boot.log 2>&1`.
-   `boot` 는 20 s 기다린 뒤 호스트 센서 프로세스(wego teleop 등)가 장치를 잡고 있으면 **아무것도 켜지 않고** 끝난다. 아니면 센서 컨테이너 → `ts_apps` → 음성 순서로 켠다. **실행기(바퀴를 움직이는 것)는 자동으로 켜지 않는다.** `~/ts_noauto` 가 있으면 건너뛴다 (팔과 같은 규칙).
+   `boot` 는 20 s 기다린 뒤 호스트 센서 프로세스(wego teleop 등)가 장치를 잡고 있으면 **아무것도 켜지 않고** 끝난다. 아니면 센서 컨테이너 → `ts_apps` → 음성 → 앱 rosbridge 9093 순서로 켠다 (앱 rosbridge 가 안 켜져도 센서·음성은 그대로 둔다). **실행기(바퀴를 움직이는 것)는 자동으로 켜지 않는다.** `~/ts_noauto` 가 있으면 건너뛴다 (팔과 같은 규칙).
 3. 호스트 쪽 자동 시작(wego 대시보드 "센서 활성화" 등)이 있으면 **센서 컨테이너 전환 날에 끈다** — 무엇이 켜는지는 `capture_host_reference.sh` 의 "자동 시작" 칸(crontab·systemd·autostart·bashrc)에서 찾는다 (확인 필요). 끄기 전까지는 `boot` 가 위 2 의 검사로 물러난다.
 4. 장치: 바퀴 `ttyTHS1`(확인 필요), 라이다 by-id, Orbbec 은 libusb(`/dev/bus/usb`), 소리 `/dev/snd`. 팔 U2D2(by-id)·손목 카메라(`/dev/v4l/by-id/*USB_2.0_Camera*-video-index0`)는 우리 컨테이너에 안 넘긴다. `DEV_MODE=privileged` 는 카메라 문제 풀 때만.
-5. 포트: 9091 은 센서 컨테이너만 (호스트 rosbridge 가 있으면 `up` 이 거부), 9092 는 팔.
+5. 포트: 9091 은 센서 컨테이너만 (호스트 rosbridge 가 있으면 `up` 이 거부, 개발용), 9092 는 팔, **9093 은 앱 전용** (`ts_apps`, `app-bridge-up`/`app-bridge-down`/`app-bridge-log`, 누가 쓰고 있으면 거부). `check` 끝에 9093 웹소켓 응답(HTTP 101)도 본다.
 
 ### 9-7. LIMO 에서 할 일 (5절 다음, 같은 날)
 ```bash
@@ -269,6 +270,7 @@ bash ~/limo_jazzy/docker/limo_jazzy.sh host-ros             # 옮기기 전: 호
 cd ~/limo_jazzy/docker
 bash limo_jazzy.sh apps-create && bash limo_jazzy.sh apps-status   # 카드 두 개·uid 확인
 bash limo_jazzy.sh voice-up                                          # 출력 장치 두 개 로그
+bash limo_jazzy.sh app-bridge-up                                     # 앱 전용 rosbridge 9093 ("켜짐" = 웹소켓 101 응답). 휴대폰 앱 연결 설정에 LIMO IP·9093
 docker exec -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ts_apps bash -c 'source /opt/ros/jazzy/setup.bash && ros2 topic pub --once -w 1 /ts/say std_msgs/msg/String "{data: \"1번 테이블 세팅을 시작합니다.\"}"'
 bash limo_jazzy.sh demo check                                        # 자세·스캔·깊이·팔 상태 (읽기만)
 bash limo_jazzy.sh demo dry --items plate                            # 계획만 (바퀴·팔·음성 안 보냄)
@@ -279,7 +281,7 @@ bash limo_jazzy.sh host-ros                                          # **PASS �
 bash limo_jazzy.sh load 30                                           # 팔 YOLO + Orbbec + 두 컨테이너 동시 부하 (9-8)
 ```
 바닥 주행은 이 뒤에 리드 입회로, 닫힌 고리 + 장애물 정지 + 카메라 확인으로만 한다 (11/18 규칙).
-되돌리기: `limo_jazzy.sh voice-down; limo_jazzy.sh apps-remove` → 5-6 → 호스트에서 예전 방식(백업해 둔 예전 `~/ts_demo`, `ros2 run ts_voice say_node`)으로. 그래서 배포 전에 `cp -a ~/ts_demo ~/ts_demo_humble_backup`.
+되돌리기: `limo_jazzy.sh app-bridge-down; limo_jazzy.sh voice-down; limo_jazzy.sh apps-remove` → 5-6 → 호스트에서 예전 방식(백업해 둔 예전 `~/ts_demo`, `ros2 run ts_voice say_node`)으로. 그래서 배포 전에 `cp -a ~/ts_demo ~/ts_demo_humble_backup`.
 
 ### 9-8. 부하 측정 (Jetson Orin Nano 8 GB)
 `limo_jazzy.sh load 30` = `docker stats`(컨테이너별 CPU·메모리·네트워크) + `free -m` + `tegrastats` 30 s + CPU 상위 10개. 세 번 잰다: ① 팔만(YOLO 손목 노드 포함) ② + 센서 컨테이너(Orbbec·점구름) ③ + ts_apps(실행기 dry 반복). 기준: CPU 합 80 % 아래, 남은 메모리 1 GB 위 (추정 기준, 리드 확인 필요). 넘으면 먼저 색 점구름 끄기(`enable_colored_point_cloud`), 그다음 깊이 fps 낮추기.
