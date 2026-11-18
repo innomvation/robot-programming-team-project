@@ -34,6 +34,25 @@ def subdivide(wps, max_step=1.0):
     return out
 
 
+def elbow_first(wps, min_dq2=0.12, eps=0.02):
+    """12번 모터(joint2, 어깨)가 돌기 전에 13번(joint3, 팔꿈치)을 먼저 올린다 (11/18 리드 지시: ID12 과부하 이력 + 낮게 뻗은 채 어깨를 돌리면 주변 물건을 친다).
+    이웃한 두 자세 a → b 에서 joint2 가 min_dq2 넘게 움직이면 셋으로 나눈다:
+      ① 그 자리에서 joint3 만 둘 중 더 올라간 값으로 (joint3 는 작을수록 팔뚝이 올라간다)  ② joint3 를 그대로 둔 채 나머지 관절을 b 로  ③ joint3 를 b 값으로 내림.
+    그래서 올라갈 때는 팔꿈치가 먼저 올라가고, 내려갈 때는 어깨가 다 돈 뒤에 팔꿈치가 마지막에 내려간다. 그리퍼·대기 같은 표시는 마지막 점(b)에만 둔다."""
+    out = []
+    for w in wps:
+        if out:
+            a, b = out[-1]['q'], w['q']
+            if abs(b[1] - a[1]) > min_dq2:
+                up = min(a[2], b[2])
+                if a[2] - up > eps:
+                    out.append({'q': [a[0], a[1], up, a[3], a[4]], 'tag': '%s_elbow_up' % (w.get('tag') or 'wp')})
+                if b[2] - up > eps:
+                    out.append({'q': [b[0], b[1], up, b[3], b[4]], 'tag': '%s_shoulder' % (w.get('tag') or 'wp')})
+        out.append(w)
+    return out
+
+
 def parts(name):
     """preset → (preset 전체, 접근 웨이포인트 [.. high], pre, grasp, lift, putback). 접근의 마지막이 그 물체를 내려다보는 high 자세."""
     p = arm_traj.load_preset(name)
@@ -70,7 +89,7 @@ def _clean(wps):
         o = {'q': [round(float(v), 4) for v in w['q']], 'tag': w.get('tag')}
         o.update({k: w[k] for k in ('g', 't', 'grip_t', 'wait', 'check') if k in w})
         out.append(o)
-    return subdivide(out)
+    return subdivide(elbow_first(out))
 
 
 def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None, name='plate_1'):
