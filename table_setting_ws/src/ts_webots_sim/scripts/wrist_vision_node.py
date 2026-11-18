@@ -75,6 +75,7 @@ class Vision(Node):
         self.watch = {}             # traj id → {'role': grasp|lift|place, 'rid': 노드 요청 id, 'gmin', 'carry'}
         self.queued = None          # 바쁠 때 받아 둔 다음 요청 하나
         self.phases = {}            # 노드 요청 id → 지금까지 낸 순간들
+        self.arm_events = {}        # traj id → 데몬 단계 이벤트 목록 (임시책 C2: 단계 진행을 값으로 짐작하지 않고 이벤트로 안다)
         self.create_subscription(String, '/ts/arm/events', self.on_arm_event, 50)
         self.create_subscription(String, '/ts/arm/status', self.on_arm, 10)
         self.arm = None; self.arm_t = 0.0
@@ -180,6 +181,27 @@ class Vision(Node):
         if (self.last or {}).get('id') == rid:
             self.last = dict(self.last, phase=phase, phases=list(self.phases[rid]))
 
+    def ev_wait(self, tid, pred, timeout, what, first_s=8.0):
+        """데몬 이벤트 중 pred 를 만족하는 것을 기다려 돌려준다. 그 traj 의 이벤트가 first_s 안에 하나도 안 오면 None (옛 데몬 → 예전 방식으로).
+        traj 가 실패로 끝나면 RuntimeError."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            evs = self.arm_events.get(tid) or []
+            for e in evs:
+                if pred(e):
+                    return e
+            if any(e.get('phase') == 'end' for e in evs):
+                end = next(e for e in evs if e.get('phase') == 'end')
+                raise RuntimeError('%s 전에 traj %s 가 끝남 (ok %s code %s)' % (what, tid, end.get('ok'), end.get('code')))
+            if not evs and time.time() - t0 > first_s:
+                return None
+            time.sleep(0.05)
+        raise RuntimeError('%s 시간 초과 (%s, %.0f s)' % (what, tid, timeout))
+
+    def grip_close_ev(self, tid, phase, timeout=90):
+        """그 traj 의 쥐기(닫기) 단계 시작 또는 끝 이벤트."""
+        return self.ev_wait(tid, lambda e: e.get('phase') == phase and e.get('op') == 'G' and e.get('closing'), timeout, '쥐기 ' + phase)
+
     def mark(self, tr, role, rid, gmin=None, carry=True):
         """이 traj 의 데몬 단계 이벤트를 실행기용 순간(held·grasped·released·clear)으로 바꾸도록 적어 둔다."""
         self.watch[tr['id']] = {'role': role, 'rid': rid, 'gmin': gmin, 'carry': carry}
@@ -190,6 +212,11 @@ class Vision(Node):
             e = json.loads(msg.data)
         except ValueError:
             return
+        lst = self.arm_events.setdefault(e.get('id'), [])
+        lst.append(e)
+        if len(self.arm_events) > 60:                       # 오래된 traj 것은 버린다
+            for k in list(self.arm_events)[:20]:
+                self.arm_events.pop(k, None)
         w = self.watch.get(e.get('id'))
         if not w:
             return
@@ -442,7 +469,8 @@ class Vision(Node):
             self.mark(gr, 'grasp', rid, gmin, carry=(mode == 'carry'))
             self.traj_pub.publish(String(data=json.dumps(gr)))       # 보는 자세의 hold 창으로 이어진다 (왕복 없음)
             try:
-                self.arm_wait(lambda a: a.get('ros_run_id') == gr['id'] and (a.get('grip_goal') or 1.0) < 0.0, 60, '쥐기 시작', rid=gr['id'])
+                if self.grip_close_ev(gr['id'], 'step_start', 60) is None:
+                    self.arm_wait(lambda a: a.get('ros_run_id') == gr['id'] and (a.get('grip_goal') or 1.0) < 0.0, 60, '쥐기 시작', rid=gr['id'])
                 for name, wait in (('at_grasp', 0.0), ('lift', 2.5)):
                     time.sleep(wait)
                     with self.lock:
@@ -626,15 +654,20 @@ class Vision(Node):
             self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d (dr %.3f dj1 %.3f)' % (k, dr, dj1), 'tries': tries, 't': time.time()}
             # 쥐기가 시작되면 (그리퍼 목표가 닫힘) 그리퍼가 멎을 때까지 보고 판단한다
             # 앞 동작에서 그리퍼가 닫힌 채로 끝났으면 grip_goal 이 처음부터 음수라 바로 '쥐기 시작' 으로 착각했다 (11/18 21:51) → pre 에서 연 것을 먼저 본 뒤 닫히기를 기다린다
-            self.arm_wait(lambda a: a.get('ros_run_id') == ap['id'] and (a.get('grip_goal') or 0.0) > 0.3, 90, 'pre 에서 그리퍼 열기', rid=ap['id'])
-            self.arm_wait(lambda a: a.get('ros_run_id') == ap['id'] and (a.get('grip_goal') or 1.0) < 0.0, 90, '쥐기 시작', rid=ap['id'])
-            t1 = time.time(); prev = None
-            while time.time() - t1 < 3.0:
-                time.sleep(0.25); g = self.arm.get('g')
-                if prev is not None and g is not None and abs(g - prev) < 0.005 and time.time() - t1 > 1.0:
-                    break
-                prev = g
-            g = self.arm.get('g')
+            # 쥐기 끝 = 데몬의 쥐기 단계 끝 이벤트 (그리퍼가 닿아 멎거나 목표에 닿음). 그 값으로 판단한다 (임시책 C2)
+            e = self.grip_close_ev(ap['id'], 'step_end')
+            if e is not None:
+                g = e.get('g')
+            else:                                                     # 옛 데몬 (이벤트 없음): 그리퍼 목표 값을 보고 짐작
+                self.arm_wait(lambda a: a.get('ros_run_id') == ap['id'] and (a.get('grip_goal') or 0.0) > 0.3, 90, 'pre 에서 그리퍼 열기', rid=ap['id'])
+                self.arm_wait(lambda a: a.get('ros_run_id') == ap['id'] and (a.get('grip_goal') or 1.0) < 0.0, 90, '쥐기 시작', rid=ap['id'])
+                t1 = time.time(); prev = None
+                while time.time() - t1 < 3.0:
+                    time.sleep(0.25); g = self.arm.get('g')
+                    if prev is not None and g is not None and abs(g - prev) < 0.005 and time.time() - t1 > 1.0:
+                        break
+                    prev = g
+                g = self.arm.get('g')
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
             if img is not None:
@@ -724,7 +757,8 @@ class Vision(Node):
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
         self.traj_pub.publish(String(data=json.dumps(gr)))
         # 쥐는 순간 = 데몬이 그리퍼 목표를 닫는 값(음수)으로 바꾼 때. 관절값으로 '도착' 을 보면 팔이 뻗어 처질 때 0.07 rad 안에 안 들어와 놓쳤다 (11/18)
-        self.arm_wait(lambda a: a.get('ros_run_id') == gr['id'] and (a.get('grip_goal') or 1.0) < 0.0, 80, '쥐기 시작', rid=gr['id'])
+        if self.grip_close_ev(gr['id'], 'step_start', 80) is None:
+            self.arm_wait(lambda a: a.get('ros_run_id') == gr['id'] and (a.get('grip_goal') or 1.0) < 0.0, 80, '쥐기 시작', rid=gr['id'])
         shots = []
         for name, wait in (('at_grasp', 0.0), ('closed', 1.3), ('lift', 2.2)):
             time.sleep(wait)
