@@ -38,8 +38,11 @@ ENV = dict(os.environ, ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '77'), ROS_
            PYTHONUNBUFFERED='1', ARMD_LISTEN=ADDR, FAKE_OBJECT='0.42')
 ENV.pop('DRY_RUN', None)
 HOME_Q = '[0.0,-0.6,0.3,0.3,0.0]'
-FOLD = [0.0, -1.68, 1.67, 1.20, 0.0]
-FOLD_INIT = '0.0,-1.68,1.67,1.2,0.0,0.55'
+# 접은 자세는 데몬과 같은 설정 파일에서 읽는다. 상수로 적어 두었더니 b2a8ecd 에서 fold_q 를 '든 기본 자세' 로 바꾼 뒤에도
+# 시험은 옛 접은 자세 [0, -1.68, 1.67, 1.20, 0] 를 기대해, 데몬이 바르게 접어도 8개 (12b, 14c~14j) 가 실패로 나왔다 (11/19 확인).
+import yaml  # noqa: E402
+FOLD = [float(v) for v in yaml.safe_load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'arm_daemon.yaml')))['fold_q']]
+FOLD_INIT = ','.join(str(v) for v in FOLD) + ',0.55'
 BUNDLE = ('A 2.0 [0.0,-0.6,0.3,0.3,0.0];[0.3,-0.3,0.2,0.6,0.0] | A 1.5 [0.5,0.2,0.3,-0.4,0.1] | '
           'A 1.5 [0.0,-0.6,0.3,0.3,0.0] | G 0.60 0 | G 0.30 1.5 0.60 | C 0.35')
 procs = {}
@@ -369,7 +372,8 @@ def main():
     st = req({'cmd': 'status'})
     check('8 DRY_RUN 은 아무것도 안 보냄 (가짜 팔이 받은 궤적 0, 퍼블리셔도 없음 → 진짜 데몬 잠금 안 걸림)',
           code == 0 and r['dry'] and rx() == n0 and not st['locked'] and req({'cmd': 'status'}, DRY_ADDR)['arm_subscribers'] is None,
-          '%.2f s, 받은 궤적 %d' % (wall, rx() - n0))
+          '%.2f s, 받은 궤적 %d, code %s, dry %s, 진짜 데몬 잠금 %r, dry 의 arm_subscribers %r' % (
+              wall, rx() - n0, code, r.get('dry'), st.get('locked'), req({'cmd': 'status'}, DRY_ADDR).get('arm_subscribers')))
     stop('daemon_dry')
     n0 = rx()
     code, r, _ = cli('run', 'A 1.0 %s | A 1.0 [3.0,0,0,0,0]' % HOME_Q)
@@ -428,7 +432,7 @@ def main():
           and any('접은 자세' in w for w in r['warnings']),
           '%.2f s, timeout_s %s, 예상 %s, 경고 %s' % (time.monotonic() - t0, r and r['timeout_s'], r and r['est_s'],
                                                   r and [w[:30] for w in r['warnings']]))
-    rrun('r2', 'A 2.0 [0.0,-1.68,1.67,1.20,0.0]')
+    rrun('r2', 'A 2.0 [%s]' % ','.join(str(v) for v in FOLD))
     r = ros_result(rp, 'r2')
     check('12b 접은 자세로 끝나면 경고 없음', r and r['ok'] and not r['warnings'], r and str(r['warnings']))
     st = [x for x in ros_lines(rp) if x['k'] == 'status']
