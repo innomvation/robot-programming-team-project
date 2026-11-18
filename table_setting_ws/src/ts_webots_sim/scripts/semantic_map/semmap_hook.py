@@ -736,7 +736,8 @@ def fit_edge(P, side, d_range, tol=0.012, rng=None):
 EDGE_STAT = []
 EDGE_DBG = os.environ.get('SEMMAP_EDGE_DBG') == '1'
 LINE_STAT = []                  # (보인 옆면 길이 m, 직선 잔차 m)
-EDGE_MIN_LEN = 0.35             # 이보다 짧게 보이면 직선 방향을 믿지 않음
+EDGE_MIN_LEN = 0.35
+EDGE_MIN_SEEN = 0.15            # 이보다 짧게 보인 직선은 옆면으로 안 씀             # 이보다 짧게 보이면 직선 방향을 믿지 않음
 
 
 def _near_wall(P, pose, tol=0.04):
@@ -772,7 +773,9 @@ def edge_measure(task, n=5, t_lim=3.0):
         P = np.stack([lx + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
         P = P[~_near_wall(P, G['limo_pose']())]   # 벽 점 빼기: 식기함 옆면 직선이 뒤 벽(10 cm)까지 이어져 앞 모서리가 '가림' 으로 나왔다
         f = fit_edge(P, side, (max(0.05, abs(exp['d']) - 0.12), abs(exp['d']) + 0.12))
-        if f is None:
+        if f is None or f['len'] < EDGE_MIN_SEEN:
+            # 61~65 cm 옆면이면 적어도 15 cm 는 보여야 한다. 5 cm '직선'(사람 다리·작은 물체)을 옆면으로 써서 자세를 11.6 cm 틀리게
+            # 고치고 접시를 식탁 밖에 놓았다 (11/19 시험 B1)
             continue
         th = L.wrap_deg(math.degrees(exp['phi'] - f['phi']))
         # 빈손이면 20 cm 부터 직선 방향을 믿는다 (식기함 옆에서는 라이다 시야 안에 옆면이 25 cm 쯤만 들어와 늘 IMU 값을 써서 숟가락이 1 cm 빗나감)
