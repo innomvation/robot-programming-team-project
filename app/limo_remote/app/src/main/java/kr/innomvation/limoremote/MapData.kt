@@ -15,8 +15,8 @@ data class SceneObject(val kind: String, val name: String, val x: Double, val y:
                        val numberBy: String = "",     // 번호를 누가 붙였나: app | auto | default | ""
                        val merged: Boolean = false,   // 식탁 두 개를 붙여 하나로 본 것 (번호는 작은 번호, 큰 번호는 없어짐)
                        val seats: Int? = null) {      // 실행기가 주면 그대로 들고만 있음 (앱 인원 선택은 1·2 고정)
-    /** 지도에 번호 아래 작게: 앱/자동/기본 */
-    val numberByKo: String get() = when (numberBy) { "app", "manual" -> "앱"; "auto" -> "자동"; "default" -> "기본"; else -> numberBy }
+    /** 지도에 번호 옆 작게: 앱/자동 (map = 미리 정해진 지도 번호라 따로 안 적음) */
+    val numberByKo: String get() = when (numberBy) { "app", "manual" -> "앱"; "auto" -> "자동"; "default" -> "기본"; "map", "" -> ""; else -> numberBy }
 
     /** 화면 이름: 식탁은 번호가 있으면 "1번 식탁", 없으면 "식탁 ?" */
     val label: String get() = when {
@@ -50,6 +50,9 @@ data class Scene(val objects: List<SceneObject> = emptyList(), val goal: Pose2? 
     companion object {
         private val NAME = mapOf("holder" to "식기함")
 
+        /** JSON null 을 "null" 글자로 바꾸지 않는 optString (org.json 은 null 이면 "null" 을 돌려줌) */
+        private fun str(o: JSONObject, k: String) = if (o.isNull(k)) "" else o.optString(k)
+
         fun parse(text: String): Scene? = try {
             val o = JSONObject(text)
             val objs = o.optJSONArray("furniture") ?: o.optJSONArray("objects") ?: JSONArray()
@@ -62,7 +65,7 @@ data class Scene(val objects: List<SceneObject> = emptyList(), val goal: Pose2? 
                         else Regex("^table(\\d)$").find(id)?.groupValues?.get(1)?.toInt()
                     SceneObject(kind, a.optString("name").ifEmpty { NAME[id] ?: id }, a.optDouble("x"), a.optDouble("y"),
                         a.optDouble("yaw", 0.0), a.optDouble("w", 0.3), a.optDouble("h", 0.3), a.optBoolean("confirmed", true),
-                        id = id, number = number, numberBy = a.optString("number_by").ifEmpty { a.optString("assigned_by") },
+                        id = id, number = number, numberBy = str(a, "number_by").ifEmpty { str(a, "assigned_by") },
                         merged = a.optBoolean("merged", false), seats = if (a.has("seats") && !a.isNull("seats")) a.optInt("seats") else null)
                 },
                 robot = o.optJSONObject("robot")?.let { Pose2(it.optDouble("x"), it.optDouble("y"), it.optDouble("yaw", 0.0)) },

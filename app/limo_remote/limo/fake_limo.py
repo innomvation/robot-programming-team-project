@@ -43,9 +43,9 @@ ODOM_IN_HOME = (0.4, -0.25, 0.35)     # odom 원점이 home 에서 본 자리 (x
 #   LIMO 가 식탁에 1.3 m 안으로 다가가면 "붙어 있다"고 알아채 scene 을 합친 식탁 하나(1번, merged)로 바꾸고 그쪽 자리로 길을 바꾼다.
 MERGE = os.environ.get('FAKE_SCENARIO') == 'merge'
 MERGED_TABLE = {'id': 'tAB', 'kind': 'table', 'x': 2.9, 'y': -0.795, 'yaw': 0.0, 'w': 0.65, 'h': 1.22, 'confirmed': True,
-                'number': 1, 'number_by': '', 'merged': True}
+                'number': 1, 'number_by': 'map', 'merged': True}
 if MERGE:
-    OBJECTS[1:] = [dict(OBJECTS[1], number=1, number_by=''), dict(OBJECTS[2], y=-0.49, number=2, number_by='')]
+    OBJECTS[1:] = [dict(OBJECTS[1], number=1, number_by='map'), dict(OBJECTS[2], y=-0.49, number=2, number_by='map')]
 SPOTS = {'holder': (1.6, 0.85, 0.0), 'home': (0.0, 0.0, 0.0)}   # 서는 자리
 TABLE_SPOTS = {'tA': (2.9, -0.5, 0.0), 'tB': (2.9, 1.15, 0.0), 'tAB': (2.9, 0.12, 0.0)}   # 식탁마다 서는 자리 (식탁 옆, 식기함 쪽 변)
 ITEMS = ['plate', 'cup', 'spoon', 'chopsticks']
@@ -96,7 +96,7 @@ class FakeLimo(Node):
             for o in OBJECTS:
                 if o['kind'] == 'table':
                     o['number'] = o.get('number') or {'tA': 1, 'tB': 2}.get(o['id'])
-                    o['number_by'] = ''
+                    o['number_by'] = 'map'
             self.assign = ''
         elif self.assign == 'default' and os.environ.get('FAKE_MERGED') != '1':
             h = OBJECTS[0]
@@ -240,7 +240,9 @@ class FakeLimo(Node):
         d = {'state': self.state, 'step': '', 'item': '', 'result': '', 'message': self.message,
              'order': self.order, 'table': self.table, 'people': self.people,
              'done': ITEMS[:n_done], 'failed': [], 'left': ITEMS[n_done:] if self.state != 'idle' else [],
-             'error': '', 'rejected': self.rejected, 'seq': self.seq, 't': time.time(), 'table_assign': self.assign}
+             'error': '', 'rejected': self.rejected, 'seq': self.seq, 't': time.time(),
+             'table_assign': {'needed': any(o.get('number') is None for o in OBJECTS if o['kind'] == 'table'),
+                              'default': any(o.get('number_by') in ('auto', 'default') for o in OBJECTS if o['kind'] == 'table')}}  # 실행기 60affca 형식
         if self.state == 'running':
             it, st = PLAN[self.i]
             d.update(step=st, item=it)

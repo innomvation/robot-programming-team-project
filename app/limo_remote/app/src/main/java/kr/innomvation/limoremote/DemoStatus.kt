@@ -41,10 +41,7 @@ data class DemoStatus(
                 done = list(o, "done"), failed = list(o, "failed"), left = list(o, "left"),
                 rejected = o.optString("rejected"), error = o.optString("error"),
                 seq = o.optLong("seq", -1),
-                tableAssign = o.optString("table_assign").ifEmpty {
-                    val m = o.optString("message")
-                    when { "번호 지정 필요" in m -> "needed"; "기본 규칙으로 번호" in m -> "default"; else -> "" }
-                },
+                tableAssign = tableAssign(o),
             )
         } catch (e: Exception) {
             DemoStatus(message = text)
@@ -57,6 +54,19 @@ data class DemoStatus(
         private val ITEM_KO = mapOf("plate" to "접시", "cup" to "컵", "spoon" to "숟가락", "chopsticks" to "젓가락")
 
         fun ko(map: Map<String, String>, v: String) = map[v] ?: v
+
+        /**
+         * 실행기(60affca)는 table_assign 을 {"needed": 번호 없는 식탁 있음, "default": 자동 규칙으로 붙은 번호 있음} 으로 보낸다.
+         * 글자("needed"·"default")로 와도, 칸이 없으면 message 문구로도 알아본다.
+         */
+        private fun tableAssign(o: JSONObject): String {
+            o.optJSONObject("table_assign")?.let { a ->
+                return when { a.optBoolean("needed") -> "needed"; a.optBoolean("default") -> "default"; else -> "" }
+            }
+            if (o.has("table_assign") && !o.isNull("table_assign")) return o.optString("table_assign")
+            val m = o.optString("message")
+            return when { "번호 지정 필요" in m -> "needed"; "기본 규칙으로 번호" in m -> "default"; else -> "" }
+        }
 
         private fun list(o: JSONObject, k: String): List<String> =
             o.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()

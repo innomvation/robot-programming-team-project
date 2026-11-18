@@ -59,3 +59,24 @@ class MergedTableTest {
 
     @Test(expected = IllegalArgumentException::class) fun noFourPeople() { Topics.orderText(1, 4) }
 }
+
+class RunnerFormatTest {
+    // 실행기 feature/limo-demo-runner 60affca 의 scene_json / set_status 그대로
+    @Test fun runnerScene() {
+        val sc = Scene.parse("""{"frame":"home","furniture":[
+            {"id":"holder","number":null,"number_by":null,"merged":false,"kind":"holder","x":1.6,"y":1.35,"yaw":0.0,"w":0.6,"h":0.4,"confirmed":true},
+            {"id":"tA","number":1,"number_by":"map","merged":false,"kind":"table","x":2.9,"y":-1.1,"yaw":0.0,"w":0.65,"h":0.61,"confirmed":false},
+            {"id":"tB","number":null,"number_by":null,"merged":false,"kind":"table","x":2.9,"y":0.5,"yaw":0.0,"w":0.65,"h":0.61,"confirmed":false}],
+            "goal":null,"path":[],"table_numbering":"map","assign":{},"home":null,"robot":null,"seq":3,"t":1.0}""")!!
+        assertEquals("", sc.objects[0].numberBy)          // null 이 "null" 글자가 되면 안 됨
+        assertEquals("", sc.objects[1].numberByKo)        // map 번호는 따로 안 적음
+        assertEquals(null, sc.objects[2].number)
+        assertEquals(null, sc.robot)
+    }
+
+    @Test fun runnerTableAssignObject() {
+        assertEquals("needed", DemoStatus.parse("""{"state":"idle","table_assign":{"needed":true,"default":false}}""").tableAssign)
+        assertEquals("default", DemoStatus.parse("""{"state":"idle","table_assign":{"needed":false,"default":true}}""").tableAssign)
+        assertEquals("", DemoStatus.parse("""{"state":"idle","table_assign":{"needed":false,"default":false}}""").tableAssign)
+    }
+}
