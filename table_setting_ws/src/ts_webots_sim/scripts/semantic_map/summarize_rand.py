@@ -89,17 +89,22 @@ def compact(label, runs):
         for it, e, on, ok in r['truth']:
             items.setdefault(it, []).append(ok == 'PASS')
     tl = [r['t_end'] for r in runs if r['t_end']]
+    tf = [r['t_loc'] for r in runs if r['t_loc'] and r['t_loc'] > 0 and r['loc_ok']]
+    imp = [int(m) for r in runs for m in re.findall(r'SEMMAP impossible_draws (\d+)', r['text'])]
+    tabs_ok = sum(found(r, 'table1') and found(r, 'table2') for r in runs)
     trk = sum((r['locstate'].get('track_lines') or {}).get('n_fix', 0) for r in runs)
-    return '| %s | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
-        label, N, f(sum(r['loc_ok'] for r in runs)), f(sum(found(r, 'holder') for r in runs)), f(sum(found(r, 'table1') for r in runs)),
+    return '| %s | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
+        label, N, f(sum(r['loc_ok'] for r in runs)), ('%.0f / %.0f' % (np.median(tf), max(tf))) if tf else '-',
+        f(sum(found(r, 'holder') for r in runs)), f(tabs_ok),
         ('%d/%d' % (sum(mo), len(mo))) if mo else '-', ('%.1f / %.1f' % (np.median(le), max(le))) if le else '-',
         ok3(ph), ok3(pt), f(sum(r['n_ok'] == 4 for r in runs)),
-        ', '.join('%s %d' % (k[:4], sum(v)) for k, v in items.items()), ('%.0f' % np.median(tl)) if tl else '-', trk or '-')
+        ', '.join('%s %d' % (k[:4], sum(v)) for k, v in items.items()), ('%.0f' % np.median(tl)) if tl else '-', trk or '-',
+        ('%.1f' % (sum(imp) / len(imp))) if imp else '-')
 
 
 def compare(args):
-    print('| 조건 | 시험 | 위치 찾기 | 식기함 찾기 | 식탁 찾기 | 옮긴 가구 맞힘 | 위치 오차 중앙/최대 (cm) | 식기함 주차 3cm·2도 | 식탁 주차 3cm·2도 | 1명 성공 | 물건별 성공 | 시간 중앙 (s) | 트랙 선 고침 |')
-    print('|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+    print('| 조건 | 시험 | 위치·가구 찾기 | 찾기까지 시간 중앙/최대 (s) | 식기함 찾기 (5 cm·5도) | 식탁 1·2 찾기 | 옮긴 가구 맞힘 | 위치 오차 중앙/최대 (cm) | 식기함 주차 3cm·2도 | 식탁 주차 3cm·2도 | 1명 성공 | 물건별 성공 | 전체 시간 중앙 (s) | 트랙 선 고침 | 불가능 배치 (유효 1개당) |')
+    print('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
     for a in args:
         label, _, root = a.partition('=')
         runs = []

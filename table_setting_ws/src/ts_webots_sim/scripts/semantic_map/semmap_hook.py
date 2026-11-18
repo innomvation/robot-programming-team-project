@@ -499,6 +499,19 @@ def to_truth_frame(pose):
     return C.apply_delta(C.delta(tuple(o['pose']), tr), tuple(pose))
 
 
+def truth_pose(name):
+    """정답(실제) 자세. 식탁은 180도 대칭이라 로봇 지도가 반대 방향으로 잡아도 같은 식탁이다 -> 지도 방향에 가까운 쪽으로 (자리 1 이 어느 긴 변인지는
+    로봇이 정한 것을 따른다). 식기함은 물건 배치가 비대칭이라 그대로."""
+    tr = SS.actual_pose(name, ST.get('moves', {}).get(name, (0, 0, 0)))
+    if name.startswith('table'):
+        o = ((ST['objects'] or {}).get('objects') or {}).get(name)
+        if o:
+            mp = to_truth_frame(o['pose'])
+            if abs(C.wrap_deg(mp[2] - tr[2])) > 90:
+                tr = (tr[0], tr[1], C.wrap_deg(tr[2] + 180.0))
+    return tr
+
+
 def summary_lines():
     out = []
     objs = (ST['objects'] or {}).get('objects', {})
@@ -513,7 +526,7 @@ def summary_lines():
     out.append('SEMMAP locstate %s' % json.dumps({k: v for k, v in (ST.get('loc') or {}).items() if k in ('track', 'track_lines')}, ensure_ascii=False))
     for n, o in objs.items():                       # 지도 오차 = 물체 지도 마지막 자세 ↔ 실제(옮긴) 자세
         if n in NOMINAL:
-            tr = SS.actual_pose(n, ST.get('moves', {}).get(n, (0, 0, 0)))
+            tr = truth_pose(n)
             op = to_truth_frame(o['pose'])
             out.append('SEMMAP maperr %s %.1f cm %.1f deg moved %.1f cm %.1f deg seen %d' % (
                 n, 100 * math.hypot(op[0] - tr[0], op[1] - tr[1]), abs(C.wrap_deg(op[2] - tr[2])),
@@ -549,7 +562,7 @@ def summary_lines():
                 c = [p[0] + ax[0] * Ln / 2, p[1] + ax[1] * Ln / 2]
                 z_ok = abs(p[2] + ax[2] * Ln / 2 - L.T['top']) < 0.02
             name = 'table%d' % t
-            Tt = C.delta(NOMINAL[name], SS.actual_pose(name, ST.get('moves', {}).get(name, (0, 0, 0))))
+            Tt = C.delta(NOMINAL[name], truth_pose(name))
             with _Nominal():
                 tgt = C.apply_delta(Tt, L.spot(item, t, seat))
             return math.dist(c, tgt), z_ok
@@ -964,7 +977,7 @@ def _record_park(goal, what):
     n = _nearest_object(goal)
     if not n:
         return
-    truth = SS.actual_pose(n, ST.get('moves', {}).get(n, (0, 0, 0)))
+    truth = truth_pose(n)
     mp = ST['objects']['objects'][n]['pose']
     tg = C.apply_delta(C.delta(mp, truth), tuple(goal))
     g = G['gt_pose']()
