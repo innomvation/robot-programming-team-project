@@ -39,6 +39,8 @@ def parse(d):
     r['stop'] = m.group(1) if m else None
     r['picks'] = re.findall(r'PICK (\w+)\s+집기 (\d+)번: 그리퍼 판정 잡음 (\d+), 실제로 들림 (\d+)', t)
     r['searched'] = re.search(r'SEMMAP searched (\[.*?\])', t).group(1) if 'SEMMAP searched' in t else '[]'
+    r['watch'] = re.search(r'SEMMAP carry watch (.*)', t).group(1) if 'SEMMAP carry watch' in t else '[]'
+    r['drops'] = re.findall(r"운반 중 떨어뜨림 \((.*?)\)", t)
     r['edge'] = re.search(r'SEMMAP edge src (.*)', t).group(1).strip() if 'SEMMAP edge src' in t else ''
     return r
 
@@ -59,6 +61,8 @@ def classify(r):
     if r['stop']:
         return '주행 멈춤: ' + re.sub(r'^.*?: \w+: ', '', r['stop'])
     bad = [it for it, e, on, ok in r['truth'] if ok != 'PASS']
+    if r['drops'] and bad:
+        return '운반 중 떨어뜨림 (%s)' % ','.join(bad)
     notheld = [it for it, n, h, l in r['picks'] if int(l) < int(n)]
     for it in bad:
         if it in notheld or it not in [p[0] for p in r['picks']]:
@@ -109,6 +113,19 @@ def main():
     ed = [s for r in runs for s in r['edge'].split(',') if s]
     if ed:
         print('| 식탁 옆면 맞추기 앞뒤 기준 | %s |' % ', '.join('%s %d' % (k, ed.count(k)) for k in sorted(set(ed))))
+    import ast
+    conf = {}
+    for r in runs:
+        try:
+            for ent in ast.literal_eval(r['watch']):
+                if ent[1] == 'end':
+                    conf[(ent[2], ent[3])] = conf.get((ent[2], ent[3]), 0) + 1
+        except Exception:  # noqa: BLE001
+            pass
+    if conf:
+        print('| 운반 끝 손목 카메라 판정 vs 정답 (카메라빠짐/쥠 x 정답쥠/빠짐) | %s |' % ', '.join('%s·%s %d' % (a, b, n) for (a, b), n in sorted(conf.items())))
+    nd = sum(len(r['drops']) for r in runs)
+    print('| 운반 중 떨어뜨림 알아챔 (그리퍼) | %d 번 (%s) |' % (nd, '; '.join('%d: %s' % (r['id'], d) for r in runs for d in r['drops'])[:400] or '-'))
     srch = [r['id'] for r in runs if r['searched'] != '[]']
     print('| 찾기 모드(기대 자리에 없음)까지 간 시험 | %s |' % (srch or '없음'))
     print('\n실패 분류 (첫 원인):\n')

@@ -494,8 +494,8 @@ def summary_lines():
     try:
         table, people, order = G['order_from_env']()
         ok_n, tasks = 0, (list(G.get('FINAL_TASKS') or []) or L.tasks(order, people, table))
-        for (item, k, t, seat) in tasks:
-            o = G['OBJ'][(item, k)]
+        def _eval(item, kk, t, seat):
+            o = G['OBJ'][(item, kk)]
             p = o['node'].getPosition()
             R = G['mat'](o['node'])
             if item in ('plate', 'cup'):
@@ -510,7 +510,15 @@ def summary_lines():
             Tt = C.delta(NOMINAL[name], SS.actual_pose(name, ST.get('moves', {}).get(name, (0, 0, 0))))
             with _Nominal():
                 tgt = C.apply_delta(Tt, L.spot(item, t, seat))
-            e = math.dist(c, tgt)
+            return math.dist(c, tgt), z_ok
+        used = {(it_, k_) for it_, k_, _, _ in tasks}
+        for (item, k, t, seat) in tasks:
+            e, z_ok = _eval(item, k, t, seat)
+            if not (z_ok and e < 0.03) and (item, 1 - k) not in used:
+                # 식기함의 같은 물건 두 개 중 옆의 것을 집어 놓은 경우 (마찰 집기, 접시 두 장이 13 cm 사이) -> 그 물건으로 판정
+                e2, z2 = _eval(item, 1 - k, t, seat)
+                if z2 and e2 < e:
+                    e, z_ok = e2, z2
             ok = z_ok and e < 0.03
             ok_n += ok
             out.append('SEMMAP truth %-10s error %.1f cm on table %s -> %s' % (item, 100 * e, z_ok, 'PASS' if ok else 'FAIL'))
@@ -761,7 +769,8 @@ def edge_measure(task, n=5, t_lim=3.0):
             if task.need_end and len(got) == 1:
                 ST['log']('    [끝 확인] %s 끝 (%.3f, %.3f) %.0f도, 판정 %s, 지도 기대와 앞뒤 차 %.1f cm, 보인 길이 %.2f' % (
                     key, e[0], e[1], math.degrees(ae), verdict, 100 * dx_e, f['len']))
-            if abs(dx_e) > 0.06 or verdict in ('occluded', 'fov') or (verdict == 'line' and abs(dx_e) > 0.03):
+            # 진짜 끝(end)이면 12 cm 까지 믿는다 (접시 운반 중엔 AMCL 없이 바퀴·IMU 로 와서 앞뒤 7 cm 까지 틀렸음, 시험 1번)
+            if abs(dx_e) > 0.12 or verdict in ('occluded', 'fov') or (verdict == 'line' and abs(dx_e) > 0.03):
                 continue
             fx.append(dx_e)
     if len(got) < max(2, n // 2):
@@ -985,7 +994,7 @@ def search(name):
 
 
 # ---------------------------------------------------------------- 11/18 (4) 운반 중 떨어뜨림 막기·알아채기 (리드: 화면 시뮬 2/4)
-CUTLERY_SQUEEZE = float(os.environ.get('SEMMAP_CUTLERY_SQUEEZE', '0.010'))   # 수저 닫기 = 폭 - 이것 (전 0.006)
+CUTLERY_SQUEEZE = float(os.environ.get('SEMMAP_CUTLERY_SQUEEZE', '0'))   # 수저 닫기 = 폭 - 이것 (0 = 그대로 0.006). 0.010 은 시뮬에서 닫는 중 숟가락이 튀어나가 집기 3번 다 빈손 -> 끔
 CARRY_PLATE_V = float(os.environ.get('SEMMAP_CARRY_PLATE_V', '0.35'))      # 접시 쥠 = 라이다 앞이 가려짐 -> 넓은 곳 최대 속도
 CARRY_CUTLERY_W = 0.6        # 수저 쥠: 제자리·곡선 회전 최대 (rad/s, 빠른 실물형 1.2). 식기함에서 빠져 돌 때 젓가락이 빠졌다
 CARRY_CUTLERY_JV = 0.8       # 수저 쥠: 팔 관절 속도 한계 (rad/s, 빠른 실물형 1.5). 식탁 옆에서 팔 돌릴 때 숟가락이 빠졌다
@@ -1078,7 +1087,7 @@ def watch_drive(gen, key):
             next(gen)
         except StopIteration as e:
             tp, _ = G['tool_frame']()
-            held = math.dist(tp, G['OBJ'][key]['node'].getPosition()) < 0.06
+            held = math.dist(tp, G['OBJ'][key]['node'].getPosition()) < 0.12   # 손끝 ↔ 물건 가운데 (접시는 테두리를 쥐어 7 cm)
             # 카메라 판정 검증용 기록: (물건, 운반 끝, 카메라가 빠짐이라 했나, 정답으로 쥐고 있나)
             ST.setdefault('watch_log', []).append((key[0], 'end', 'cam_drop' if w.cam_flag else 'cam_ok', 'held' if held else 'lost'))
             return e.value
@@ -1090,7 +1099,7 @@ def watch_drive(gen, key):
                 why = '그리퍼 %s, 손목 카메라 %s' % ('빠짐' if gd else '쥠', '빠짐' if cd else '쥠/모름')
                 tp, _ = G['tool_frame']()          # 정답 확인 (기록용): 물건이 손끝 6 cm 안에 있으면 실제로는 쥐고 있음
                 op = G['OBJ'][key]['node'].getPosition()
-                why += ', 정답 %s' % ('쥐고 있었음(잘못 판정)' if math.dist(tp, op) < 0.06 else '실제로 빠짐')
+                why += ', 정답 %s' % ('쥐고 있었음(잘못 판정)' if math.dist(tp, op) < 0.12 else '실제로 빠짐')
                 ST['log']('[운반 확인] %s 이 손에서 빠짐 (%s) -> 멈추고 다시 집으러' % (key[0], why))
                 ST.setdefault('watch_log', []).append((key[0], 'dropped', why))
                 ST['dropping'] = True
