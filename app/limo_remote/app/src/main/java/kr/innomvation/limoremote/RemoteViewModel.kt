@@ -24,6 +24,17 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val statusAt: StateFlow<Long> = _statusAt
     private val _say = MutableStateFlow<List<String>>(emptyList())
     val say: StateFlow<List<String>> = _say
+    private val _pose = MutableStateFlow<Pose2?>(null)
+    val pose: StateFlow<Pose2?> = _pose
+    private val _poseAt = MutableStateFlow(0L)
+    val poseAt: StateFlow<Long> = _poseAt
+    private val _trail = MutableStateFlow<List<Pose2>>(emptyList())   // 지나온 길 (최근 400 점, 3 cm 넘게 움직였을 때만)
+    val trail: StateFlow<List<Pose2>> = _trail
+    private val _scan = MutableStateFlow<List<Pair<Float, Float>>>(emptyList())   // LIMO 기준 라이다 점
+    val scan: StateFlow<List<Pair<Float, Float>>> = _scan
+    private val _scene = MutableStateFlow(Scene())
+    val scene: StateFlow<Scene> = _scene
+
     private val _notice = MutableStateFlow<String?>(null)   // 화면 아래 한 줄 알림 (보냄·실패)
     val notice: StateFlow<String?> = _notice
 
@@ -44,6 +55,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         bridge.subscribe(Topics.SAY, Topics.STRING) { m ->
             _say.value = (listOf("${now()}  ${m.optString("data")}") + _say.value).take(30)
         }
+        // 지도: 와이파이·Jetson 부하를 줄이려 자세 5 Hz, 라이다 2 Hz 로만 받는다 (rosbridge throttle_rate)
+        bridge.subscribe(Topics.POSE, Topics.ODOM, throttleMs = 200) { m ->
+            val p = RosMsg.pose(m) ?: return@subscribe
+            _pose.value = p
+            _poseAt.value = System.currentTimeMillis()
+            val last = _trail.value.lastOrNull()
+            if (last == null || Math.hypot(p.x - last.x, p.y - last.y) > 0.03) _trail.value = (_trail.value + p).takeLast(400)
+        }
+        bridge.subscribe(Topics.SCAN, Topics.LASER, throttleMs = 500) { m -> _scan.value = RosMsg.scanPoints(m) }
+        bridge.subscribe(Topics.SCENE, Topics.STRING, throttleMs = 500) { m -> Scene.parse(m.optString("data"))?.let { _scene.value = it } }
         if (host.isNotBlank()) bridge.connect(host, port)
     }
 
@@ -55,6 +76,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun sendOrder(table: Int, people: Int) {
         val text = Topics.orderText(table, people)
         val ok = bridge.publish(Topics.ORDER, JSONObject().put("data", text))
+        if (ok) _trail.value = emptyList()      // 새 주문부터 지나온 길을 새로 그림
         _notice.value = if (ok) "${now()} 주문 보냄: $text" else "주문 못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 

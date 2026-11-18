@@ -5,7 +5,7 @@
 # 휴대폰에서 붙으려면 LOCALHOST 제한이 ROS 쪽에만 걸린다는 점을 이용한다: rosbridge 웹소켓은 모든 주소에서 받지만,
 # ROS 메시지는 이 컴퓨터 밖(진짜 LIMO)으로 나가지 않는다.
 D=$(cd "$(dirname "$0")" && pwd)
-export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-88} ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-88} ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST FASTDDS_BUILTIN_TRANSPORTS=UDPv4   # LIMO Jazzy 컨테이너와 같은 설정 (도메인만 다름)
 source /opt/ros/jazzy/setup.bash
 [ -f $HOME/limo_jazzy_ws/deps_env.sh ] && source $HOME/limo_jazzy_ws/deps_env.sh   # 데스크탑에 풀어 둔 rosbridge_server
 PORT=${PORT:-9093}

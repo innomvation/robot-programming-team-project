@@ -9,6 +9,12 @@ object Topics {
     const val STOP = "/ts/demo/stop"            // std_msgs/Empty   (실행기 demo_runner.py 가 이미 받음)
     const val STATUS = "/ts/demo/status"        // std_msgs/String  JSON (제안, 아래 DemoStatus)
     const val SAY = "/ts/say"                   // std_msgs/String  음성으로 말한 문장
+    const val POSE = "/odometry/filtered"       // nav_msgs/Odometry  LIMO 자세 (실행기 pose_topic 과 같음, 출발 자리 home 기준)
+    const val SCAN = "/scan"                    // sensor_msgs/LaserScan  라이다 (벽·장애물 점)
+    const val SCENE = "/ts/demo/scene"          // std_msgs/String  JSON 식기함·식탁 위치·갈 곳 (제안, 아래 Scene)
+
+    const val ODOM = "nav_msgs/Odometry"
+    const val LASER = "sensor_msgs/LaserScan"
 
     const val STRING = "std_msgs/String"
     const val EMPTY = "std_msgs/Empty"

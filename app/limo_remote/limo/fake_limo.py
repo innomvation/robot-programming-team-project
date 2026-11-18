@@ -1,57 +1,159 @@
 #!/usr/bin/env python3
-"""가짜 LIMO (데스크탑 시험 전용). 앱이 보낸 주문·정지를 받아, 진짜 실행기처럼 상태와 음성 문장을 보낸다.
-- /ts/order 를 받으면 /ts/say 로 "주문 받음: …" 을 말하고, 물건 4개를 단계별로 진행하는 척 /ts/demo/status 를 1초마다 보낸다.
-- /ts/demo/stop 을 받으면 바로 멈추고 state=stopped, /ts/say "비상 정지".
+"""가짜 LIMO (데스크탑 시험 전용). 앱이 보낸 주문·정지를 받아, 진짜 실행기처럼 움직이는 척하며 상태·자세·라이다를 보낸다.
+- 방(5 x 4 m) 안에 식기함 1개·식탁 1개. LIMO 는 출발 자리 home(0,0) 에서 시작.
+- /ts/order 를 받으면 물건 4개마다 식기함 → 집기 → 식탁 → 놓기, 끝나면 home 으로 0.35 m/s 로 실제로 이동한다.
+- 보내는 것: /ts/demo/status(1 Hz) · /ts/say · /odometry/filtered(20 Hz) · /scan(10 Hz, 방 벽·물체를 광선으로 계산) · /ts/demo/scene(1 Hz)
+- /ts/demo/stop 을 받으면 그 자리에서 바로 멈추고 state=stopped.
 반드시 ROS_DOMAIN_ID(0 아님)와 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST 로 돌린다 (진짜 LIMO 에 가지 않게).
 """
 import json
+import math
 import os
 import sys
 
 import rclpy
 import rclpy.executors
+from nav_msgs.msg import Odometry
 from rclpy.node import Node
+from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Empty, String
 
 if os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or os.environ.get('ROS_DOMAIN_ID', '0') == '0':
     sys.exit('STOP: ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST 와 ROS_DOMAIN_ID(0 아님)를 먼저 설정')
 
-PLAN = [(it, st) for it in ['plate', 'cup', 'spoon', 'chopsticks'] for st in ['holder', 'pick', 'table', 'place']]
+ROOM = (-1.0, -2.0, 4.0, 2.0)        # 방 (x0, y0, x1, y1), home 기준
+OBJECTS = [
+    {'kind': 'holder', 'name': '식기함', 'x': 1.6, 'y': 1.35, 'yaw': 0.0, 'w': 0.60, 'h': 0.40},
+    {'kind': 'table', 'name': '1번 식탁', 'x': 2.9, 'y': -1.1, 'yaw': 0.0, 'w': 0.65, 'h': 0.61},
+]
+SPOTS = {'holder': (1.6, 0.85, 0.0), 'table': (2.9, -0.5, 0.0), 'home': (0.0, 0.0, 0.0)}   # 서는 자리
+ITEMS = ['plate', 'cup', 'spoon', 'chopsticks']
+PLAN = [(it, st) for it in ITEMS for st in ['holder', 'pick', 'table', 'place']] + [('', 'home')]
+SPEED, TURN = 0.35, 1.2               # m/s, rad/s
+
+
+def rect_segments(o):
+    c, s = math.cos(o['yaw']), math.sin(o['yaw'])
+    pts = [(o['x'] + c * dx - s * dy, o['y'] + s * dx + c * dy)
+           for dx, dy in [(-o['w'] / 2, -o['h'] / 2), (o['w'] / 2, -o['h'] / 2), (o['w'] / 2, o['h'] / 2), (-o['w'] / 2, o['h'] / 2)]]
+    return [(pts[i], pts[(i + 1) % 4]) for i in range(4)]
+
+
+x0, y0, x1, y1 = ROOM
+SEGS = [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+for o in OBJECTS:
+    SEGS += rect_segments(o)
+
+
+def ray(px, py, a):
+    dx, dy, best = math.cos(a), math.sin(a), float('inf')
+    for (ax, ay), (bx, by) in SEGS:
+        ex, ey = bx - ax, by - ay
+        den = dx * ey - dy * ex
+        if abs(den) < 1e-9:
+            continue
+        t = ((ax - px) * ey - (ay - py) * ex) / den
+        u = ((ax - px) * dy - (ay - py) * dx) / den
+        if t > 0 and 0 <= u <= 1:
+            best = min(best, t)
+    return best
 
 
 class FakeLimo(Node):
     def __init__(self):
         super().__init__('fake_limo')
-        self.status = self.create_publisher(String, '/ts/demo/status', 10)
-        self.say = self.create_publisher(String, '/ts/say', 10)
+        self.p_status = self.create_publisher(String, '/ts/demo/status', 10)
+        self.p_say = self.create_publisher(String, '/ts/say', 10)
+        self.p_scene = self.create_publisher(String, '/ts/demo/scene', 10)
+        self.p_odom = self.create_publisher(Odometry, '/odometry/filtered', 10)
+        self.p_scan = self.create_publisher(LaserScan, '/scan', 10)
         self.create_subscription(String, '/ts/order', self.on_order, 10)
         self.create_subscription(Empty, '/ts/demo/stop', self.on_stop, 10)
-        self.i, self.state = 0, 'idle'
-        self.create_timer(1.0, self.tick)
+        self.x = self.y = self.yaw = 0.0
+        self.state, self.i, self.wait = 'idle', 0, 0.0
+        self.create_timer(0.05, self.tick_move)
+        self.create_timer(0.1, self.tick_scan)
+        self.create_timer(1.0, self.tick_status)
 
     def speak(self, text):
-        self.say.publish(String(data=text))
+        self.p_say.publish(String(data=text))
         self.get_logger().info('say: ' + text)
 
     def on_order(self, m):
         self.speak('주문 받음: ' + m.data)
-        self.i, self.state = 0, 'running'
+        self.state, self.i, self.wait = 'running', 0, 1.5
 
     def on_stop(self, _):
         if self.state != 'stopped':
             self.speak('비상 정지')
         self.state = 'stopped'
 
-    def tick(self):
+    def goal(self):
+        if self.state != 'running':
+            return None
+        st = PLAN[self.i][1]
+        return SPOTS.get(st)
+
+    def tick_move(self):
+        dt = 0.05
+        if self.state == 'running':
+            it, st = PLAN[self.i]
+            g = SPOTS.get(st)
+            done = False
+            if g is None:                       # 집기·놓기: 제자리에서 잠깐
+                self.wait -= dt
+                done = self.wait <= 0
+            else:                               # 이동: 돌고 → 곧게 가고 → 자리 방향으로 돎
+                dx, dy = g[0] - self.x, g[1] - self.y
+                d = math.hypot(dx, dy)
+                want = math.atan2(dy, dx) if d > 0.03 else g[2]
+                err = math.atan2(math.sin(want - self.yaw), math.cos(want - self.yaw))
+                if abs(err) > 0.03:
+                    self.yaw += max(-TURN * dt, min(TURN * dt, err))
+                elif d > 0.03:
+                    step = min(SPEED * dt, d)
+                    self.x += step * math.cos(self.yaw)
+                    self.y += step * math.sin(self.yaw)
+                else:
+                    done = True
+            if done:
+                if st == 'place':
+                    self.speak({'plate': '접시', 'cup': '컵', 'spoon': '숟가락', 'chopsticks': '젓가락'}[it] + '를 놓았습니다')
+                self.i += 1
+                self.wait = 1.5
+                if self.i >= len(PLAN):
+                    self.state = 'done'
+                    self.speak('세팅을 마쳤습니다')
+        o = Odometry()
+        o.header.stamp = self.get_clock().now().to_msg()
+        o.header.frame_id, o.child_frame_id = 'odom', 'base_link'
+        o.pose.pose.position.x, o.pose.pose.position.y = self.x, self.y
+        o.pose.pose.orientation.z, o.pose.pose.orientation.w = math.sin(self.yaw / 2), math.cos(self.yaw / 2)
+        self.p_odom.publish(o)
+
+    def tick_scan(self):
+        s = LaserScan()
+        s.header.stamp = self.get_clock().now().to_msg()
+        s.header.frame_id = 'laser_link'
+        s.angle_min, s.angle_max = -math.radians(110), math.radians(110)
+        n = 248
+        s.angle_increment = (s.angle_max - s.angle_min) / (n - 1)
+        s.range_min, s.range_max = 0.1, 12.0
+        s.ranges = [(lambda r: r if r < 12.0 else 0.0)(ray(self.x, self.y, self.yaw + s.angle_min + k * s.angle_increment)) for k in range(n)]
+        self.p_scan.publish(s)
+
+    def tick_status(self):
         d = {'state': self.state, 'step': '', 'item': '', 'result': '', 'message': ''}
         if self.state == 'running':
             it, st = PLAN[self.i]
-            d.update(step=st, item=it, result='ok' if st == 'place' else '')
-            self.i += 1
-            if self.i >= len(PLAN):
-                self.state = 'done'
-                self.speak('세팅을 마쳤습니다')
-        self.status.publish(String(data=json.dumps(d, ensure_ascii=False)))
+            d.update(step=st, item=it)
+        self.p_status.publish(String(data=json.dumps(d, ensure_ascii=False)))
+        g = self.goal()
+        scene = {'objects': OBJECTS}
+        if g:
+            scene['goal'] = {'x': g[0], 'y': g[1], 'yaw': g[2]}
+            scene['path'] = [[self.x, self.y], [g[0], g[1]]]
+        self.p_scene.publish(String(data=json.dumps(scene, ensure_ascii=False)))
 
 
 rclpy.init()

@@ -37,7 +37,8 @@ class RosBridge(
 
     private val lock = Any()
     private val advertised = linkedMapOf<String, String>()                       // 토픽 -> 타입
-    private val subs = linkedMapOf<String, Pair<String, (JSONObject) -> Unit>>()  // 토픽 -> (타입, 받는 함수)
+    private class Sub(val type: String, val throttleMs: Int, val onMsg: (JSONObject) -> Unit)
+    private val subs = linkedMapOf<String, Sub>()                                 // 토픽 -> 구독 정보
     private var ws: WebSocket? = null
     private var url: String? = null
     private var gen = 0                // 연결 세대: 옛 연결에서 늦게 온 콜백은 무시
@@ -74,10 +75,11 @@ class RosBridge(
         }
     }
 
-    fun subscribe(topic: String, type: String, onMsg: (JSONObject) -> Unit) {
+    /** throttleMs > 0 이면 rosbridge 가 그 간격보다 자주 보내지 않는다 (자세·라이다처럼 빠른 토픽이 와이파이를 다 쓰지 않게). */
+    fun subscribe(topic: String, type: String, throttleMs: Int = 0, onMsg: (JSONObject) -> Unit) {
         synchronized(lock) {
-            subs[topic] = type to onMsg
-            if (_conn.value == Conn.CONNECTED) ws?.send(subscribeJson(topic, type))
+            subs[topic] = Sub(type, throttleMs, onMsg)
+            if (_conn.value == Conn.CONNECTED) ws?.send(subscribeJson(topic, type, throttleMs))
         }
     }
 
@@ -120,7 +122,7 @@ class RosBridge(
                 _error.value = null
                 _conn.value = Conn.CONNECTED
                 advertised.forEach { (t, ty) -> webSocket.send(advertiseJson(t, ty)) }
-                subs.forEach { (t, p) -> webSocket.send(subscribeJson(t, p.first)) }
+                subs.forEach { (t, sub) -> webSocket.send(subscribeJson(t, sub.type, sub.throttleMs)) }
             }
         }
 
@@ -128,7 +130,7 @@ class RosBridge(
             val o = try { JSONObject(text) } catch (e: Exception) { return }
             when (o.optString("op")) {
                 "publish" -> {
-                    val cb = synchronized(lock) { if (myGen != gen) null else subs[o.optString("topic")]?.second }
+                    val cb = synchronized(lock) { if (myGen != gen) null else subs[o.optString("topic")]?.onMsg }
                     cb?.invoke(o.optJSONObject("msg") ?: JSONObject())
                 }
                 "status" -> if (o.optString("level") == "error") _error.value = o.optString("msg")   // 허용 목록 밖 토픽 등
@@ -157,7 +159,10 @@ class RosBridge(
         fun advertiseJson(topic: String, type: String): String =
             JSONObject().put("op", "advertise").put("topic", topic).put("type", type).toString()
 
-        fun subscribeJson(topic: String, type: String): String =
-            JSONObject().put("op", "subscribe").put("topic", topic).put("type", type).toString()
+        fun subscribeJson(topic: String, type: String, throttleMs: Int = 0): String {
+            val o = JSONObject().put("op", "subscribe").put("topic", topic).put("type", type)
+            if (throttleMs > 0) o.put("throttle_rate", throttleMs).put("queue_length", 1)   // 밀린 옛 메시지는 버리고 최신만
+            return o.toString()
+        }
     }
 }

@@ -99,10 +99,16 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val statusAt by vm.statusAt.collectAsState()
     val say by vm.say.collectAsState()
     val notice by vm.notice.collectAsState()
+    val pose by vm.pose.collectAsState()
+    val poseAt by vm.poseAt.collectAsState()
+    val trail by vm.trail.collectAsState()
+    val scan by vm.scan.collectAsState()
+    val scene by vm.scene.collectAsState()
     var showSettings by remember { mutableStateOf(vm.host.isBlank()) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); nowMs = System.currentTimeMillis() } }
     val connected = conn == RosBridge.Conn.CONNECTED
+    val map: @Composable () -> Unit = { MapCard(pose, trail, scan, scene, live = connected && nowMs - poseAt < 2000) }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Header(conn, err, vm.bridge.currentUrl) { showSettings = true }
@@ -114,11 +120,12 @@ fun RemoteScreen(vm: RemoteViewModel) {
                         StatusHero(status, statusAt, nowMs, connected)
                         OrderCard(connected) { t, p -> vm.sendOrder(t, p) }
                     }
-                    Pane(Modifier.weight(1f)) { SayCard(say) }
+                    Pane(Modifier.weight(1f)) { map(); SayCard(say) }
                 }
             } else {
                 Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     StatusHero(status, statusAt, nowMs, connected)
+                    map()
                     OrderCard(connected) { t, p -> vm.sendOrder(t, p) }
                     SayCard(say)
                 }
@@ -174,7 +181,7 @@ fun Header(conn: RosBridge.Conn, err: String?, url: String?, onSettings: () -> U
     }
 }
 
-// ───────────────────────── 진행 상태 (큰 카드) ─────────────────────────
+// ───────────────────────── 진행 상태 (작은 카드) ─────────────────────────
 @Composable
 fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
     val state = s?.state ?: ""
@@ -193,7 +200,7 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
     val itemIdx = ITEMS.indexOfFirst { it.first == s?.item }
     val stepIdx = STEPS.indexOfFirst { it.first == s?.step }
     val progress = when {
-        state == "done" -> 1f
+        state == "done" || s?.step == "home" -> 1f      // 복귀 = 물건은 다 놓음
         itemIdx < 0 -> 0f
         else -> (itemIdx * STEPS.size + (stepIdx.coerceAtLeast(0) + 1)).toFloat() / (ITEMS.size * STEPS.size)
     }
@@ -203,28 +210,31 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
         Modifier.fillMaxWidth().shadow(10.dp, MaterialTheme.shapes.large, spotColor = c1)
             .clip(MaterialTheme.shapes.large)
             .background(Brush.linearGradient(listOf(c1, c1.copy(alpha = 0.78f).compositeOver(Palette.Navy))))
-            .padding(20.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("진행 상태", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(title, color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
-            val sub = listOfNotNull(
-                s?.itemKo?.takeIf { it.isNotEmpty() },
-                s?.stepKo?.takeIf { it.isNotEmpty() },
-            ).joinToString(" · ")
-            if (sub.isNotEmpty()) Text(sub, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            if (!s?.message.isNullOrEmpty()) Text(s!!.message, color = Color.White.copy(alpha = 0.9f), fontSize = 15.sp)
-
+        // 작게: 한 줄(상태 + 물건·단계) + 진행 막대 + 물건 칩. 지도가 한 화면에 같이 보이게
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                val sub = listOfNotNull(
+                    s?.itemKo?.takeIf { it.isNotEmpty() },
+                    s?.stepKo?.takeIf { it.isNotEmpty() },
+                ).joinToString(" · ")
+                Spacer(Modifier.width(12.dp))
+                Text(sub.ifEmpty { if (s == null) "주문을 기다려요" else "" }, color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
+            }
+            if (!s?.message.isNullOrEmpty()) Text(s!!.message, color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, maxLines = 1)
             LinearProgressIndicator(
                 progress = { p },
-                modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                 color = Color.White,
                 trackColor = Color.White.copy(alpha = 0.22f),
                 drawStopIndicator = {},
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ITEMS.forEachIndexed { i, (_, ko) ->
-                    val done = state == "done" || (itemIdx >= 0 && i < itemIdx)
+                    val done = state == "done" || s?.step == "home" || (itemIdx >= 0 && i < itemIdx)
                     val cur = i == itemIdx && state == "running"
                     ItemChip(ko, done, cur, Modifier.weight(1f))
                 }
@@ -239,7 +249,6 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
                     Spacer(Modifier.width(6.dp))
                     Text("상태가 ${ago}초째 안 옵니다", color = Palette.Stop, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
-            if (s == null) Text("주문을 보내면 여기서 진행을 볼 수 있어요", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
         }
     }
 }
@@ -257,7 +266,7 @@ private fun ItemChip(label: String, done: Boolean, current: Boolean, modifier: M
         else -> Color.White.copy(alpha = 0.12f)
     }
     Row(
-        modifier.clip(RoundedCornerShape(12.dp)).background(bg).padding(vertical = 8.dp),
+        modifier.clip(RoundedCornerShape(10.dp)).background(bg).padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -368,7 +377,10 @@ fun SayCard(lines: List<String>) {
 
 // ───────────────────────── 공통 카드 ─────────────────────────
 @Composable
-private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) = SectionCardPublic(title, null, content)
+
+@Composable
+fun SectionCardPublic(title: String, trailing: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -377,7 +389,11 @@ private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Un
         shadowElevation = 2.dp,
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f))
+                trailing?.invoke()
+            }
             content()
         }
     }
