@@ -697,6 +697,64 @@ def lidar_align(goal, what):
 
 GRIP_HELD_MARGIN = 0.03   # 실물형: 그리퍼가 닫기 명령보다 이만큼(rad) 덜 닫혔으면 잡음 (실물: 컵 0.40~0.46 vs 빈손 -0.06)
 PICK_RETRY = 2            # 실물형: 빈손이면 다시 시도 최대 2번
+
+# 인식 + 계산 집기 (SCEN_GRASP=percep, 11/18): 컵·접시·숟가락·젓가락을 손목 카메라로 재서 IK 로 쥔다 (scripts/percep/percep_core.py).
+# 인식 실패·빈손이면 ACT 로 넘길 자리 (모든 물건 공통, 아직 연결 안 함 -> 건너뜀).
+# 실물형(SCEN_REAL=1) + 실물 겉모습 월드(SCEN_LOOK=real) 에서만 켜진다. 카메라 값 SCEN_PERCEP_CAM=sim(기본, 정답) | real(실물 추정값).
+PERCEP = os.environ.get('SCEN_GRASP') == 'percep' and REAL and os.environ.get('SCEN_LOOK') == 'real'
+if os.environ.get('SCEN_GRASP') == 'percep' and not PERCEP:
+    print('[scenario_runner] SCEN_GRASP=percep 는 SCEN_REAL=1 SCEN_LOOK=real 와 같이 써야 함 -> 기존 집기로', flush=True)
+if PERCEP:
+    import numpy as np  # noqa: E402
+    from sensor_msgs.msg import Image  # noqa: E402
+    sys.path.insert(0, os.path.join(PKG, 'scripts', 'percep'))
+    sys.path.insert(0, os.path.join(PKG, 'scripts', 'real_look'))
+    import percep_core as PC  # noqa: E402
+    import postproc  # noqa: E402
+    IMG = {'n': 0, 'msg': None}
+
+    def _on_img(m):
+        IMG['msg'] = m
+        IMG['n'] += 1
+    node.create_subscription(Image, '/camera1/image_raw', _on_img, 2)
+    PC_RNG = np.random.RandomState(0)
+    PC_CAM = PC.CAMS[os.environ.get('SCEN_PERCEP_CAM', 'sim')]
+
+
+def percep_image():
+    n0 = IMG['n']
+    t_end = sup.getTime() + 3.0
+    while IMG['n'] < n0 + 2 and sup.getTime() < t_end:    # 팔이 멈춘 뒤 새 화면 2장
+        yield
+    m = IMG['msg']
+    ch = len(m.data) // (m.width * m.height)
+    a = np.frombuffer(bytes(m.data), np.uint8).reshape(m.height, m.width, ch)[..., :3].copy()
+    if m.encoding.lower().startswith('rgb'):
+        a = a[..., ::-1].copy()
+    return postproc.realize(a, rng=PC_RNG, jpeg=True), [JS.get(j, 0.0) for j in ARM_JOINTS]
+
+
+def percep_pick(item, k, pose, head):
+    """percep_core.pick 생성기를 이 실행기의 팔·그리퍼·ROS 화면으로 돌린다. 반환 = pick 결과 dict."""
+    gen = PC.pick(item, k, pose, PC_CAM)
+    reply = None
+    while True:
+        try:
+            c = gen.send(reply)
+        except StopIteration as e:
+            return e.value
+        reply = None
+        if c[0] == 'arm':
+            yield from arm_go(c[1], c[2])
+        elif c[0] == 'grip':
+            yield from grip(c[1], c[2])
+        elif c[0] == 'image':
+            reply = yield from percep_image()
+        elif c[0] == 'gripper':
+            yield from wait(0.3)
+            reply = JS.get('gripper_joint_1', 0.0)
+        elif c[0] == 'log':
+            log('%s:%s' % (head, c[1]))
 PICKSTAT = []             # (물건, 시도 횟수, 그리퍼 판정, 정답(든 뒤 물건 높이))
 
 
@@ -805,51 +863,85 @@ def setting_task():
                 pose = lp
             rec['err1'] = gt_err(r['goal'])
         log('%s: 주차 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도%s' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1], pose_err_text()))
-        label(head + ' - pick (demo grasp pose)')
         tp = sup.getTime()
-        try:
-            pk = L.plan_pick(item, k, pose)
-        except ValueError as e:
-            log('PICK PLAN REFUSED %s: %s' % (key, e))
-            RESULT.append((item, t, seat, 'FAIL', 'pick plan: %s' % e))
-            ABORT[0] = '%s: 집기 계획 실패' % head
-            break
-        steps = pk['steps']
-        assert steps[-1][0] == 'arm'
-        if REAL:
-            ia = [k_ for k_, st_ in enumerate(steps) if st_[0] == 'attach'][0]
-            note = []
-            tries = 0
-            for attempt in range(1 + PICK_RETRY):
-                tries += 1
-                note = yield from run_steps(steps[:ia + 1] if attempt == 0 else steps[2:ia + 1], key)
-                if HELD[0] == key:
-                    break
-                log('%s: 빈손 -> 벌리고 물러났다 다시 (%d/%d)' % (head, attempt + 1, PICK_RETRY))
-                yield from grip(L.GRIP[item][0], 0.4)
-                yield from arm_go(1.5, steps[1][2])
-            if HELD[0] == key:
-                note += (yield from run_steps(steps[ia + 1:-1], key))
-                z = OBJ[key]['node'].getPosition()[2]
-                lifted = z > OBJ[key]['p0'][2] + 0.02
-                PICKSTAT.append((item, tries, True, lifted))
-                log('%s: 든 뒤 정답 확인: 물건 높이 %+.1f cm -> %s' % (head, 100 * (z - OBJ[key]['p0'][2]), '들림' if lifted else '안 들림(놓침)'))
-            else:
-                PICKSTAT.append((item, tries, False, False))
-        else:
-            note = yield from run_steps(steps[:-1], key, expect_tool=pk['tool'])
-        if HELD[0] != key:
-            yield from grip(L.GRIP[item][0], 0.3)
-            yield from arm_go(3.0, [L.FOLD])
-            RESULT.append((item, t, seat, 'FAIL', '; '.join(note)))
-            if REAL:      # 실물형: 다시 시도까지 실패하면 보고하고 다음 물건으로 (성공률을 재려고)
-                log('%s: 집기 %d번 모두 빈손 -> 이 물건은 건너뜀' % (head, 1 + PICK_RETRY))
+        if PERCEP:
+            label(head + ' - pick (perception + IK)')
+            out = yield from percep_pick(item, k, pose, head)
+            truth = OBJ[key]['node'].getPosition()
+            if out.get('est') and item in ('cup', 'plate'):
+                log('%s: 잰 위치 오차 %.1f cm (정답 대비)' % (head, 100 * math.dist(out['est'], truth[:2])))
+            if out['ok'] and item in ('spoon', 'chopsticks'):
+                # 통 안 같은 수저 2개 중 실제로 든 것이 다른 하나면, 그 하나를 이 작업의 물건으로 바꿔 기록 (실물에선 상관없음)
+                k2 = 1 - k
+                if OBJ[(item, k2)]['node'].getPosition()[2] > OBJ[(item, k2)]['p0'][2] + 0.02 and \
+                        OBJ[key]['node'].getPosition()[2] < OBJ[key]['p0'][2] + 0.02:
+                    OBJ[key], OBJ[(item, k2)] = OBJ[(item, k2)], OBJ[key]
+                    log('%s: 통 안 다른 %s 를 집음 -> 그것을 이 작업 물건으로' % (head, NAMES_KO[item]))
+            if not out['ok']:
+                # 인식 실패 / 빈손 / 안 닿음: 보고하고 다음 물건으로. 여기가 ACT 정책으로 넘길 자리 (out['handoff'] == 'ACT', 아직 연결 안 함)
+                log('%s: 인식+계산 집기 실패 - %s -> ACT 로 넘길 자리, 지금은 건너뜀' % (head, out['reason']))
+                PICKSTAT.append((item, out['tries'], False, False))
+                RESULT.append((item, t, seat, 'FAIL', out['reason']))
+                yield from grip(L.GRIP[item][0], 0.3)
                 continue
-            ABORT[0] = '%s: 집기 실패' % head
-            break
-        yield from arm_async(steps[-1][1], steps[-1][2])     # 운반 자세는 이동과 동시에
-        rec['pick'] = sup.getTime() - tp
-        label(head + ' - carry to table %d seat %d' % (t, seat))
+            attach(key)
+            pk = out['plan']
+            steps = pk['steps']
+            ia = [k_ for k_, st_ in enumerate(steps) if st_[0] == 'attach'][0]
+            yield from run_steps(steps[ia + 2:-1], key)      # 들기 첫 구간은 pick 안에서 함
+            z = OBJ[key]['node'].getPosition()[2]
+            lifted = z > OBJ[key]['p0'][2] + 0.02
+            PICKSTAT.append((item, out['tries'], True, lifted))
+            log('%s: 든 뒤 정답 확인: 물건 높이 %+.1f cm -> %s' % (head, 100 * (z - OBJ[key]['p0'][2]), '들림' if lifted else '안 들림(놓침)'))
+            note = ['인식 %d번 봄, 시도 %d번' % (out['looks'], out['tries'])]
+            yield from arm_async(steps[-1][1], steps[-1][2])
+            rec['pick'] = sup.getTime() - tp
+            label(head + ' - carry to table %d seat %d' % (t, seat))
+        else:
+            label(head + ' - pick (demo grasp pose)')
+            try:
+                pk = L.plan_pick(item, k, pose)
+            except ValueError as e:
+                log('PICK PLAN REFUSED %s: %s' % (key, e))
+                RESULT.append((item, t, seat, 'FAIL', 'pick plan: %s' % e))
+                ABORT[0] = '%s: 집기 계획 실패' % head
+                break
+            steps = pk['steps']
+            assert steps[-1][0] == 'arm'
+            if REAL:
+                ia = [k_ for k_, st_ in enumerate(steps) if st_[0] == 'attach'][0]
+                note = []
+                tries = 0
+                for attempt in range(1 + PICK_RETRY):
+                    tries += 1
+                    note = yield from run_steps(steps[:ia + 1] if attempt == 0 else steps[2:ia + 1], key)
+                    if HELD[0] == key:
+                        break
+                    log('%s: 빈손 -> 벌리고 물러났다 다시 (%d/%d)' % (head, attempt + 1, PICK_RETRY))
+                    yield from grip(L.GRIP[item][0], 0.4)
+                    yield from arm_go(1.5, steps[1][2])
+                if HELD[0] == key:
+                    note += (yield from run_steps(steps[ia + 1:-1], key))
+                    z = OBJ[key]['node'].getPosition()[2]
+                    lifted = z > OBJ[key]['p0'][2] + 0.02
+                    PICKSTAT.append((item, tries, True, lifted))
+                    log('%s: 든 뒤 정답 확인: 물건 높이 %+.1f cm -> %s' % (head, 100 * (z - OBJ[key]['p0'][2]), '들림' if lifted else '안 들림(놓침)'))
+                else:
+                    PICKSTAT.append((item, tries, False, False))
+            else:
+                note = yield from run_steps(steps[:-1], key, expect_tool=pk['tool'])
+            if HELD[0] != key:
+                yield from grip(L.GRIP[item][0], 0.3)
+                yield from arm_go(3.0, [L.FOLD])
+                RESULT.append((item, t, seat, 'FAIL', '; '.join(note)))
+                if REAL:      # 실물형: 다시 시도까지 실패하면 보고하고 다음 물건으로 (성공률을 재려고)
+                    log('%s: 집기 %d번 모두 빈손 -> 이 물건은 건너뜀' % (head, 1 + PICK_RETRY))
+                    continue
+                ABORT[0] = '%s: 집기 실패' % head
+                break
+            yield from arm_async(steps[-1][1], steps[-1][2])     # 운반 자세는 이동과 동시에
+            rec['pick'] = sup.getTime() - tp
+            label(head + ' - carry to table %d seat %d' % (t, seat))
         r = yield from drive_to(L.seat_goals(item, k, t, seat), '%s: %d번 식탁 자리 %d 옆으로' % (head, t, seat))
         rec['carry'], rec['park2'], rec['err2'] = r['t_move'], r['t_park'], r['err']
         if r['status'] not in ('ok', 'tolerance'):

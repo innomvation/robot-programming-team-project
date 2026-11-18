@@ -14,6 +14,7 @@
 #   SCEN_PLATE_VERTICAL=1        (실물형과 같이) 접시를 테두리 위에서 수직으로 내려가 끼워 집기 + 오목한 접시 모양 (11/18 ④)
 #   SCEN_PLATE_DISH=1            오목한 접시 모양만 (비교 시험용)
 #   SCEN_LOOK=real               실물 겉모습 월드 (같은 배치, 사진 질감·맞춘 손목 카메라, worlds/generated/scenario_2seat_real.wbt). 손목 원본은 넓게 찍힘 → scripts/real_look/postproc.py 로 바꿔 씀 (docs/status/2026-11-18-real-look.md)
+#   SCEN_GRASP=percep            (SCEN_REAL=1 SCEN_LOOK=real 와 같이) 컵·접시·수저를 손목 카메라로 재서 IK 로 집기 (scripts/percep/, SCEN_PERCEP_CAM=sim|real, docs/status/2026-11-18-percep-grasp.md)
 #   SCEN_REAL=1                  실물형: 라이다 AMCL 위치, 라이다 다리 맞추기 주차, 마찰 집기, 팔 시범 속도 (docs/status/2026-11-18-sim-scenario.md)
 #   WEBOTS_PORT (기본 1240), ROS_DOMAIN_ID (기본 90), DISPLAY (기본 :1)
 # Webots 창과 실행기는 끝나도 그대로 둔다. 닫기: kill <runner PID>; kill -TERM -- -<launch PID>  (launch 프로세스 그룹 전체)
