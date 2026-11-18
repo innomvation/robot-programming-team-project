@@ -219,13 +219,14 @@ Solid {
   selfCollision TRUE
   controller "<extern>"
   armMount 0 0 %s
-  armSlot [ OmxFArm { } ]
+  armSlot [ OmxFArm { cameraBracketExtension %s cameraBracketCollision %s } ]
 }
 Robot {
   name "scenario_sup"
   supervisor TRUE
   controller "<extern>"  # scripts/run_scenario.sh 가 controllers/scenario_runner 를 붙인다
-}''' % (f(hx), f(hy), f(L.LIMO_Z), f(math.radians(hyaw)), f(L._D['mount_z'])))
+}''' % (f(hx), f(hy), f(L.LIMO_Z), f(math.radians(hyaw)), f(L._D['mount_z']), f(L._C['robot']['camera_bracket_extension']),
+        'FALSE' if os.environ.get('SCEN_BRACKET_COLLIDE') == '0' else 'TRUE'))
     return '\n'.join(w) + '\n'
 
 

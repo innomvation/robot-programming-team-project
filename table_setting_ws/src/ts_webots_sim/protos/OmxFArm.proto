@@ -7,6 +7,8 @@
 PROTO OmxFArm [
   field  SFVec3f     translation     0 0 0
   field  SFRotation  rotation        0 0 1 0
+  field  SFFloat     cameraBracketExtension 0.05   # 손목 카메라 브래킷 연장 (m) = environment.yaml robot.camera_bracket_extension (실측 확인 필요)
+  field  SFBool      cameraBracketCollision TRUE   # 브래킷(지지대·카메라 머리) 충돌 모양. FALSE = 예전처럼 그리퍼 몸통 상자만 (SCEN_BRACKET_COLLIDE=0)
 ]
 {
   Pose {
@@ -180,31 +182,60 @@ PROTO OmxFArm [
                                     endPoint DEF LINK5 Solid {  # DEF lets the supervisor probe read the wrist pose (IK check)
                                       translation 0.028700 0.000000 0.000000
                                       children [
-                                        # USB camera on the wrist bracket (no depth). Placed on the lens cylinder that is already
-                                        # in follower_06_pan_Revised.stl: lens front centre (49.1, -0.3, 36.1) mm in this link,
-                                        # axis (0.8, 0, -0.6) = pitched 36.9 deg down, radius 6.5 mm (fitted from the mesh).
-                                        # Webots cameras look along +x (FLU). Resolution/FOV: 확인 필요 (placeholder 640x480, ~70 deg).
-                                        Pose {
-                                          translation 0.0491 -0.0003 0.0361
-                                          rotation 0 1 0 0.6435
-                                          children [
-                                            Camera {
-                                              name "wrist_camera"
-                                              fieldOfView 1.22
-                                              width 640
-                                              height 480
-                                              near 0.01
-                                            }
-                                          ]
-                                        }
+                                        %< const E = fields.cameraBracketExtension.value; >%
+                                        # 손목 카메라 브래킷 (11/18): ROBOTIS follower_06_pan_Revised.stl 을 z 19 mm 에서 두 조각으로 나눔
+                                        # (scripts/split_wrist_bracket_mesh.py). 아래 조각은 그대로, 위 조각(지지대 위 + 카메라 머리)과 카메라는
+                                        # cameraBracketExtension 만큼 link5 +z 로 옮기고, 그 사이 곧은 지지대(x 14.5~20.7, y ±10 mm)를 상자로 늘려 그린다.
+                                        # 카메라 머리 방향(36.9도 아래)은 그대로. 실물 연장 길이는 확인 필요. 아이디어 참고: boss123516/limo-omx-webots
                                         Transform {
                                           scale 0.001000 0.001000 0.001000
                                           children [
                                             Shape {
                                               appearance USE grey
-                                              geometry DEF follower_06_pan_Revised Mesh {
-                                                url "meshes/omx_f/follower_06_pan_Revised.stl"
+                                              geometry Mesh {
+                                                url "meshes/omx_f/follower_06_pan_base.stl"
                                               }
+                                            }
+                                          ]
+                                        }
+                                        Pose {
+                                          translation 0.0176 0 %<= (0.0140 + 0.026 + E) / 2 >%
+                                          children [
+                                            Shape {
+                                              appearance USE grey
+                                              geometry Box { size 0.0062 0.020 %<= 0.026 + E - 0.0140 >% }
+                                            }
+                                          ]
+                                        }
+                                        Pose {
+                                          translation 0 0 %<= E >%
+                                          children [
+                                            Transform {
+                                              scale 0.001000 0.001000 0.001000
+                                              children [
+                                                Shape {
+                                                  appearance USE grey
+                                                  geometry Mesh {
+                                                    url "meshes/omx_f/follower_06_pan_camera_head.stl"
+                                                  }
+                                                }
+                                              ]
+                                            }
+                                            # USB camera (no depth) on the lens cylinder of the head: lens front centre (49.1, -0.3, 36.1) mm
+                                            # before the extension, axis (0.8, 0, -0.6) = pitched 36.9 deg down, radius 6.5 mm (fitted from the mesh).
+                                            # Webots cameras look along +x (FLU). Resolution/FOV: 확인 필요 (placeholder 640x480, ~70 deg).
+                                            Pose {
+                                              translation 0.0491 -0.0003 0.0361
+                                              rotation 0 1 0 0.6435
+                                              children [
+                                                Camera {
+                                                  name "wrist_camera"
+                                                  fieldOfView 1.22
+                                                  width 640
+                                                  height 480
+                                                  near 0.01
+                                                }
+                                              ]
                                             }
                                           ]
                                         }
@@ -316,7 +347,16 @@ PROTO OmxFArm [
                                       name "link5"
                                       # simple collider (box/capsule, real-size approximation); mesh colliders made the physics explode (see README)
                                       contactMaterial "arm"
-                                      boundingObject Pose { translation 0.017 0 0 children [ Box { size 0.034 0.034 0.026 } ] }
+                                      # + 늘어난 브래킷: 곧은 지지대 상자와 카메라 머리 상자 (메시 범위, 11/18)
+                                      boundingObject Group {
+                                        children [
+                                          Pose { translation 0.017 0 0 children [ Box { size 0.034 0.034 0.026 } ] }
+                                          %< if (fields.cameraBracketCollision.value) { >%
+                                          Pose { translation 0.0176 0 %<= (0.0140 + 0.026 + E) / 2 >% children [ Box { size 0.0062 0.020 %<= 0.026 + E - 0.0140 >% } ] }
+                                          Pose { translation 0.03235 0 %<= (0.025 + 0.0665) / 2 + E >% children [ Box { size 0.0435 0.032 0.0415 } ] }
+                                          %< } >%
+                                        ]
+                                      }
                                       physics Physics {
                                         density -1
                                         mass 0.043811

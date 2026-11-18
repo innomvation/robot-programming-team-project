@@ -54,6 +54,10 @@ robot:                       # LIMO + OMX-F
   D7_gripper_max_open: null  # 손가락 끝 사이 최대 벌림 (m). 확인 필요 (시뮬은 쓰지 않음)
   D8_gripper_open_cmd: 0.70  # 놓을 때 그리퍼 명령 (rad, gripper_joint_1). 실물 텔레오퍼레이션 범위 0.02~0.70
   gripper_close_cmd: -0.05   # 집을 때 그리퍼 명령 (rad). 시뮬 값. 실물은 끝까지 쥐면 −0.06~−0.09 (limo_omx_teleop.md)
+  camera_bracket_extension: 0.05 # 손목 카메라 브래킷 연장 (m). 곧은 지지대만 link5 +z 로 늘리고 카메라 머리는 방향 그대로 옮김.
+                             # 리드 11/18: 실물도 5 cm 연장했을 것 → 실측 확인 필요 (다음 LIMO 세션). 시뮬 모양·충돌(protos/OmxFArm.proto),
+                             # 팔 계획 검사(scripts/arm_geom.py)가 같이 쓴다. 바꾸면 gen_scenario_world.py 로 월드를 다시 만든다.
+                             # 아이디어 참고: boss123516/limo-omx-webots
 
 seats:                       # 자리 계산 (ADR-3, ADR-8). scripts/seats.py
   seat_width: 0.40           # 1인 자리 가로

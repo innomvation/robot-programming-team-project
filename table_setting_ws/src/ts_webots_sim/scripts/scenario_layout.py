@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import env_config  # noqa: E402
 import omx_ik  # noqa: E402
+import arm_geom  # noqa: E402
 
 _C = env_config.load()
 SC = _C['scenario']
@@ -731,6 +732,97 @@ def parse_order(text):
     return None, None
 
 
+# ---------------------------------------------------------------- 손목 카메라 브래킷 충돌 (11/18)
+# 늘어난 브래킷(environment.yaml robot.camera_bracket_extension, scripts/arm_geom.py)이 집기·놓기 동안 식기함·물건·식탁에 닿는지.
+# 팔 경로 = 앞 자세 → 각 자세를 관절 공간 직선으로 (시뮬 팔 컨트롤러의 위치 보간), 구간마다 BRACKET_SAMPLES 점.
+# 물건 모양은 월드(gen_scenario_world.py)를 감싸는 원기둥·상자. 이미 옮긴 물건도 그대로 둔다 (보수적).
+BRACKET_MARGIN = 0.01
+BRACKET_SAMPLES = 6
+
+
+def obstacles(t=None, gone=()):
+    """[(이름, ('box', x0, x1, y0, y1, z0, z1) | ('cyl', cx, cy, r, z0, z1))] (월드). t = 놓는 식탁 번호 (None = 식기함 쪽).
+    gone = 이미 집어 가서 없는 물건 이름들 (같은 종류의 앞 번호)."""
+    if t is not None:
+        x0, x1, y0, y1 = table_rect(t)
+        return [('식탁 %d' % t, ('box', x0, x1, y0, y1, 0.0, T['top']))]
+    out = [('식기함', ('box', HOLDER_X[0], HOLDER_X[1], HOLDER_Y[0], HOLDER_Y[1], 0.0, TOP))]
+    for k, o in enumerate(ITEMS['plate']):
+        out.append(('plate %d' % (k + 1), ('cyl', o['xy'][0], o['xy'][1], PLATE_R, TOP, TOP + I['plate_h'])))
+    for k, o in enumerate(ITEMS['cup']):
+        out.append(('cup %d' % (k + 1), ('cyl', o['xy'][0], o['xy'][1], I['cup_rim_d'] / 2, TOP, TOP + I['cup_h'])))
+    for name in ('chopsticks', 'spoon'):
+        hx, hy = ITEMS[name][0]['holder_xy']
+        out.append(('%s 통' % name, ('cyl', hx, hy, I['cup_rim_d'] / 2, TOP, TOP + I['cup_h'])))
+        for k, o in enumerate(ITEMS[name]):
+            out.append(('%s %d' % (name, k + 1), ('cyl', o['xy'][0], o['xy'][1], 0.012, o['z'], o['z'] + o['len'])))
+    return [o for o in out if o[0] not in gone]
+
+
+def _dist(p, ob):
+    """점 ↔ 물건 거리 (m). 안에 들어가 있으면 음수 = -(가장 가까운 면까지 깊이)."""
+    if ob[0] == 'box':
+        _, x0, x1, y0, y1, z0, z1 = ob
+        d = [max(x0 - p[0], 0.0, p[0] - x1), max(y0 - p[1], 0.0, p[1] - y1), max(z0 - p[2], 0.0, p[2] - z1)]
+        if any(d):
+            return math.sqrt(sum(v * v for v in d))
+        return -min(p[0] - x0, x1 - p[0], p[1] - y0, y1 - p[1], p[2] - z0, z1 - p[2])
+    _, cx, cy, r, z0, z1 = ob
+    rr = math.hypot(p[0] - cx, p[1] - cy)
+    dr = max(rr - r, 0.0)
+    dz = max(z0 - p[2], 0.0, p[2] - z1)
+    if dr or dz:
+        return math.hypot(dr, dz)
+    return -min(r - rr, p[2] - z0, z1 - p[2])
+
+
+def bracket_world(q, pose, ext=None):
+    return [(n, to_world(b[:2], pose) + (b[2] + LIMO_Z,)) for n, b in arm_geom.bracket_points(q, ext)]
+
+
+def bracket_check(steps, pose, q0, obs, held=None, ext=None):
+    """steps = plan_pick/plan_place 의 steps. held = 손에 든 물건 이름 ('attach' 뒤로는 검사에서 뺌, 'detach' 뒤로는 다시 넣음).
+    반환 (가장 가까운 거리 m, 그 물건·점 설명, 닿음 설명 또는 None)."""
+    q_prev, best, hit, skip = list(q0), (9.0, ''), None, None
+    for st in steps:
+        if st[0] == 'attach':
+            skip = held
+        elif st[0] == 'detach':
+            skip = None
+        if st[0] != 'arm':
+            continue
+        for q in st[2]:
+            for i in range(1, BRACKET_SAMPLES + 1):
+                a = i / float(BRACKET_SAMPLES)
+                qq = [x + (y - x) * a for x, y in zip(q_prev, q)]
+                for n, p in bracket_world(qq, pose, ext):
+                    for on, ob in obs:
+                        if on == skip:
+                            continue
+                        d = _dist(p, ob)
+                        if d < best[0]:
+                            best = (d, '%s ↔ %s' % (n, on))
+                        if d < BRACKET_MARGIN and hit is None:
+                            hit = '브래킷 %s 가 %s 에 %.1f cm (여유 %.0f cm 미만), q %s' % (n, on, d * 100, BRACKET_MARGIN * 100, _fmt(qq))
+            q_prev = list(q)
+    return best[0], best[1], hit
+
+
+def bracket_verdict(steps, pose, q0, obs, held=None):
+    """연장한 브래킷으로 검사하고, 닿으면 연장 0 (원래 모양) 으로도 검사한다. 원래 모양에서도 닿는 것은 연장 때문이 아니므로
+    경고만 (지지대 아래쪽은 그리퍼 몸통 자체, 손가락이 감싸는 물건과 가까운 것이 정상). 반환 (거리, 설명, 실패 이유 또는 None, 경고 또는 None)."""
+    d, w, hit = bracket_check(steps, pose, q0, obs, held)
+    if not hit:
+        return d, w, None, None
+    d0, w0, hit0 = bracket_check(steps, pose, q0, obs, held, ext=0.0)
+    if hit0:
+        if d < 0:
+            return d, w, None, ('연장 전 모양에서도 닿음 (%.1f cm, %s). 연장하면 %.1f cm 들어감 — 시뮬 충돌 모양이 있으면 막힘 '
+                                '(SCEN_BRACKET_COLLIDE=0 으로 끌 수 있음), 실물 카메라도 닿는 자세' % (d0 * 100, w0, -d * 100))
+        return d, w, None, '연장 전 모양에서도 %.1f cm (%s) — 연장 때문 아님' % (d0 * 100, w0)
+    return d, w, hit + ' (연장 0 이면 %.1f cm)' % (d0 * 100), None
+
+
 def _fmt(q):
     return '[' + ', '.join('%.3f' % v for v in q) + ']'
 
@@ -742,8 +834,13 @@ def check():
             st = STATIONS[ITEM_STATION[item]]
             try:
                 pk = plan_pick(item, k, st)
-                print('%-10s %d pick  OK pitch %.0f q5 %.2f  tool (%.3f, %.3f, %.3f)  demo fk (%.3f, %.3f, %.3f) -> moved %.1f cm' % (
-                    item, k + 1, math.degrees(pk['pitch']), pk['q5'], *pk['tool'], *pk['demo_fk'], 100 * pk['shift']))
+                gone = ['%s %d' % (item, j + 1) for j in range(k)]
+                bd, bw, bh, bwarn = bracket_verdict(pk['steps'], st, FOLD, obstacles(gone=gone), held='%s %d' % (item, k + 1))
+                if bh:
+                    raise ValueError(bh)
+                print('%-10s %d pick  OK pitch %.0f q5 %.2f  tool (%.3f, %.3f, %.3f)  demo fk (%.3f, %.3f, %.3f) -> moved %.1f cm  bracket %.1f cm (%s)%s' % (
+                    item, k + 1, math.degrees(pk['pitch']), pk['q5'], *pk['tool'], *pk['demo_fk'], 100 * pk['shift'], 100 * bd, bw,
+                    ('  WARN ' + bwarn) if bwarn else ''))
             except ValueError as e:
                 ok = False
                 print('%-10s %d pick  FAIL %s' % (item, k + 1, e))
@@ -753,11 +850,16 @@ def check():
                 pose = seat_pose(item, k, t, seat)
                 try:
                     pl = plan_place(item, k, t, seat, pose, pk)
-                    print('%-10s   place table %d seat %d OK  LIMO (%.3f, %.3f, %.0f)  tool (%.3f, %.3f) z %.3f  spot (%.3f, %.3f)' % (
-                        '', t, seat, pose[0], pose[1], pose[2], pl['tool'][0], pl['tool'][1], pl['zp'], *spot(item, t, seat)))
+                    bd, bw, bh, bwarn = bracket_verdict(pl['steps'], pose, pk['carry'], obstacles(t))
+                    if bh:
+                        raise ValueError(bh)
+                    print('%-10s   place table %d seat %d OK  LIMO (%.3f, %.3f, %.0f)  tool (%.3f, %.3f) z %.3f  spot (%.3f, %.3f)  bracket %.1f cm%s' % (
+                        '', t, seat, pose[0], pose[1], pose[2], pl['tool'][0], pl['tool'][1], pl['zp'], *spot(item, t, seat), 100 * bd,
+                        ('  WARN ' + bwarn) if bwarn else ''))
                 except ValueError as e:
                     ok = False
                     print('%-10s   place table %d seat %d FAIL %s' % ('', t, seat, e))
+    print('bracket extension %.3f m, margin %.0f cm' % (arm_geom.BRACKET_EXT, BRACKET_MARGIN * 100))
     print('CHECK=%s' % ('OK' if ok else 'FAIL'))
     return ok
 

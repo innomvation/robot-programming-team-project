@@ -10,6 +10,7 @@
 #   SCEN_MOVIE=out.mp4           1280x720 녹화 (SCEN_MOVIE_ACCEL 배속)
 #   SCEN_RESULT=result.txt       판정 결과 + 시간 표 (TIME 줄)
 #   SCEN_VIEW="-2.7,-0.55,3.0,-0.45,-0.55,0"  고정 화면 (눈 x,y,z, 보는 점 x,y,z). 비우면 LIMO 를 따라감
+#   SCEN_BRACKET_COLLIDE=0       손목 카메라 브래킷 충돌 모양 끄기 (11/18 추가, 기본 켬. 젓가락 놓기 때 카메라 머리가 식탁에 닿음 → docs/status)
 #   SCEN_REAL=1                  실물형: 라이다 AMCL 위치, 라이다 다리 맞추기 주차, 마찰 집기, 팔 시범 속도 (docs/status/2026-11-18-sim-scenario.md)
 #   WEBOTS_PORT (기본 1240), ROS_DOMAIN_ID (기본 90), DISPLAY (기본 :1)
 # Webots 창과 실행기는 끝나도 그대로 둔다. 닫기: kill <runner PID>; kill -TERM -- -<launch PID>  (launch 프로세스 그룹 전체)

@@ -42,7 +42,7 @@ DEFAULTS = {
     'grasp': {'grasp_pitch_deg': 10.0, 'rim_clear': 0.025, 'above_dz': 0.06, 'pad_inset': 0.0034},
     'robot': {'body_origin_height': 0.145, 'D1_arm_mount_height': 0.205, 'D2_joint1_x': -0.01125,
               'D3_joint1_y': 0.0, 'D7_gripper_max_open': None, 'D8_gripper_open_cmd': 0.70,
-              'gripper_close_cmd': -0.05},
+              'gripper_close_cmd': -0.05, 'camera_bracket_extension': 0.05},
     'seats': {'seat_width': 0.40, 'seat_depth': 0.30, 'right_in': 0.05, 'depth_in': 0.05, 'inset': 0.02,
               'grip_from_top': 0.025},
 }

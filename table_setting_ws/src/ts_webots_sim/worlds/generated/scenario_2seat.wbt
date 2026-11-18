@@ -146,7 +146,7 @@ DEF LIMO LimoOmx {
   selfCollision TRUE
   controller "<extern>"
   armMount 0 0 0.06
-  armSlot [ OmxFArm { } ]
+  armSlot [ OmxFArm { cameraBracketExtension 0.05 cameraBracketCollision TRUE } ]
 }
 Robot {
   name "scenario_sup"
