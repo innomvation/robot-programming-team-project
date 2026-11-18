@@ -81,7 +81,8 @@ class Vision(Node):
 
     # ---- 카메라: 계속 읽으며 마지막 사진과 '멈춘 지 얼마나 됐나' 를 갖고 있다
     def cam_loop(self):
-        dev = int(os.environ.get('WV_DEV', 2)); cap = None; prev = None
+        # WV_DEV: 번호(0) 또는 경로. 경로는 /dev/v4l/by-id/... 를 권장 — 번호는 꽂는 순서·Orbbec 드라이버에 따라 바뀐다 (11/18 video2 → video0, Jazzy 포팅 뒤에도 바뀔 수 있음)
+        dv = os.environ.get('WV_DEV', '0'); dev = int(dv) if dv.isdigit() else os.path.realpath(dv); cap = None; prev = None
         while rclpy.ok():
             if cap is None or not cap.isOpened():
                 cap = cv2.VideoCapture(dev, cv2.CAP_V4L2); cap.set(3, 640); cap.set(4, 480); cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)

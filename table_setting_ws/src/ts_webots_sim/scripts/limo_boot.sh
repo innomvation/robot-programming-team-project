@@ -49,8 +49,8 @@ envs=$(docker exec open_manipulator bash -c 'tr "\0" "\n" < /proc/$(pgrep -f ros
 rmw=$(echo "$envs" | sed -n 's/^RMW_IMPLEMENTATION=//p'); dom=$(echo "$envs" | sed -n 's/^ROS_DOMAIN_ID=//p')
 say "rosbridge 9092: $(docker exec -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-0} physical_ai_server bash /root/rb9092.sh start 2>&1 | head -1 | cut -c1-60)"
 
-# 손목 카메라 번호는 바뀐다 (11/18: video2 → video0) → 이름으로 찾는다
-dev=$(for v in /sys/class/video4linux/video*; do grep -q "USB 2.0 Camera" "$v/name" 2>/dev/null && [ "$(cat "$v/index")" = 0 ] && basename "$v" | tr -d a-z; done | head -1)
-if [ -z "$dev" ]; then say "손목 카메라를 못 찾음 (USB 확인) → 노드는 0 번으로 켜 둠"; fi
-say "손목 카메라 노드 (video${dev:-0}): $(docker exec -e WV_DEV=${dev:-0} physical_ai_server bash /root/ts_vision/scripts/wrist_vision.sh start 2>&1 | head -1)"
+# 손목 카메라: /dev/v4l/by-id 고정 이름으로 찾고 (번호는 꽂는 순서·Orbbec 에 따라 바뀜, 11/18 video2 → video0), 없으면 장치 이름으로. 컨테이너에는 실제 장치 경로를 넘긴다
+dev=""; for f in /dev/v4l/by-id/*USB_2.0_Camera*-video-index0 /dev/v4l/by-id/*USB_2.0_Camera*index0; do [ -e "$f" ] && { dev=$(readlink -f "$f"); break; }; done; [ -n "$dev" ] || dev=$(for v in /sys/class/video4linux/video*; do grep -q "USB 2.0 Camera" "$v/name" 2>/dev/null && [ "$(cat "$v/index")" = 0 ] && echo /dev/$(basename "$v"); done | head -1)
+if [ -z "$dev" ]; then say "손목 카메라를 못 찾음 (USB 확인) → 노드는 /dev/video0 으로 켜 둠"; dev=/dev/video0; fi
+say "손목 카메라 노드 ($dev): $(docker exec -e WV_DEV=$dev physical_ai_server bash /root/ts_vision/scripts/wrist_vision.sh start 2>&1 | head -1)"
 say "===== 끝"

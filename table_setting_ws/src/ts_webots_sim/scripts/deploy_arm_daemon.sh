@@ -27,8 +27,25 @@ reach() {
   r 'echo ok; docker ps --format "{{.Names}}" | tr "\n" " "; echo' || { echo "LIMO 에 닿지 않음 (tailscale status / LIMO 전원)"; exit 1; }
 }
 
+backup_and_list() {      # $1 = 이름. 올리기 전에 LIMO 의 지금 파일을 ~/ts_backup/<날짜>_<이름>_*.tgz 로 남기고, 지난번 올린 커밋 이후 바뀐 파일 목록을 보여 준다
+  local stamp; stamp=$(date +%Y%m%d_%H%M%S)
+  r "mkdir -p ~/ts_backup; for d in ~/ts_sim ~/ts_vision_src ~/ts_vision_teach ~/ts_sense; do [ -d \$d ] && tar -C \$(dirname \$d) -czf ~/ts_backup/${stamp}_$1_\$(basename \$d).tgz \$(basename \$d); done
+     for c in open_manipulator:/root/ts_sim physical_ai_server:/root/ts_vision; do n=\${c%%:*}; p=\${c#*:}; docker exec \$n test -d \$p && docker exec \$n tar -C \$(dirname \$p) -czf - \$(basename \$p) > ~/ts_backup/${stamp}_$1_\$n.tgz; done
+     ls ~/ts_backup | grep ${stamp} | tr '\n' ' '; echo" | sed 's/^/백업: /'
+  local prev; prev=$(r "cat ~/ts_sim/DEPLOYED 2>/dev/null | head -1" 2>/dev/null | awk '{print $1}')
+  local head; head=$(git -C "$PKG" rev-parse --short HEAD)
+  if [ -n "$prev" ] && git -C "$PKG" cat-file -e "$prev" 2>/dev/null; then
+    echo "== 지난번 올린 $prev 이후 바뀐 파일 (→ $head):"; git -C "$PKG" diff --stat "$prev" HEAD -- . | tail -20
+  else
+    echo "== 지난번 올린 커밋 기록 없음 (이번 $head)"
+  fi
+  [ -z "$(git -C "$PKG" status --porcelain -- .)" ] || echo "주의: 커밋 안 한 변경이 있음 — 그 내용도 같이 올라감: $(git -C "$PKG" status --porcelain -- . | tr '\n' ' ')"
+  r "mkdir -p ~/ts_sim && echo '$head $(date +%F_%T) $1' > ~/ts_sim/DEPLOYED"
+}
+
 copy() {
   echo "== 코드 올리기 → LIMO ~/ts_sim → open_manipulator:/root/ts_sim"
+  backup_and_list arm
   tar -C "$PKG" --exclude=__pycache__ -czf - scripts config | r 'mkdir -p ~/ts_sim && tar -C ~/ts_sim -xzf - && echo "LIMO ~/ts_sim 갱신"'
   r 'docker exec open_manipulator mkdir -p /root/ts_sim && docker cp ~/ts_sim/. open_manipulator:/root/ts_sim/ && echo "컨테이너 /root/ts_sim 갱신"'
   r 'mkdir -p ~/ts_sense && cp ~/ts_sim/scripts/rb9092.sh ~/ts_sense/rb9092.sh && docker cp ~/ts_sense/rb9092.sh physical_ai_server:/root/rb9092.sh && echo "rb9092.sh 복사"'

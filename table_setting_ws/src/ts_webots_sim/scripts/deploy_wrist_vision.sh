@@ -40,6 +40,9 @@ if r 'docker exec open_manipulator python3 /root/ts_sim/scripts/arm_cli.py statu
   echo "팔이 움직이는 중 → 그만둠 (끝난 뒤 다시 실행)"; exit 3
 fi
 
+echo "== 올리기 전 백업 (LIMO ~/ts_backup)"
+stamp=$(date +%Y%m%d_%H%M%S)
+r "mkdir -p ~/ts_backup; docker exec $C test -d /root/ts_vision && docker exec $C tar -C /root -czf - ts_vision > ~/ts_backup/${stamp}_vision_$C.tgz; [ -d ~/ts_vision_teach ] && tar -C ~ -czf ~/ts_backup/${stamp}_vision_teach.tgz ts_vision_teach; ls ~/ts_backup | grep ${stamp} | tr '\n' ' '; echo"
 echo "== 코드 올리기 → LIMO ~/ts_vision_src → $C:/root/ts_vision"
 tar -C "$PKG" --exclude=__pycache__ -czf - scripts config | r 'mkdir -p ~/ts_vision_src ~/ts_vision_teach && tar -C ~/ts_vision_src -xzf - && echo "LIMO ~/ts_vision_src 갱신"'
 # LIMO 에서 기록한 기준을 먼저 꺼내 둔다 (있으면). 그다음 코드를 덮어 쓰고, 꺼내 둔 기준을 다시 넣는다 → 저장소의 옛 기준이 새 기준을 덮지 않는다
@@ -56,6 +59,6 @@ fi
 r "docker exec $C bash -c 'cd /root/ts_vision/scripts && /opt/venv/bin/python -c \"import visual_req as v; v.grasp(\\\"t\\\", \\\"plate_1\\\", 0.03, 0.0, \\\"put\\\"); print(\\\"요청 만들기 OK (컨테이너 python)\\\")\"'"
 
 echo "== 노드 다시 켜기"
-r "dev=\$(for v in /sys/class/video4linux/video*; do grep -q 'USB 2.0 Camera' \$v/name 2>/dev/null && [ \"\$(cat \$v/index)\" = 0 ] && basename \$v | tr -d a-z; done | head -1); echo \"손목 카메라: video\${dev:-(못 찾음, 0 으로)}\"; docker exec $C bash /root/ts_vision/scripts/wrist_vision.sh stop; docker exec -e WV_DEV=\${dev:-0} $C bash /root/ts_vision/scripts/wrist_vision.sh start"
+r 'dev=""; for f in /dev/v4l/by-id/*USB_2.0_Camera*-video-index0 /dev/v4l/by-id/*USB_2.0_Camera*index0; do [ -e "$f" ] && { dev=$(readlink -f "$f"); break; }; done; [ -n "$dev" ] || dev=$(for v in /sys/class/video4linux/video*; do grep -q "USB 2.0 Camera" "$v/name" 2>/dev/null && [ "$(cat "$v/index")" = 0 ] && echo /dev/$(basename "$v"); done | head -1); echo "손목 카메라: ${dev:-(못 찾음, /dev/video0 으로)}"; docker exec physical_ai_server bash /root/ts_vision/scripts/wrist_vision.sh stop; docker exec -e WV_DEV=${dev:-/dev/video0} physical_ai_server bash /root/ts_vision/scripts/wrist_vision.sh start'
 sleep 10
 check

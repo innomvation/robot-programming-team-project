@@ -586,3 +586,28 @@ LIMO 가 혼자 접시 위에서 YOLO 로 보고 → dx·joint1 을 고치고 �
   안전 검사(잠금·한계·경보·시간 제한)는 데몬 안에서 하지만, "팔을 움직여도 되는 상황인지"(사람·물건 위치)는 데몬이 모른다.
 - ROS 입구 시간 제한은 rosbridge 가 끊겨도 **그 run 하나**만 멈춘다. 끊긴 뒤 이미 받은 run 이 끝까지 가는 동안(최대 30 s)은 막지 못한다.
 - 온도/오류 경보는 `/dynamic_joint_states` 에 온도·오류 인터페이스가 있어야 동작한다. ROBOTIS 기본 xacro 에는 없어서 컨테이너 xacro 를 고치기 전까지는 "모름" (9-4).
+
+
+### 9-12. LIMO 를 켜면 스스로 켜지는 것 (`scripts/limo_boot.sh`, Jazzy 포팅 때 부팅 순서 맞추기용)
+LIMO 호스트 crontab: `@reboot sleep 40; /bin/bash ~/ts_sim/scripts/limo_boot.sh >> ~/ts_boot.log 2>&1` (등록 `limo_boot.sh install`, 지우기 `uninstall`, 막기 `touch ~/ts_noauto`).
+켜는 순서 (이미 켜진 것은 건너뜀, 하나가 안 켜지면 그 뒤는 켜지 않음):
+
+| 순서 | 무엇 | 어디서 | 명령 / 확인 | 로그 |
+|---|---|---|---|---|
+| 0 | 컨테이너 둘이 뜰 때까지 기다림 (최대 120 s) | 호스트 | `docker exec open_manipulator true`, `docker exec physical_ai_server true` | `~/ts_boot.log` |
+| 1 | zenoh 라우터 | `open_manipulator` | `ros2 run rmw_zenoh_cpp rmw_zenohd` | 컨테이너 `/tmp/zenohd.log` |
+| 2 | 팔 드라이버 (follower_ai, U2D2 는 launch 의 `port_name` 이 by-id 주소) | `open_manipulator` | `ros2 launch open_manipulator_bringup omx_f_follower_ai.launch.py` → `ros2_control_node` 확인 | 컨테이너 `/tmp/follower.log` |
+| 3 | 팔 명령 데몬 | `open_manipulator` | `bash /root/ts_sim/scripts/arm_daemon.sh start` (드라이버의 RMW·도메인을 복사) | 컨테이너 `/tmp/arm_daemon.log` |
+| 4 | 팔용 rosbridge 9092 | `physical_ai_server` | `RB_RMW=<드라이버 값> RB_DOMAIN=<드라이버 값> bash /root/rb9092.sh start` | 컨테이너 `/tmp/rb9092.log` |
+| 5 | 손목 카메라 노드 (YOLO·화면 맞추기·get/pick) | `physical_ai_server` | `WV_DEV=<손목 카메라 장치> bash /root/ts_vision/scripts/wrist_vision.sh start` | 컨테이너 `/tmp/wrist_vision.log` |
+
+- 손목 카메라 장치: `/dev/v4l/by-id/*USB_2.0_Camera*-video-index0` 를 먼저 찾아 실제 장치(`readlink -f`)를 넘기고, 없으면 `/sys/class/video4linux/*/name` 이 "USB 2.0 Camera" 이고 index 0 인 것. 노드의 `WV_DEV` 는 번호와 경로를 다 받는다.
+- 맞춰야 하는 값 (포팅 쪽 기준): RMW `rmw_fastrtps_cpp`, `ROS_DOMAIN_ID=0`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (컨테이너끼리 공유 메모리로 붙으면 메시지가 안 옴, 11/17), 토픽 `/ts/arm/{run,traj,stop,result,status,vision_req,vision}`, rosbridge 9092 허용 목록 `/ts/arm/*`·관절 상태·`/rosapi/*`.
+- 켜지 않는 것: 호스트 센서·주행 (`wego teleop_launch.py`, 본체 rosbridge 9091, `wego_ws`), 음성. 손대지 않는다.
+- 재부팅 뒤 컨테이너 `/tmp` 의 옛 PID 파일 때문에 '이미 켜져 있음' 으로 착각하지 않게, 프로세스가 없으면 PID 파일을 비우고 시작한다.
+- **실제로 전원을 껐다 켜서 확인한 적은 아직 없다 (확인 필요).**
+
+### 9-13. 올리기 전 백업과 바뀐 파일 목록
+`deploy_arm_daemon.sh` 와 `deploy_wrist_vision.sh` 는 올리기 전에 LIMO 의 지금 파일을 `~/ts_backup/<날짜_시각>_<arm|vision>_*.tgz` 로 남긴다
+(`~/ts_sim`, `~/ts_sense`, `~/ts_vision_src`, `~/ts_vision_teach`, 컨테이너 `/root/ts_sim`·`/root/ts_vision`). 되돌리기: 그 tgz 를 같은 자리에 풀기.
+올린 커밋은 LIMO `~/ts_sim/DEPLOYED` 에 적고, 다음에 올릴 때 그 커밋 이후 바뀐 파일 목록(`git diff --stat`)을 찍는다. 커밋 안 한 변경이 있으면 경고한다.
