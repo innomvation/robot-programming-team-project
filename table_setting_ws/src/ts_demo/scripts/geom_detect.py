@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""라이다 한 장으로 식기함·식탁을 '크기'로 찾는다 (가르치기 없이). ROS 없음, numpy 만.
+
+  식기함 = 종이컵 다리 4개 위 판 (판 윗면 16 cm 는 라이다 높이 위라 안 보이고, 다리만 점 덩어리로 보인다)
+           -> 다리 덩어리(폭 3~9 cm) 3~4개가 등록한 다리 간격 (가로 x 세로) 직사각형을 이루면 식기함.
+              추가 검사: 직각, 직사각형 안에 다른 점이 없음, 안 보인 네 번째 다리 자리를 빔이 지나가 버리지 않음.
+  식탁   = 곧은 옆면 (라이다에 직선) -> 길이가 등록한 변 (65 / 61 cm) ± 허용 오차이고 두 끝이 '진짜 끝'(뒤 배경으로
+           끊기거나 직각 모서리)인 직선. 끝이 다른 물체에 가려졌거나 시야 끝에서 잘렸으면 길이를 모르므로 안 씀.
+
+좌표: base_link (x 앞, y 왼쪽). 라이다는 base_link 앞 lidar_x (실물 0.103 m).
+실물 /scan 은 못 잰 빔을 0 으로 준다 -> 여기서는 0 을 '없음(inf)' 으로 바꿔 쓴다 (0 을 가까운 점으로 보면 다리 양옆이 '더 가깝다' 로 보여 다리를 버림).
+"""
+import itertools
+import math
+
+import numpy as np
+
+DEFAULT_SPEC = {
+    'holder': {'size': [0.60, 0.40], 'legs': [0.497, 0.312], 'board': [0.60, 0.40], 'leg_w': [0.025, 0.09], 'leg_r': 0.029, 'tol_m': 0.03},
+    'table': {'size': [0.65, 0.61], 'tol_m': 0.03},
+}
+
+
+def wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def clean_ranges(r, rmin=0.05):
+    r = np.asarray(r, float).copy()
+    r[~np.isfinite(r) | (r <= rmin)] = np.inf
+    return r
+
+
+def scan_xy(a0, inc, r, lidar_x=0.103):
+    r = clean_ranges(r)
+    a = a0 + inc * np.arange(len(r))
+    with np.errstate(invalid='ignore'):
+        P = np.stack([lidar_x + r * np.cos(a), r * np.sin(a)], axis=1)
+    return a, r, P
+
+
+def clusters(a, r, P, rmax=3.0, gap_beams=2):
+    """빔 순서대로 이웃 점끼리 묶는다. 반환 [(시작 빔, 끝 빔(포함), 빔 번호 배열)]."""
+    ok = np.where(np.isfinite(r) & (r < rmax))[0]
+    out, cur = [], []
+    inc = float(a[1] - a[0]) if len(a) > 1 else 0.0154
+    for i in ok:
+        if cur:
+            j = cur[-1]
+            lim = max(0.06, 3.0 * r[i] * inc * (i - j))
+            if i - j > gap_beams or np.linalg.norm(P[i] - P[j]) > lim:
+                out.append(np.array(cur))
+                cur = []
+        cur.append(i)
+    if cur:
+        out.append(np.array(cur))
+    return out
+
+
+def circle_center(p, radius, sensor):
+    """반지름을 아는 원 중심 (라이다 쪽 호). lidar_align.circle_center 와 같은 계산."""
+    cen = p.mean(axis=0)
+    u = cen - sensor
+    u /= max(1e-9, np.linalg.norm(u))
+    c = cen + u * radius * 0.6
+    if len(p) >= 3:
+        for _ in range(8):
+            d = p - c
+            n = np.maximum(np.linalg.norm(d, axis=1), 1e-9)
+            J = -d / n[:, None]
+            step, *_ = np.linalg.lstsq(J, -(n - radius), rcond=None)
+            c = c + step
+            if np.linalg.norm(step) < 1e-5:
+                break
+    if not np.all(np.isfinite(c)) or np.linalg.norm(c - cen) > 2 * radius or np.dot(c - cen, u) < 0:
+        c = cen + u * radius * 0.6
+    return c
+
+
+def split_lines(Q, thr):
+    """점 (순서대로) 을 꺾이는 곳에서 나눈다 (split). 반환 [(시작, 끝)] (Q 안 번호, 끝 포함)."""
+    out = []
+    stack = [(0, len(Q) - 1)]
+    while stack:
+        s, e = stack.pop()
+        if e - s < 2:
+            out.append((s, e))
+            continue
+        A, B = Q[s], Q[e]
+        v = B - A
+        L = np.linalg.norm(v)
+        if L < 1e-6:
+            out.append((s, e))
+            continue
+        n = np.array([-v[1], v[0]]) / L
+        d = np.abs((Q[s:e + 1] - A) @ n)
+        k = int(np.argmax(d))
+        if d[k] > thr and 0 < k < e - s:
+            stack.append((s, s + k))
+            stack.append((s + k, e))
+        else:
+            out.append((s, e))
+    return sorted(out)
+
+
+def merge_lines(Q, segs, rms_max=0.007, dev_max=0.02):
+    """나눈 조각 중 이웃끼리 한 직선으로 맞으면 다시 합친다 (가까이서 보면 점 흔들림 1 cm 로 한 면이 여러 조각으로 쪼개짐, 실측 scan14)."""
+    out = []
+    for s, e in segs:
+        if out:
+            s0, _ = out[-1]
+            q = Q[s0:e + 1]
+            if len(q) >= 3:
+                c, u, n, t, rms = fit_line(q)
+                if rms <= rms_max and float(np.max(np.abs((q - c) @ n))) <= dev_max:
+                    out[-1] = (s0, e)
+                    continue
+        out.append((s, e))
+    return out
+
+
+def fit_line(Q):
+    c = Q.mean(axis=0)
+    w, V = np.linalg.eigh(np.cov((Q - c).T)) if len(Q) > 2 else (None, None)
+    u = V[:, 1] if V is not None else (Q[-1] - Q[0]) / max(1e-9, np.linalg.norm(Q[-1] - Q[0]))
+    n = np.array([-u[1], u[0]])
+    t = (Q - c) @ u
+    return c, u, n, t, float(np.sqrt(np.mean(((Q - c) @ n) ** 2)))
+
+
+def extract(a0, inc, ranges, lidar_x=0.103, spec=None):
+    """스캔 -> 특징: 다리 덩어리, 직선 조각. 다른 판별 함수들이 쓴다."""
+    spec = spec or DEFAULT_SPEC
+    import warnings
+    warnings.filterwarnings('ignore', category=RuntimeWarning, module=__name__)
+    raw = np.asarray(ranges, float)
+    a, r, P = scan_xy(a0, inc, ranges, lidar_x)
+    sensor = np.array([lidar_x, 0.0])
+    cl = clusters(a, r, P)
+    legs, lines = [], []
+    hs = spec['holder']
+    for c in cl:
+        Q = P[c]
+        width = float(np.linalg.norm(Q[-1] - Q[0]))
+        rmean = float(np.mean(r[c]))
+        # 앞뒤 빔이 둘 다 더 가까우면 = 다른 물체 사이 틈으로 보인 뒤쪽 -> 다리 아님
+        closer = 0
+        for nb in (c[0] - 1, c[-1] + 1):
+            if 0 <= nb < len(r) and np.isfinite(r[nb]) and r[nb] < rmean - 0.04:
+                closer += 1
+        if hs['leg_w'][0] <= width <= hs['leg_w'][1] and len(c) >= 2 and rmean < 2.2 and closer < 2:
+            ext = np.ptp((Q - Q.mean(axis=0)) @ (Q[-1] - Q[0]) / max(width, 1e-6)) if width > 0 else 0
+            legs.append({'c': circle_center(Q, float(hs['leg_r']), sensor), 'w': width, 'n': int(len(c)), 'r': rmean,
+                         'beams': (int(c[0]), int(c[-1])), 'ext': float(ext)})
+        if len(c) >= 5 and width > 0.15:
+            thr = 0.015
+            for s, e in merge_lines(Q, split_lines(Q, thr)):
+                if e - s + 1 < 5:
+                    continue
+                q = Q[s:e + 1]
+                cc, u, n, t, rms = fit_line(q)
+                if rms > 0.012:
+                    continue
+                if u @ (q[-1] - q[0]) < 0:
+                    u, n, t = -u, -n, -t
+                b0, b1 = int(c[s]), int(c[e])
+                lines.append({'c': cc, 'u': u, 'n': n, 'p0': cc + u * t.min(), 'p1': cc + u * t.max(), 'len': float(np.ptp(t)),
+                              'rms': rms, 'npts': int(e - s + 1), 'beams': (b0, b1), 'cl': (int(c[0]), int(c[-1]))})
+    return {'a': a, 'r': r, 'P': P, 'legs': legs, 'lines': lines, 'sensor': sensor, 'inc': inc, 'zero': np.isfinite(raw) & (raw <= 0.05),
+            'graze_deg': float(spec['table'].get('graze_deg', 45.0))}
+
+
+def _end_kind(F, ln, end):
+    """직선 끝이 진짜 끝인가: 'free' (다음 빔이 없거나 더 멀다 = 끝 뒤로 배경), 'corner' (같은 덩어리에서 직각으로 꺾임),
+    'occluded' (다음 빔이 더 가깝다 = 가려짐), 'fov' (시야 끝), 'cont' (비슷한 방향으로 이어짐)."""
+    r, n_all = F['r'], len(F['r'])
+    b = ln['beams'][1] if end == 1 else ln['beams'][0]
+    step = 1 if end == 1 else -1
+    cl0, cl1 = ln['cl']
+    inside = (cl0 <= b + step <= cl1)
+    if inside:            # 같은 덩어리가 이어짐 -> 이어진 직선과 각도
+        for o in F['lines']:
+            if o is ln or o['cl'] != ln['cl']:
+                continue
+            if (end == 1 and o['beams'][0] in (b, b + 1, b + 2)) or (end == 0 and o['beams'][1] in (b, b - 1, b - 2)):
+                ang = math.degrees(math.acos(min(1.0, abs(float(o['u'] @ ln['u'])))))
+                return 'corner' if ang > 60 else 'cont'
+        return 'cont'
+    nb = b + step
+    if nb < 0 or nb >= n_all:
+        return 'fov'
+    kind = 'free'
+    for k in range(1, 3):           # 바로 옆 1~2 빔
+        j = b + step * k
+        if 0 <= j < n_all and np.isfinite(r[j]):
+            kind = 'occluded' if r[j] < r[b] - 0.03 else 'free'
+            break
+    else:
+        if b + step * 3 < 0 or b + step * 3 >= n_all:
+            return 'fov'
+    if kind == 'free':
+        # 빔이 면을 아주 비스듬히 스치는 끝(검은 면은 비스듬하면 반사가 안 옴)은 실제 모서리보다 앞에서 끊긴다 -> 길이를 모름
+        p = F['P'][b]
+        v = p - F['sensor']
+        sinang = abs(float(v @ ln['n'])) / max(1e-9, float(np.linalg.norm(v)))
+        if sinang < math.sin(math.radians(F.get('graze_deg', 45.0))):
+            return 'graze'
+    return kind
+
+
+def points_in_rect(P, center, yaw, half, shrink):
+    c, s = math.cos(yaw), math.sin(yaw)
+    d = P - np.asarray(center)
+    lx, ly = d @ np.array([c, s]), d @ np.array([-s, c])
+    hx, hy = half[0] - shrink, half[1] - shrink
+    ok = np.isfinite(lx)
+    return int(np.sum(ok & (np.abs(lx) < hx) & (np.abs(ly) < hy)))
+
+
+def beam_passes(F, p, margin=0.08):
+    """점 p 쪽 빔이 p 보다 margin 넘게 멀리까지 갔나 (그 자리에 물체가 없음). 시야 밖·못 잰 빔이면 None (모름)."""
+    s = F['sensor']
+    d = p - s
+    ang = math.atan2(d[1], d[0])
+    a = F['a']
+    i = int(round((ang - a[0]) / F['inc']))
+    if i < 1 or i >= len(a) - 1:
+        return None
+    rr = F['r'][i - 1:i + 2]
+    rr = rr[np.isfinite(rr)]
+    if not len(rr):
+        return None
+    dist = float(np.linalg.norm(d))
+    if float(rr.min()) > dist + margin:
+        return True
+    return False
+
+
+def find_holders(F, spec=None):
+    """다리 3~4개가 등록 다리 간격 직사각형을 이루는 후보. 반환 [{'center', 'yaw'(긴 변 방향, ±90° 안), 'n_legs', 'sides', 'rms', 'score'}]."""
+    spec = spec or DEFAULT_SPEC
+    hs = spec['holder']
+    Lr, Wr = float(hs['legs'][0]), float(hs['legs'][1])
+    tol = float(hs['tol_m'])
+    legs = F['legs']
+    C = np.array([g['c'] for g in legs]).reshape(-1, 2)
+    model = np.array([[sx * Lr / 2, sy * Wr / 2] for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+    out = []
+    for j in range(len(C)):                       # j = 직각 꼭짓점
+        for i, k in itertools.permutations(range(len(C)), 2):
+            if len({i, j, k}) < 3:
+                continue
+            a_, b_ = C[i] - C[j], C[k] - C[j]
+            la_, lb_ = np.linalg.norm(a_), np.linalg.norm(b_)
+            if not (abs(la_ - Lr) <= tol and abs(lb_ - Wr) <= tol):
+                continue
+            cosang = float(a_ @ b_) / (la_ * lb_)
+            if abs(cosang) > math.sin(math.radians(8)):
+                continue
+            # 모델: j = (-L/2,-W/2), i = (+L/2,-W/2), k = (-L/2,+W/2), 4번째 = i + k - j
+            yaw = math.atan2(a_[1], a_[0])
+            ex, ey = np.array([math.cos(yaw), math.sin(yaw)]), np.array([-math.sin(yaw), math.cos(yaw)])
+            sg = 1.0 if float(b_ @ ey) >= 0 else -1.0       # 오른손 좌표 그대로 두고 가운데만 그쪽으로 (뒤집으면 강체 맞추기가 안 됨)
+            cen = C[j] + ex * Lr / 2 + sg * ey * Wr / 2
+            pred = [cen + m[0] * ex + m[1] * ey for m in model]
+            used, pairs = set(), []
+            for m_i, q in enumerate(pred):
+                d = np.linalg.norm(C - q, axis=1)
+                kk = int(np.argmin(d))
+                if d[kk] < tol * 1.5 and kk not in used:
+                    pairs.append((m_i, kk))
+                    used.add(kk)
+            if len(pairs) < 3:
+                continue
+            # 다시 맞추기 (강체)
+            M = model[[p[0] for p in pairs]]
+            Q = C[[p[1] for p in pairs]]
+            mc, qc = M.mean(axis=0), Q.mean(axis=0)
+            A, B = M - mc, Q - qc
+            th = math.atan2(float(np.sum(A[:, 0] * B[:, 1] - A[:, 1] * B[:, 0])), float(np.sum(A[:, 0] * B[:, 0] + A[:, 1] * B[:, 1])))
+            R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+            t = qc - R @ mc
+            res = Q - (M @ R.T + t)
+            rms = float(np.sqrt(np.mean(np.sum(res ** 2, axis=1))))
+            if rms > 0.025:
+                continue
+            missing = [m for m in range(4) if m not in [p[0] for p in pairs]]
+            why = None
+            for m in missing:          # 안 보인 다리 자리를 빔이 지나가 버리면 그 자리에 다리가 없다 -> 아님
+                q = R @ model[m] + t
+                if beam_passes(F, q, margin=0.10):
+                    why = '4번째 다리 자리가 비어 있음'
+            inside = points_in_rect(F['P'], t, th, (Lr / 2, Wr / 2), 0.045)
+            if inside >= 2:
+                why = '직사각형 안에 점 %d' % inside
+            # 크기 잼: 맞춘 다리끼리 거리
+            sides = {}
+            for (m1, q1), (m2, q2) in itertools.combinations(pairs, 2):
+                dm = np.linalg.norm(model[m1] - model[m2])
+                key = 'L' if abs(dm - Lr) < 1e-6 else ('W' if abs(dm - Wr) < 1e-6 else 'D')
+                sides.setdefault(key, []).append(float(np.linalg.norm(C[q1] - C[q2])))
+            ws = [legs[p[1]]['w'] for p in pairs]
+            cand = {'kind': 'holder', 'center': t.tolist(), 'yaw': wrap(th) if abs(wrap(th)) <= math.pi / 2 else wrap(th + math.pi),
+                    'n_legs': len(pairs), 'legs': [C[p[1]].tolist() for p in pairs], 'rms': rms,
+                    'sides': {k: round(float(np.mean(v)), 3) for k, v in sides.items()}, 'leg_w': round(float(np.mean(ws)), 3),
+                    'reject': why, 'score': len(pairs) * 10 - rms * 100}
+            if not any(np.linalg.norm(np.array(o['center']) - t) < 0.05 for o in out):
+                out.append(cand)
+    out.sort(key=lambda c: (c['reject'] is not None, -c['score']))
+    return out
+
+
+GOOD_END = ('free', 'corner')
+AMB_EXTRA = 0.015       # 다른 종류가 tol 보다 이만큼 더 넓게도 맞으면 '애매' (식기함 긴 변 0.60 ↔ 식탁 0.61: 0.575 를 식기함으로 단정하지 않게)
+SP_MAX = 0.035          # 끝 빔 간격이 이보다 넓으면 (약 2.3 m 넘게 멀면) 끝 위치가 빔 간격만큼 흔들려 길이를 '최소 길이'로만 씀 (실측 scan_now 2.9 m: 0.577, scan2 2.2 m: 0.643)
+
+
+def _half_sp(F, b):
+    return 0.5 * float(F['r'][b]) * F['inc'] if np.isfinite(F['r'][b]) else 0.0
+
+
+def _end_add(F, b, step):
+    """끝점 보정 = 끝 빔 간격의 절반 (진짜 끝은 마지막 점과 다음 빔 사이). 실물 드라이버는 거리가 끊기는 곳 빔을 0 으로 주는데
+    어느 쪽 빔을 지우는지 확인 못 해서 (가짜 세상: 먼 쪽) 한 칸을 더하지 않는다 (더하면 가짜 세상에서 0.69 처럼 길게 잼)."""
+    return _half_sp(F, b)
+
+
+def side_fits(L, exact, dims, tol):
+    """변 길이 L 이 등록 치수 dims 의 어느 변과 맞나 (번호 목록). exact=False (한쪽 끝이 가려짐·시야 밖) 이면 L 은 '최소 길이'."""
+    return [k for k, d in enumerate(dims) if (abs(L - d) <= tol if exact else L <= d + tol)]
+
+
+def rays_through(F, center, yaw, half, shrink=0.05):
+    """라이다에서 스캔 점까지 빔이 직사각형 안(가장자리 shrink 안쪽)을 지나간 수. 물체가 정말 있으면 빔이 그 안을 못 지나간다
+    (방 모서리처럼 오목한 L 자, 벽 앞 빈 곳을 직사각형으로 잘못 본 경우를 거른다)."""
+    P = F['P'][np.isfinite(F['r'])]
+    s = F['sensor']
+    c, si = math.cos(yaw), math.sin(yaw)
+    R = np.array([[c, si], [-si, c]])
+    s_l = R @ (s - np.asarray(center))
+    D = (P - s) @ R.T
+    hx, hy = max(0.01, half[0] - shrink), max(0.01, half[1] - shrink)
+    t0, t1 = np.zeros(len(D)), np.ones(len(D))
+    ok = np.ones(len(D), bool)
+    for k, h in ((0, hx), (1, hy)):
+        d = D[:, k]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ta, tb = (-h - s_l[k]) / d, (h - s_l[k]) / d
+        lo, hi = np.minimum(ta, tb), np.maximum(ta, tb)
+        par = np.abs(d) < 1e-12
+        ok &= ~(par & (np.abs(s_l[k]) >= h))
+        lo, hi = np.where(par, -np.inf, lo), np.where(par, np.inf, hi)
+        t0, t1 = np.maximum(t0, lo), np.minimum(t1, hi)
+    return int(np.sum(ok & (t0 < t1)))
+
+
+def _rect_cand(F, kind, dims, center, yaw, how, sides, spec):
+    half = (dims[0] / 2, dims[1] / 2)
+    yaw = wrap(yaw) if abs(wrap(yaw)) <= math.pi / 2 else wrap(yaw + math.pi)
+    inside = points_in_rect(F['P'], center, yaw, half, 0.04)
+    thru = rays_through(F, center, yaw, half)
+    s = F['sensor'] - np.asarray(center)
+    sl = (abs(s @ np.array([math.cos(yaw), math.sin(yaw)])), abs(s @ np.array([-math.sin(yaw), math.cos(yaw)])))
+    why = None
+    if sl[0] < half[0] and sl[1] < half[1]:
+        why = '라이다가 직사각형 안'
+    elif inside >= 2:
+        why = '직사각형 안에 점 %d' % inside
+    elif thru >= 3:
+        why = '빔 %d 개가 직사각형 안을 지나감' % thru
+    return {'kind': kind, 'center': [float(center[0]), float(center[1])], 'yaw': yaw, 'dims': list(dims), 'how': how,
+            'sides': sides, 'reject': why}
+
+
+def find_rects(F, spec=None):
+    """곧은 옆면(스커트) 직사각형 윤곽으로 식기함·식탁을 판별한다.
+    직선 조각 -> 직각으로 만나는 두 조각(모서리) 또는 두 끝이 진짜 끝인 한 조각 -> 변 길이를 등록 치수(± tol)와 맞춘다.
+    한쪽 끝이 가려졌거나 시야 밖이면 그 변 길이는 '최소 길이'로만 쓴다.
+    반환 [{'kind': 'holder'|'table'|'ambiguous', 'cands': [후보...], 'how', 'sides'}] (후보 = 종류별 가운데·방향)."""
+    spec = spec or DEFAULT_SPEC
+    kinds = {k: ([float(v) for v in spec[k]['size']], float(spec[k].get('tol_m', 0.03))) for k in ('holder', 'table') if spec.get(k, {}).get('size')}
+    L = F['lines']
+    for ln in L:
+        ln['ends'] = (_end_kind(F, ln, 0), _end_kind(F, ln, 1))
+    feats, used = [], set()
+    # 1) 모서리: 앞 조각의 끝과 다음 조각의 시작이 이웃 빔이고 거의 직각
+    for i, a in enumerate(L):
+        for j, b in enumerate(L):
+            if i == j or b['beams'][0] - a['beams'][1] < 0 or b['beams'][0] - a['beams'][1] > 3:
+                continue
+            if abs(float(a['u'] @ b['u'])) > math.sin(math.radians(12)):
+                continue
+            if np.linalg.norm(a['p1'] - b['p0']) > 0.08:
+                continue
+            # 두 직선의 교점 = 모서리
+            A = np.array([a['u'], -b['u']]).T
+            try:
+                t = np.linalg.solve(A, b['c'] - a['c'])
+            except np.linalg.LinAlgError:
+                continue
+            C = a['c'] + a['u'] * t[0]
+            ua = a['p0'] - C
+            ub = b['p1'] - C
+            la_ = float(np.linalg.norm(ua)) + _end_add(F, a['beams'][0], -1)
+            lb_ = float(np.linalg.norm(ub)) + _end_add(F, b['beams'][1], 1)
+            if la_ < 0.12 or lb_ < 0.12:
+                continue
+            ua, ub = ua / np.linalg.norm(ua), ub / np.linalg.norm(ub)
+            if float((C - F['sensor']) @ (ua + ub)) < 0:      # 오목한 모서리 (방 구석): 두 변이 라이다 쪽으로 뻗음 -> 물체 아님
+                continue
+            ea = a['ends'][0] in GOOD_END and _half_sp(F, a['beams'][0]) <= SP_MAX / 2
+            eb = b['ends'][1] in GOOD_END and _half_sp(F, b['beams'][1]) <= SP_MAX / 2
+            sides = {'a': (round(la_, 3), ea), 'b': (round(lb_, 3), eb), 'corner': [round(float(C[0]), 3), round(float(C[1]), 3)]}
+            cands = []
+            for kind, (dims, tol) in kinds.items():
+                fa, fb = side_fits(la_, ea, dims, tol + AMB_EXTRA), side_fits(lb_, eb, dims, tol + AMB_EXTRA)
+                sa, sb = side_fits(la_, ea, dims, tol), side_fits(lb_, eb, dims, tol)
+                for ia in fa:
+                    for ib in fb:
+                        if ia == ib:
+                            continue
+                        cen = C + ua * dims[ia] / 2 + ub * dims[ib] / 2
+                        long_dir = ua if ia == 0 else ub
+                        cd = _rect_cand(F, kind, dims, cen, math.atan2(long_dir[1], long_dir[0]), 'corner', sides, spec)
+                        cd['strict'] = ia in sa and ib in sb
+                        cands.append(cd)
+            used.update((i, j))
+            feats.append({'how': 'corner', 'sides': sides, 'cands': cands, 'lines': (i, j)})
+    # 2) 한 조각: 두 끝이 진짜 끝이면 길이로, 아니면 최소 길이만 (위치는 못 정함 -> 'partial')
+    for i, ln in enumerate(L):
+        if i in used or ln['len'] < 0.15:
+            continue
+        Lc = ln['len'] + _end_add(F, ln['beams'][0], -1) + _end_add(F, ln['beams'][1], 1)
+        exact = ln['ends'][0] in GOOD_END and ln['ends'][1] in GOOD_END and max(
+            _half_sp(F, ln['beams'][0]), _half_sp(F, ln['beams'][1])) <= SP_MAX / 2
+        sides = {'a': (round(Lc, 3), exact), 'ends': ln['ends']}
+        cands = []
+        if exact:
+            n_in = ln['n'] if float(ln['n'] @ (ln['c'] - F['sensor'])) > 0 else -ln['n']
+            mid = (ln['p0'] + ln['p1']) / 2
+            for kind, (dims, tol) in kinds.items():
+                strict = side_fits(Lc, True, dims, tol)
+                for k in side_fits(Lc, True, dims, tol + AMB_EXTRA):
+                    other = dims[1 - k]
+                    cen = mid + n_in * other / 2
+                    d = ln['u'] if k == 0 else n_in
+                    cd = _rect_cand(F, kind, dims, cen, math.atan2(d[1], d[0]), 'side', sides, spec)
+                    cd['strict'] = k in strict
+                    cands.append(cd)
+        how = 'side' if exact else 'partial'
+        good = [ln['ends'][k] in GOOD_END and _half_sp(F, ln['beams'][k]) <= SP_MAX / 2 for k in (0, 1)]
+        if not exact and any(good) and Lc >= 0.15:
+            # 한 끝만 진짜 끝 (다른 끝은 가림·시야 밖·비스듬): 그 끝 = 모서리 점, 변 방향 = 직선 -> 이미 등록한 물체 확인용 후보 ('end').
+            # 어느 변인지(짧은/긴) 모르므로 가능한 것을 다 내고, 실행기가 등록 위치에 가장 가까운 것만 쓴다 (새로 등록하지는 않음)
+            how = 'end'
+            n_in = ln['n'] if float(ln['n'] @ (ln['c'] - F['sensor'])) > 0 else -ln['n']
+            k0 = 0 if good[0] else 1
+            C = ln['p0'] if k0 == 0 else ln['p1']
+            ua = ln['u'] if k0 == 0 else -ln['u']
+            for kind, (dims, tol) in kinds.items():
+                for k in side_fits(Lc, False, dims, tol):
+                    other = dims[1 - k]
+                    cen = C + ua * dims[k] / 2 + n_in * other / 2
+                    d = ua if k == 0 else n_in
+                    cd = _rect_cand(F, kind, dims, cen, math.atan2(d[1], d[0]), 'end', sides, spec)
+                    cd['strict'] = True
+                    cands.append(cd)
+        feats.append({'how': how, 'sides': sides, 'cands': cands, 'lines': (i,)})
+    for f in feats:
+        ok = [c for c in f['cands'] if c['reject'] is None]
+        ks = sorted({c['kind'] for c in ok})
+        if f['how'] == 'end':        # 한 끝 후보는 늘 '애매' (등록 위치 확인용으로만)
+            f['kind'] = 'ambiguous' if ok else None
+        elif len(ks) == 1:           # 한 종류만: 허용 오차(tol) 안에 드는 것만
+            ok = [c for c in ok if c['strict']]
+            f['kind'] = ks[0] if ok else None
+        else:                        # 두 종류 다 (tol + AMB_EXTRA 안) -> 애매: 기억 위치로 가린다
+            f['kind'] = 'ambiguous' if ks else None
+        f['ok'] = ok
+    return feats
+
+
+def leg_feats(F, spec=None):
+    """보조: 스커트가 없을 때 종이컵 다리 4개 무늬 (find_holders) -> find_rects 와 같은 꼴 (판 크기 직사각형)."""
+    spec = spec or DEFAULT_SPEC
+    hs = spec['holder']
+    if not hs.get('legs'):
+        return []
+    out = []
+    dims = [float(v) for v in hs.get('size', hs.get('board', [0.60, 0.40]))]
+    for h in find_holders(F, spec):
+        if h['reject']:
+            continue
+        c = {'kind': 'holder', 'center': h['center'], 'yaw': h['yaw'], 'dims': dims, 'how': 'legs', 'sides': h['sides'], 'reject': None, 'strict': True}
+        out.append({'how': 'legs', 'sides': h['sides'], 'cands': [c], 'ok': [c], 'kind': 'holder', 'n_legs': h['n_legs']})
+        break
+    return out
+
+
+def detect(a0, inc, ranges, lidar_x=0.103, spec=None):
+    """한 장 판별: {'feats': [...], 'features': F}. feats 의 kind 가 holder/table 이면 그 종류, ambiguous 면 기억 위치로 가린다."""
+    F = extract(a0, inc, ranges, lidar_x, spec)
+    feats = find_rects(F, spec) + leg_feats(F, spec)
+    return {'feats': feats, 'features': F}
+
+
+NAME = {'holder': '식기함', 'table': '식탁', 'ambiguous': '애매(식기함/식탁)', None: '아님'}
+
+
+def fmt_side(s):
+    return '%.3f%s' % (s[0], '' if s[1] else '+(최소)')
+
+
+def describe(det, show_rejects=True):
+    out = []
+    F = det['features']
+    for f in det['feats']:
+        if f['how'] == 'partial' and not show_rejects:
+            continue
+        if f['kind'] is None and not show_rejects:
+            continue
+        sd = f['sides']
+        if f['how'] == 'corner':
+            geo = '모서리 (%.2f, %+.2f), 두 변 %s / %s m' % (sd['corner'][0], sd['corner'][1], fmt_side(sd['a']), fmt_side(sd['b']))
+        elif f['how'] == 'legs':
+            geo = '다리 %d 개, 다리 간격 %s' % (f.get('n_legs', 0), sd)
+        else:
+            geo = '한 변 %s m (끝 %s/%s)' % (fmt_side(sd['a']), sd['ends'][0], sd['ends'][1])
+        line = '%s [%s] %s' % (NAME[f['kind']], f['how'], geo)
+        for c in (f['ok'] if not show_rejects else f['cands']):
+            line += '\n     -> %s 가정: 가운데 (%.2f, %+.2f), 긴 변 %+.0f°%s' % (NAME[c['kind']], c['center'][0], c['center'][1],
+                                                                   math.degrees(c['yaw']), '' if c['reject'] is None else ' (아님: %s)' % c['reject'])
+        out.append(line)
+    if not out:
+        out.append('곧은 면·직사각형 후보 없음 (다리 덩어리 %d)' % len(F['legs']))
+    return out

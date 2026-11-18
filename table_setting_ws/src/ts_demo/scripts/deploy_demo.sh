@@ -13,7 +13,7 @@ for f in lidar_align.py align_station.py aruco_align.py; do
   git -C "$REPO" show $NAV_REF:table_setting_ws/src/ts_navigation/scripts/$f > $TMP/ts_demo/nav/$f
 done
 git -C "$REPO" show $NAV_REF:table_setting_ws/src/ts_navigation/config/lidar_align.yaml > $TMP/ts_demo/nav/lidar_align.yaml
-cp "$HERE"/demo_runner.py "$HERE"/demo.sh "$HERE"/test_demo_fake.py $TMP/ts_demo/scripts/
+cp "$HERE"/demo_runner.py "$HERE"/geom_detect.py "$HERE"/demo.sh "$HERE"/test_demo_fake.py $TMP/ts_demo/scripts/
 cp "$HERE"/../config/demo_runner.yaml $TMP/ts_demo/config/
 echo "nav = $NAV_REF $(git -C "$REPO" rev-parse --short $NAV_REF), runner = $(git -C "$REPO" rev-parse --short HEAD)" > $TMP/ts_demo/VERSION
 tar -C $TMP -cf - ts_demo | ssh -o BatchMode=yes $LIMO 'mkdir -p ~/ts_demo && tar -C ~ -xf - && cat ~/ts_demo/VERSION'

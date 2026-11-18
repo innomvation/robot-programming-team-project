@@ -1,8 +1,9 @@
 #!/bin/bash
 # LIMO 에서 demo_runner 켜고 끄기 (호스트 셸, Humble). 위치: ~/ts_demo/scripts/demo.sh
 #   demo.sh check                 토픽·자리 기록·지금 보이는 다리·식탁 옆면 직선과 1명 자리 배치 계획 (읽기만)
+#   demo.sh detect [--n 10]       지금 라이다로 식기함·식탁을 크기(직사각형 윤곽)로 판별, 등록되면 주차 자리 계산 (읽기만, 파일 안 씀)
 #   demo.sh pose NAME             지금 자세를 자리 NAME 으로 기록 (읽기만)       예: home, holder_plate, table1_seat1, via_table
-#   demo.sh teach NAME            지금 보이는 다리를 라이다 자리 NAME 으로 기록 (읽기만, lidar_align.py teach)
+#   demo.sh teach NAME            (선택, 예전 방식) 지금 보이는 다리를 라이다 자리 NAME 으로 기록. 크기로 찾기(geom.enabled)면 안 써도 됨
 #   demo.sh legs                  지금 라이다 다리 후보 (읽기만)
 #   demo.sh dry  [--items ...]    DRY: 계획만 로그 (바퀴·팔·음성 안 보냄), 앞에서 돈다. 예: --items plate,cup
 #   demo.sh live [--steps ...]    실제 실행 (뒤에서 돈다). 예: demo.sh live --steps holder   (식기함 주차만)
@@ -21,6 +22,7 @@ mkdir -p $D/logs
 cmd=${1:-}; shift || true
 case "$cmd" in
   check) exec $PY check ;;
+  detect) exec $PY detect "$@" ;;
   pose)  exec $PY pose "$@" ;;
   teach) ROS_LOCALHOST_ONLY=1 exec python3 $D/nav/lidar_align.py --config $D/nav/lidar_align.yaml teach "$@" ;;
   legs)  ROS_LOCALHOST_ONLY=1 exec python3 $D/nav/lidar_align.py --config $D/nav/lidar_align.yaml legs ;;
@@ -35,5 +37,5 @@ case "$cmd" in
     ROS_LOCALHOST_ONLY=1 timeout 5 ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/Twist '{}' >/dev/null 2>&1
     echo "멈춤 보냄" ;;
   log) exec tail -n 50 -f $OUT ;;
-  *) sed -n 2,12p "$0"; exit 1 ;;
+  *) sed -n 2,13p "$0"; exit 1 ;;
 esac

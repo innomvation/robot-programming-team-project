@@ -9,6 +9,7 @@
 
   python3 demo_runner.py run   [--live] [--steps holder,pick,table,place,home] [--items plate,cup,spoon,chopsticks] [--start-at home]
   python3 demo_runner.py check                 # 토픽·자리 기록·지금 보이는 다리 확인 (읽기만)
+  python3 demo_runner.py detect [--n 10]       # 지금 라이다로 식기함·식탁을 크기로 판별·주차 자리 계산 (읽기만)
   python3 demo_runner.py pose NAME             # 지금 odom 자세를 자리 NAME 으로 기록 (읽기만)
   python3 demo_runner.py run --fake            # 가짜 세상(라이다·바퀴·팔)으로 전체 흐름 시험 (ROS 없이)
 
@@ -35,6 +36,8 @@ NAV_DIR = os.path.expanduser(os.environ.get('TS_NAV_DIR', os.path.join(HERE, '..
 sys.path.insert(0, NAV_DIR)          # lidar_align.py, align_station.py, aruco_align.py (feature/aruco-align, deploy_demo.sh 가 복사)
 import lidar_align as la            # noqa: E402
 import align_station as als         # noqa: E402
+sys.path.insert(0, HERE)
+import geom_detect as gd            # noqa: E402  라이다 윤곽 크기로 식기함·식탁 판별 (가르치기 없이)
 
 try:
     import yaml
@@ -43,6 +46,11 @@ except ImportError:  # pragma: no cover
 
 
 class Abort(Exception):
+    pass
+
+
+class NoPath(Abort):
+    """등록한 가구를 피하는 길이 없음 (검은 스커트는 비스듬히 보면 라이다에 안 보여 장애물 정지로 못 막는다 -> 곧게 가지 않음)."""
     pass
 
 
@@ -241,6 +249,14 @@ def edge_pose(taught, cur, length=None):
     return t[0], t[1], th
 
 
+class CleanScan:
+    """LaserScan 의 0(못 잼) 을 inf 로 바꾼 사본 (11/18 실측 스캔: 종이컵 다리 덩어리마다 양옆 빔이 0 -> lidar_align.detect_legs 가 다리 0 개)."""
+    def __init__(self, msg):
+        self.ranges = gd.clean_ranges(msg.ranges).tolist()
+        self.angle_min, self.angle_increment = msg.angle_min, msg.angle_increment
+        self.header = getattr(msg, 'header', None)
+
+
 class EdgeFeed(la.LidarFeed):
     """lidar_align.LidarFeed + 직선 자리: 자리에 다리가 있고 보이면 다리, 아니면 가르친 곧은 면(edge)으로 같은 모양의 측정값을 낸다.
     그래서 lidar_align 의 주차 제어기(run_align)를 그대로 쓴다."""
@@ -252,6 +268,7 @@ class EdgeFeed(la.LidarFeed):
         self.lock = threading.RLock()
 
     def _on_scan(self, msg):
+        msg = CleanScan(msg)             # 실물 /scan 은 못 잰 빔을 0 으로 준다 -> lidar_align 이 다리 양옆 0 을 '더 가까운 점'으로 봐 다리를 버림
         if not isinstance(self.lock, type(threading.RLock())):
             return super()._on_scan(msg)
         with self.lock:                  # 다리 결과('안 가르침')가 직선 결과로 바뀌기 전에 읽히지 않게 한 번에
@@ -363,6 +380,140 @@ def project(K, cfg, x, y, h):
 
 
 # ---------------------------------------------------------------- ROS 입출력
+# ---------------------------------------------------------------- 크기로 찾기 (가르치기 없이): 등록·자리 계산·길 고르기
+def geo_spec(cfg):
+    g = cfg.get('geom') or {}
+    sp = {k: dict(v) for k, v in gd.DEFAULT_SPEC.items()}
+    for k in ('holder', 'table'):
+        sp[k].update(g.get(k) or {})
+    return sp
+
+
+def sym_of(kind):
+    """방향이 몇 도마다 같은가: 식기함 60x40 = 180°, 식탁 65x61 = 거의 정사각이라 90° (어느 변이 65 인지 안 가림, 리드 11/18)."""
+    return math.pi / 2 if kind == 'table' else math.pi
+
+
+def yaw_near(yaw, ref, sym):
+    """yaw 를 sym 배수만큼 돌려 ref 에 가장 가깝게."""
+    return ref + ((yaw - ref + sym / 2) % sym - sym / 2)
+
+
+def rect_corners(c, yaw, dims, inflate=0.0):
+    u = np.array([math.cos(yaw), math.sin(yaw)])
+    v = np.array([-u[1], u[0]])
+    hx, hy = dims[0] / 2 + inflate, dims[1] / 2 + inflate
+    c = np.asarray(c, float)
+    return [c + sx * hx * u + sy * hy * v for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+
+
+def seg_hits_rect(p, q, c, yaw, dims, inflate):
+    """선분 p-q 가 (inflate 만큼 키운) 직사각형을 지나나 (Liang-Barsky)."""
+    cs, sn = math.cos(yaw), math.sin(yaw)
+    R = np.array([[cs, sn], [-sn, cs]])
+    a = R @ (np.asarray(p, float) - c)
+    d = R @ (np.asarray(q, float) - np.asarray(p, float))
+    t0, t1 = 0.0, 1.0
+    for k, h in ((0, dims[0] / 2 + inflate), (1, dims[1] / 2 + inflate)):
+        if abs(d[k]) < 1e-12:
+            if abs(a[k]) >= h:
+                return False
+            continue
+        ta, tb = (-h - a[k]) / d[k], (h - a[k]) / d[k]
+        t0, t1 = max(t0, min(ta, tb)), min(t1, max(ta, tb))
+        if t0 >= t1:
+            return False
+    return True
+
+
+def plan_path(start, goal, rects, inflate=0.25, node_out=0.08):
+    """등록한 물체(식기함·식탁) 둘레를 피해 가는 경유점 (보이는 그래프 + 최단 거리). rects = [(가운데, 방향, 크기)].
+    출발·도착이 키운 직사각형 안이면 (자리 바로 옆에서 떠날 때) 그 직사각형은 몸 반폭만큼만 키워 검사한다."""
+    start, goal = np.asarray(start, float), np.asarray(goal, float)
+    nodes = [start, goal]
+    for c, y, dm in rects:
+        nodes += rect_corners(c, y, dm, inflate + node_out)
+
+    def inside(p, r):
+        return seg_hits_rect(p, p + np.array([1e-6, 0.0]), np.asarray(r[0], float), r[1], r[2], inflate)
+
+    def free(i, j):
+        p, q = nodes[i], nodes[j]
+        for r in rects:
+            inf = inflate
+            if (i == 0 and inside(p, r)) or (j == 1 and inside(q, r)):
+                inf = 0.13           # 출발·도착이 판 바로 옆(키운 직사각형 안): 몸 반폭만큼만 키워 검사 (판을 가로지르지는 않게)
+            if seg_hits_rect(p, q, np.asarray(r[0], float), r[1], r[2], inf):
+                return False
+        return True
+    n = len(nodes)
+    dist, prev, done = [math.inf] * n, [None] * n, [False] * n
+    dist[0] = 0.0
+    for _ in range(n):
+        k = min((i for i in range(n) if not done[i]), key=lambda i: dist[i], default=None)
+        if k is None or dist[k] == math.inf:
+            break
+        done[k] = True
+        if k == 1:
+            break
+        for j in range(n):
+            if not done[j] and j != k and free(k, j):
+                dd = dist[k] + float(np.linalg.norm(nodes[k] - nodes[j]))
+                if dd < dist[j]:
+                    dist[j], prev[j] = dd, k
+    if dist[1] == math.inf:
+        return None
+    path, k = [], prev[1]
+    while k not in (None, 0):
+        path.append(nodes[k].tolist())
+        k = prev[k]
+    return path[::-1]
+
+
+def geo_station_poses(cfg, reg):
+    """등록한 식기함·식탁 (세상 좌표 가운데·방향·크기) -> 자리 자세 {이름: (x, y, yaw)} (가르치지 않고 계산).
+    식기함 자리: 긴 변과 나란히, 판이 LIMO 오른쪽(접시)/왼쪽(컵·수저), 바퀴 바깥 ~ 판 간격 gap_m, LIMO 가운데 = 판 가운데 + along_m.
+      LIMO 가 보는 쪽(face) = 처음 등록할 때 LIMO 에서 멀어지는 긴 변 방향 (들어온 쪽에서 곧게 들어감. 실물 배치: 두 LIMO 모두 벽을 봄).
+    식탁 자리: 식기함에 가장 가까운 변(시뮬 scenario 자리 1 = 식기함 쪽 변)과 나란히, 식탁이 LIMO 오른쪽, 간격 gap_m,
+      변 가운데가 LIMO 앞 arm_x 에 오게 (접시가 팔 앞). 다른 물건은 station_pose 가 면을 따라 옮긴다."""
+    out, notes = {}, []
+    eg = cfg.get('edge_geom') or {}
+    h = reg.get('holder')
+    if h:
+        c = np.asarray(h['center'], float)
+        f = np.array([math.cos(h['face']), math.sin(h['face'])])
+        left = np.array([-f[1], f[0]])
+        W = float(h['dims'][1])
+        for name, g in eg.items():
+            if g.get('kind') != 'holder':
+                continue
+            s = -1.0 if g.get('side', 'right') == 'right' else 1.0     # 판이 LIMO 오른쪽이면 LIMO 는 판의 왼쪽(left)에
+            p = c + f * float(g.get('along_m', 0.0)) - s * left * (W / 2 + 0.11 + float(g['gap_m']))
+            out[name] = (float(p[0]), float(p[1]), float(h['face']))
+    t = reg.get('table')
+    if t:
+        c = np.asarray(t['center'], float)
+        dims = [float(v) for v in t['dims']]
+        sides = []
+        for k in range(4):
+            a = t['yaw'] + k * math.pi / 2
+            n_out = np.array([math.cos(a), math.sin(a)])
+            depth = dims[0] / 2 if k % 2 == 0 else dims[1] / 2
+            length = dims[1] if k % 2 == 0 else dims[0]
+            sides.append((c + n_out * depth, n_out, length))
+        ref = np.asarray(h['center'], float) if h and (cfg.get('geom') or {}).get('table_seat_side', 'near_holder') == 'near_holder' \
+            else np.asarray(t.get('seen_from') or c, float)
+        mid, n_out, length = min(sides, key=lambda sd: float(np.linalg.norm(sd[0] - ref)))
+        u = np.array([n_out[1], -n_out[0]])                # 식탁이 LIMO 오른쪽: LIMO 왼쪽 = 바깥 n_out
+        tb = cfg['table']
+        g = eg.get(tb) or {}
+        arm_x = float(cfg['layout']['arm_x'])
+        p = mid - u * arm_x + n_out * (0.11 + float(g.get('gap_m', 0.03)))
+        out[tb] = (float(p[0]), float(p[1]), math.atan2(u[1], u[0]))
+        notes.append('식탁 자리 변 길이 %.2f (가운데 (%.2f, %.2f))' % (length, mid[0], mid[1]))
+    return out, notes
+
+
 class RosIO:
     def __init__(self, cfg, live):
         import rclpy
@@ -535,6 +686,11 @@ class RosIO:
         except Exception as e:  # noqa: BLE001
             return ['복사 실패 %r' % e]
 
+    def track_line(self):
+        """(자리만, 아직 없음) 바닥 트랙 선 (본체 카메라, wego lane_detection 예제처럼 흰·검은 선) -> {'heading_err': rad, 'lateral': m}
+        LIMO 기준 트랙 선 방향·옆 거리. 가구 직사각형이 주 기준이고 이것은 방향·옆 위치 보조 (리드 11/18). 구현 전에는 None."""
+        return None
+
     def close(self):
         self.send(0.0, 0.0)
         for ex in self.exs:
@@ -563,6 +719,12 @@ class Runner:
         self.learned = {}                      # 직선 자리: 처음 맞춘 뒤의 실제 자세 (기록한 자세가 틀렸어도 다음 번엔 여기로)
         self.exit_need = {}                    # 자리별: 판 옆에서 빠져 회전해도 되는 앞으로 갈 거리 (주차 때 잼)
         self.layout = []                       # 놓은 물건별 계산 기록
+        self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
+        self.st_learn = {}                     # 자리별 (앞뒤, 좌우) 보정: 판 옆에서 잰 간격 - 목표, 집기 보정 한계 밖 (다시 주차할 때)
+        self.last_arm = {}
+        self.pending = None                    # 보였지만 아직 등록 못 한 가구 윤곽 (세상 좌표). 찾을 때 그쪽으로 다가간다
+        self.reg = {}                          # 크기로 찾아 등록한 물체 {'holder'|'table': 가운데·방향·크기 (자리 기록과 같은 틀)}
+        self.spec = geo_spec(cfg)
 
     # ---- 기록
     def log(self, msg):
@@ -697,6 +859,10 @@ class Runner:
         if b not in self.poses:
             raise Abort('자리 %s 의 자세가 기록 안 됨 (demo.sh pose %s)' % (b, b))
         p = tuple(self.learned.get(b) or self.poses[b])
+        if b in self.st_learn:        # 지난 주차에서 옆면으로 잰 간격 차이 (다시 주차할 때 반영)
+            p = compose(p, (self.st_learn[b][0], self.st_learn[b][1], 0.0))
+        if b in self.st_off:          # 줄 맞추는 곳에서 잰 판 모서리로 고친 양 (자리 틀 앞뒤, 좌우)
+            p = compose(p, self.st_off[b])
         it = item_of(name)
         g = (self.c.get('edge_geom') or {}).get(b)
         if it and g:
@@ -766,14 +932,15 @@ class Runner:
                 raise Abort('회전 시간 초과')
             time.sleep(0.05)
 
-    def straight_to(self, xy, yaw_hold, near_to=None, reverse=False):
+    def straight_to(self, xy, yaw_hold, near_to=None, reverse=False, tol=None):
         c = self.c
+        tol = float(c['pos_tol_m'] if tol is None else tol)
         t0, ok = time.time(), 0
         while True:
             p = self.pose()
             dx, dy = xy[0] - p[0], xy[1] - p[1]
             along = math.cos(yaw_hold) * dx + math.sin(yaw_hold) * dy
-            if abs(along) < c['pos_tol_m']:
+            if abs(along) < tol:
                 ok += 1
                 self.send(0.0, 0.0)
                 if ok >= 3 or not self.live:
@@ -802,6 +969,14 @@ class Runner:
         self.log('이동: (%.2f, %.2f, %.0f°) -> (%.2f, %.2f, %.0f°), 거리 %.2f m' % (
             p[0], p[1], math.degrees(p[2]), goal[0], goal[1], math.degrees(goal[2]), d))
         h = math.atan2(goal[1] - p[1], goal[0] - p[0])
+        if d > 0.3 and self.side_wall is None and not self.at_board and abs(la.wrap(h - p[2])) > math.radians(10) \
+                and self.blocked(0.0, 0.3) and not self.blocked(0.06, 0.0):
+            # 제자리 회전 반지름 안에 점 (의자 다리·가구 모서리) 이고 앞은 비었음: 앞으로 조금 가서 돈다
+            self.log('  회전할 자리가 좁음 -> 앞으로 0.25 m 간 뒤 회전')
+            self._guarded(self.straight_to, compose(p, (0.25, 0.0, 0.0))[:2], p[2], None)
+            p = self.pose()
+            d = math.hypot(goal[0] - p[0], goal[1] - p[1])
+            h = math.atan2(goal[1] - p[1], goal[0] - p[0])
         if self.c['pos_tol_m'] < d <= float(self.c['max_reverse_m']) and abs(la.wrap(h - p[2] - math.pi)) < math.radians(30):
             # 바로 뒤로 짧게: 반 바퀴 두 번 돌지 않고 후진 (뒤는 라이다가 안 보여 max_reverse_m 까지만, 방금 지나온 길)
             self._guarded(self.straight_to, goal[:2], p[2], near_to, True)
@@ -869,9 +1044,20 @@ class Runner:
         if base is None or now is None or len(base[1]) != len(now[1]):
             self.log('!! 운반 자세 가림 검사: 스캔 비교 못 함 -> 주행 안 함')
             return False
-        ang, r0 = base
-        r1 = now[1]
+        ang = base[0]
+        r0, r1 = gd.clean_ranges(base[1]), gd.clean_ranges(now[1])     # 실물 /scan 의 0(못 잼)을 '가까운 점'으로 보지 않게
         occ = np.isfinite(r1) & (r1 < float(self.c['carry_occ_m'])) & (~np.isfinite(r0) | (r0 - r1 > 0.1))
+        # 쥔 물체는 여러 빔을 이어서 가린다: 4 빔 넘게 이어진 것만 (못 잰 빔이 깜빡이는 것은 버림)
+        keep = np.zeros_like(occ)
+        k0 = None
+        for k in range(len(occ) + 1):
+            if k < len(occ) and occ[k]:
+                k0 = k if k0 is None else k0
+            elif k0 is not None:
+                if k - k0 >= 4:
+                    keep[k0:k] = True
+                k0 = None
+        occ = keep
         if not occ.any():
             self.log('운반 자세: 라이다 평면 가림 없음')
             return True
@@ -956,7 +1142,7 @@ class Runner:
         b = base_name(name)
         g = (self.c.get('edge_geom') or {}).get(b)
         lay = self.c['layout']
-        E = self.edge_now(name)
+        E = self.edge_geo(name) if self.geo_on() and 'table' in self.reg else self.edge_now(name)
         if not g or E is None:
             return {'ok': False, 'why': '직선(식탁 옆면)이 안 보임', 'dx': 0.0}
         s = -1.0 if E['d'] < 0 else 1.0
@@ -1057,6 +1243,8 @@ class Runner:
         """멀리서(0.5~3 m) 자리 찾기: 본체 깊이 카메라 다리 + 라이다 다리를 가르친 다리 모양과 맞춘다 (lidar_align.estimate_pose).
         odom 으로 예상한 자세를 prior 로 줘서 직사각형의 180° 뒤집힌 해를 고르지 않고, 예상과 너무 다르면 버린다.
         찾으면 그 자리 기록으로 자세를 고친다 (anchor). 반환: 고친 양 (m, °) 또는 None."""
+        if self.geo_on() and self.kind_of(name) in self.reg:     # 크기로 등록한 물체: 다시 보고 LIMO 자세를 고침
+            return (0.0, 0.0) if self.kind_of(name) in self.geo_look(quiet=True) else None
         taught = (la.load_stations(self.lcfg).get(name) or {}).get('legs')
         if not taught:
             return None
@@ -1092,10 +1280,621 @@ class Runner:
 
     def relocalize(self):
         """보이는 자리(식기함·식탁) 다리로 자세를 고친다 (출발 자리에는 다리가 없어 돌아갈 때 odom 오차가 쌓이므로)."""
+        if self.geo_on() and self.reg:
+            return bool(self.geo_look(quiet=True))
         for n in (self.c['holder'], self.c['table']):
             if n in self.poses and self.far_locate(n):
                 return True
         return False
+
+    # ---- 크기로 찾기 (가르치기 없이, 리드 11/18): 라이다 윤곽 -> 등록 치수와 맞으면 등록 -> 자리 계산
+    def geo_on(self):
+        return bool((self.c.get('geom') or {}).get('enabled'))
+
+    def kind_of(self, name):
+        b = base_name(name)
+        if b == base_name(self.c['table']):
+            return 'table'
+        g = (self.c.get('edge_geom') or {}).get(b) or {}
+        return 'holder' if g.get('kind') == 'holder' else None
+
+    def geo_load(self):
+        """지난 실행에서 등록한 위치 (같은 출발 자리 기준 틀일 때만 뜻이 있음 -> '먼저 확인할 곳' 으로만 쓰고 보이면 확정)."""
+        d = load_yaml(self.c['geom'].get('objects_path', '~/.config/ts_demo/objects.yaml')).get('objects') or {}
+        for k, v in d.items():
+            self.reg[k] = dict(v, verified=False, kind=v.get('kind', 'table' if k.startswith('table') else k))
+        if self.reg:
+            self.log('지난번 등록 위치 (먼저 확인): %s' % {k: (round(v['center'][0], 2), round(v['center'][1], 2)) for k, v in self.reg.items()})
+
+    def geo_save(self):
+        if not self.live:
+            return
+        save_yaml(self.c['geom'].get('objects_path', '~/.config/ts_demo/objects.yaml'),
+                  {'objects': json.loads(json.dumps({k: {kk: vv for kk, vv in v.items() if kk != 'verified'} for k, v in self.reg.items()},
+                                                    default=float)),
+                   'frame': 'start=%s (자리 기록과 같은 틀)' % self.c['start'], 'at': datetime.now().isoformat(timespec='seconds')})
+
+    def geo_scan(self):
+        """스캔 한 장 -> 세상 좌표 후보 [(종류, 가운데, 방향, 크기, 방법, 애매 여부)]."""
+        sr = self.io.scan_raw()
+        if sr is None:
+            return []
+        p = self.pose()
+        a, r = sr
+        det = gd.detect(float(a[0]), float(a[1] - a[0]), r, self.c['lidar_x'], self.spec)
+        getattr(self.io, 'judge', lambda *x: None)(det)         # 가짜 세상: 참값과 비교해 판별 성공·오판 세기
+        out = []
+        G = self.c['geom']
+        for f in det['feats']:
+            if not f['kind']:
+                continue
+            amb = f['kind'] == 'ambiguous'
+            ws = []
+            for cd in f['ok']:
+                w = compose(p, (cd['center'][0], cd['center'][1], cd['yaw']))
+                ws.append({'kind': cd['kind'], 'center': np.array(w[:2]), 'yaw': w[2], 'dims': cd['dims'], 'how': f['how'],
+                           'amb': amb, 'sides': f['sides'], 'robot': p})
+            if amb:
+                # 애매한 특징: 종류마다 등록 위치에 가장 가까운 가정 하나만 (방향 차 10° 안). 한 끝 후보('end')는 등록된 종류만
+                keep = []
+                for kind in ('holder', 'table'):
+                    cs = [w for w in ws if w['kind'] == kind]
+                    if not cs:
+                        continue
+                    nr = self.reg_near(kind, np.mean([w['center'] for w in cs], axis=0))
+                    r = self.reg[nr[0]] if nr else None
+                    if r is None:
+                        if f['how'] != 'end':
+                            keep += cs
+                        continue
+                    sym = sym_of(kind)
+                    cs = [w for w in cs if abs(yaw_near(w['yaw'], r['yaw'], sym) - r['yaw']) < math.radians(float(G.get('amb_deg', 15)))]
+                    if cs:
+                        keep.append(min(cs, key=lambda w: np.linalg.norm(w['center'] - np.asarray(r['center']))))
+                ws = keep
+            out += ws
+        return out
+
+    def geo_look(self, n=None, quiet=False):
+        """여러 장을 보고 등록·확인한다. 같은 자리(±match_m, ±match_deg)가 confirm_scans 장 넘게 나오면 등록.
+        이미 등록한 물체가 보이면 물체는 그대로 두고 LIMO 자세를 고친다 (물체는 안 움직이고 odom 이 틀린다).
+        애매한 것(식기함 긴 변 60 ≈ 식탁 61)은 등록한 위치 근처일 때만 그 종류로 본다. 반환: 이번에 보인 종류 집합."""
+        G = self.c['geom']
+        n = int(n or G.get('look_scans', 6))
+        obs = []
+        for _ in range(n):
+            obs += self.geo_scan()
+            time.sleep(0.15)
+        res = {}
+        am, ex = float(G.get('amb_m', 0.25)), float(G.get('amb_excl_m', 1.0))
+        for o in obs:
+            if o['amb']:
+                # 애매(식기함 긴 변 60 ≈ 식탁 61): 그 종류 등록 위치 근처면 그 종류. 식탁은 식기함이 등록돼 있고 그 위치에서
+                # amb_excl_m 넘게 떨어져 있으면 식탁 (식기함 자리가 아닌 곳의 60 cm 윤곽). 식기함은 애매한 것으로 새로 등록 안 함.
+                # 한 끝 후보('end')는 등록 위치 확인에만.
+                near = self.reg_near(o['kind'], o['center'])
+                if near is not None and near[1] <= am:
+                    pass
+                elif o['how'] == 'end':
+                    continue
+                elif o['kind'] == 'table':
+                    h = self.reg.get('holder')
+                    if h is None or np.linalg.norm(o['center'] - np.asarray(h['center'])) < ex:
+                        continue
+                else:
+                    continue           # 식기함은 애매한 윤곽으로는 새로 등록하지 않음 (짧은 변 40, 모서리, 다리 무늬로만)
+            res.setdefault(o['kind'], []).append(o)
+        seen, fixes = set(), []
+        mm, md = float(G.get('match_m', 0.06)), math.radians(float(G.get('match_deg', 6)))
+        for kind in sorted(res, key=lambda k_: k_ != 'holder'):      # 식기함 먼저 (몇 번 식탁인지는 식기함 기준)
+            L = res[kind]
+            sym = sym_of(kind)
+            left = list(L)
+            while left:            # 겹치는 무리를 큰 것부터 (식탁은 여러 개일 수 있음)
+                best = None
+                for o in left:
+                    grp = [q for q in left if np.linalg.norm(q['center'] - o['center']) < mm
+                           and abs(yaw_near(q['yaw'], o['yaw'], sym) - o['yaw']) < md]
+                    if best is None or len(grp) > len(best):
+                        best = grp
+                left = [q for q in left if not any(q is b_ for b_ in best)]
+                if len(best) < int(G.get('confirm_scans', 3)):
+                    if not quiet and len(best) >= 2:
+                        self.log('  %s 후보 %d 장 (등록에는 %d 장 연속 필요)' % (gd.NAME[kind], len(best), int(G.get('confirm_scans', 3))))
+                    break
+                c = np.median([q['center'] for q in best], axis=0)
+                y0 = best[0]['yaw']
+                y = float(np.median([yaw_near(q['yaw'], y0, sym) for q in best]))
+                dims = best[0]['dims']
+                hows = sorted({q['how'] for q in best})
+                near = self.reg_near(kind, c)
+                if near is not None:
+                    key, d = near
+                    r = self.reg[key]
+                    dy = yaw_near(y, r['yaw'], sym) - r['yaw']
+                    if d <= float(G.get('max_fix_m', 0.5)) and abs(math.degrees(dy)) <= float(G.get('max_fix_deg', 15)):
+                        # 물체 = 등록 위치 (물체는 안 움직이고 odom 이 틀린다) -> 아래에서 보인 물체 전부로 LIMO 자세(anchor)를 한 번에 고친다
+                        seen.add(kind)
+                        fixes.append((key, c, r['yaw'] + dy, r, d, dy, hows, len(best)))
+                        continue
+                    if d <= float(G.get('max_fix_m', 0.5)):
+                        continue       # 가까운데 방향만 크게 다름 = 멀리서 본 방향 잡음 -> 이번 것은 버림 (등록 위치 그대로)
+                    if kind == 'holder' or d < 1.0:
+                        self.log('  %s 등록 위치와 %.2f m, %+.0f° 다름 -> 다시 등록' % (gd.NAME[kind], d, math.degrees(dy)))
+                        self.reg.pop(key, None)
+                if hows == ['end']:
+                    continue           # 한 끝 후보만으로는 새로 등록하지 않음
+                if kind == 'table' and 'holder' not in self.reg:
+                    self.pending = c
+                    if not quiet:
+                        self.log('  식탁 윤곽 보임 (%.2f, %.2f) - 식기함을 먼저 등록해야 몇 번 식탁인지 정함' % (c[0], c[1]))
+                    continue
+                robot = best[0]['robot']
+                ent = {'kind': kind, 'center': [round(float(c[0]), 4), round(float(c[1]), 4)], 'yaw': round(y, 5), 'dims': dims,
+                       'n': len(best), 'how': hows, 'seen_from': [round(robot[0], 3), round(robot[1], 3)], 'verified': True,
+                       'at': datetime.now().isoformat(timespec='seconds')}
+                if kind == 'holder':        # LIMO 가 볼 방향 = 등록할 때 LIMO 에서 멀어지는 긴 변 방향 (한 번 정하면 안 바꿈)
+                    old = self.reg.get('holder')
+                    f = old['face'] if old else (y if math.cos(y) * (c[0] - robot[0]) + math.sin(y) * (c[1] - robot[1]) > 0 else y + math.pi)
+                    ent['face'] = round(float(yaw_near(f, f, 2 * math.pi)), 5)
+                    self.reg['holder'] = ent
+                    key = 'holder'
+                else:
+                    key = self.add_table(ent)
+                seen.add(kind)
+                self.log('== %s 등록 (%s): 가운데 (%.2f, %.2f), 긴 변 %+.0f°, 크기 %s, %d 장 일치 (%s), 변 %s' % (
+                    gd.NAME[kind], key, c[0], c[1], math.degrees(y), dims, len(best), '/'.join(hows), best[0]['sides']))
+                self.event('geo_register', obj=key, **{k: v for k, v in ent.items() if k not in ('verified', 'kind')})
+                self.geo_save()
+                self.geo_apply()
+        if fixes:
+            if len(fixes) >= 2:      # 두 물체: 가운데 두 점으로 강체 맞추기 (방향은 두 점을 잇는 선 -> 한 물체 변 방향보다 튼튼)
+                q = np.array([f[1] for f in fixes])
+                pp = np.array([f[3]['center'] for f in fixes], float)
+                t, th, _ = la.fit_rigid(q, pp)
+                C = (float(t[0]), float(t[1]), float(th))
+            else:
+                kind, c, yo, r, d, dy, hows, nb = fixes[0]
+                C = compose((r['center'][0], r['center'][1], r['yaw']), inv((c[0], c[1], yo)))
+            self.anchor = compose(C, self.anchor)
+            for kind, c, yo, r, d, dy, hows, nb in fixes:
+                if not r.get('verified'):
+                    self.log('  %s 지난 위치에서 확인 (%.1f cm, %+.1f°)' % (self.label(kind), 100 * d, math.degrees(dy)))
+                r['verified'] = True
+                if not quiet or d > 0.05:
+                    self.log('  %s 보임 (%s, %d 장): 등록 위치와 %.1f cm, %+.1f° -> LIMO 자세 고침' % (self.label(kind), '/'.join(hows), nb, 100 * d, math.degrees(dy)))
+                self.event('geo_fix', obj=kind, fix_cm=round(100 * d, 1), fix_deg=round(math.degrees(dy), 2), n=nb, how=hows)
+        return seen
+
+    def label(self, key):
+        return {'table': '1번 식탁', 'table2': '2번 식탁', 'table3': '3번 식탁'}.get(key, gd.NAME.get(key, key))
+
+    def reg_near(self, kind, c):
+        """등록한 같은 종류 중 c 에 가장 가까운 것 (이름, 거리) 또는 None."""
+        best = None
+        for k, v in self.reg.items():
+            if v.get('kind', 'table' if k.startswith('table') else k) != kind:
+                continue
+            d = float(np.linalg.norm(np.asarray(c, float) - np.asarray(v['center'], float)))
+            if best is None or d < best[1]:
+                best = (k, d)
+        return best
+
+    def add_table(self, ent):
+        """식탁 이름 붙이기: 가구끼리 상대 배치로 (시뮬 scenario: 1번 식탁이 식기함에 더 가깝고, 2번은 그 뒤 1.2 m).
+        식기함에서 가까운 순서로 table(=1번), table2. 반환: 새 식탁 이름."""
+        h = np.asarray(self.reg['holder']['center'], float)
+        tabs = [v for k, v in self.reg.items() if v.get('kind', 'table' if k.startswith('table') else k) == 'table'] + [ent]
+        tabs.sort(key=lambda v: float(np.linalg.norm(np.asarray(v['center'], float) - h)))
+        for k in [k for k in self.reg if k.startswith('table')]:
+            self.reg.pop(k)
+        names = ['table'] + ['table%d' % (i + 2) for i in range(len(tabs) - 1)]
+        for nm, v in zip(names, tabs):
+            v['kind'] = 'table'
+            self.reg[nm] = v
+        if len(tabs) > 1:
+            self.log('  식탁 %d 개: 식기함에서 가까운 순서 %s' % (len(tabs), ', '.join('%s (%.2f m)' % (nm, np.linalg.norm(np.asarray(v['center']) - h))
+                                                                 for nm, v in zip(names, tabs))))
+        return next(nm for nm, v in zip(names, tabs) if v is ent)
+
+    def geo_apply(self):
+        """등록 위치로 자리 자세를 계산해 넣는다 (기록한 자세보다 우선). 등록 안 된 물체의 자리는 그대로."""
+        P, notes = geo_station_poses(self.c, self.reg)
+        self.st_off.clear()
+        for k, v in P.items():
+            old = self.poses.get(k)
+            self.poses[k] = v
+            self.learned.pop(k, None)
+            self.log('  자리 %s 계산: (%.2f, %.2f, %+.0f°)%s' % (k, v[0], v[1], math.degrees(v[2]),
+                     '' if old is None else ' (전: (%.2f, %.2f, %+.0f°))' % (old[0], old[1], math.degrees(old[2]))))
+        for nt in notes:
+            self.log('  ' + nt)
+
+    def track_hint(self):
+        """보조 기준 자리: 바닥 트랙 선 (geom.track.enabled 이고 io.track_line() 이 값을 줄 때만). 지금은 로그만 남기고 자세는 안 고침.
+        나중에: 기록해 둔 트랙 선(세상 좌표 방향·위치)과 비교해 anchor 의 방향·옆 위치를 고친다 (앞뒤는 못 고침)."""
+        tc = (self.c.get('geom') or {}).get('track') or {}
+        if not tc.get('enabled'):
+            return None
+        t = getattr(self.io, 'track_line', lambda: None)()
+        if t:
+            self.log('  트랙 선 (보조, 자세 안 고침): 방향 %+.1f°, 옆 %+.1f cm' % (math.degrees(t['heading_err']), 100 * t['lateral']))
+            self.event('track_hint', **t)
+        return t
+
+    def geo_rects(self):
+        return [(np.asarray(v['center'], float), float(v['yaw']), [float(x) for x in v['dims']]) for v in self.reg.values()]
+
+    def free_heading(self):
+        """지금 스캔에서 가장 멀리 비어 있는 방향 (LIMO 기준 rad, 몸 폭 통로) 과 빈 거리."""
+        sr = self.io.scan_raw()
+        if sr is None:
+            return None, 0.0
+        a, r = sr
+        ok = np.isfinite(r) & (r > 0.05)
+        P = np.stack([self.c['lidar_x'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+        best, bd = None, 0.0
+        for h in np.radians(np.arange(-100, 101, 10)):
+            u = np.array([math.cos(h), math.sin(h)])
+            fwd, lat = P @ u, np.abs(P @ np.array([-u[1], u[0]]))
+            m = (fwd > 0) & (lat < float(self.c['corridor_half_m']) + 0.03)
+            d = min(3.0, float(fwd[m].min()) if m.any() else 3.0) - abs(h) * 0.05      # 같으면 앞쪽
+            if d > bd:
+                best, bd = float(h), d
+        return best, bd
+
+    def geo_ensure(self, kind):
+        """kind 를 등록해 둔다. 등록돼 있으면 (이번 실행에서 본 것) 그대로, 지난 실행 위치면 그쪽을 먼저 보고,
+        없으면 훑기 -> 빈 쪽으로 조금 이동 -> 다시 훑기. 반환 True/False."""
+        G = self.c['geom']
+        if kind == 'table' and 'holder' not in self.reg and not self.geo_ensure('holder'):
+            return False                 # 몇 번 식탁인지는 식기함과의 상대 배치로 정한다
+        r = self.reg.get(kind)
+        if r and r.get('verified'):
+            return True
+        if r:
+            p = self.pose()
+            self.log('== %s: 지난번 위치 (%.2f, %.2f) 를 먼저 확인' % (gd.NAME[kind], r['center'][0], r['center'][1]))
+            if self.blocked(0.0, 0.3) is None:
+                self._guarded(self.rotate_to, math.atan2(r['center'][1] - p[1], r['center'][0] - p[0]), None)
+            if kind in self.geo_look():
+                return True
+            self.log('  안 보임 -> 지난 위치는 버리고 찾기')
+            self.reg.pop(kind, None)
+        return self.geo_search(kind)
+
+    def geo_search(self, kind):
+        G = self.c['geom']
+        sc = G.get('search') or {}
+        step = math.radians(float(sc.get('step_deg', 45)))
+        self.log('== %s 찾기 (제자리 훑기 %d°씩, 없으면 빈 쪽으로 %.1f m 이동, 최대 %d 번)' % (
+            gd.NAME[kind], int(sc.get('step_deg', 45)), float(sc.get('move_m', 0.5)), int(sc.get('max_moves', 3))))
+        t0 = time.time()
+        for mv in range(int(sc.get('max_moves', 3)) + 1):
+            if kind in self.geo_look():
+                self.event('geo_search', obj=kind, ok=True, moves=mv, s=round(time.time() - t0, 1))
+                return True
+            turned = 0.0
+            while turned < 2 * math.pi - step * 0.5 and self.live:
+                if self.blocked(0.0, 0.3):
+                    self.log('  주변 %.2f m 안에 점 -> 제자리 회전 훑기 안 함' % self.c['rotate_clear_m'])
+                    break
+                self._guarded(self.rotate_to, la.wrap(self.pose()[2] + step), None)
+                turned += step
+                if kind in self.geo_look():
+                    self.event('geo_search', obj=kind, ok=True, moves=mv, s=round(time.time() - t0, 1))
+                    return True
+            if not self.live or mv == int(sc.get('max_moves', 3)):
+                break
+            h, d = self.free_heading()
+            if self.pending is not None and kind == 'holder':
+                # 식탁 윤곽은 보였는데 식기함이 안 보임: 가구끼리 가까이 있으므로 (시뮬 배치: 1.3 m) 그 윤곽 쪽으로 다가가서 다시 훑는다
+                p = self.pose()
+                hp = la.wrap(math.atan2(self.pending[1] - p[1], self.pending[0] - p[0]) - p[2])
+                dist = math.hypot(self.pending[0] - p[0], self.pending[1] - p[1])
+                if dist > 1.3 and abs(hp) <= math.radians(100):
+                    self.log('  보인 가구 윤곽 (%.2f, %.2f) 쪽으로 다가감 (가구는 서로 가까이 있음)' % (self.pending[0], self.pending[1]))
+                    h, d = hp, 3.0
+            if h is None or d < float(sc.get('move_m', 0.5)) + float(self.c['body_front_m']) + float(self.c['obstacle_m']):
+                self.log('  빈 쪽이 없음 (가장 빈 쪽 %.2f m) -> 찾기 그만' % d)
+                break
+            p = self.pose()
+            if abs(h) > math.radians(5):
+                if self.blocked(0.0, 0.3):
+                    self.log('  회전할 자리가 없어 이동 못 함 -> 찾기 그만')
+                    break
+                self._guarded(self.rotate_to, la.wrap(p[2] + h), None)
+            p = self.pose()
+            m = float(sc.get('move_m', 0.5))
+            self.log('  빈 쪽(%+.0f°, %.1f m 빔)으로 %.2f m 이동 후 다시 찾기' % (math.degrees(h), d, m))
+            self._guarded(self.straight_to, compose(p, (m, 0.0, 0.0))[:2], p[2], None)
+        self.log('!! %s 를 못 찾음' % gd.NAME[kind])
+        self.event('geo_search', obj=kind, ok=False, s=round(time.time() - t0, 1))
+        return False
+
+    def geo_drive(self, goal, near_to=None, final_yaw=True):
+        """등록한 가구를 피하는 경유점을 거쳐 이동 (가구를 가로지르지 않게). 가는 길에 라이다로 보이는 다른 것(의자·책상·등록 안 된 식탁)에
+        막혀 blocked_wait_s 동안 안 풀리면, 그 점들을 임시 장애물로 넣어 길을 다시 고른다 (최대 2번). 가구 등록이 없으면 drive_to 그대로."""
+        if not (self.geo_on() and self.reg):
+            self.drive_to(goal, near_to=near_to, final_yaw=final_yaw)
+            return
+        tmp = []
+        base = float(self.c['geom'].get('inflate_m', 0.25))
+        for attempt in range(3):
+            p = self.pose()
+            path = None
+            for infl in (base, 0.19, 0.14):     # 가구 사이가 좁으면 덜 키워서 다시
+                path = plan_path(p[:2], goal[:2], self.geo_rects() + tmp, infl)
+                if path is not None:
+                    if infl < base:
+                        self.log('  가구 사이가 좁아 %.2f m 만 비키는 길' % infl)
+                    break
+            if path is None:
+                raise NoPath('등록한 가구를 피하는 길이 없음 (%.2f, %.2f) -> (%.2f, %.2f)' % (p[0], p[1], goal[0], goal[1]))
+            try:
+                for w in path:
+                    self.log('  경유점 (%.2f, %.2f) (가구 피함)' % (w[0], w[1]))
+                    self.drive_to((w[0], w[1], 0.0), final_yaw=False)
+                    self.geo_look(quiet=True)          # 경유점마다 가구로 자세를 고친다 (먼 길 뒤 odom 이 틀릴 수 있음)
+                self.drive_to(goal, near_to=near_to, final_yaw=final_yaw)
+                return
+            except Abort as e:
+                if '막힘이' not in str(e) or attempt == 2 or isinstance(e, NoPath):
+                    raise
+                blobs = self.scan_blobs()
+                if not blobs:
+                    raise
+                tmp += blobs
+                self.log('  막힌 곳의 점 %d 덩어리를 임시 장애물로 넣고 길을 다시 고름 (%d/2)' % (len(blobs), attempt + 1))
+                self.event('detour', n=len(blobs))
+
+    def scan_blobs(self, rmax=1.5):
+        """지금 라이다 앞쪽 rmax 안의 점 (등록한 가구 윤곽 제외) -> 덩어리별 작은 직사각형 [(가운데, 방향 0, 크기)] (세상 좌표)."""
+        sr = self.io.scan_raw()
+        if sr is None:
+            return []
+        a, r = sr
+        ok = np.isfinite(r) & (r > 0.05) & (r < rmax)
+        P = np.stack([self.c['lidar_x'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+        p = self.pose()
+        W = np.array([compose(p, (q[0], q[1], 0.0))[:2] for q in P]).reshape(-1, 2)
+        keep = [w for w in W if not any(seg_hits_rect(w, w + np.array([1e-6, 0.0]), c, y, d, 0.06) for c, y, d in self.geo_rects())]
+        out, cur = [], []
+        for w in keep:
+            if cur and np.linalg.norm(w - cur[-1]) > 0.25:
+                out.append(np.array(cur))
+                cur = []
+            cur.append(w)
+        if cur:
+            out.append(np.array(cur))
+        rects = []
+        for B in out:
+            lo, hi = B.min(axis=0), B.max(axis=0)
+            rects.append(((lo + hi) / 2, 0.0, [float(max(0.1, hi[0] - lo[0] + 0.05)), float(max(0.1, hi[1] - lo[1] + 0.05))]))
+        return rects
+
+    # ---- 크기로 등록한 물체 옆 평행 주차 (가르치지 않음)
+    def side_line(self, name, n=5):
+        """지금 옆 곧은 면 (판 긴 변) 여러 장 가운데값 {'phi', 'd', 'n'} 또는 None. 판 옆에 바짝 서면 면 앞뒤 끝은 시야 밖·비스듬해
+        길이는 못 재지만 방향과 간격은 정확하다 (11/18 실측 scan14~16)."""
+        b = base_name(name)
+        g = (self.c.get('edge_geom') or {}).get(b) or {}
+        s = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        want = 0.11 + float(g.get('gap_m', 0.03))
+        fs = []
+        for _ in range(n):
+            sr = self.io.scan_raw()
+            if sr is not None:
+                a, r = sr
+                ok = np.isfinite(r) & (r > 0.05) & (r < 1.6)
+                pts = np.stack([self.c['lidar_x'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+                e = fit_edge(pts, side=s, d_range=(max(0.05, want - 0.15), want + 0.2))
+                if e is not None and e['n'] >= 6:
+                    fs.append(e)
+            time.sleep(0.1)
+        if len(fs) < max(2, n // 2):
+            return None
+        return {'phi': float(np.median([e['phi'] for e in fs])), 'd': float(np.median([e['d'] for e in fs])), 'n': len(fs), 's': s,
+                'want': want}
+
+    def park_geo(self, name):
+        """등록한 식기함·식탁 옆 평행 주차 (두 단계, 판 옆에서는 곧게만):
+        1) 자리 뒤 approach m 의 같은 줄(#pre)로 (등록한 물체를 피하는 경유점) -> 그 자리에서 물체 윤곽(앞 끝면·모서리)으로
+           LIMO 자세를 고치며 줄 맞추기 (좌우 1 cm, 1.5°). 여기는 판 앞이라 회전·비스듬히 옮기기 허용.
+        2) 그 줄로 곧게 들어가기 (odom 닫힌 고리, 좌우 안 고침).
+        3) 옆 곧은 면으로 간격·각도 확인: 간격 gap ± park_ok, 각도 ± park_ok -> 아니면 실패 (빠졌다가 다시).
+        앞뒤는 줄 맞춘 곳부터 odom (1 m 에 약 3 cm) -> 물건 자리 ±6 cm 는 손목 화면 맞추기가 고친다."""
+        b = base_name(name)
+        kind = self.kind_of(name)
+        g = (self.c.get('edge_geom') or {}).get(b) or {}
+        t = time.time()
+        look_m = float(((self.c['geom'].get('look_m') or {}).get(kind)) or self.approach(b))
+
+        def lane():
+            sp_ = self.station_pose(name)
+            return sp_, compose(sp_, (-look_m, 0.0, 0.0))
+        sp, pre = lane()
+        self.at_board = False
+        self.log('== %s 로 이동 (%s 등록 위치로 계산한 자리, 뒤 %.2f m 의 같은 줄에서 앞 끝면을 정면으로 보고 들어감)' % (name, gd.NAME[kind], look_m))
+        try:
+            self.geo_drive(pre, near_to=sp)
+        except NoPath as e:
+            return self._fail_park(name, str(e), t)
+        ok = False
+        tol_side, tol_yaw, tol_fwd = 0.025, 2.0, 0.05      # 여기서는 대강 (1~2 cm 좌우는 제자리 회전·직진으로 못 고침 -> 아래 판 앞 두 점에서 방향으로 고침)
+        for k in range(4):
+            if kind not in self.geo_look(quiet=True):
+                if not self.live:
+                    self.log('  [DRY] 줄 맞추는 곳에서 %s 윤곽 확인 예정' % gd.NAME[kind])
+                    ok = True
+                    break
+                return self._fail_park(name, '줄 맞추는 곳에서 %s 윤곽이 안 보임' % gd.NAME[kind], t)
+            self.track_hint()
+            if k < 3:
+                self.corner_fix(name)
+            sp, pre = lane()
+            e = compose(inv(pre), self.pose())
+            self.log('  줄 맞추기 %d: 줄에서 앞뒤 %+.1f cm, 좌우 %+.1f cm, %+.1f°' % (k + 1, 100 * e[0], 100 * e[1], math.degrees(e[2])))
+            if abs(e[1]) <= tol_side and abs(math.degrees(e[2])) <= tol_yaw and abs(e[0]) <= tol_fwd:
+                ok = True
+                break
+            self.fine_move(pre, sp)
+        if not ok:
+            return self._fail_park(name, '줄 맞추기가 4 번 안에 안 됨', t)
+        if not self.live:
+            self.results.append({'stage': 'park_' + name, 'ok': None, 'dry': True})
+            return True
+        # 2) 판 앞 두 점 (near_m + 0.35, near_m 뒤, 아직 판 옆 아님) 으로: 점을 향해 조금 비스듬히 가며 좌우를 고치고 (1~3°),
+        #    점마다 판 모서리로 다시 잰다 (가까울수록 정확, odom 은 1 m 에 약 3 cm 틀림). 그 뒤 곧게 들어감
+        near_m = float(((self.c['geom'].get('near_m') or {}).get(kind)) or 0.0)
+        if near_m > 0.0:
+            for nm in (near_m + 0.35, near_m):
+                # 판 끝 모서리가 통로(±0.13) 경계에 걸린다 (간격 3 cm 줄) -> 그 면 바깥 점은 장애물에서 뺌 (곧게 들어갈 때와 같은 규칙)
+                self.side_wall = (-1.0 if g.get('side', 'right') == 'right' else 1.0, 0.11 + float(g.get('gap_m', 0.03)))
+                try:
+                    self.drive_to(compose(sp, (-nm, 0.0, 0.0)), near_to=sp)
+                finally:
+                    self.side_wall = None
+                if self.corner_fix(name) is not None:
+                    sp = self.station_pose(name)
+                e = compose(inv(compose(sp, (-nm, 0.0, 0.0))), self.pose())
+                self.log('  판 앞 %.2f m: 줄에서 앞뒤 %+.1f cm, 좌우 %+.1f cm, %+.1f°' % (nm, 100 * e[0], 100 * e[1], math.degrees(e[2])))
+        self.side_wall = (-1.0 if g.get('side', 'right') == 'right' else 1.0, 0.11 + float(g.get('gap_m', 0.03)))
+        self.at_board = True
+        try:
+            self._guarded(self.straight_to, sp[:2], sp[2], sp, False, 0.005)
+        finally:
+            self.side_wall = None
+        # 3) 옆 곧은 면으로 확인 (간격·각도). 맞으면 그 값으로 LIMO 자세의 좌우·방향을 고친다
+        L = self.side_line(name)
+        e = compose(inv(sp), self.pose())
+        if L is None:
+            return self._fail_park(name, '판 옆 곧은 면이 안 보임', t)
+        gap = abs(L['d']) - 0.11
+        err = {'fwd_m': e[0], 'left_m': L['s'] * (L['want'] - abs(L['d'])), 'turn_deg': -math.degrees(L['phi'])}
+        self.note_exit_geo(name)
+        bad = []
+        if abs(gap - float(g.get('gap_m', 0.03))) > float(self.c['park_ok']['side_m']):
+            bad.append('간격 %.1f cm (목표 %.1f)' % (100 * gap, 100 * float(g.get('gap_m', 0.03))))
+        if abs(math.degrees(L['phi'])) > float(self.c['park_ok']['yaw_deg']):
+            bad.append('면과 %.1f°' % math.degrees(L['phi']))
+        self.log('  옆면: 간격 %.1f cm, 면 각도 %+.1f°, 앞뒤 (odom) %+.1f cm' % (100 * gap, math.degrees(L['phi']), 100 * e[0]))
+        if bad:
+            # 옆면 간격은 사실 -> 다시 주차할 때 그만큼 자리를 판 쪽/바깥으로 옮긴다
+            s_ = -1.0 if g.get('side', 'right') == 'right' else 1.0
+            o = self.st_learn.get(b, (0.0, 0.0))
+            self.st_learn[b] = (o[0], o[1] + s_ * (gap - float(g.get('gap_m', 0.03))))
+            self.log('  다음 주차는 자리를 좌우 %+.1f cm 옮김 (옆면으로 잰 간격)' % (100 * self.st_learn[b][1]))
+            return self._fail_park(name, ', '.join(bad), t)
+        # 면은 사실 -> 자리 기준 좌우·방향을 면 값으로 (앞뒤는 odom 그대로)
+        self.set_anchor_pose(compose(sp, (e[0], err['left_m'], -L['phi'])))
+        getattr(self.io, 'parked', lambda n: None)(name)
+        res = {'stage': 'park_' + name, 'ok': True, 's': round(time.time() - t, 1), 'err': err, 'gap_cm': round(100 * gap, 1)}
+        self.results.append(res)
+        self.event('park', **res)
+        return True
+
+    def fine_move(self, goal, near_to):
+        """줄 맞추기용 작은 이동: 회전 -> 직진 -> 회전을 좁은 허용치(5 mm, 0.7°)로 (drive_to 기본 2 cm·2° 로는 1~2 cm 를 못 고침).
+        판 앞 (자리 뒤 approach m) 에서만 쓴다."""
+        old = (self.c['pos_tol_m'], self.c['yaw_tol_deg'])
+        self.c['pos_tol_m'], self.c['yaw_tol_deg'] = 0.005, 0.7
+        try:
+            self.drive_to(goal, near_to=near_to)
+        finally:
+            self.c['pos_tol_m'], self.c['yaw_tol_deg'] = old
+
+    def corner_fix(self, name, n=8):
+        """줄 맞추는 곳에서 판 앞 끝면(정면으로 보임)의 LIMO 쪽 끝 = 자리 쪽 변의 모서리를 재서, 등록 위치로 계산한 모서리와 다른 만큼
+        (자리 틀 앞뒤 dx, 좌우 dy) 을 낸다. 식탁은 65/61 중 어느 변인지 안 가려 가운데가 2 cm 틀릴 수 있어서 (가짜 세상 간격 4.9 cm)."""
+        b = base_name(name)
+        kind = self.kind_of(name)
+        r = self.reg.get(kind)
+        g = (self.c.get('edge_geom') or {}).get(b) or {}
+        if not r:
+            return None
+        s = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        sp0 = self.station_pose(b)
+        if b in self.st_off:
+            sp0 = compose(sp0, inv(self.st_off[b]))
+        loc = [compose(inv(sp0), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
+        side_c = [q for q in loc if q[1] * s > 0]
+        if len(side_c) < 2:
+            return None
+        exp = np.array(min(side_c, key=lambda q: q[0]))
+        meas = []
+        for _ in range(n):
+            sr = self.io.scan_raw()
+            time.sleep(0.1)
+            if sr is None:
+                continue
+            a, rr = sr
+            F = gd.extract(float(a[0]), float(a[1] - a[0]), rr, self.c['lidar_x'], self.spec)
+            p = self.pose()
+            T = compose(inv(sp0), p)
+            best = None
+            for ln in F['lines']:
+                for end, pt in ((0, ln['p0']), (1, ln['p1'])):
+                    q = np.array(compose(T, (float(pt[0]), float(pt[1]), 0.0))[:2])
+                    uq = np.array(compose(T, (float(ln['u'][0]), float(ln['u'][1]), 0.0))[:2]) - np.array(T[:2])
+                    if abs(uq[0]) > math.sin(math.radians(20)) or np.linalg.norm(q - exp) > 0.10:
+                        continue
+                    if gd._end_kind(F, ln, end) not in ('free', 'corner'):
+                        continue
+                    sgn = 1.0 if (q - np.array(compose(T, (float(ln['c'][0]), float(ln['c'][1]), 0.0))[:2])) @ uq > 0 else -1.0
+                    q = q + sgn * uq * gd._half_sp(F, ln['beams'][end])          # 끝 = 마지막 점 + 빔 간격 절반
+                    if uq[1] < 0:
+                        uq = -uq
+                    if best is None or np.linalg.norm(q - exp) < np.linalg.norm(best[0] - exp):
+                        best = (q, math.atan2(-uq[0], uq[1]))
+            if best is not None:
+                meas.append(best)
+        if len(meas) < max(2, n // 2):
+            self.log('  모서리 보정: 앞 끝면 모서리를 못 찾음 (%d/%d 장) -> 등록 위치 그대로' % (len(meas), n))
+            return None
+        m = np.median([q for q, _ in meas], axis=0)
+        th = float(np.median([a_ for _, a_ in meas]))
+        d = m - exp
+        self.st_off[b] = (float(d[0]), float(d[1]), th)
+        self.log('  모서리 보정 %s: 앞 끝면 모서리가 계산보다 앞뒤 %+.1f cm, 좌우 %+.1f cm, 끝면 방향 %+.1f° (%d 장) -> 자리 옮김' % (
+            b, 100 * d[0], 100 * d[1], math.degrees(th), len(meas)))
+        self.event('corner_fix', name=b, dx=float(d[0]), dy=float(d[1]), dth_deg=math.degrees(th), n=len(meas))
+        return d
+
+    def note_exit_geo(self, name):
+        """빠지는 거리 = 판 앞 끝 (등록한 크기로 계산) + 회전 여유."""
+        b = base_name(name)
+        kind = self.kind_of(name)
+        r = self.reg.get(kind)
+        if not r:
+            return
+        rc = max(float(self.c['rotate_body_r']), float(self.c['rotate_clear_m'])) + float(self.c['exit_margin_m'])
+        p = self.pose()
+        cs = rect_corners(r['center'], r['yaw'], r['dims'])
+        rel = [compose(inv(p), (q[0], q[1], 0.0))[:2] for q in cs]
+        fx = max(q[0] for q in rel)
+        g = (self.c.get('edge_geom') or {}).get(b) or {}
+        lat = 0.11 + float(g.get('gap_m', 0.03))
+        need = fx + math.sqrt(max(0.0, rc * rc - lat * lat))
+        self.exit_need[b] = need
+        self.log('  빠지는 거리: 판 앞 끝 x %.2f m (등록 크기), 옆 %.2f m -> 앞으로 %.2f m 가면 회전 가능' % (fx, lat, need))
+
+    def edge_geo(self, name):
+        """놓을 점 계산용 면 (place_plan 의 edge_now 대신): 면 가운데 앞뒤 = 등록 위치 + odom, 좌우·각도 = 지금 옆 곧은 면."""
+        b = base_name(name)
+        g = (self.c.get('edge_geom') or {}).get(b) or {}
+        s = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        seat = self.station_pose(b)                       # 접시 자리: 면 가운데가 LIMO 앞 arm_x, 옆 -(0.11+gap)
+        mid_w = compose(seat, (float(self.c['layout']['arm_x']), s * (0.11 + float(g.get('gap_m', 0.03))), 0.0))
+        p = self.pose()
+        mid = np.array(compose(inv(p), mid_w)[:2])
+        L = self.side_line(name)
+        if L is None:
+            return None
+        phi = L['phi']
+        mid[1] = L['d'] + math.tan(phi) * mid[0]          # 좌우는 지금 면 (그 앞뒤 위치에서)
+        r = self.reg.get('table') or {}
+        return {'phi': phi, 'd': L['d'], 'mid': mid, 'front': mid, 'n': L['n'], 'L': float(g.get('length_m', 0.63)), 'back_cut': True}
 
     def go_station(self, name, tries=None):
         """자리로 가서 주차. 실패하면 빠졌다가 다시 들어가기를 retries 번 (판 옆에서 옆으로 옮기지 않는다)."""
@@ -1104,7 +1903,7 @@ class Runner:
             if k:
                 self.log('== %s 다시 주차 (%d/%d): 빠졌다가 같은 줄로 다시 들어감' % (name, k + 1, n))
                 self.back_out(name)
-            r = self.park(name)
+            r = self.park_geo(name) if self.geo_on() and self.kind_of(name) in self.reg else self.park(name)
             if r is True:
                 return True
             if r == 'abort':
@@ -1127,7 +1926,7 @@ class Runner:
         sp = self.station_pose(name)
         out = compose(sp, (0.0, -s * float(self.c.get('retry_out_m', 0.35)), 0.0))
         self.log('  바깥 경유점 (자리 옆 %.2f m 바깥)' % self.c.get('retry_out_m', 0.35))
-        self.drive_to(out, final_yaw=False)
+        self.geo_drive(out, final_yaw=False)
 
     def park(self, name):
         """두 단계 주차 (판 옆에서는 곧게만 움직인다):
@@ -1168,7 +1967,7 @@ class Runner:
                 self.far_locate(b)
         # 줄 맞추는 곳보다 lane_out_m 바깥에 선다: 면에 너무 붙으면 옆면이 아주 비스듬히 보여 점이 모자라다 (가짜 세상: 면 연장선에서 6 cm 면 놓침)
         self.at_board = False
-        self.drive_to(compose(pre, (0.0, -s * float(self.c.get('lane_out_m', 0.05)), 0.0)), near_to=sp)
+        self.geo_drive(compose(pre, (0.0, -s * float(self.c.get('lane_out_m', 0.05)), 0.0)), near_to=sp)
         st = self.find_legs(pre_name)
         if st is None:
             return self._fail_park(name, '자리 모양(다리/옆면)을 못 찾음', t)
@@ -1308,6 +2107,7 @@ class Runner:
                 self.io.arm_stop()
                 return self._arm_res(stage, False, '시간 초과 %.0f s' % self.c['arm_timeout_s'], t, out)
             time.sleep(0.2)
+        self.last_arm = out
         files = self.io.wrist_files(rid, self.logdir)
         self.log('  손목 사진: %s' % files)
         good = bool(out.get('ok')) and (stage != 'pick' or out.get('held') is not False)
@@ -1331,6 +2131,11 @@ class Runner:
         lay = self.c['layout']
         for b, g in (self.c.get('edge_geom') or {}).items():
             s = -1.0 if g.get('side', 'right') == 'right' else 1.0
+            if g.get('kind') == 'holder':      # 식기함 옆면 직선 자리: LIMO 가운데 = 판 가운데 + along_m -> 면 가운데가 LIMO 앞 -along_m
+                ent = {'kind': 'lidar_edge_calc', 'edge': edge_geom_entry(g, -float(g.get('along_m', 0.0)))}
+                st[b] = ent
+                st[b + '#pre'] = shift_entry(ent, self.approach(b))
+                continue
             for it in items:
                 mid_x = float(lay['arm_x']) - along_of(self.c['items'][it]['uv'], s)
                 ent = {'kind': 'lidar_edge_calc', 'edge': edge_geom_entry(g, mid_x)}
@@ -1349,18 +2154,31 @@ class Runner:
         self.say('fail_' + it)
         return rec
 
-    def shift_along(self, dx):
+    def shift_along(self, dx, station=None):
         """면을 따라 곧게 dx (앞 +) 옮긴다 (odom 닫힌 고리, 회전 없음). 그 물건이 팔 바로 옆에 오게."""
         if abs(dx) > float(self.c['layout']['max_shift_m']):
             return False
         sp = self.pose()
         self.log('  면을 따라 %+.1f cm 옮김' % (dx * 100))
-        self.side_wall = self.wall_of(base_name(self.c['table']))
+        self.side_wall = self.wall_of(base_name(station or self.c['table']))
         try:
             self._guarded(self.straight_to, compose(sp, (dx, 0.0, 0.0))[:2], sp[2], sp, dx < 0)
         finally:
             self.side_wall = None
         return True
+
+    def pick_offset(self, station, out):
+        """손목 노드 결과에 need_move 가 있으면 (팔이 안 닿음, feature/arm-daemon 11/18 확정) LIMO 가 옮길 (앞 +, 왼쪽 +) m. 아니면 None.
+        need_move 만큼 LIMO 를 옮기면 물체가 팔 기준 자리에 온다 (LIMO base 기준). 지금은 접시 pick 만 줌 (컵·taught_pick 은 아직)."""
+        if not out or out.get('ok'):
+            return None
+        nm = out.get('need_move')
+        if not isinstance(nm, dict):
+            return None
+        try:
+            return float(nm.get('dx', 0.0)), float(nm.get('dy', 0.0))
+        except (TypeError, ValueError):
+            return None
 
     def place_item(self, tname, it):
         """놓을 점을 계산하고, 앞뒤가 어긋나면 면을 따라 옮기고, 옆으로 안 닿으면 빠졌다가 다시 주차한다. 팔 실패는 한 번 더."""
@@ -1399,19 +2217,52 @@ class Runner:
         t0 = time.time()
         self.log('======== %s (식기함 %s -> %s)' % (it, holder, tname))
         if 'holder' in steps:
+            if self.geo_on() and not self.geo_ensure('holder'):
+                if holder not in self.poses:
+                    return self.item_fail(it, '식기함을 못 찾음 (기록한 자리도 없음)', rec)
+                self.log('  식기함을 크기로 못 찾음 -> 기록한 자리 %s 로 (보조)' % holder)
             if not self.go_station(holder):
+                if self.at_board:              # 판 옆까지 들어갔다가 실패: 그 자리에서 돌지 않게 먼저 같은 줄로 빠진다
+                    self.depart(holder)
+                    self.at_board = False
                 return self.item_fail(it, '식기함 주차', rec)
             rec['holder_s'] = round(time.time() - t0, 1)
         if 'pick' in steps:
             base = self.io.scan_raw()
             t1 = time.time()
             ok = False
-            for k in range(n):
-                req = {'cmd': 'pick', 'object': ic['object'], 'preset': ic['preset'], 'tol_px': int(c['pick'].get('tol_px', 25)), 'mode': 'carry'}
+            moves = 0
+            k = 0
+            while k < n:
+                if c['pick'].get('cmd', 'get') == 'get':     # 모든 물건 공통 집기 입구 (feature/arm-daemon bb70a17). 팔이 안 닿으면 need_move
+                    req = {'cmd': 'get', 'object': ic['object'], 'mode': 'carry'}
+                else:                                         # 예비: 예전 preset 방식
+                    req = {'cmd': 'pick', 'object': ic['object'], 'preset': ic['preset'], 'tol_px': int(c['pick'].get('tol_px', 25)), 'mode': 'carry'}
+                self.last_arm = {}
+                base = self.io.scan_raw()          # 운반 자세 가림 비교 기준 = 이번 집기 바로 전 (다시 세우면 LIMO 가 옮겨져 있음)
                 if self.arm(req, 'pick_' + it):
                     ok = True
                     break
-                if k + 1 < n:
+                rp = self.pick_offset(holder, self.last_arm)
+                if rp is not None and moves < int(c['pick'].get('reposition_max', 2)) and 'holder' in steps and self.live:
+                    # 팔이 안 닿음 (need_move): 팔로 무리하지 않고 LIMO 가 다시 선다 (앞뒤 = 면 따라, 옆 2 cm 넘으면 빠졌다가 다시) -> 화면 맞추기 다시
+                    moves += 1
+                    along, lat = rp
+                    self.log('  집기: 팔이 안 닿음, need_move 앞 %+.1f cm, 왼쪽 %+.1f cm -> LIMO 다시 세우기 %d/%d' % (
+                        100 * along, 100 * lat, moves, int(c['pick'].get('reposition_max', 2))))
+                    self.event('pick_reposition', item=it, along=along, lat=lat, n=moves)
+                    if abs(lat) > float(c['pick'].get('side_redo_m', 0.02)):
+                        o = self.st_learn.get(holder, (0.0, 0.0))
+                        self.st_learn[holder] = (o[0] + along, o[1] + lat)
+                        self.back_out(holder)
+                        if not self.go_station(holder, tries=1):
+                            break
+                    elif not self.shift_along(along, holder):
+                        self.log('  앞뒤 %.1f cm 는 너무 큼 (최대 %.2f m) -> 다시 세우기 못 함' % (100 * along, self.c['layout']['max_shift_m']))
+                        break
+                    continue
+                k += 1
+                if k < n:
                     self.log('  집기 실패 -> 한 번 더')
             rec['pick_s'] = round(time.time() - t1, 1)
             if not ok:
@@ -1425,6 +2276,10 @@ class Runner:
             if 'holder' in steps:
                 self.depart(holder)
             t1 = time.time()
+            if self.geo_on() and not self.geo_ensure('table'):
+                if c['table'] not in self.poses:
+                    raise Abort('%s 를 쥔 채 식탁을 못 찾음 (되놓을 곳이 없어 멈춤)' % it)
+                self.log('  식탁을 크기로 못 찾음 -> 기록한 자리 %s 로 (보조)' % c['table'])
             if not self.go_station(tname):
                 raise Abort('%s 를 쥔 채 식탁 주차 실패 (되놓을 곳이 없어 멈춤)' % it)
             rec['table_s'] = round(time.time() - t1, 1)
@@ -1455,8 +2310,14 @@ class Runner:
         if not self.set_anchor(start_at):
             self.log('출발 자리 %s 기록이 없거나 자세가 안 옴 -> odom 그대로 씀' % start_at)
         st = self.setup_stations(items)
-        miss = [n for n in [c['table']] + [c['items'][it]['holder'] for it in items] if n not in self.poses]
-        miss += ['%s (라이다 다리)' % h for h in {c['items'][it]['holder'] for it in items} if not (st.get(h) or {}).get('legs')]
+        if self.geo_on():
+            self.geo_load()
+            self.log('크기로 찾기: 식기함 %s, 식탁 %s (± %.0f cm). 자리는 등록 위치로 계산 (teach 안 씀)' % (
+                self.spec['holder']['size'], self.spec['table']['size'], 100 * float(self.spec['table'].get('tol_m', 0.03))))
+            miss = []
+        else:
+            miss = [n for n in [c['table']] + [c['items'][it]['holder'] for it in items] if n not in self.poses]
+            miss += ['%s (라이다 다리)' % h for h in {c['items'][it]['holder'] for it in items} if not (st.get(h) or {}).get('edge') and not (st.get(h) or {}).get('legs')]
         if miss:
             self.log('!! 기록 안 된 자리: %s (demo.sh pose / teach). 그 자리를 쓰는 물건은 실패로 넘어간다' % sorted(set(miss)))
         self.feed = self.io.make_feed(self.lcfg)
@@ -1485,7 +2346,7 @@ class Runner:
                     self.drive_to(self.station_pose(v), final_yaw=False)
                     self.relocalize()
                 self.relocalize()
-                self.drive_to(self.station_pose(c['start']))
+                self.geo_drive(self.station_pose(c['start']))
                 self.results.append({'stage': 'home', 'ok': True, 's': round(time.time() - t, 1)})
                 self.snap('home')
             ok = all(r.get('ok') for r in recs)
@@ -1526,6 +2387,8 @@ def plan_lines(cfg, lcfg, sr):
     pts = np.stack([lcfg['lidar_offset_x_m'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
     lay = cfg['layout']
     for b, g in (cfg.get('edge_geom') or {}).items():
+        if g.get('kind') == 'holder':
+            continue
         s = -1.0 if g.get('side', 'right') == 'right' else 1.0
         e = fit_edge(pts, side=s)
         if e is None:
@@ -1618,6 +2481,41 @@ def cmd_teach_edge(cfg, lcfg, io, name, side):
     return 0
 
 
+def cmd_detect(cfg, lcfg, io, n):
+    """읽기만: 지금 라이다로 식기함·식탁을 크기로 판별해 보이고, 등록되면 어디로 주차할지 계산만 한다 (파일·바퀴·팔 안 건드림)."""
+    time.sleep(2.0)
+    logdir = os.path.join(os.path.expanduser(cfg['log_root']), datetime.now().strftime('%Y%m%d_%H%M%S') + '_detect')
+    os.makedirs(logdir, exist_ok=True)
+    rn = Runner(cfg, lcfg, io, False, logdir)
+    rn.set_anchor(cfg['start'])
+    sp = rn.spec
+    print('등록 치수: 식기함 %s, 식탁 %s, 허용 ±%.0f cm, 다리 무늬(보조) %s' % (sp['holder']['size'], sp['table']['size'],
+          100 * float(sp['table'].get('tol_m', 0.03)), sp['holder'].get('legs')))
+    sr = io.scan_raw()
+    if sr is None:
+        print('스캔 없음')
+        return 1
+    a, r = sr
+    det = gd.detect(float(a[0]), float(a[1] - a[0]), r, cfg['lidar_x'], sp)
+    print('지금 한 장 (LIMO 기준 x 앞, y 왼쪽):')
+    for line in gd.describe(det, show_rejects=False):
+        print('  ' + line)
+    rn.geo_load()
+    seen = rn.geo_look(n=n)
+    print('%d 장 판별 결과: %s' % (n, sorted(gd.NAME[k] for k in seen) or '등록할 만큼 일치한 것 없음'))
+    for k, v in rn.reg.items():
+        print('  %s: 가운데 (%.2f, %.2f), 긴 변 %+.0f°, 크기 %s%s' % (gd.NAME[k], v['center'][0], v['center'][1], math.degrees(v['yaw']),
+              v['dims'], '' if v.get('verified') else ' (지난번 위치, 지금 안 보임)'))
+    P, notes = geo_station_poses(cfg, {k: v for k, v in rn.reg.items() if v.get('verified')})
+    for k, v in P.items():
+        print('  주차 자리 %s: (%.2f, %.2f, %+.0f°) (자리 기록 틀, 지금 LIMO %s)' % (k, v[0], v[1], math.degrees(v[2]),
+              tuple(round(x, 2) for x in rn.pose())))
+    for nt in notes:
+        print('  ' + nt)
+    print('로그 %s (등록 파일은 안 씀: 읽기만)' % logdir)
+    return 0
+
+
 def cmd_check(cfg, lcfg, io):
     time.sleep(3.0)
     print('자세 %s: %s' % (cfg['pose_topic'], io.odom_pose()))
@@ -1634,6 +2532,9 @@ def cmd_check(cfg, lcfg, io):
     print('자리 기록 (%s): %s' % (cfg['poses_path'], poses or '없음'))
     st = la.load_stations(lcfg)
     print('라이다 자리 (%s): %s' % (lcfg['stations_path'], sorted(st) or '없음'))
+    g = cfg.get('geom') or {}
+    print('크기로 찾기: %s, 지난번 등록 (%s): %s' % ('켬' if g.get('enabled') else '끔', g.get('objects_path'),
+          (load_yaml(g.get('objects_path', '~/.config/ts_demo/objects.yaml')).get('objects') or '없음')))
     dl = io.depth_legs(lcfg)
     print('본체 깊이 다리 후보: %s' % ('사진 없음' if dl is None else '%d 개 %s, 바닥 높이 %s m' % (
         len(dl[0]), [[round(x, 3) for x in p] for p in dl[0]], None if dl[1] is None else round(dl[1], 3))))
@@ -1671,9 +2572,12 @@ def main():
     te.add_argument('name')
     te.add_argument('--side', choices=['right', 'left'], default='right')
     sub.add_parser('check')
+    dt = sub.add_parser('detect', help='지금 라이다로 식기함·식탁을 크기로 판별 (읽기만)')
+    dt.add_argument('--n', type=int, default=10)
+    dt.add_argument('--fake', action='store_true', help='가짜 세상 스캔으로 (ROS 없음)')
     args = ap.parse_args()
     cfg, lcfg = load_cfgs(args)
-    if args.cmd == 'run' and args.fake:
+    if args.cmd in ('run', 'detect') and args.fake:
         import test_demo_fake
         io = test_demo_fake.FakeIO(cfg, lcfg)
         live = True
@@ -1687,6 +2591,8 @@ def main():
             return cmd_teach_edge(cfg, lcfg, io, args.name, -1.0 if args.side == 'right' else 1.0)
         if args.cmd == 'check':
             return cmd_check(cfg, lcfg, io)
+        if args.cmd == 'detect':
+            return cmd_detect(cfg, lcfg, io, args.n)
         logdir = os.path.join(os.path.expanduser(cfg['log_root']), datetime.now().strftime('%Y%m%d_%H%M%S') + ('_live' if live else '_dry'))
         os.makedirs(logdir, exist_ok=True)
         rn = Runner(cfg, lcfg, io, live, logdir)
