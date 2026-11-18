@@ -1,10 +1,10 @@
 #!/bin/bash
 # LIMO 에서 demo_runner 켜고 끄기 (호스트 셸, Humble). 위치: ~/ts_demo/scripts/demo.sh
-#   demo.sh check                 토픽·자리 기록·지금 보이는 다리 (읽기만)
+#   demo.sh check                 토픽·자리 기록·지금 보이는 다리·식탁 옆면 직선과 1명 자리 배치 계획 (읽기만)
 #   demo.sh pose NAME             지금 자세를 자리 NAME 으로 기록 (읽기만)       예: home, holder_plate, table1_seat1, via_table
 #   demo.sh teach NAME            지금 보이는 다리를 라이다 자리 NAME 으로 기록 (읽기만, lidar_align.py teach)
 #   demo.sh legs                  지금 라이다 다리 후보 (읽기만)
-#   demo.sh dry  [--steps ...]    DRY: 계획만 로그 (바퀴·팔·음성 안 보냄), 앞에서 돈다
+#   demo.sh dry  [--items ...]    DRY: 계획만 로그 (바퀴·팔·음성 안 보냄), 앞에서 돈다. 예: --items plate,cup
 #   demo.sh live [--steps ...]    실제 실행 (뒤에서 돈다). 예: demo.sh live --steps holder   (식기함 주차만)
 #   demo.sh stop                  /ts/demo/stop + Ctrl-C 신호 -> 바퀴 0, 팔 stop
 #   demo.sh log                   마지막 실행 출력 따라 보기
