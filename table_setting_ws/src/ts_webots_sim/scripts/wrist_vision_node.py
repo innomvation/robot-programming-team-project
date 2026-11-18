@@ -206,6 +206,16 @@ class Vision(Node):
         """그 traj 의 쥐기(닫기) 단계 시작 또는 끝 이벤트."""
         return self.ev_wait(tid, lambda e: e.get('phase') == phase and e.get('op') == 'G' and e.get('closing'), timeout, '쥐기 ' + phase)
 
+    def grip_log(self, obj, preset, rid, g, held, gmin, photo=None, **kw):
+        """잡기 판단 표본 하나를 TEACH_DIR/grip_log.jsonl 에 덧붙인다 (임시책 D1: 기준 −0.04·0.30 은 표본 4~6개로 정했다).
+        나중에 사진을 보고 실제로 잡았는지 (truth) 를 적으면 물체별 분포로 기준을 다시 정할 수 있다. 기준 파일과 같은 곳이라 다시 올려도 남는다."""
+        try:
+            with open(os.path.join(TEACH_DIR, 'grip_log.jsonl'), 'a') as f:
+                f.write(json.dumps(dict(kw, t=time.strftime('%F %T'), object=obj, preset=preset, id=rid, grip=g, held=held, gmin=gmin,
+                                        photo=photo, truth=None), ensure_ascii=False) + '\n')
+        except OSError as e:
+            self.get_logger().warn('grip_log 쓰기 실패: %r' % e)
+
     def mark(self, tr, role, rid, gmin=None, carry=True):
         """이 traj 의 데몬 단계 이벤트를 실행기용 순간(held·grasped·released·clear)으로 바꾸도록 적어 둔다."""
         self.watch[tr['id']] = {'role': role, 'rid': rid, 'gmin': gmin, 'carry': carry}
@@ -447,6 +457,7 @@ class Vision(Node):
         # 숟가락·젓가락은 쥔 값이 빈손과 겹쳐 판단 못 함 → held null (사진으로 확인해야 함)
         gmin = req.get('grip_held_min', {'plate': -0.04, 'cup': 0.30}.get(obj))
         held = None if g is None or gmin is None else bool(g > float(gmin))
+        self.grip_log(obj, preset, rid, g, held, gmin, how='pick')
         if held:
             json.dump({'u': u, 't': time.strftime('%F %T')}, open(mp, 'w'))
         return {'ok': True, 'held': held, 'mode': mode, 'grip_pos': g, 'grasp_dx': gdx, 'grasp_dj1': gj1, 'looks': looks, 'n_looks': len(looks),
@@ -518,6 +529,7 @@ class Vision(Node):
                 return {'ok': False, 'why': '팔이 잡기를 못 함: code %s %s' % (r.get('code'), r.get('why')), 'tries': tries}
             g = r.get('grip_pos'); held = None if g is None or gmin is None else bool(g > float(gmin))
             rec.update(grip_pos=g, held=held, grasp=[round(gdx, 4), round(gj1, 4)], grasp_s=r.get('total_s'))
+            self.grip_log(obj, preset, rid, g, held, gmin, photo='%s_%d_at_grasp.jpg' % (rid, k), how='pick_fixed', try_k=k)
             if held or held is None or mode == 'carry' and held:
                 break
         return {'ok': True, 'held': tries[-1].get('held'), 'mode': mode, 'n_tries': len(tries), 'tries': tries}
@@ -771,6 +783,7 @@ class Vision(Node):
                 self.save('%s_%d_grasp.jpg' % (rid, k), img)
             held = None if gmin is None or g is None else bool(g > float(gmin))
             rec = {'dr': round(dr, 4), 'dj1': round(dj1, 4), 'grip': None if g is None else round(g, 3), 'held': held, 'seen': use_see}; tries.append(rec); used = [0.0, dj1]
+            self.grip_log(T.get('object', 'cup'), preset, rid, g, held, gmin, photo='%s_%d_grasp.jpg' % (rid, k), how='taught_pick', try_k=k)
             self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d 판단: %s' % (k, '잡음' if held else '못 잡음'), 'tries': tries, 't': time.time()}
             if held or held is None:
                 lf = vr.taught_lift('%s_lift' % rid, T, gq, dj1, speed=float(req.get('speed', 0.4)))
