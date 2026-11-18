@@ -327,6 +327,31 @@ class Vision(Node):
         out = self.save_teach(obj, 'yolo', dict(req, u=[0.0, 0.0], dx_ok=req.get('dx_ok', 0.0), J=J, xref=t['xref'], yref=t['yref']), fs[0])
         return dict(out, J=J, features=[{k: f[k] for k in ('x', 'y', 'conf', 'box')} for f in fs])
 
+    def grasp(self, req):
+        """보정값을 직접 주고 잡아 본다 (기준을 만들기 전, 값을 찾을 때). 쥐는 순간의 손목 사진을 남긴다.
+        {"cmd": "grasp", "object": "cup", "preset": "cup_2", "dx": 0.0, "dj1": 0.05, "mode": "put"|"carry", "speed": 0.6}
+        사진 (컨테이너 /tmp/ts_vision): <id>_at_grasp.jpg (닫기 직전), <id>_closed.jpg (닫은 뒤), <id>_lift.jpg (든 뒤)."""
+        import visual_req as vr
+        obj, preset = req.get('object', 'plate'), req.get('preset', 'plate_1'); rid = req.get('id') or 'g'
+        gr = vr.grasp(rid + '_grasp', preset, float(req.get('dx', 0.0)), float(req.get('dj1', 0.0)), req.get('mode', 'put'), open_g=req.get('open_g'))
+        gr['speed_scale'] = float(req.get('speed', 0.6)); gr['timeout_s'] = 110
+        qg = next(w['q'] for w in gr['waypoints'] if w.get('tag') == 'grasp')
+        self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
+        self.traj_pub.publish(String(data=json.dumps(gr)))
+        # 쥐는 순간 = 데몬이 그리퍼 목표를 닫는 값(음수)으로 바꾼 때. 관절값으로 '도착' 을 보면 팔이 뻗어 처질 때 0.07 rad 안에 안 들어와 놓쳤다 (11/18)
+        self.arm_wait(lambda a: a.get('ros_run_id') == gr['id'] and (a.get('grip_goal') or 1.0) < 0.0, 80, '쥐기 시작', rid=gr['id'])
+        shots = []
+        for name, wait in (('at_grasp', 0.0), ('closed', 1.3), ('lift', 2.2)):
+            time.sleep(wait)
+            with self.lock:
+                img = None if self.frame is None else self.frame.copy()
+            if img is not None:
+                cv2.imwrite(os.path.join(OUT_DIR, '%s_%s.jpg' % (rid, name)), img); shots.append('%s_%s.jpg' % (rid, name))
+        self.arm_wait(lambda a: gr['id'] in self.results and not a.get('busy'), 110, '잡기 끝', rid=gr['id'])
+        r = self.results[gr['id']]; g = r.get('grip_pos')
+        gmin = req.get('grip_held_min', {'plate': -0.04, 'cup': 0.30}.get(obj))
+        return {'ok': True, 'held': None if g is None or gmin is None else bool(g > float(gmin)), 'grip_pos': g, 'shots': shots, 'grasp_s': r.get('total_s')}
+
     def place(self, req):
         """쥔 물건을 놓는다 (pick mode carry 다음). {"cmd": "place", "side": "left"|"right", "x", "y", "z_top": 0.162, "preset": "plate_1", "at": "center"|"tip", "speed": 0.5}"""
         import visual_req as vr
@@ -357,6 +382,8 @@ class Vision(Node):
             return self.place(req)
         if cmd == 'calib':
             return self.calib(req)
+        if cmd == 'grasp':
+            return self.grasp(req)
         if cmd == 'teach' and req.get('target'):      # 앞서 찍은 사진의 특징으로 기준을 기록 (지금 사진은 안 본다)
             return self.save_teach(obj, src, req, req['target'])
         img, moved = self.wait_still(t0, float(req.get('timeout_s', 25)), bool(req.get('wait_motion', cmd == 'look')))

@@ -18,6 +18,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import arm_traj  # noqa: E402
 
 TOL = [0.12, 0.15, 0.12, 0.2, 0.15]
+# 회전할 때의 팔 모양 (joint2, joint3, joint4). 11/18 리드가 모터 힘을 빼고 손으로 잡아 준 자세 [0.207, -1.755, 1.063, 0.531, 0.037] 에서 읽었다:
+# 어깨(12번)를 뒤로 끝까지 젖히고 팔꿈치(13번)를 접은 채로 11번을 돌린다. 14번은 이 자세에서 자유 (읽은 값을 쓴다).
+# joint2 는 읽은 값 -1.755 가 코드 한계(-1.68)를 넘어 한계 안쪽 -1.62 를 쓴다 (약 8도 덜 젖힘: -1.66 은 팔이 처져 실제 값이 한계에 걸쳤다, 확인 필요).
+TURN = [-1.62, 1.063, 0.531]
 
 
 def subdivide(wps, max_step=1.0):
@@ -34,10 +38,11 @@ def subdivide(wps, max_step=1.0):
     return out
 
 
-def elbow_first(wps, min_dq2=0.12, eps=0.02):
+def elbow_first(wps, min_dq2=0.3, eps=0.02):
     """12번 모터(joint2, 어깨)가 돌기 전에 13번(joint3, 팔꿈치)을 먼저 올린다 (11/18 리드 지시: ID12 과부하 이력 + 낮게 뻗은 채 어깨를 돌리면 주변 물건을 친다).
     이웃한 두 자세 a → b 에서 joint2 가 min_dq2 넘게 움직이면 셋으로 나눈다:
       ① 그 자리에서 joint3 만 둘 중 더 올라간 값으로 (joint3 는 작을수록 팔뚝이 올라간다)  ② joint3 를 그대로 둔 채 나머지 관절을 b 로  ③ joint3 를 b 값으로 내림.
+    작은 움직임 (쥐기 직전 → 쥐기 → 들기) 까지 나누면 동작이 뚝뚝 끊겨 거추장스럽다 (11/18 리드) → 어깨가 0.3 rad 넘게 도는 큰 구간만 나눈다.
     그래서 올라갈 때는 팔꿈치가 먼저 올라가고, 내려갈 때는 어깨가 다 돈 뒤에 팔꿈치가 마지막에 내려간다. 그리퍼·대기 같은 표시는 마지막 점(b)에만 둔다."""
     out = []
     for w in wps:
@@ -61,7 +66,20 @@ def parts(name):
     kh = max(i for i, w in enumerate(main) if w.get('tag') == 'high')
     one = lambda tag: next(w for w in main[kh:] if w.get('tag') == tag)  # noqa: E731
     pb = next(w for w in W if w.get('tag') == 'putback')
-    return p, main[:kh + 1], one('pre'), one('grasp'), one('lift'), pb
+    return p, _turn_shape(main[:kh + 1]), one('pre'), one('grasp'), one('lift'), pb
+
+
+def _turn_shape(wps):
+    """든 높이에서 도는 구간 (preset 의 raise·rot_mid·rot: 팔 모양이 든 기본 자세와 같은 점들) 의 팔 모양을 TURN 으로 바꾼다.
+    그래서 순서가 '든 기본 자세 → 그 자리에서 TURN 모양 → TURN 모양으로 회전 → 물체 쪽으로 내림' 이 된다."""
+    first = wps[0]['q']
+    out = []
+    for w in wps:
+        q = [float(v) for v in w['q']]
+        if all(abs(q[k] - float(first[k])) < 0.06 for k in (1, 2, 3)):
+            w = dict(w, q=[q[0]] + TURN + [q[4]])
+        out.append(w)
+    return out
 
 
 def _bare(w, tag=None):
@@ -105,19 +123,21 @@ def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None, name='plate_1'):
     return dict(base, waypoints=_clean((pre if chain == 'first' else []) + [hi]), end='hold', hold_s=3.0, chain=True)
 
 
-def grasp(rid, name, dx, dj1, mode='lift', put_dx=None, put_dj1=None, from_high=False):
+def grasp(rid, name, dx, dj1, mode='lift', put_dx=None, put_dj1=None, from_high=False, open_g=None):
     """mode put: 들고 3 s 뒤 되놓기 (put_dx, put_dj1 자리에. 안 주면 잡은 자리). 접시는 잡은 자리에 놓으면 매번 바깥으로 밀려나 고정 자리(0.03, 0)를 준다 (11/18).
     mode carry: 되놓지 않고 쥔 채 든 기본 자세로 (접는 쪽으로 내리지 않는다). mode lift: 든 채 6 s 멈춤.
-    from_high: 이미 high 근처 (보기 뒤 hold 창에 이어 보냄) → 든 자세에서 가는 앞부분을 뺀다."""
+    from_high: 이미 high 근처 (보기 뒤 hold 창에 이어 보냄) → 든 자세에서 가는 앞부분을 뺀다.
+    open_g: 내려가기 전과 놓을 때 그리퍼를 벌리는 값 (기본 preset 의 0.55, 최대 0.70). 컵은 쥔 값이 0.38~0.45 라 0.55 로는 여유가 거의 없다 (11/18 빈손 5번)."""
     p, approach, pre, gr, lift, pb = parts(name)
     put_dx = dx if put_dx is None else put_dx
     put_dj1 = dj1 if put_dj1 is None else put_dj1
     hi = approach[-1]
-    seq = [] if from_high else [_bare(w) for w in approach[:-1]] + _shift([dict(_bare(hi), g=0.55)], 0.0, dj1, ('high',))
+    og = 0.55 if open_g is None else float(open_g)
+    seq = [] if from_high else [_bare(w) for w in approach[:-1]] + _shift([dict(_bare(hi), g=og)], 0.0, dj1, ('high',))
     seq += _shift([copy.deepcopy(pre), copy.deepcopy(gr), copy.deepcopy(lift)], dx, dj1, ('pre', 'grasp', 'lift'))
     if mode == 'put':
         seq[-1]['wait'] = 3.0
-        seq += _shift([_bare(lift), copy.deepcopy(pb)], put_dx, put_dj1, ('lift', 'putback'))
+        seq += _shift([_bare(lift), dict(copy.deepcopy(pb), g=og)], put_dx, put_dj1, ('lift', 'putback'))
         seq += _shift([_bare(hi)], 0.0, put_dj1, ('high',)) + _back(approach)
     elif mode == 'carry':
         seq[-1]['wait'] = 1.0
@@ -136,7 +156,7 @@ def place(rid, side, x, y, z_top=0.162, name='plate_1', radius=0.07, at='center'
     if side not in ('left', 'right') or (y > 0) != (side == 'left'):
         raise ValueError('side %r 와 y %.3f 의 방향이 안 맞음 (왼쪽 = y +)' % (side, y))
     p, approach, _, gr, _, pb = parts(name)
-    raise_q = [float(v) for v in approach[0]['q']]
+    raise_q = [float(v) for v in approach[0]['q']]          # 회전 모양 (TURN), joint1 = 0
     q5 = float(gr['q'][4]); pitch = sum(float(v) for v in pb['q'][1:4])
     zg = omx_ik.fk([float(v) for v in gr['q']])[2]
     dz_put = omx_ik.fk([float(v) for v in pb['q']])[2] - zg                 # 놓을 때 잡을 때보다 얼마나 위에서 여나
