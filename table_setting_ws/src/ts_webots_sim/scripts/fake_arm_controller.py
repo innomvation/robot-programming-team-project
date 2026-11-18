@@ -3,7 +3,9 @@
 
 JointTrajectory (FAKE_TOPIC, 기본 /leader/joint_trajectory = follower_ai) 를 받아 joint1..5 + gripper_joint_1 를 움직이고
   /arm_controller/controller_state (JointTrajectoryControllerState, 100 Hz) 와 /joint_states (50 Hz) 를 낸다.
-- 받은 궤적은 FAKE_DELAY 뒤 시작, 포인트 사이는 직선 보간 (positions 만 있는 JTC 처럼), 실제 값은 1차 지연 (FAKE_TAU)
+- 받은 궤적은 FAKE_DELAY 뒤 시작, 포인트 사이는 positions 만 있으면 직선 보간, velocities·accelerations 도 있으면 5차 다항식
+  (JTC splines 와 같은 규칙: https://control.ros.org/jazzy/doc/ros2_controllers/joint_trajectory_controller/doc/trajectory.html ,
+  시작점은 속도·가속 0 으로 봄), 실제 값은 1차 지연 (FAKE_TAU)
 - 새 궤적은 진행 중 궤적을 버린다 (JTC: "The current implementation just forgets the old trajectory."
   https://control.ros.org/jazzy/doc/ros2_controllers/joint_trajectory_controller/doc/trajectory.html#trajectory-replacement )
 - 이름이 없는 관절 (partial goal, follower_ai 는 allow_partial_joints_goal: true) 은 받은 순간의 '명령값'(보간 중이면 그 중간값)으로
@@ -58,6 +60,15 @@ INIT = [float(v) for v in E('FAKE_INIT', '0.0,-1.0,1.3,0.6,0.0,0.55').split(',')
 DT = 0.01
 
 
+def quintic(p0, v0, a0, p1, v1, a1, T, x):
+    """경계 위치·속도·가속을 맞춘 5차 다항식의 x 초 값 (경계 조건 6개면 5차 다항식은 하나뿐 → JTC quintic 과 같은 곡선)."""
+    T2, T3 = T * T, T ** 3
+    c3 = (20 * (p1 - p0) - (8 * v1 + 12 * v0) * T - (3 * a0 - a1) * T2) / (2 * T3)
+    c4 = (-30 * (p1 - p0) + (14 * v1 + 16 * v0) * T + (3 * a0 - 2 * a1) * T2) / (2 * T3 * T)
+    c5 = (12 * (p1 - p0) - 6 * (v1 + v0) * T - (a0 - a1) * T2) / (2 * T3 * T2)
+    return p0 + x * (v0 + x * (a0 / 2 + x * (c3 + x * (c4 + x * c5))))
+
+
 class Fake:
     def __init__(self):
         self.n = rclpy.create_node('fake_arm_controller')
@@ -90,13 +101,19 @@ class Fake:
         with self.lock:
             fill = {j: self.ref[J.index(j)] for j in CTRL if j not in m.joint_names}   # fill_partial_goal: 지금 명령값
             pts = []
+            zero = {j: 0.0 for j in fill}
             for p in m.points:
                 t = p.time_from_start.sec + p.time_from_start.nanosec * 1e-9
-                pts.append((t, dict(zip(m.joint_names, p.positions), **fill)))
+                d = dict(zip(m.joint_names, p.positions), **fill)
+                if len(p.velocities) == len(m.joint_names) and len(p.accelerations) == len(m.joint_names):
+                    d['_v'] = dict(zip(m.joint_names, p.velocities), **zero)
+                    d['_a'] = dict(zip(m.joint_names, p.accelerations), **zero)
+                pts.append((t, d))
             self.rx += 1
             self.traj = (time.monotonic() + DELAY, list(self.ref if FROM_DESIRED else self.act), pts)
         end = ','.join('%s=%.3f' % (j, pts[-1][1][j]) for j in CTRL)
-        print('RX %d names=%s T=%.2f end=%s' % (self.rx, list(m.joint_names), pts[-1][0], end), flush=True)
+        print('RX %d names=%s T=%.2f end=%s%s' % (self.rx, list(m.joint_names), pts[-1][0], end,
+                                                 ' quintic=1' if '_v' in pts[-1][1] else ''), flush=True)
 
     def on_cancel(self, gh):
         with self.lock:
@@ -140,13 +157,19 @@ class Fake:
                 if t >= 0:
                     for j in CTRL:
                         k = J.index(j)
-                        prev_k, prev_t, val = start[k], 0.0, None
+                        prev_k, prev_t, prev_v, prev_a, val = start[k], 0.0, 0.0, 0.0, None
                         for pt, d in pts:
                             if t <= pt:
-                                a = (t - prev_t) / (pt - prev_t) if pt > prev_t else 1.0
-                                val = prev_k + (d[j] - prev_k) * a
+                                T = pt - prev_t
+                                if T <= 0:
+                                    val = d[j]
+                                elif '_v' in d:
+                                    val = quintic(prev_k, prev_v, prev_a, d[j], d['_v'][j], d['_a'][j], T, t - prev_t)
+                                else:
+                                    val = prev_k + (d[j] - prev_k) * (t - prev_t) / T
                                 break
                             prev_k, prev_t = d[j], pt
+                            prev_v, prev_a = (d['_v'][j], d['_a'][j]) if '_v' in d else (0.0, 0.0)
                         self.ref[k] = val if val is not None else prev_k
             if self.gtraj:
                 t0, g0, g = self.gtraj

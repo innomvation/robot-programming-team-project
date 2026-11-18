@@ -12,7 +12,7 @@
 
 검사 (하나라도 어기면 실행 전에 거부, 이유는 result 의 why):
   관절 한계 (omx_ik.LIMITS = 실물 xacro, 출처는 omx_ik.py), 그리퍼 [gripper_min, gripper_open_max],
-  관절 최대 속도·가속 (아래 기본값 출처), 웨이포인트 사이 한 번에 너무 큰 점프, 팔 링크·그리퍼·카메라 브래킷이 바닥 또는 LIMO 몸통 보호 상자(limo_body.py)에 닿음
+  관절 최대 속도·가속 (아래 기본값 출처, 보간된 실제 min-jerk 궤적 기준. 자동 시간 구간은 넘으면 늘림), 웨이포인트 사이 한 번에 너무 큰 점프, 팔 링크·그리퍼·카메라 브래킷이 바닥 또는 LIMO 몸통 보호 상자(limo_body.py)에 닿음
   (FK, 웨이포인트와 그 사이 보간 경로 표본),
   끝 접기 구간 (마지막 웨이포인트 → fold_q) 도 같은 검사.
 """
@@ -33,8 +33,8 @@ ARM = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5']
 #   5프레임 평균 뒤 미분)의 관절 속도 99 백분위수 [1.72, 1.63, 1.72, 1.45, 1.17] rad/s, 가속 99 백분위수 [6.4, 8.8, 7.7, 6.4, 4.1] rad/s² 를 넘지 않게
 #   잡았다. 어깨 joint2 (ID12) 는 과부하 기록(11/02, 11/16)이 있어 더 낮게.
 DEFAULTS = {
-    'traj_vmax': [1.5, 1.2, 1.5, 1.5, 1.5],     # rad/s (joint1..5), speed_scale 를 곱한 뒤의 실제 궤적 속도로 검사
-    'traj_amax': [6.0, 5.0, 6.0, 6.0, 4.0],     # rad/s², 웨이포인트에서 속도가 바뀌는 양 / 앞뒤 구간 평균 시간 (처음·끝·그리퍼 단계 앞뒤는 정지)
+    'traj_vmax': [1.5, 1.2, 1.5, 1.5, 1.5],     # rad/s (joint1..5), speed_scale 를 곱한 뒤 보간된 실제 궤적(min-jerk)의 최대 속도로 검사
+    'traj_amax': [6.0, 5.0, 6.0, 6.0, 4.0],     # rad/s², 보간된 실제 궤적(min-jerk, 처음·끝·그리퍼 단계 앞뒤는 정지)의 최대 가속
     'traj_grip_vmax': 1.0,                      # rad/s, 시범 그리퍼 속도 99.9 백분위수 1.34
     'traj_max_step': [1.3, 1.3, 1.3, 1.3, 1.3],  # rad, 웨이포인트 한 구간(지금 자세 → 첫 웨이포인트 포함)의 관절별 최대 변화
     'traj_min_seg_s': 0.3,                      # 구간 최소 시간 (s, speed_scale 적용 뒤)
@@ -131,21 +131,126 @@ def check_segment(qa, qb, T, c, label, jump=True):
     return None
 
 
-def check_accel(segs, c):
-    """segs = [(qa, qb, T, stop_after)] 연속 구간. 처음은 정지에서, stop_after 이면 그 뒤 정지."""
-    am = [float(v) for v in c['traj_amax']]
-    prev_v, prev_T = [0.0] * 5, None
-    for k, (qa, qb, T, stop_after, label) in enumerate(segs):
-        v = [(b - a) / T for a, b in zip(qa, qb)]
-        checks = [('시작', prev_v, v, T / 2.0 if prev_T is None else (prev_T + T) / 2.0)]
-        if stop_after:
-            checks.append(('끝', v, [0.0] * 5, T / 2.0))
-        for which, v0, v1, dt in checks:
+# ------------------------------------------------------------------ 매끄러운 궤적 (min-jerk / 5차 다항식)
+# 위치만 넣은 JointTrajectory 는 JTC 가 '선형 보간'을 해서 웨이포인트마다 속도가 꺾인다:
+#   "Linear: Used, if only position is specified ... Discouraged because it yields trajectories with discontinuous velocities
+#    at the waypoints." / "Quintic: Used, if position, velocity and acceleration are specified ... continuity at the acceleration level."
+#   https://control.ros.org/jazzy/doc/ros2_controllers/joint_trajectory_controller/doc/trajectory.html (interpolation_method splines 기본)
+# 그래서 팔 묶음(멈춤 없이 이어지는 웨이포인트)마다 시작·끝은 속도·가속 0, 중간 웨이포인트 속도는 앞뒤 기울기가 같은 부호면 조화평균
+# (넘침 없음), 다르면 0, 가속은 0 으로 정하고 구간마다 5차 다항식(= 그 경계 조건의 jerk 최소 궤적; 경계가 0 이면 min-jerk)을 쓴다.
+# 데몬은 웨이포인트에 positions + velocities + accelerations 를 같이 보내므로 JTC 도 같은 5차 다항식으로 보간한다.
+# 속도·가속 한계와 바닥·몸통 검사는 이 실제 궤적을 촘촘히 뽑아서 한다.
+SMOOTH_DT = 0.01
+
+
+def _quintic(p0, v0, p1, v1, T):
+    """가속 0 경계의 5차 다항식 계수 [c0..c5] (위치 p(t) = sum c_k t^k)."""
+    h = p1 - p0
+    return [p0, v0, 0.0, (20 * h - (8 * v1 + 12 * v0) * T) / (2 * T ** 3), (-30 * h + (14 * v1 + 16 * v0) * T) / (2 * T ** 4),
+            (12 * h - 6 * (v1 + v0) * T) / (2 * T ** 5)]
+
+
+class Smooth:
+    """q0 (t=0, 정지) → qs[i] (times[i], 누적 s) 의 매끄러운 궤적. eval(t) = (q, v, a)."""
+
+    def __init__(self, q0, qs, times):
+        self.pts = [list(q0)] + [list(q) for q in qs]
+        self.t = [0.0] + [float(x) for x in times]
+        n = len(self.pts)
+        self.v = [[0.0] * 5 for _ in range(n)]
+        for i in range(1, n - 1):
             for j in range(5):
-                a = abs(v1[j] - v0[j]) / dt
-                if a > am[j] + 1e-9:
-                    return '%s %s: %s 가속 %.2f rad/s² > 한계 %.1f (t 를 늘리거나 중간 웨이포인트를 넣기)' % (label, which, ARM[j], a, am[j])
-        prev_v, prev_T = ([0.0] * 5, None) if stop_after else (v, T)
+                s1 = (self.pts[i][j] - self.pts[i - 1][j]) / (self.t[i] - self.t[i - 1])
+                s2 = (self.pts[i + 1][j] - self.pts[i][j]) / (self.t[i + 1] - self.t[i])
+                self.v[i][j] = 2 * s1 * s2 / (s1 + s2) if s1 * s2 > 0 else 0.0
+        self.c = [[_quintic(self.pts[i][j], self.v[i][j], self.pts[i + 1][j], self.v[i + 1][j], self.t[i + 1] - self.t[i])
+                   for j in range(5)] for i in range(n - 1)]
+
+    @property
+    def T(self):
+        return self.t[-1]
+
+    def eval(self, t):
+        t = min(max(t, 0.0), self.t[-1])
+        i = 0
+        while i < len(self.c) - 1 and t > self.t[i + 1]:
+            i += 1
+        x = t - self.t[i]
+        q, v, a = [], [], []
+        for c in self.c[i]:
+            q.append(c[0] + x * (c[1] + x * (c[2] + x * (c[3] + x * (c[4] + x * c[5])))))
+            v.append(c[1] + x * (2 * c[2] + x * (3 * c[3] + x * (4 * c[4] + x * 5 * c[5]))))
+            a.append(2 * c[2] + x * (6 * c[3] + x * (12 * c[4] + x * 20 * c[5])))
+        return q, v, a
+
+    def points(self):
+        """웨이포인트 (times, velocities, accelerations) — JointTrajectoryPoint 에 넣을 값."""
+        return self.t[1:], [list(v) for v in self.v[1:]], [[0.0] * 5 for _ in self.v[1:]]
+
+    def peaks(self, dt=SMOOTH_DT):
+        """관절별 최대 |속도|, |가속| 과 그 시각."""
+        vm, am, tv, ta = [0.0] * 5, [0.0] * 5, [0.0] * 5, [0.0] * 5
+        n = max(1, int(math.ceil(self.T / dt)))
+        for k in range(n + 1):
+            t = self.T * k / n
+            _, v, a = self.eval(t)
+            for j in range(5):
+                if abs(v[j]) > vm[j]:
+                    vm[j], tv[j] = abs(v[j]), t
+                if abs(a[j]) > am[j]:
+                    am[j], ta[j] = abs(a[j]), t
+        return vm, am, tv, ta
+
+
+def smooth_limits_bad(sm, c, labels=None):
+    vmax, amax = [float(v) for v in c['traj_vmax']], [float(v) for v in c['traj_amax']]
+    vm, am, tv, ta = sm.peaks()
+
+    def where(t):
+        if not labels:
+            return '%.2f s' % t
+        k = next((i for i, x in enumerate(sm.t[1:]) if t <= x + 1e-9), len(labels) - 1)
+        return '%s 쪽 %.2f s' % (labels[k], t)
+    for j in range(5):
+        if vm[j] > vmax[j] + 1e-6:
+            return '%s 속도 %.2f rad/s > 한계 %.2f (보간된 실제 궤적 %s, t 를 늘리거나 speed_scale 을 줄이기)' % (ARM[j], vm[j], vmax[j], where(tv[j]))
+        if am[j] > amax[j] + 1e-6:
+            return '%s 가속 %.2f rad/s² > 한계 %.1f (보간된 실제 궤적 %s, t 를 늘리거나 중간 웨이포인트를 넣기)' % (ARM[j], am[j], amax[j], where(ta[j]))
+    return None
+
+
+def fit_smooth(q0, qs, times, auto, c, labels=None, stretch=1.1, tries=25):
+    """매끄러운 궤적을 만들고 속도·가속 한계를 본다. 넘으면 자동 시간 구간(auto[i] True)만 stretch 배씩 늘려 다시
+    (사람이 t 를 준 구간은 그대로). 반환 (Smooth, times). 끝까지 넘으면 TrajRefused."""
+    seg = [b - a for a, b in zip([0.0] + list(times[:-1]), times)]
+    for _ in range(tries):
+        tt, acc_t = [], 0.0
+        for d in seg:
+            acc_t += d
+            tt.append(acc_t)
+        sm = Smooth(q0, qs, tt)
+        bad = smooth_limits_bad(sm, c, labels)
+        if not bad:
+            return sm, tt
+        if not any(auto):
+            break
+        seg = [d * stretch if a else d for d, a in zip(seg, auto)]
+    raise TrajRefused(bad)
+
+
+def smooth_path_bad(sm, c, label):
+    """보간된 실제 궤적 위를 관절 변화 traj_path_step 이하 간격으로 바닥·몸통 검사."""
+    step = float(c['traj_path_step'])
+    for i in range(len(sm.t) - 1):
+        d = max(abs(b - a) for a, b in zip(sm.pts[i], sm.pts[i + 1]))
+        n = max(int(c['traj_path_samples']), int(math.ceil(d * 1.3 / step)))   # 5차 다항식은 직선보다 조금 더 돌 수 있어 1.3 배
+        for k in range(1, n + 1):
+            t = sm.t[i] + (sm.t[i + 1] - sm.t[i]) * k / float(n + 1)
+            q, _, _ = sm.eval(t)
+            bad = check_limits(q) or pose_bad(q, c)
+            if bad:
+                lab = label[i] if isinstance(label, list) else label
+                return '%s 보간 경로 (%.2f s): %s' % (lab, t, bad)
     return None
 
 
@@ -251,7 +356,6 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
     q_prev = [float(v) for v in q_now] if q_now is not None else None
     steps = []     # [{'kind': 'arm', 'qs', 'times', 'labels'} | {'kind': 'grip', 'g', 'T', 'closing'} | {'kind': 'wait', 's'}]
     run = None     # 진행 중인 팔 묶음 (그리퍼·wait 이 없는 연속 웨이포인트 = 궤적 하나)
-    acc = []       # 가속 검사용 구간
     out_wps = []
     for i, w in enumerate(wps):
         label = '웨이포인트 %d%s' % (i + 1, (' (%s)' % w['tag']) if w.get('tag') else '')
@@ -278,16 +382,17 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
                         raise TrajRefused('%s: 구간 시간 %.2f s < 최소 %.2f s' % (label, T, float(c['traj_min_seg_s'])))
                 else:
                     T = seg_time_auto(q_prev, q, c) / ss
+                auto = w.get('t') is None
                 bad = check_segment(q_prev, q, T, c, label)
                 if bad:
                     raise TrajRefused(bad)
                 if run is None:
-                    run = {'kind': 'arm', 'qs': [], 'times': [], 'labels': [], 'q0': list(q_prev)}
+                    run = {'kind': 'arm', 'qs': [], 'times': [], 'labels': [], 'q0': list(q_prev), 'auto': []}
                     steps.append(run)
                 run['qs'].append(q)
                 run['times'].append((run['times'][-1] if run['times'] else 0.0) + T)
                 run['labels'].append(label)
-                acc.append([q_prev, q, T, False, label])
+                run['auto'].append(auto)
             q_prev = q
         g = w.get('g')
         stop_here = False
@@ -317,8 +422,6 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
             steps.append({'kind': 'wait', 's': s, 'label': label})
             run = None
             stop_here = True
-        if stop_here and acc:
-            acc[-1][3] = True
         out_wps.append(w)
     if not any(s['kind'] == 'arm' for s in steps) and q_now is not None and not any(s['kind'] == 'grip' for s in steps):
         raise TrajRefused('할 동작이 없음')
@@ -332,11 +435,25 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
             if bad:
                 raise TrajRefused(bad + ' — 접은 자세로 가는 웨이포인트를 끝에 직접 넣기')
             fold = {'q': fq, 'T': Tf}
-        if acc:
-            acc[-1][3] = True
-        bad = check_accel([tuple(a) for a in acc], c)
+    # 매끄러운 궤적 (팔 묶음마다 정지 → 정지): 속도·가속 한계 (자동 시간 구간은 늘려서 맞춤), 보간 경로 바닥·몸통 검사
+    for st in steps:
+        if st['kind'] != 'arm':
+            continue
+        sm, st['times'] = fit_smooth(st['q0'], st['qs'], st['times'], st['auto'], c, st['labels'])
+        bad = smooth_path_bad(sm, c, st['labels'])
         if bad:
             raise TrajRefused(bad)
+        st['smooth'] = sm
+        _, st['vels'], st['accs'] = sm.points()
+    if fold:
+        try:
+            sm, tt = fit_smooth(q_prev, [fq], [fold['T']], [True], c, ['끝 접기'])
+        except TrajRefused as e:
+            raise TrajRefused('끝 접기 (마지막 → 접은 자세): %s' % e)
+        bad = smooth_path_bad(sm, c, '끝 접기 (마지막 → 접은 자세)')
+        if bad:
+            raise TrajRefused(bad + ' — 접은 자세로 가는 웨이포인트를 끝에 직접 넣기')
+        fold.update(T=tt[0], smooth=sm, vels=sm.points()[1], accs=sm.points()[2])
     est = sum(s['times'][-1] if s['kind'] == 'arm' else s.get('T', s.get('s', 0.0)) for s in steps)
     est += (hold_s if end == 'hold' else 0.0) + (fold['T'] if fold else 0.0)
     obj = get('object')
@@ -378,6 +495,18 @@ def reverse_path(passed, q_now, start_q, fold_q, c):
             qs.append(fq)
             ts.append(T)
     return qs, ts, warn
+
+
+def smooth_for(q0, qs, ts, c):
+    """데몬이 스스로 만드는 길(거꾸로 접기 등, 구간 시간 ts)을 매끄러운 궤적으로: (누적 times, vels, accs, Smooth).
+    한계를 넘으면 시간을 늘린다 (모두 자동 시간). 끝까지 안 되면 TrajRefused."""
+    tt, acc_t = [], 0.0
+    for d in ts:
+        acc_t += d
+        tt.append(acc_t)
+    sm, tt = fit_smooth(q0, qs, tt, [True] * len(qs), c)
+    _, v, a = sm.points()
+    return tt, v, a, sm
 
 
 def check_all_presets(fold_q, c, gripper_open_max=0.70):

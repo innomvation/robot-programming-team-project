@@ -409,13 +409,17 @@ class ArmDaemon:
         return r
 
     # ------------------------------------------------------------------ 보내기
-    def _traj(self, names, points, times):
+    def _traj(self, names, points, times, vels=None, accs=None):
+        """vels/accs 가 있으면 JTC 가 5차 다항식으로 보간한다 (없으면 선형 = 웨이포인트에서 속도 꺾임, arm_traj.py '매끄러운 궤적')."""
         from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
         msg = JointTrajectory()
         msg.joint_names = list(names)
-        for q, t in zip(points, times):
+        for k, (q, t) in enumerate(zip(points, times)):
             p = JointTrajectoryPoint()
             p.positions = [float(v) for v in q]
+            if vels is not None:
+                p.velocities = [float(v) for v in vels[k]]
+                p.accelerations = [float(v) for v in accs[k]]
             p.time_from_start.sec = int(t)
             p.time_from_start.nanosec = int(round((t - int(t)) * 1e9))
             msg.points.append(p)
@@ -442,21 +446,35 @@ class ArmDaemon:
                  '(물건을 쥔 채 데몬을 켰다면 쥔 힘이 풀린다 → G 로 닫기 명령을 다시 줄 것)' % g)
         return g
 
-    def _arm_traj(self, qs, times, q_now=None):
+    def _arm_traj(self, qs, times, q_now=None, smooth=None):
         """팔 궤적. arm_joint 방식이면 gripper_joint_1 = 기억한 그리퍼 목표를 모든 포인트에 넣는다.
         JTC(interpolate_from_desired_state: false = follower_ai 설정)는 새 궤적을 '실제 값'에서 시작하므로, 막힌 그리퍼
         (실제 0.40)는 첫 포인트까지 실제 값 → 목표로 천천히 다시 닫힌다 (그동안 쥐는 힘이 약함). 그래서 첫 포인트가
         grip_hold_ramp_s 보다 늦으면 그 시각에 포인트를 하나 더 넣는다: 팔은 원래 직선 보간 위의 값(경로 그대로), 그리퍼는 목표."""
+        vels = accs = None
+        if smooth is not None:      # smooth = (Smooth, 시간 배수): 웨이포인트 속도·가속도 같이 (5차 다항식 보간)
+            sm, k = smooth
+            vels = [[v / k for v in sm.eval(t / k)[1]] for t in times]
+            accs = [[a / (k * k) for a in sm.eval(t / k)[2]] for t in times]
         g = self.grip_hold_value()
         if g is None:
-            return self._traj(ARM, qs, times), None
+            return self._traj(ARM, qs, times, vels, accs), None
         qs, times = [list(q) for q in qs], list(times)
         t_pre = float(self.d['grip_hold_ramp_s'])
         if q_now is not None and t_pre > 0 and times[0] > t_pre * 1.5:
-            a = t_pre / times[0]
-            qs.insert(0, [c + (q0 - c) * a for c, q0 in zip(q_now, qs[0])])
+            if smooth is not None:   # 팔은 매끄러운 궤적 위의 그 시각 값 (경로 그대로)
+                q_i, v_i, a_i = sm.eval(t_pre / k)
+                qs.insert(0, q_i)
+                vels.insert(0, [v / k for v in v_i])
+                accs.insert(0, [a / (k * k) for a in a_i])
+            else:
+                a = t_pre / times[0]
+                qs.insert(0, [c + (q0 - c) * a for c, q0 in zip(q_now, qs[0])])
             times.insert(0, t_pre)
-        return self._traj(ARM + [GRIP], [q + [g] for q in qs], times), g
+        if vels is not None:
+            vels = [v + [0.0] for v in vels]
+            accs = [a + [0.0] for a in accs]
+        return self._traj(ARM + [GRIP], [q + [g] for q in qs], times, vels, accs), g
 
     def _publish(self, msg):
         """취소된 뒤에는 보내지 않는다 (stop 이 보낸 유지 궤적을 덮어쓰지 않게)."""
@@ -641,7 +659,7 @@ class ArmDaemon:
             if self.cancel.is_set():
                 r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
             elif st['kind'] == 'arm':
-                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol}
+                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol, 'smooth': st.get('smooth')}
                 r['labels'] = st['labels']
                 self._step_arm(a, 1.0, r, conn)
                 if r['ok']:
@@ -721,17 +739,22 @@ class ArmDaemon:
                 info.update(done=True, why='움직일 것 없음')
                 return info
         info.update(path='direct' if not failed else 'reverse', points=len(qs), warn=warn)
-        times, acc = [], 0.0
-        for t in ts:
-            acc += t
-            times.append(acc)
+        # 매끄러운 궤적 (지금 자세에서 정지 → 정지). 한계를 넘으면 시간을 늘린다
+        try:
+            times, _, _, sm = arm_traj.smooth_for(q, qs, ts, self.tc)
+        except arm_traj.TrajRefused as e:
+            self.log('  접기 매끄러운 궤적 실패 (%s) → 위치만 보냄' % e)
+            sm, times, acc = None, [], 0.0
+            for t in ts:
+                acc += t
+                times.append(acc)
         with self.pub_lock:
             self.cancel.clear()
             self.cancel_why = ''
         self.folding = True
         r = {'op': 'A'}
         self.log('  접기 (%s, %d 점, %.1f s)%s' % (info['path'], len(qs), times[-1], ' - ' + warn if warn else ''))
-        self._step_arm({'op': 'A', 't': times[-1], 'times': times, 'qs': qs, 'tol': list(self.tol)}, 1.0, r, None)
+        self._step_arm({'op': 'A', 't': times[-1], 'times': times, 'qs': qs, 'tol': list(self.tol), 'smooth': sm}, 1.0, r, None)
         self.folding = False
         info.update(done=bool(r.get('ok')) and warn is None, ok=bool(r.get('ok')), t_s=round(times[-1], 2),
                     why=r.get('why', '') or (warn or ''))
@@ -842,7 +865,7 @@ class ArmDaemon:
             r.update(ok=True, arrived=None, dry=True)
             return
         q_now, _, _, _ = self.state()
-        msg, g_hold = self._arm_traj(qs, times, q_now)
+        msg, g_hold = self._arm_traj(qs, times, q_now, (st['smooth'], scale) if st.get('smooth') is not None else None)
         if g_hold is not None:
             r['grip_hold'] = round(g_hold, 4)
         if not self._publish(msg):

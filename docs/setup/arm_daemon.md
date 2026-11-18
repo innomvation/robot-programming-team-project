@@ -348,7 +348,7 @@ docker exec -e RB_RMW=rmw_fastrtps_cpp -e RB_DOMAIN=0 physical_ai_server bash /r
 | 관절 한계 | joint1 ±2.6047, joint2 -1.6843~1.6582, joint3 -1.5708~1.6751, joint4 -1.8224~1.5217, joint5 -3.1416~3.1401 | `omx_ik.LIMITS` = 실물 `omx_f.ros2_control.xacro` Min/Max Position Limit (11-02 수정: ID11 353~3743, ID12 min 950, ID14 860~3040), limo_omx_teleop.md |
 | 그리퍼 | -0.15 ~ 0.70 | 최대 = robot_io `gripper_open_max`; 최소 = 리더 그리퍼 offset -0.15 (텔레오퍼레이션에서 팔로워가 받는 가장 닫힌 명령), 시범 action 최소 -0.142 |
 | 관절 속도 | [1.5, 1.2, 1.5, 1.5, 1.5] rad/s | 실물 설정에는 쓸 만한 한계가 없다 (URDF velocity 4.8 = 모든 관절 같은 자리 표시 값, xacro Drive Mode 4 = 시간 기반 프로파일이라 Profile Velocity 50 은 '50 ms 안에'). 그래서 실물 시범 182개(컵 51·접시 58·수저 99, follower state)의 속도 99 백분위수 [1.72, 1.63, 1.72, 1.45, 1.17] 이하로, 어깨(ID12 과부하 기록)는 더 낮게 |
-| 관절 가속 | [6, 5, 6, 6, 4] rad/s² | 같은 시범의 가속 99 백분위수 [6.4, 8.8, 7.7, 6.4, 4.1] 이하. 웨이포인트에서 속도가 바뀌는 양 / 앞뒤 구간 평균 시간, 처음·끝·그리퍼 단계 앞뒤는 정지로 봄 |
+| 관절 가속 | [6, 5, 6, 6, 4] rad/s² | 같은 시범의 가속 99 백분위수 [6.4, 8.8, 7.7, 6.4, 4.1] 이하. 속도·가속 모두 **보간된 실제 궤적(min-jerk, 아래)** 을 0.01 s 마다 뽑아 검사. t 를 안 준 구간은 넘으면 10 % 씩 늘려 맞추고, t 를 준 구간은 거부 |
 | 한 번의 점프 | 관절마다 1.3 rad / 구간 (지금 자세 → 첫 웨이포인트 포함) | 오타·엉뚱한 값 방지. 큰 이동은 중간 웨이포인트를 넣는다 |
 | 바닥 | 팔 점 z ≥ 바닥 + 3 cm (링크는 반지름 뺀 겉면) | 바닥 = 기준점 아래 0.145 (environment.yaml) |
 | 팔 모양 | 링크 캡슐 (위팔 반지름 2.2 cm, 아래팔·손목 2.0 cm, 2 cm 간격 점) + 그리퍼 몸통·손가락(최대 벌림) 상자 모서리 + 손끝 + 손목 카메라 브래킷 17점 | `scripts/arm_geom.py` (link5 프레임까지 회전 행렬 FK) · `scripts/limo_body.py`. 브래킷 연장 = environment.yaml `robot.camera_bracket_extension` 0.05 (실측 확인 필요) |
@@ -356,6 +356,14 @@ docker exec -e RB_RMW=rmw_fastrtps_cpp -e RB_DOMAIN=0 physical_ai_server bash /r
 | 경로 | 웨이포인트뿐 아니라 사이 보간 경로도 관절 변화 0.05 rad 마다 (최소 8점) 팔 전체 검사 | 끝 접기 구간도 같은 검사 (통과 못 하면 접는 웨이포인트를 직접 넣으라고 거부) |
 | 경보·잠금·상태 | run 과 같음 (온도 45 °C·하드웨어 오류 비트면 거부) | 9-4, 5절 |
 | `hold_s` ≤ 10, `wait` ≤ 10, 웨이포인트 ≤ 60, `dx`·`dz` ≤ ±5 cm | | |
+
+**매끄러운 궤적 (min-jerk, 11/18)**: 예전에는 웨이포인트 위치만 보냈다. JTC 는 위치만 있으면 **선형 보간**이라 웨이포인트에서 속도가 꺾인다
+([문서](https://control.ros.org/jazzy/doc/ros2_controllers/joint_trajectory_controller/doc/trajectory.html): "Linear: Used, if only position is specified …
+Discouraged because it yields trajectories with discontinuous velocities at the waypoints"). 미리 만든 시퀀스 8개에서 그 꺾임은 최대 1.01 rad/s 였다 (시험 14m).
+그래서 팔 묶음(그리퍼·wait 없이 이어지는 웨이포인트)마다 시작·끝 속도·가속 0, 중간 웨이포인트 속도 = 앞뒤 기울기의 조화평균(부호가 다르면 0),
+가속 0 으로 정하고 구간마다 5차 다항식(경계가 0 이면 min-jerk)을 쓴다. 웨이포인트에 positions + velocities + accelerations 를 같이 보내므로
+JTC 도 같은 5차 다항식으로 보간한다 (같은 문서 "Quintic"). 데몬이 스스로 접는 길(끝 접기·거꾸로 접기)도 같다.
+그 결과 시퀀스 예상 시간은 속도 1.0 에서 0.2~3.4 s 늘었다 (자동 시간 구간을 한계에 맞춰 늘림). 실물 follower JTC 의 `interpolation_method` 가 기본 `splines` 인지는 확인 필요.
 
 **멈춤·경보·실패 뒤 접기**: 실행 중 `/ts/arm/stop` (또는 소켓 stop, 클라이언트 끊김, 시간 제한, 온도/오류 경보, 도착 실패) → 그 자리 유지 궤적으로 **즉시 멈춤**
 (`code 4`/`3`) → 0.5 s 뒤 **지나온 웨이포인트를 거꾸로** (이미 검사한 구간의 역방향) → 시작 자세 → 접은 자세로 천천히 (속도 한계 × 0.5) 접는다.

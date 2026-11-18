@@ -10,7 +10,7 @@ usage (ROS 2 Jazzy 를 source 한 셸에서):
       12 ROS 입구 (/ts/arm/run·stop·result·status: 성공, 접은 자세 경고, busy 거부, stop, 시간 제한 stop, 상한 거부, ros2 topic pub) ·
       13 온도/오류 경보 (/dynamic_joint_states 흉내: 모름이면 안 막음, 45 C 넘으면 거부·실행 중 stop, 식으면 풀림, 오류 비트) ·
       14 traj 관절값 목록 따라가기 (시퀀스 파일 검증, 한계·그리퍼·점프·속도·바닥/몸통 거부, 미리 만든 시퀀스 실행·잡음 판정,
-         몸통 관통 경로 거부(14l), 빈손 판정, stop → 접기, stop 두 번 → 그 자리, 경보 중 거부·실행 중 경보 → 접기, hold 자동 접기, ROS /ts/arm/traj·시간 제한 → 접기,
+         몸통 관통 경로 거부(14l), min-jerk 궤적(14m), 빈손 판정, stop → 접기, stop 두 번 → 그 자리, 경보 중 거부·실행 중 경보 → 접기, hold 자동 접기, ROS /ts/arm/traj·시간 제한 → 접기,
          녹화 → LeRobot v2.1 변환)
 가짜 팔은 JTC 처럼 궤적에 없는 관절을 받은 순간의 명령값으로 채운다 (fake_arm_controller.py 머리말의 근거 링크).
 프로세스는 이 스크립트가 띄운 것만 PID 로 끈다.
@@ -668,10 +668,43 @@ def traj_tests():
           isinstance(r_ok, dict) and r['code'] == 2 and '중간' in why(r) and 'LIMO 몸통 보호 상자' in why(r) and rx() == n0,
           '앞 두 개만: %s / 셋: %s' % ('OK' if isinstance(r_ok, dict) else r_ok, why(r)[:120]))
 
+    # 14m 매끄러운 궤적 (min-jerk / 5차 다항식). 계산: 위치만 보내면 JTC 선형 보간이라 웨이포인트에서 속도가 꺾임 → 얼마나 꺾였는지,
+    # 새 궤적은 묶음 시작·끝 속도·가속 0, 웨이포인트에서 속도 연속, 보간된 실제 궤적의 최대 속도·가속이 한계 안인지
+    kink_lin, worst, bad_m = 0.0, [0.0, 0.0], []
+    for name in names:
+        p = arm_traj.plan({'preset': name}, FOLD, 0.55, FOLD, c, 0.70)
+        for st in [x for x in p['steps'] if x['kind'] == 'arm']:
+            sm = st['smooth']
+            pts, tt = [st['q0']] + st['qs'], [0.0] + st['times']
+            sl = [[(b[j] - a[j]) / (t1 - t0) for j in range(5)] for a, b, t0, t1 in zip(pts, pts[1:], tt, tt[1:])]
+            sl = [[0.0] * 5] + sl + [[0.0] * 5]
+            kink_lin = max(kink_lin, max(abs(b[j] - a[j]) for a, b in zip(sl, sl[1:]) for j in range(5)))
+            for t in tt[1:-1]:
+                v0, v1 = sm.eval(t - 1e-6)[1], sm.eval(t + 1e-6)[1]
+                if max(abs(x - y) for x, y in zip(v0, v1)) > 1e-3:
+                    bad_m.append((name, '속도 끊김', t))
+            for t in (0.0, sm.T):
+                _, v, a = sm.eval(t)
+                if max(map(abs, v + a)) > 1e-9:
+                    bad_m.append((name, '끝 속도·가속 0 아님', t))
+            vm, am, _, _ = sm.peaks()
+            worst = [max(worst[0], max(x / float(y) for x, y in zip(vm, c['traj_vmax']))),
+                     max(worst[1], max(x / float(y) for x, y in zip(am, c['traj_amax'])))]
+    check('14m min-jerk 궤적 (시퀀스 %d 개): 묶음 시작·끝 속도·가속 0, 웨이포인트 속도 연속, 실제 궤적 최대 속도·가속 ≤ 한계' % len(names),
+          not bad_m and worst[0] <= 1.0 + 1e-6 and worst[1] <= 1.0 + 1e-6,
+          '위치만(선형)이면 웨이포인트 속도 꺾임 최대 %.2f rad/s → 새 궤적 0. 한계 대비 최대 속도 %.0f%%, 가속 %.0f%% %s' % (
+              kink_lin, worst[0] * 100, worst[1] * 100, bad_m[:2] if bad_m else ''))
+    report['14m'] = {'linear_kink_max_rad_s': round(kink_lin, 3), 'peak_v_ratio': round(worst[0], 3), 'peak_a_ratio': round(worst[1], 3)}
+
     # 14c 미리 만든 시퀀스 (컵 2, 쥐고 들기까지) → 잡음 true, 끝은 접기
     t0 = time.monotonic()
+    n_c = rx()
     r = treq({'preset': 'cup_2', 'until': 'lift'})
     j = [x for x in r.get('judgements', []) if '닫은 뒤' in x['at']]
+    q5 = [ln for ln in open(os.path.join(LOG, 'fake.log')) if ln.startswith('RX ')][n_c:]
+    q5 = [ln for ln in q5 if "'joint1'" in ln]      # 팔 궤적만 (그리퍼만 보내는 G 는 위치만)
+    check('14m2 데몬이 보낸 팔 궤적에 velocities·accelerations 가 들어감 (가짜 팔이 5차 다항식으로 따라감)',
+          q5 and all('quintic=1' in ln for ln in q5), (q5[-1].strip()[-60:] if q5 else '없음'))
     check('14c 시퀀스 cup_2 (until lift) 실행 → 닫은 뒤 holding_object true (그리퍼 0.42), 끝 접은 자세',
           r['ok'] and j and j[-1]['holding_object'] is True and r['holding_object'] is True and r['fold']['done']
           and near_fold(r['q']), '%.1f s (예상 %.1f), 판정 %s, 접기 %s' % (
