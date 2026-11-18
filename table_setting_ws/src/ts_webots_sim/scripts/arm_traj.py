@@ -335,8 +335,8 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
     if len(wps) > int(c['traj_max_waypoints']):
         raise TrajRefused('웨이포인트 %d 개 > 최대 %d' % (len(wps), int(c['traj_max_waypoints'])))
     get = lambda k, d=None: req.get(k) if req.get(k) is not None else (base.get(k) if base.get(k) is not None else d)  # noqa: E731
-    if req.get('body_margin') is not None:      # 사람이 손으로 잡아 닿지 않는 것을 보여 준 자세 (11/18 리드 옆 잡기): 이 요청만 몸통 여유를 줄인다. 0.5 cm 밑으로는 안 됨
-        c = dict(c, traj_body_margin=max(0.005, min(float(c['traj_body_margin']), float(req['body_margin']))))
+    if req.get('body_margin') is not None:      # 사람이 손으로 잡아 닿지 않는 것을 보여 준 자세 (11/18 리드 옆 잡기): 이 요청만 몸통 여유를 줄인다. 0 (링크 반지름만) 밑으로는 안 됨
+        c = dict(c, traj_body_margin=max(0.0, min(float(c['traj_body_margin']), float(req['body_margin']))))
     try:
         ss = float(get('speed_scale', 1.0))
         dx, dz = float(req.get('dx') or 0.0), float(req.get('dz') or 0.0)
