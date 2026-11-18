@@ -449,11 +449,12 @@ class ArmDaemon:
                  '(물건을 쥔 채 데몬을 켰다면 쥔 힘이 풀린다 → G 로 닫기 명령을 다시 줄 것)' % g)
         return g
 
-    def _arm_traj(self, qs, times, q_now=None, smooth=None):
+    def _arm_traj(self, qs, times, q_now=None, smooth=None, gs=None):
         """팔 궤적. arm_joint 방식이면 gripper_joint_1 = 기억한 그리퍼 목표를 모든 포인트에 넣는다.
         JTC(interpolate_from_desired_state: false = follower_ai 설정)는 새 궤적을 '실제 값'에서 시작하므로, 막힌 그리퍼
         (실제 0.40)는 첫 포인트까지 실제 값 → 목표로 천천히 다시 닫힌다 (그동안 쥐는 힘이 약함). 그래서 첫 포인트가
-        grip_hold_ramp_s 보다 늦으면 그 시각에 포인트를 하나 더 넣는다: 팔은 원래 직선 보간 위의 값(경로 그대로), 그리퍼는 목표."""
+        grip_hold_ramp_s 보다 늦으면 그 시각에 포인트를 하나 더 넣는다: 팔은 원래 직선 보간 위의 값(경로 그대로), 그리퍼는 목표.
+        gs: 포인트마다 새 그리퍼 목표 (None = 앞 값 유지). 계획의 g_move (빈손일 때 움직이며 열기, 11/19) — 그 포인트에 닿을 때 열려 있다."""
         vels = accs = None
         if smooth is not None:      # smooth = (Smooth, 시간 배수): 웨이포인트 속도·가속도 같이 (5차 다항식 보간)
             sm, k = smooth
@@ -474,10 +475,16 @@ class ArmDaemon:
                 a = t_pre / times[0]
                 qs.insert(0, [c + (q0 - c) * a for c, q0 in zip(q_now, qs[0])])
             times.insert(0, t_pre)
+        gv, cur = [], g
+        pre = len(qs) - len(gs) if gs else 0      # 앞에 넣은 유지 포인트 (그리퍼는 지금 목표 그대로)
+        for k in range(len(qs)):
+            if gs and k >= pre and gs[k - pre] is not None:
+                cur = float(gs[k - pre])
+            gv.append(cur)
         if vels is not None:
             vels = [v + [0.0] for v in vels]
             accs = [a + [0.0] for a in accs]
-        return self._traj(ARM + [GRIP], [q + [g] for q in qs], times, vels, accs), g
+        return self._traj(ARM + [GRIP], [q + [x] for q, x in zip(qs, gv)], times, vels, accs), gv[-1]
 
     def _publish(self, msg):
         """취소된 뒤에는 보내지 않는다 (stop 이 보낸 유지 궤적을 덮어쓰지 않게)."""
@@ -662,7 +669,10 @@ class ArmDaemon:
             if self.cancel.is_set():
                 r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
             elif st['kind'] == 'arm':
-                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol, 'smooth': st.get('smooth')}
+                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol, 'smooth': st.get('smooth'),
+                     'gs': st.get('gs') if any(g is not None for g in st.get('gs') or []) else None}
+                if st.get('blend_off'):
+                    r['blend_off'] = st['blend_off'][:120]
                 r['labels'] = st['labels']
                 self._step_arm(a, 1.0, r, conn)
                 if r['ok']:
@@ -905,13 +915,27 @@ class ArmDaemon:
             self.log('  [DRY] arm %s %d 포인트 %.2f s -> %s (안 보냄)' % (self.arm_topic, len(qs), T, goal))
             r.update(ok=True, arrived=None, dry=True)
             return
+        gs = st.get('gs')
+        g_new = next((g for g in reversed(gs) if g is not None), None) if gs else None
+        if g_new is not None and self.grip_kind != 'arm_joint':
+            # 그리퍼가 팔 궤적 밖 (action·forward 방식, 시뮬): 움직이며 열 수 없어 먼저 연다 (빈손일 때만 계획이 g_move 를 받으므로 안전)
+            rg = {}
+            self._step_grip({'g': g_new, 'ramp': 0.3, 'from': None}, rg, conn)
+            r['grip_first'] = {k: rg.get(k) for k in ('ok', 'why')}
+            if not rg.get('ok'):
+                r.update(ok=False, why='움직이기 전 그리퍼 열기 실패: %s' % rg.get('why', ''))
+                return
+            gs = None
         q_now, _, _, _ = self.state()
-        msg, g_hold = self._arm_traj(qs, times, q_now, (st['smooth'], scale) if st.get('smooth') is not None else None)
+        msg, g_hold = self._arm_traj(qs, times, q_now, (st['smooth'], scale) if st.get('smooth') is not None else None, gs)
         if g_hold is not None:
             r['grip_hold'] = round(g_hold, 4)
         if not self._publish(msg):
             r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
             return
+        if gs and g_new is not None:
+            self.grip_goal = g_new   # 이후 팔 궤적·멈춤(hold)이 연 값을 이어 보낸다
+            r['grip_move'] = round(g_new, 4)
         t0 = time.monotonic()
         st['t_sent'] = t0
         settle = float(self.d['settle_s'])

@@ -22,6 +22,9 @@ TOL = [0.12, 0.15, 0.12, 0.2, 0.15]
 # 어깨(12번)를 뒤로 끝까지 젖히고 팔꿈치(13번)를 접은 채로 11번을 돌린다. 14번은 이 자세에서 자유 (읽은 값을 쓴다).
 # joint2 는 읽은 값 -1.755 가 코드 한계(-1.68)를 넘어 한계 안쪽 -1.62 를 쓴다 (약 8도 덜 젖힘: -1.66 은 팔이 처져 실제 값이 한계에 걸쳤다, 확인 필요).
 TURN = [-1.62, 1.063, 0.531]
+# 꺾인 곳 둥글게 하는 비율 (arm_traj.blend_corners). '모양 바꾸기 → 회전 → 모양 바꾸기' 처럼 관절이 차례로 움직이는 옮기는 길에만 준다.
+# 물체 쪽으로 내려가는 high·pre·down·grasp 는 사람이 정한 길 그대로 지나가야 해서 주지 않는다 (11/18: 뒤로 덜 빠져 컵을 쳤다).
+BLEND = 0.3
 
 
 def subdivide(wps, max_step=1.0):
@@ -90,9 +93,14 @@ def _bare(w, tag=None):
     return {'q': [float(v) for v in w['q']], 'tag': tag or w.get('tag')}
 
 
+def _via(w, tag=None):
+    """옮기는 길의 점: 멈추지 않고 둥글게 지나간다 (11/19 리드 '조금 가다 멈추고')."""
+    return dict(_bare(w, tag), blend=BLEND)
+
+
 def _back(approach):
     """접근을 거꾸로 (high 는 빼고): 든 높이로 올라와 든 기본 자세까지."""
-    return [_bare(w) for w in reversed(approach[:-1])]
+    return [_via(w) for w in reversed(approach[:-1])]
 
 
 def _shift(wps, dx, dj1, tags):
@@ -109,7 +117,7 @@ def _clean(wps):
     out = []
     for w in wps:
         o = {'q': [round(float(v), 4) for v in w['q']], 'tag': w.get('tag')}
-        o.update({k: w[k] for k in ('g', 't', 'grip_t', 'wait', 'check') if k in w})
+        o.update({k: w[k] for k in ('g', 't', 'grip_t', 'wait', 'check', 'g_move', 'blend') if k in w})
         out.append(o)
     return subdivide(elbow_first(out))
 
@@ -133,8 +141,8 @@ def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None, name='plate_1', dq3=0.0,
         jx, jy = omx_ik.J1[0], omx_ik.J1_Y
         rr, aa = math.hypot(x - jx, y - jy) + (dx - float(ref_u[0])), math.atan2(y - jy, x - jx) + (dj1 - float(ref_u[1]))
         q = list(omx_ik.ik_q5(jx + rr * math.cos(aa), jy + rr * math.sin(aa), z, qr[4], pitch))
-    hi = {'q': q, 'tag': 'high_c', 'g': open_g}
-    pre = [_bare(w) for w in approach[:-1]]
+    hi = {'q': q, 'tag': 'high_c', 'g': open_g, 'g_move': True}   # 빈손: 가는 동안 그리퍼를 연다 (따로 멈춰 열지 않음)
+    pre = [_via(w) for w in approach[:-1]]
     base = {'id': rid, 'speed_scale': speed, 'object': p.get('object', 'plate'), 'tol': TOL, 'timeout_s': 60}
     if chain is None:
         return dict(base, waypoints=_clean(pre + [dict(hi, wait=wait)]), end='fold')
@@ -151,7 +159,7 @@ def grasp(rid, name, dx, dj1, mode='lift', put_dx=None, put_dj1=None, from_high=
     put_dj1 = dj1 if put_dj1 is None else put_dj1
     hi = approach[-1]
     og = 0.55 if open_g is None else float(open_g)
-    seq = [] if from_high else [_bare(w) for w in approach[:-1]] + _shift([dict(_bare(hi), g=og)], 0.0, dj1, ('high',))
+    seq = [] if from_high else [_via(w) for w in approach[:-1]] + _shift([dict(_bare(hi), g=og, g_move=True)], 0.0, dj1, ('high',))
     seq += _shift([copy.deepcopy(pre), copy.deepcopy(gr), copy.deepcopy(lift)], dx, dj1, ('pre', 'grasp', 'lift'))
     if mode == 'put':
         seq[-1]['wait'] = 3.0
@@ -187,9 +195,9 @@ def place(rid, side, x, y, z_top=0.162, name='plate_1', radius=0.07, at='center'
     qh = [float(v) for v in omx_ik.ik_q5(x, y, z + 0.08, q5, pitch)]
     side_q = [qp[0]] + raise_q[1:4] + [q5]
     mid_q = [qp[0] / 2] + raise_q[1:4] + [q5 / 2]
-    wps = [{'q': raise_q, 'tag': 'raise'}, {'q': mid_q, 'tag': 'turn_mid'}, {'q': side_q, 'tag': 'turn'}, {'q': qh, 'tag': 'place_high'},
-           {'q': qp, 'tag': 'place', 't': 2.0, 'g': 0.55, 'grip_t': 0.8}, {'q': qh, 'tag': 'place_high'}, {'q': side_q, 'tag': 'turn'},
-           {'q': mid_q, 'tag': 'turn_mid'}, {'q': raise_q, 'tag': 'raise'}]
+    wps = [{'q': raise_q, 'tag': 'raise', 'blend': BLEND}, {'q': mid_q, 'tag': 'turn_mid'}, {'q': side_q, 'tag': 'turn', 'blend': BLEND}, {'q': qh, 'tag': 'place_high'},
+           {'q': qp, 'tag': 'place', 't': 2.0, 'g': 0.55, 'grip_t': 0.8}, {'q': qh, 'tag': 'place_high'}, {'q': side_q, 'tag': 'turn', 'blend': BLEND},
+           {'q': mid_q, 'tag': 'turn_mid'}, {'q': raise_q, 'tag': 'raise'}]   # 놓기(쥔 뒤 열기)는 팔을 세운 채로
     return {'id': rid, 'waypoints': _clean(wps), 'speed_scale': speed, 'end': 'fold', 'object': p.get('object', 'plate'), 'tol': TOL, 'timeout_s': 70,
             'place': {'tip_xy': [round(x, 4), round(y, 4)], 'tip_z': round(z, 4), 'side': side}}
 
@@ -219,7 +227,7 @@ def side(rid, x, y, mode='put', h=0.07, pitch=0.15, back=0.07, z_board=0.16, ope
     turn = [q_up[0]] + TURN + [0.0]
     # from_see: 보는 자세에서 이어 갈 때는 그 자리에서 회전 모양으로 올렸다가 내려간다 (보는 자세에서 바로 눕히면 한 번에 너무 크게 움직여 거부됨)
     approach = [{'q': turn, 'tag': 'turn'}] if from_see else [{'q': [0.0] + TURN + [0.0], 'tag': 'raise'}, {'q': [q_up[0] / 2] + TURN + [0.0], 'tag': 'turn_mid'}, {'q': turn, 'tag': 'turn'}]
-    seq = approach + [{'q': q_up, 'tag': 'side_up', 'g': open_g}, {'q': q_back, 'tag': 'pre'},
+    seq = approach + [{'q': q_up, 'tag': 'side_up', 'g': open_g, 'g_move': True}, {'q': q_back, 'tag': 'pre'},
                       {'q': q_in, 'tag': 'grasp', 't': 2.0, 'g': -0.14, 'grip_t': 1.0},
                       {'q': q_lift, 'tag': 'lift', 't': 1.0, 'check': True, 'wait': 3.0 if mode == 'put' else 1.0}]
     if mode == 'put':
@@ -255,7 +263,7 @@ def grasp_feasible(name, gdx, gj1, mode='put', q_from=None, open_g=None):
         hi = _shift([_bare(approach[-1], 'high')], gdx, gj1, ('high',))[0]['q']
         g = grasp('chk', name, gdx, gj1, mode, from_high=True, open_g=open_g)
         arm_traj.plan(dict(g), hi, 0.55, fq, c, gmax)
-        lk = {'id': 'chk', 'waypoints': _clean([_bare(w) for w in approach[:-1]] + [{'q': hi, 'tag': 'high_c', 'g': 0.55}]), 'speed_scale': 1.0,
+        lk = {'id': 'chk', 'waypoints': _clean([_via(w) for w in approach[:-1]] + [{'q': hi, 'tag': 'high_c', 'g': 0.55, 'g_move': True}]), 'speed_scale': 1.0,
               'end': 'hold', 'hold_s': 0.0, 'tol': TOL}
         arm_traj.plan(dict(lk), q_from or fq, 0.55, fq, c, gmax)
     except Exception as e:      # TrajRefused, IK ValueError
@@ -350,8 +358,9 @@ def taught_approach(rid, T, dr=0.0, dj1=0.0, start_q=None, from_pre=False, speed
     if not from_pre:
         if start_q is not None:
             wps.append({'q': start_q})
-        wps += [{'q': carry}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]]}]
-    wps += [{'q': pre, 'tag': 'pre', 'g': og}, {'q': shift_pose(T['down'], dr, dj1), 'tag': 'down', 't': 3.0, 'wait': 1.5},
+        wps += [{'q': carry, 'blend': BLEND}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]], 'blend': BLEND}]
+    # 빈손: pre 로 가는 동안 그리퍼를 연다 (g_move)
+    wps += [{'q': pre, 'tag': 'pre', 'g': og, 'g_move': True}, {'q': shift_pose(T['down'], dr, dj1), 'tag': 'down', 't': 3.0, 'wait': 1.5},
             {'q': shift_pose(T['grasp'], dr, dj1), 'tag': 'grasp', 't': 1.0, 'g': -0.14, 'grip_t': 1.2}]
     return _taught_req(rid, wps, speed=speed, T=T)
 
@@ -366,7 +375,7 @@ def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
 def taught_lift(rid, T, grasp_q, dj1=0.0, speed=0.4):
     """잡았을 때: 쥔 채 pre 로 올라가 → 운반 모양으로 → 운반 자세 (end fold 가 아니라 운반 자세에서 끝: hold 0 뒤 데몬 접기)."""
     pre, carry = shift_pose(T['pre'], 0.0, dj1), T['carry']
-    wps = [{'q': grasp_q}, {'q': pre, 'tag': 'lift', 't': 3.0, 'check': True}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]]}, {'q': carry, 'tag': 'carry'}]
+    wps = [{'q': grasp_q}, {'q': pre, 'tag': 'lift', 't': 3.0, 'check': True}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]], 'blend': BLEND}, {'q': carry, 'tag': 'carry'}]
     return _taught_req(rid, wps, end='fold', speed=speed, T=T)
 
 

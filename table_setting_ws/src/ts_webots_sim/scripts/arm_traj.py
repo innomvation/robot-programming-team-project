@@ -214,6 +214,26 @@ class Smooth:
         return vm, am, tv, ta
 
 
+def blend_corners(q0, qs, blend):
+    """꺾인 곳 둥글게: 점 i (blend[i] = a > 0) 를 q_i + a (q_{i-1} - q_i) + a (q_{i+1} - q_i) 로 옮긴다 (관절마다).
+    '회전만 → 모양만' 처럼 관절이 차례로 움직이는 꺾인 곳에서는 앞 관절이 (1-a) 만 간 채로 다음 관절이 a 만큼 먼저 출발한 점이 되어,
+    Smooth 가 그 점에서 속도를 0 으로 두지 않는다 (앞뒤 기울기 부호가 같아짐) → 멈추지 않고 이어 간다. 순서 규칙 (13번 먼저 등) 은 '먼저 출발' 로 남는다.
+    한 방향으로 계속 가는 관절은 그대로 (두 항이 서로 지움). 갔다가 되돌아오는 관절 (앞뒤 부호가 반대) 은 옮기지 않는다
+    (꼭짓점이 사람이 정한 높이·여유일 수 있으므로). 마지막 점 (정지 목표) 은 옮기지 않는다."""
+    pts = [list(q0)] + [list(q) for q in qs]
+    out = [list(q) for q in qs]
+    for i in range(1, len(pts) - 1):
+        a = blend[i - 1]
+        if a <= 0:
+            continue
+        for j in range(len(pts[i])):
+            d1, d2 = pts[i][j] - pts[i - 1][j], pts[i + 1][j] - pts[i][j]
+            if d1 * d2 < -1e-9:
+                continue
+            out[i - 1][j] = pts[i][j] - a * d1 + a * d2
+    return out
+
+
 def smooth_limits_bad(sm, c, labels=None):
     vmax, amax = [float(v) for v in c['traj_vmax']], [float(v) for v in c['traj_amax']]
     vm, am, tv, ta = sm.peaks()
@@ -370,12 +390,14 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
     q_prev = [float(v) for v in q_now] if q_now is not None else None
     steps = []     # [{'kind': 'arm', 'qs', 'times', 'labels'} | {'kind': 'grip', 'g', 'T', 'closing'} | {'kind': 'wait', 's'}]
     run = None     # 진행 중인 팔 묶음 (그리퍼·wait 이 없는 연속 웨이포인트 = 궤적 하나)
+    gripped = False  # 이 요청 안에서 쥐기(닫기)를 했나 → 그 뒤의 열기는 '놓기' 라 움직이며 하지 않는다
     out_wps = []
     for i, w in enumerate(wps):
         label = '웨이포인트 %d%s' % (i + 1, (' (%s)' % w['tag']) if w.get('tag') else '')
         if not isinstance(w, dict):
             raise TrajRefused('%s: 객체가 아님' % label)
         q = w.get('q')
+        moved = False   # 이 웨이포인트에서 팔 묶음에 점이 하나 붙었나 (그리퍼를 움직이며 열 수 있는지 판단에 씀)
         if q is not None:
             try:
                 q = [float(v) for v in q]
@@ -397,16 +419,28 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
                 else:
                     T = seg_time_auto(q_prev, q, c) / ss
                 auto = w.get('t') is None
-                bad = check_segment(q_prev, q, T, c, label)
-                if bad:
-                    raise TrajRefused(bad)
-                if run is None:
-                    run = {'kind': 'arm', 'qs': [], 'times': [], 'labels': [], 'q0': list(q_prev), 'auto': []}
-                    steps.append(run)
-                run['qs'].append(q)
-                run['times'].append((run['times'][-1] if run['times'] else 0.0) + T)
-                run['labels'].append(label)
-                run['auto'].append(auto)
+                same = max(abs(a - b) for a, b in zip(q_prev, q)) < 1e-3
+                if same and auto:
+                    # 바로 앞과 같은 자세 (preset 의 high_mid = rot, 시작 자세 = 운반 자세 등): 움직일 것이 없는데 점을 넣으면
+                    # 매끄러운 궤적이 그 구간 내내 서 있다 (11/19 계산: 0.4~0.75 s 헛멈춤). 점은 빼고 그리퍼·확인·기다리기만 남긴다
+                    q = q_prev
+                else:
+                    bad = check_segment(q_prev, q, T, c, label)
+                    if bad:
+                        raise TrajRefused(bad)
+                    if run is None:
+                        run = {'kind': 'arm', 'qs': [], 'times': [], 'labels': [], 'q0': list(q_prev), 'auto': [], 'gs': [], 'blend': []}
+                        steps.append(run)
+                    run['qs'].append(q)
+                    run['times'].append((run['times'][-1] if run['times'] else 0.0) + T)
+                    run['labels'].append(label)
+                    run['auto'].append(auto)
+                    run['gs'].append(None)
+                    try:
+                        run['blend'].append(min(0.45, max(0.0, float(w.get('blend') or 0.0))))
+                    except (TypeError, ValueError):
+                        raise TrajRefused('%s: blend 가 숫자가 아님' % label)
+                    moved = True
             q_prev = q
         g = w.get('g')
         stop_here = False
@@ -420,11 +454,25 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
             gt = w.get('grip_t')
             dg = abs(g - g_cur) if g_cur is not None else abs(gmax - gmin)
             T = max(float(gt) / ss if gt is not None else 0.0, dg / float(c['traj_grip_vmax']) / ss)
-            steps.append({'kind': 'grip', 'g': g, 'T': round(max(T, 0.3), 2), 'closing': g_cur is not None and g < g_cur - 0.02,
-                          'label': label})
-            g_cur = g
-            run = None
-            stop_here = True
+            closing = g_cur is not None and g < g_cur - 0.02
+            seg_T = (run['times'][-1] - (run['times'][-2] if len(run['times']) > 1 else 0.0)) if moved else 0.0
+            # g_move: 팔이 이 점으로 가는 동안 그리퍼를 같이 연다 (11/19 리드 "조금 가다 멈추고": 그리퍼 열기가 별도 단계라 그 앞에서 팔이 섰다).
+            # 여는 것만, 그리고 이 요청에서 앞서 쥔 적이 없을 때만 (빈손). 쥐기(닫기)와 놓기(쥔 뒤 열기)는 팔을 세운 채 따로 한다.
+            # 그 구간이 그리퍼가 열리는 시간보다 짧으면: 시간을 자동으로 정한 구간은 그리퍼 시간까지 늘리고 (서는 것보다 천천히 가는 게 낫다),
+            # 사람이 t 를 준 구간이면 따로 한다.
+            Tg = max(T, 0.3)
+            if moved and seg_T < Tg and run['auto'][-1]:
+                run['times'][-1] += Tg - seg_T
+                seg_T = Tg
+            if w.get('g_move') and moved and g_cur is not None and not closing and not gripped and seg_T >= Tg - 1e-9:
+                run['gs'][-1] = g
+                g_cur = g
+            else:
+                steps.append({'kind': 'grip', 'g': g, 'T': round(max(T, 0.3), 2), 'closing': closing, 'label': label})
+                gripped = gripped or closing
+                g_cur = g
+                run = None
+                stop_here = True
         if w.get('check'):
             steps.append({'kind': 'check', 'label': label})
             run = None
@@ -453,8 +501,23 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
     for st in steps:
         if st['kind'] != 'arm':
             continue
-        sm, st['times'] = fit_smooth(st['q0'], st['qs'], st['times'], st['auto'], c, st['labels'])
-        bad = smooth_path_bad(sm, c, st['labels'])
+        sm, bad = None, None
+        if any(st['blend']):
+            # 모서리 둥글게 (blend 를 준 점만): 꺾인 곳의 점을 앞뒤 점 쪽으로 당겨, 다음 관절이 앞 관절이 끝나기 전에 출발하게 한다.
+            # 둥글어진 실제 경로를 그대로 검사하고, 걸리면 둥글게 하지 않은 원래 점들로 되돌린다
+            qs_b = blend_corners(st['q0'], st['qs'], st['blend'])
+            try:
+                sm_b, tt_b = fit_smooth(st['q0'], qs_b, st['times'], st['auto'], c, st['labels'])
+                why = smooth_path_bad(sm_b, c, st['labels'])   # 관절 한계·바닥·몸통
+            except TrajRefused as e:
+                why = str(e)
+            if why:
+                st['blend_off'] = why
+            else:
+                sm, st['times'], st['qs'] = sm_b, tt_b, qs_b
+        if sm is None:
+            sm, st['times'] = fit_smooth(st['q0'], st['qs'], st['times'], st['auto'], c, st['labels'])
+            bad = smooth_path_bad(sm, c, st['labels'])
         if bad:
             raise TrajRefused(bad)
         st['smooth'] = sm
