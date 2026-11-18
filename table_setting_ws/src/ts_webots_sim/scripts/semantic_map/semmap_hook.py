@@ -689,10 +689,22 @@ def _table_from_face(name, lp):
     if name not in objs or est is None:
         return
     D = _compose(tuple(est), _inv(tuple(lp)))          # 지도 식탁 기준 로봇 -> 실제 로봇
-    if math.hypot(D[0], D[1]) < 0.01 and abs(D[2]) < 0.5:
+    # 옆면 직선으로 믿을 만한 것은 옆면까지 거리(옆면에 수직)와 방향뿐. 옆면을 따라가는 앞뒤는 모서리 판정에 달려 있고
+    # 붙인 식탁에서는 직선이 이음새 너머로 이어져 틀릴 수 있다 (검증 시험: 앞뒤로 9.7 cm 잘못 옮겨 접시가 9 cm 빗나감) -> 수직 성분만
+    th_ = math.radians(objs[name]['pose'][2])
+    n_ = (-math.sin(th_), math.cos(th_))                 # 식탁 긴 변(로컬 x)에 수직
+    # 회전은 로봇 자리 둘레로 일어난 것이므로 그 성분은 그대로 두고 평행이동만 수직으로
+    c_, s_ = math.cos(math.radians(D[2])), math.sin(math.radians(D[2]))
+    px, py = est[0], est[1]
+    tx_rot = px - (c_ * px - s_ * py)
+    ty_rot = py - (s_ * px + c_ * py)
+    rest = (D[0] - tx_rot, D[1] - ty_rot)
+    rn = rest[0] * n_[0] + rest[1] * n_[1]
+    D = (tx_rot + rn * n_[0], ty_rot + rn * n_[1], D[2])
+    if abs(rn) < 0.01 and abs(D[2]) < 0.5:
         return
-    if math.hypot(D[0], D[1]) > 0.15 or abs(D[2]) > 8.0:   # 이만큼 다르면 측정이나 위치가 틀린 것 -> 지도는 그대로
-        ST['log']('  [식탁 지도] %s 옆면과 지도 차 %.1f cm %.1f도 -> 너무 커서 안 고침' % (name, 100 * math.hypot(D[0], D[1]), D[2]))
+    if abs(rn) > 0.15 or abs(D[2]) > 8.0:   # 이만큼 다르면 측정이나 위치가 틀린 것 -> 지도는 그대로
+        ST['log']('  [식탁 지도] %s 옆면과 지도 차 %.1f cm %.1f도 -> 너무 커서 안 고침' % (name, 100 * rn, D[2]))
         return
     new = json.loads(json.dumps(objs))
     names = [name] + ([objs[name]['pair']] if objs[name].get('pair') in objs else [])   # 붙인 식탁은 두 반쪽을 같이
@@ -700,7 +712,7 @@ def _table_from_face(name, lp):
         q = _compose(D, tuple(new[nm]['pose']))
         new[nm]['pose'] = [round(q[0], 4), round(q[1], 4), round(q[2], 2)]
     ST['pub_reset'].publish(String(data=json.dumps(new)))
-    ST['log']('  [식탁 지도] %s 를 옆면으로 잰 자리로 %.1f cm %.1f도 고침' % ('+'.join(names), 100 * math.hypot(D[0], D[1]), D[2]))
+    ST['log']('  [식탁 지도] %s 를 옆면으로 잰 자리로 (옆면에 수직 %.1f cm, %.1f도) 고침' % ('+'.join(names), 100 * rn, D[2]))
 
 
 def _model(name):
