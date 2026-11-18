@@ -255,7 +255,7 @@ class Vision(Node):
             tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next', name=preset,
                          dq3=float(t.get('look_dq3', 0.0)), open_g=float(t.get('open_g', 0.55)), ref_u=t.get('u_at_teach'))
             qh = tr['waypoints'][-1]['q']
-            self.traj_pub.publish(String(data=json.dumps(tr)))
+            (self.traj_pub.publish(String(data=json.dumps(tr))) if it == 0 else self.send_chained(tr))   # 앞 look 의 hold 창이 열리기 전이면 busy → 다시 보냄 (11/18 22:10)
             # 도착은 느슨하게(0.2 rad) 보고 멈춘 것은 arm_settle 로 확인한다: 팔을 멀리 뻗으면 처져서 목표와 0.08 rad 넘게 차이 나 '도착' 이 안 났다 (11/18 18:46)
             self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.2 and a.get('ros_run_id') == tr['id'], 20, 'high 도착', rid=tr['id'])
             self.arm_settle()                                # 팔이 실제로 멈춘 뒤에 찍는다 (작은 옮김은 '도착' 이 먼저 참이 돼 움직이는 중에 찍혔다, 11/18)
@@ -293,7 +293,7 @@ class Vision(Node):
         put = (0.03, 0.0) if preset == 'plate_1' else (None, None)       # 접시는 정해진 자리에 되놓는다 (잡은 자리에 놓으면 매번 밀려남). 다른 물체는 잡은 자리에
         gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, mode, put[0], put[1], from_high=True, open_g=t.get('open_g'))
         gr['speed_scale'] = float(req.get('speed', 0.8))
-        self.traj_pub.publish(String(data=json.dumps(gr)))       # 앞 look 의 hold 창으로 들어가 그 자리에서 이어진다
+        self.send_chained(gr)                                    # 앞 look 의 hold 창으로 들어가 그 자리에서 이어진다
         self.arm_wait(lambda a: gr['id'] in self.results and not a.get('busy'), 110, '잡기 끝', rid=gr['id'])
         r = self.results[gr['id']]
         g = r.get('grip_pos')
@@ -427,7 +427,7 @@ class Vision(Node):
             wps = ([{'q': list(self.arm['q'])}, {'q': T['carry']}, {'q': [pre[0]] + list(T['carry'][1:4]) + [pre[4]]}] if k == 0 else []) + [{'q': pre, 'tag': 'see', 'g': float(T.get('open_g', 0.55))}]
             tr = vr._taught_req('%s_%d' % (rid, k), wps, T=T, hold_s=6.0)
             (self.traj_pub.publish(String(data=json.dumps(tr))) if k == 0 else self.send_chained(tr))
-            self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], pre)) < 0.08, 40, 'pre 도착', rid=tr['id'])
+            self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], pre)) < 0.2, 40, 'pre 도착', rid=tr['id'])
             self.arm_settle()
             with self.lock:
                 img = self.frame.copy()
@@ -471,7 +471,7 @@ class Vision(Node):
                     go = vr._taught_req('%s_go' % rid, [{'q': list(self.arm['q'])}, {'q': T['carry']}, {'q': [pre0[0]] + list(T['carry'][1:4]) + [pre0[4]]},
                                                          {'q': pre0, 'tag': 'pre', 'g': float(T.get('open_g', 0.55))}], T=T, hold_s=6.0)
                     self.traj_pub.publish(String(data=json.dumps(go)))
-                    self.arm_wait(lambda a: a.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(a['q'], pre0)) < 0.08, 60, 'pre 도착', rid=go['id'])
+                    self.arm_wait(lambda a: a.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(a['q'], pre0)) < 0.2, 60, 'pre 도착', rid=go['id'])
                     from_pre = True
                 D, f, why = self.taught_see(T, T.get('object', 'cup'), used)
                 if D is None:
@@ -516,7 +516,7 @@ class Vision(Node):
             rt = vr.taught_retreat('%s_r%d' % (rid, k), T, gq, dj1, speed=float(req.get('speed', 0.4)))
             self.send_chained(rt)
             pq = rt['waypoints'][-1]['q']
-            self.arm_wait(lambda a: a.get('ros_run_id') == rt['id'] and max(abs(x - y) for x, y in zip(a['q'], pq)) < 0.08, 40, 'pre 로 올라감', rid=rt['id'])
+            self.arm_wait(lambda a: a.get('ros_run_id') == rt['id'] and max(abs(x - y) for x, y in zip(a['q'], pq)) < 0.2, 40, 'pre 로 올라감', rid=rt['id'])
             self.arm_settle()
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
