@@ -571,6 +571,14 @@ class FurnitureLocalizer(Node):
             if not mdl.get('skirt'):
                 continue
             op = (ob['pose'][0], ob['pose'][1], math.radians(ob['pose'][2]))
+            mate = ob.get('pair')
+            if mate and mate in objs and 'table_pair' in models:
+                # 붙인 식탁: 반쪽은 옆면이 이어져 안 맞으므로 두 반쪽 가운데에 130 x 61 을 맞춘다 (한 번만)
+                if n > mate:
+                    continue
+                om_ = objs[mate]['pose']
+                op = ((op[0] + om_[0]) / 2, (op[1] + om_[1]) / 2, op[2])
+                mdl = models['table_pair']
             pred = F.compose(F.inverse(T), op)
             if math.hypot(pred[0] - s[0], pred[1] - s[1]) > self.p('track_range'):
                 continue
