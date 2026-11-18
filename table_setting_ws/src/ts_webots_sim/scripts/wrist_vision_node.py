@@ -99,6 +99,7 @@ class Vision(Node):
         while rclpy.ok():
             if cap is None or not cap.isOpened():
                 cap = cv2.VideoCapture(dev, cv2.CAP_V4L2); cap.set(3, 640); cap.set(4, 480); cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            t_req = time.time()
             ok, f = cap.read()
             if not ok:
                 self.bad += 1; cap.release(); cap = None; time.sleep(0.5); continue
@@ -106,6 +107,7 @@ class Vision(Node):
             d = 0.0 if prev is None else float(np.abs(g - prev).mean()); prev = g; now = time.time()
             with self.lock:
                 self.frame = f
+                self.frame_t = t_req          # 이 사진은 적어도 이 시각 뒤에 찍힌 것 (읽기를 시작한 시각)
                 if d > 4.0:
                     self.last_motion = now; self.still_since = None
                 elif d < 1.5 and self.still_since is None:
@@ -341,13 +343,19 @@ class Vision(Node):
         raise RuntimeError('팔 기다리다 시간 초과: %s' % what)
 
     def arm_settle(self, timeout=2.0):
-        """상태(5 Hz)의 관절값이 연달아 두 번 거의 안 변할 때까지 + 카메라에 새 사진이 들어올 0.3 s."""
+        """상태(5 Hz)의 관절값이 연달아 두 번 거의 안 변할 때까지 → 그 뒤에 찍기 시작한 사진이 들어올 때까지 (임시책 A4, 11/19).
+        예전에는 마지막에 0.2 s 를 그냥 기다려, 카메라가 늦으면 멈추기 전 사진을 쓸 수 있었다."""
         t0 = time.time(); time.sleep(0.2); prev = None; calm = 0
         while time.time() - t0 < timeout and calm < 2:
             q = list(self.arm['q'])
             calm = calm + 1 if prev is not None and max(abs(x - y) for x, y in zip(q, prev)) < 0.003 else 0
             prev = q; time.sleep(0.21)
-        time.sleep(0.2)
+        t_still = time.time()
+        while time.time() - t_still < 1.0:
+            if getattr(self, 'frame_t', 0.0) > t_still:
+                return
+            time.sleep(0.02)
+        self.get_logger().warn('팔이 멈춘 뒤 1 s 안에 새 손목 사진이 안 들어옴 (카메라 확인)')
 
     def arm_send(self, req, timeout):
         """traj 를 보내고 끝날 때까지. 반환 last_result. 팔이 바쁘거나 잠겨 있으면 보내지 않는다."""
