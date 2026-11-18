@@ -93,10 +93,17 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 비상 정지: 0.1 초 간격으로 3 번 보낸다 (한 번이 와이파이에서 빠져도 멈추게).
-     * 끊겨 있으면 보낼 수 없으므로 화면에 크게 알린다 — LIMO 쪽 스위치로 직접 멈춰야 함.
+     * 끊겨 있으면 바로 다시 붙어 보고 2 초 안에 붙으면 그때 보낸다. 그래도 안 되면 화면에 크게 알린다 — LIMO 본체 버튼으로.
      */
     fun emergencyStop() {
         viewModelScope.launch(Dispatchers.IO) {
+            if (bridge.conn.value != RosBridge.Conn.CONNECTED) {
+                _notice.value = "연결 끊김 — 다시 붙어서 정지를 보내는 중…"
+                bridge.reconnectNow()
+                val end = System.currentTimeMillis() + 2000
+                while (bridge.conn.value != RosBridge.Conn.CONNECTED && System.currentTimeMillis() < end) delay(50)
+                if (bridge.conn.value == RosBridge.Conn.CONNECTED) delay(300)   // advertise 가 ROS 쪽에 퍼질 시간
+            }
             var sent = 0
             repeat(3) {
                 if (bridge.publish(Topics.STOP, JSONObject())) sent++

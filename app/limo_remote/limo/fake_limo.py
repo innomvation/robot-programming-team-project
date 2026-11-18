@@ -164,9 +164,12 @@ class FakeLimo(Node):
         return next((o['id'] for o in OBJECTS if o['kind'] == 'table' and o['number'] == n), None)
 
     def on_stop(self, _):
+        self.stops = getattr(self, 'stops', 0) + 1
+        self.get_logger().info('stop received %d' % self.stops)     # 연결 시험이 몇 번 닿았는지 센다
         if self.state != 'stopped':
             self.speak('비상 정지')
         self.state = 'stopped'
+        self.tick_status()                                         # 실행기처럼 단계가 바뀌면 바로 상태를 보냄
 
     def goal(self):
         if self.state != 'running':

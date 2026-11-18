@@ -16,15 +16,15 @@ import java.util.concurrent.TimeUnit
 
 /**
  * rosbridge(웹소켓, JSON) 연결 하나.
- * - 끊기면 1·2·4·5·5… 초 간격으로 계속 다시 붙는다 (disconnect() 를 부를 때까지).
+ * - 끊기면 0.5·1·2·2… 초 간격으로 계속 다시 붙는다 (disconnect() 를 부를 때까지). reconnectNow() 는 기다리지 않고 바로.
  * - 다시 붙으면 advertise·subscribe 를 저절로 다시 보낸다.
- * - 3 초마다 ping 을 보내, 와이파이가 조용히 끊긴 것도 몇 초 안에 알아챈다.
+ * - 2 초마다 ping 을 보내, 와이파이가 조용히 끊긴 것도 4 초쯤 안에 알아챈다 (데스크탑 시험: ping 3 s 일 때 5.9 s).
  * 안드로이드에 기대지 않는 순수 Kotlin 이라 데스크탑 단위 시험에서도 그대로 돈다.
  */
 class RosBridge(
     private val scope: CoroutineScope,
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .pingInterval(3, TimeUnit.SECONDS)
+        .pingInterval(2, TimeUnit.SECONDS)
         .connectTimeout(3, TimeUnit.SECONDS)
         .build(),
 ) {
@@ -83,6 +83,16 @@ class RosBridge(
         }
     }
 
+    /** 끊겨 있으면 다음 재시도를 기다리지 않고 바로 다시 붙어 본다 (비상 정지를 눌렀을 때). */
+    fun reconnectNow() {
+        synchronized(lock) {
+            if (url == null || _conn.value == Conn.CONNECTED) return
+            retryJob?.cancel()
+            ws?.cancel()
+            openLocked()
+        }
+    }
+
     /** 연결돼 있어 보낼 큐에 넣었으면 true. 끊겨 있으면 false (호출한 쪽이 사용자에게 알려야 함). */
     fun publish(topic: String, msg: JSONObject): Boolean = synchronized(lock) {
         val w = ws
@@ -105,7 +115,7 @@ class RosBridge(
 
     private fun scheduleRetryLocked() {
         if (url == null) return
-        val wait = minOf(1000L shl minOf(attempt, 3), 5000L)
+        val wait = minOf(500L shl minOf(attempt, 3), 2000L)
         attempt++
         retryJob?.cancel()
         retryJob = scope.launch {

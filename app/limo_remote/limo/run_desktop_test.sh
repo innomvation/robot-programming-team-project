@@ -24,8 +24,14 @@ trap cleanup EXIT
 for i in $(seq 30); do grep -q "Rosbridge WebSocket server started" /tmp/limo_remote_bridge.log && break; sleep 0.5; done
 echo "rosbridge :$PORT 준비, 가짜 LIMO 실행 중 (ROS_DOMAIN_ID=$ROS_DOMAIN_ID)"
 if [ "$1" = test ]; then
-  cd $D/.. && LIMO_WS=127.0.0.1:$PORT ./gradlew -q testDebugUnitTest --tests '*RosBridgeLiveTest*' --rerun-tasks
-  r=$?; grep -h -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' app/build/test-results/testDebugUnitTest/TEST-*Live*.xml
+  # 연결 시험 + 신뢰성 시험 (끊김·조용한 끊김·다시 붙기·비상 정지 3번 도착과 걸린 시간)
+  cd $D/.. && LIMO_WS=127.0.0.1:$PORT FAKE_LOG=/tmp/limo_remote_fake.log ./gradlew -q testDebugUnitTest \
+      --tests '*RosBridgeLiveTest*' --tests '*RosBridgeReliabilityTest*' --tests '*RosBridgeReconnectNowTest*' --rerun-tasks
+  r=$?
+  for f in app/build/test-results/testDebugUnitTest/TEST-*Live*.xml app/build/test-results/testDebugUnitTest/TEST-*Reliability*.xml app/build/test-results/testDebugUnitTest/TEST-*ReconnectNow*.xml; do
+    echo "$(basename $f): $(grep -o -m1 -E 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' $f)"
+    grep -oE '(끊김 알아채기|다시 붙기|바로 다시 붙기|조용한 끊김 알아채기|비상 정지 → stopped 상태 받기): [0-9]+ ms[^<]*' $f
+  done
   exit $r
 fi
 wait
