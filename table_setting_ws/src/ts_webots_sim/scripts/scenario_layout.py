@@ -824,6 +824,11 @@ def sweep_free(p, yaw, margin=0.02):
     return all(not blocked((p[0], p[1], p[2] + dy * i / n), margin) for i in range(n + 1))
 
 
+def _join_rot_lead(rot0, lead):
+    """제자리 조금 돌기 + 곧게 빠지기를 한 조각처럼 넘긴다 (consider 가 목록을 펼침)."""
+    return [rot0] + ([lead] if lead is not None else [])
+
+
 def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
     """start → goals 중 하나 (자세 x, y, yaw도). 반환 {'segs': [...], 'time': s, 'goal': 자세, 'dock_s': 마지막 조각에서 곧게 들어가기 시작 거리}.
     후보: 빠지기(앞/뒤, 길이 leads) x 들어가기(앞/뒤) x 곡선 손잡이 길이, 앞뒤가 다르면 바꾸는 점(격자) 하나."""
@@ -848,22 +853,44 @@ def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
             for s0 in (1, -1):
                 # 곧게 빠지기도 들어가기와 같은 규칙: 출발점이 식탁·식기함 옆이면 옆을 벗어날 때까지 곧게 (최대 1.6 m).
                 # 붙인 식탁(130 cm) 긴 변 옆 자리에서는 0.6 m 빠지기로는 옆을 못 벗어나 제자리 돌면 닿아 '경로 없음' 이었다 (11/19 시험 P1·P2)
-                ln0 = 0.15
-                while ln0 < 1.6 and clearance((start[0] + _hd(start[2], s0 * ln0)[0], start[1] + _hd(start[2], s0 * ln0)[1], start[2])) < APPROACH_CLEAR:
-                    ln0 += 0.05
-                for a in sorted(set(leads) | ({round(ln0, 2)} if ln0 > max(leads) else set())):
-                    if a > 0:
-                        lead = _seg_straight(start, a, s0, 'lead')
-                        if not _seg_free(lead, margin=0.004, step=3):   # 출발점이 장애물에 1 cm 안으로 붙어 있어도 빠질 수 있게
+                # 자리에서는 몸이 가구 옆면과 1~2도 어긋나 있어 긴 빠지기가 옆면에 닿는다 -> 제자리에서 조금(±4도 안) 돌려 나란히 한 뒤 빠지는 것도 후보
+                for dy0 in (0.0, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0):
+                    st0 = (start[0], start[1], start[2] + dy0)
+                    rot0 = None
+                    if dy0:
+                        if not sweep_free(start, st0[2]):
                             continue
-                        L0 = lead['pts'][-1]
-                    else:
-                        lead, L0 = None, start
-                    cands.append((g, s0, s1, a, lead, L0, pre, dock))
+                        rot0 = {'dir': 0, 'from': start[2], 'to': float(st0[2]), 'pts': [start, st0], 'kind': ['rot', 'rot']}
+                    ln0 = 0.15
+                    while ln0 < 1.6 and clearance((st0[0] + _hd(st0[2], s0 * ln0)[0], st0[1] + _hd(st0[2], s0 * ln0)[1], st0[2])) < APPROACH_CLEAR:
+                        ln0 += 0.05
+                    n_ok = 0
+                    for a in sorted(set(leads) | ({round(ln0, 2)} if ln0 > max(leads) else set())):
+                        if a > 0:
+                            lead = _seg_straight(st0, a, s0, 'lead')
+                            if not _seg_free(lead, margin=0.004, step=3):   # 출발점이 장애물에 1 cm 안으로 붙어 있어도 빠질 수 있게
+                                continue
+                            L0 = lead['pts'][-1]
+                        else:
+                            if dy0:
+                                continue
+                            lead, L0 = None, start
+                        if rot0 is not None:
+                            lead = _join_rot_lead(rot0, lead)
+                        cands.append((g, s0, s1, a, lead, L0, pre, dock))
+                        n_ok += 1
+                    if n_ok and not dy0 and ln0 <= max(leads):
+                        break           # 돌지 않고도 옆을 벗어나는 빠지기가 있으면 충분
 
     def consider(segs, g):
         nonlocal best
-        m = _merge(segs)
+        flat = []
+        for x_ in segs:
+            if isinstance(x_, list):
+                flat += x_
+            else:
+                flat.append(x_)
+        m = _merge(flat)
         T = CUSP_T * (len(m) - 1)
         cost = 0.0
         for s_ in m:
@@ -915,8 +942,10 @@ def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
         return best
     # 2) 앞뒤를 한 번 바꾸는 곡선 (바꾸는 점 M: 격자). 아래쪽 시간 추정이 지금 최선보다 작은 것만 계산
     mids = []
-    for ix in range(-12, 4):
-        for iy in range(-17, 5):
+    # 바꾸는 점 격자: 주행 바닥 범위(ROOM) 전체 (예전엔 옛 방 크기 x -2.4~0.6, y -3.4~0.8 로 고정이라
+    # 벽 없는 시연장 지도(식기함 기준)에서 그 밖 가구 둘레는 후보가 없었다)
+    for ix in range(int(math.ceil((ROOM[0] + 0.2) / 0.2)), int(math.floor((ROOM[1] - 0.2) / 0.2)) + 1):
+        for iy in range(int(math.ceil((ROOM[2] + 0.2) / 0.2)), int(math.floor((ROOM[3] - 0.2) / 0.2)) + 1):
             x, y = 0.2 * ix, 0.2 * iy
             for yaw in range(-180, 180, 45):
                 if not blocked((x, y, yaw), 0.03):

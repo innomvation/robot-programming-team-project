@@ -105,6 +105,7 @@ def attach(node, L, log=print, G=None):
     ST['pub_start'] = node.create_publisher(String, '/localize/start', 10)
     ST['pub_held'] = node.create_publisher(String, '/ts/sim/held', 10)          # 시뮬 라이다 가림 (limo_sensors_ekf)
     ST['pub_search'] = node.create_publisher(String, '/semantic_map/search', 10)
+    ST['pub_reset'] = node.create_publisher(String, '/semantic_map/reset', 10)
 
     def on_obj(m):
         ST['objects'] = json.loads(m.data)
@@ -638,6 +639,7 @@ def _wrap_s2r():
             ST.setdefault('placed', []).append(h)
     G['attach'], G['detach'] = attach, detach
     est0 = G['est_pose']
+    ST['est0'] = est0          # 위치 노드 값 그대로 (접시 운반 중 옆면 고침 전)
 
     def est_pose():
         p_ = est0()
@@ -670,8 +672,35 @@ def _wrap_s2r():
             r = yield from la0(goal, what)
             ST['edge_ref'] = None
             _record_park(goal, what)
+            if n and n.startswith('table') and isinstance(r, tuple) and r[1] is not None:
+                _table_from_face(n, r[1])
             return r
         G['taught_legs'], G['lidar_measure'], G['lidar_align'] = taught_legs, lidar_measure, lidar_align
+
+
+def _table_from_face(name, lp):
+    """식탁 옆 자리에서 옆면 직선·모서리로 맞춘 뒤: lp = '식탁이 지도 자리에 있다면' 로봇 자세, est = 위치 노드가 말하는 로봇 자세.
+    둘이 다르면 지도의 식탁 자세가 실제와 다른 것 (라이다로 15~60 cm 거리에서 잰 옆면이 가장 정확) -> 식탁을 그만큼 옮겨 지도에 넣는다.
+    안 하면 지도 속 식탁이 실제 자리에 선 로봇 몸과 겹쳐(무작위 배치 시험: 지도 식탁 5.6 cm 틀림) 그 자리에서 나가는 경로가 없었다."""
+    from std_msgs.msg import String
+    G = ST['G']
+    est = ST.get('est0', G['est_pose'])()     # 접시 운반 중 고침(corr)이 아니라 위치 노드 값과 비교 (놓은 뒤 고침이 풀리면 다시 겹치므로)
+    objs = (ST['objects'] or {}).get('objects') or {}
+    if name not in objs or est is None:
+        return
+    D = _compose(tuple(est), _inv(tuple(lp)))          # 지도 식탁 기준 로봇 -> 실제 로봇
+    if math.hypot(D[0], D[1]) < 0.01 and abs(D[2]) < 0.5:
+        return
+    if math.hypot(D[0], D[1]) > 0.15 or abs(D[2]) > 8.0:   # 이만큼 다르면 측정이나 위치가 틀린 것 -> 지도는 그대로
+        ST['log']('  [식탁 지도] %s 옆면과 지도 차 %.1f cm %.1f도 -> 너무 커서 안 고침' % (name, 100 * math.hypot(D[0], D[1]), D[2]))
+        return
+    new = json.loads(json.dumps(objs))
+    names = [name] + ([objs[name]['pair']] if objs[name].get('pair') in objs else [])   # 붙인 식탁은 두 반쪽을 같이
+    for nm in names:
+        q = _compose(D, tuple(new[nm]['pose']))
+        new[nm]['pose'] = [round(q[0], 4), round(q[1], 4), round(q[2], 2)]
+    ST['pub_reset'].publish(String(data=json.dumps(new)))
+    ST['log']('  [식탁 지도] %s 를 옆면으로 잰 자리로 %.1f cm %.1f도 고침' % ('+'.join(names), 100 * math.hypot(D[0], D[1]), D[2]))
 
 
 def _model(name):
