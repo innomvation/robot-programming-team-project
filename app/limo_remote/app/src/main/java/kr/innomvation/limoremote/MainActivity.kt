@@ -457,6 +457,9 @@ fun SettingsDialog(host0: String, port0: Int, onDismiss: () -> Unit, onSave: (St
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 Text("휴대폰이 LIMO 와 같은 와이파이(또는 Tailscale)에 연결돼 있어야 합니다.", fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val ver = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?" }
+                Text("앱 판 $ver", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = { Button(onClick = { onSave(host, p!!) }, enabled = ok) { Text("저장하고 연결") } },
