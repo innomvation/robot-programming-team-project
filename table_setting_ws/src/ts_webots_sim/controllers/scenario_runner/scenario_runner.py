@@ -138,10 +138,21 @@ def est_pose():
     if EST['t'] == t and EST['pose'] is not None:
         return EST['pose']
     try:
-        tr = TF_BUF.lookup_transform('map', 'base_link', rclpy.time.Time())
-        q = tr.transform.rotation
-        yaw = math.degrees(math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
-        EST['pose'] = (tr.transform.translation.x, tr.transform.translation.y, yaw)
+        if SEMMAP:
+            # map->odom(최근) x odom->base_link(최근) 을 따로: AMCL 이 잠깐 스캔을 못 받아도(접시 운반 중) 바퀴·IMU 로 계속 따라감.
+            # 한 번에 찾으면 tf2 가 '공통 최근 시각'(AMCL 마지막 갱신 때)으로 가서 자세가 멈춰 보인다.
+            a_ = TF_BUF.lookup_transform('map', 'odom', rclpy.time.Time())
+            b_ = TF_BUF.lookup_transform('odom', 'base_link', rclpy.time.Time())
+            ya = 2 * math.atan2(a_.transform.rotation.z, a_.transform.rotation.w)
+            yb = 2 * math.atan2(b_.transform.rotation.z, b_.transform.rotation.w)
+            bx, by = b_.transform.translation.x, b_.transform.translation.y
+            EST['pose'] = (a_.transform.translation.x + math.cos(ya) * bx - math.sin(ya) * by,
+                           a_.transform.translation.y + math.sin(ya) * bx + math.cos(ya) * by, math.degrees(wrap(ya + yb)))
+        else:
+            tr = TF_BUF.lookup_transform('map', 'base_link', rclpy.time.Time())
+            q = tr.transform.rotation
+            yaw = math.degrees(math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+            EST['pose'] = (tr.transform.translation.x, tr.transform.translation.y, yaw)
     except Exception:
         pass
     EST['t'] = t
@@ -870,6 +881,9 @@ def order_from_env():
 
 TIMES = []
 ABORT = [None]
+REPICKED = set()
+DROPPED_IDX = []
+FINAL_TASKS = []
 
 
 def setting_task():
@@ -990,6 +1004,17 @@ def setting_task():
             rec['pick'] = sup.getTime() - tp
             label(head + ' - carry to table %d seat %d' % (t, seat))
         r = yield from drive_to(L.seat_goals(item, k, t, seat), '%s: %d번 식탁 자리 %d 옆으로' % (head, t, seat))
+        if r['status'] == 'dropped':
+            # 물체 지도 모드(semmap_hook 운반 확인): 운반 중 손에서 빠짐 -> 팔 접고, 식기함의 같은 물건 다른 하나로 다시 (한 번)
+            RESULT.append((item, t, seat, 'FAIL', '운반 중 떨어뜨림 (%s)' % r.get('why', '')))
+            yield from grip(L.GRIP[item][0], 0.3)
+            yield from arm_async(2.0, [L.FOLD])
+            if (item, t, seat) not in REPICKED:
+                REPICKED.add((item, t, seat))
+                tasks.insert(n + 1, (item, 1 - k, t, seat))
+                DROPPED_IDX.append(n)
+                log('%s: 운반 중 떨어뜨림 -> 식기함에서 다른 %s 로 다시' % (head, NAMES_KO[item]))
+            continue
         rec['carry'], rec['park2'], rec['err2'] = r['t_move'], r['t_park'], r['err']
         if r['status'] not in ('ok', 'tolerance'):
             ABORT[0] = '%s: 자리로 가다 %s' % (head, r['status'])
@@ -1024,6 +1049,8 @@ def setting_task():
         TIMES.append(rec)
         RESULT.append((item, t, seat, 'DONE', '; '.join(note)))
     T_SET = sup.getTime() - T0
+    tasks[:] = [t_ for i_, t_ in enumerate(tasks) if i_ not in DROPPED_IDX]   # 떨어뜨려 다시 집은 작업은 다시 한 것으로 판정
+    FINAL_TASKS[:] = tasks
     if ABORT[0]:
         log('중단: %s (반복하지 않고 멈춤)' % ABORT[0])
         label('STOPPED: %s' % ABORT[0])

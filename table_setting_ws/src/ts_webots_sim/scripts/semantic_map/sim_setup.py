@@ -131,8 +131,9 @@ def free_start(rng, moves=None, margin=0.05, room_margin=0.05):
         obst.append((a, size))
     rr = math.hypot(L.R['front'], L.R['half_width']) + margin
     while True:
-        x = rng.uniform(L.ROOM_WALLS['x0'] + rr + room_margin, L.WALL_X - rr - room_margin)
-        y = rng.uniform(L.ROOM_WALLS['y0'] + rr + room_margin, L.ROOM_WALLS['y1'] - rr - room_margin)
+        # 주행 계획이 쓰는 바닥 안(L.ROOM) 기준 (벽 안쪽 면보다 좁음). 벽 기준으로 뽑으면 출발 자리가 '막힘' 이라 경로가 없었다 (11/18 (3) 시험 27번)
+        x = rng.uniform(L.ROOM[0] + rr + room_margin, min(L.ROOM[1], L.WALL_X) - rr - room_margin)
+        y = rng.uniform(L.ROOM[2] + rr + room_margin, L.ROOM[3] - rr - room_margin)
         ok = True
         for (a, size) in obst:
             loc = C.to_local([[x, y]], (a[0], a[1], math.radians(a[2])))[0]

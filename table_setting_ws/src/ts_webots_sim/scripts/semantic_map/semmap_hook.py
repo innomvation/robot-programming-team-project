@@ -27,6 +27,8 @@ import s2r as S2R  # noqa: E402
 import numpy as np  # noqa: E402
 
 NOMINAL = SS.NOMINAL
+DROP_WATCH = os.environ.get('SEMMAP_DROP_WATCH', '1') == '1'
+CAM_DECIDES = os.environ.get('SEMMAP_CAM_DROP', '0') == '1'    # 손목 카메라 판정으로도 멈출지 (기본 끔: 시험에서 잘못 판정이 나와 기록만)
 ST = {'objects': None, 'loc': None, 'obs_holder': 0, 't_loc': None, 'T': {}, 'log': None, 'ver': 0, 'conf': {}, 'pend': {}}
 VIEW_FAR, VIEW_DIST = 2.2, 1.3      # 이보다 멀면 보러 감, 보는 자리 거리 (m)
 _DEPTH = [0]
@@ -179,13 +181,28 @@ def _drive_to_wrapper(orig, L, log):
             n = _nearest_object(g)
             if n:
                 Ts[n] = ST['T'].get(n)
-        r = yield from orig(goals, what, tol)
+        h = (ST.get('G') or {}).get('HELD', [None])[0]
+        if h is not None and DROP_WATCH:
+            r = yield from watch_drive(orig(goals, what, tol), h)
+            if r.get('status') == 'dropped':
+                return r
+        else:
+            r = yield from orig(goals, what, tol)
         if r.get('status') == 'timeout' and not ST.get('retried_' + what):
             # 실행기 주행이 끝점 몇 cm 앞에서 아주 느린 속도로 멈춰 시간 초과가 나는 일이 있었다 (무거운 PC, 막힘 없음) -> 지금 자리에서 한 번 더 계획
             G = ST.get('G') or {}
             ST['retried_' + what] = True
-            log('[물체 지도] 주행 시간 초과 (막힘 %s) -> 지금 자리에서 한 번 더' % L.blocked(G['limo_pose'](), 0.0))
+            log('[물체 지도] 주행 시간 초과 (막힘 %s) -> 15 cm 물러나 지금 자리에서 한 번 더' % L.blocked(G['limo_pose'](), 0.0))
+            yield from _straight(-0.15)
             r2 = yield from orig(goals, what + ' (시간 초과 뒤 다시)', tol)
+            r2['t_move'] += r['t_move'] + r['t_park']
+            r = r2
+        if r.get('status') in ('blocked', 'nopath') and not ST.get('retried_b_' + what):
+            # 위치 추정이 몇 cm 틀려 3 cm 틈 자리 앞에서 '충돌 위험' 으로 멈추는 일 (돌린 식기함, 시험 26번) -> 20 cm 물러나 처음부터 한 번 더
+            ST['retried_b_' + what] = True
+            log('[물체 지도] 주행 %s -> 20 cm 물러나 처음부터 한 번 더' % r.get('status'))
+            yield from _straight(-0.20)
+            r2 = yield from orig(goals, what + ' (막힘 뒤 다시)', tol)
             r2['t_move'] += r['t_move'] + r['t_park']
             r = r2
         if r.get('status') not in ('ok', 'tolerance') or r.get('goal') is None:
@@ -466,6 +483,7 @@ def summary_lines():
     out.append('SEMMAP reach %s' % ST.get('reach', []))
     _snap_placed('끝')
     out.append('SEMMAP moved_before_pick %s' % ST.get('moved_before', {}))
+    out.append('SEMMAP carry watch %s' % ST.get('watch_log', []))
     for it, tr in ST.get('trace', {}).items():
         mv = max((math.hypot(b[1] - a[1], b[2] - a[2]), b[0]) for a, b in zip(tr, tr[1:])) if len(tr) > 1 else (0.0, '')
         out.append('SEMMAP placed %s first %s moved_after_place %.1f cm (%s)' % (it, tr[0][1:], 100 * mv[0], mv[1]))
@@ -475,7 +493,7 @@ def summary_lines():
     G, L = ST.get('G'), ST.get('L')
     try:
         table, people, order = G['order_from_env']()
-        ok_n, tasks = 0, L.tasks(order, people, table)
+        ok_n, tasks = 0, (list(G.get('FINAL_TASKS') or []) or L.tasks(order, people, table))
         for (item, k, t, seat) in tasks:
             o = G['OBJ'][(item, k)]
             p = o['node'].getPosition()
@@ -536,14 +554,29 @@ def _wrap_s2r():
         ST.setdefault('picked', set()).add(key)
         att0(key)
         ST['pub_held'].publish(String(data=key[0] if G['HELD'][0] else ''))
+        if G['HELD'][0]:
+            _carry_mode(key[0])
 
     def detach():
         h = G['HELD'][0]
+        _carry_mode(None)
+        ST['corr'] = None
         det0()
         ST['pub_held'].publish(String(data=''))
-        if h is not None:
+        if h is not None and not ST.pop('dropping', False):
             ST.setdefault('placed', []).append(h)
     G['attach'], G['detach'] = attach, detach
+    est0 = G['est_pose']
+
+    def est_pose():
+        p_ = est0()
+        c_ = ST.get('corr')
+        return _compose(c_, p_) if c_ is not None else p_
+    G['est_pose'] = est_pose
+    if CUTLERY_SQUEEZE > 0:   # 수저: 더 꽉 쥔다 (11/18 화면 시뮬: 운반 중 손에서 빠짐)
+        for it, w in (('spoon', 0.012), ('chopsticks', L.I['chop_w'])):
+            L.GRIP[it] = (L.GRIP[it][0], L.cmd_for_gap(w - CUTLERY_SQUEEZE))
+    ST['carry0'] = {'V_FAST': L.V_FAST, 'W_ROT': L.W_ROT, 'W_PLAN': L.W_PLAN, 'W_MAX': L.W_MAX, 'JOINT_VMAX': G['JOINT_VMAX']}
     if 'taught_legs' in G:
         tl0, lm0, la0 = G['taught_legs'], G['lidar_measure'], G['lidar_align']
 
@@ -770,6 +803,7 @@ def _inv(a):
 
 EDGE_BACK = float(os.environ.get('SEMMAP_EDGE_BACK', '0.5'))    # 0 이면 물러나 재기를 끔
 EDGE_BACK_AT = 0.15
+EDGE_CORR = os.environ.get('SEMMAP_EDGE_CORR', '1') == '1'
 
 
 def edge_pre(goal, name, what):
@@ -796,6 +830,15 @@ def edge_pre(goal, name, what):
         return
     x, y, th, _ = m
     log('  옆면 모서리: 들어갈 줄 기준 앞 %+.1f cm 왼쪽 %+.1f cm 회전 %+.1f도' % (100 * x, 100 * y, th))
+    h = G['HELD'][0]
+    if h is not None and h[0] == 'plate' and EDGE_CORR:
+        # 접시 운반 중에는 AMCL 이 스캔을 안 받아(가려짐) 바퀴·IMU 로만 와서 몇 cm 틀릴 수 있다 -> 식탁 옆면·모서리로 잰 자세로
+        # 믿는 자세를 고친다 (접시를 놓을 때까지). 안 그러면 '움직이면 닿음' 판정이 틀린 자세로 되어 들어가다 멈췄다 (시험 26번).
+        meas = _compose(pre, (x, y, th))
+        est = G['est_pose']()
+        ST['corr'] = _compose(meas, _inv(est))
+        log('  [위치 고침] 옆면으로 잰 자세와 위치 추정 차 %.1f cm, %.1f도 -> 접시를 놓을 때까지 고쳐 씀' % (
+            100 * math.hypot(meas[0] - est[0], meas[1] - est[1]), C.wrap_deg(meas[2] - est[2])))
     # 지금 LIMO 기준 goal 위치 = R(-th) ((back, 0) - (x, y))
     gx, gy_ = back - x, -y
     c, s_ = math.cos(math.radians(-th)), math.sin(math.radians(-th))
@@ -938,3 +981,119 @@ def search(name):
     ST.setdefault('search_t', {})[name] = sup.getTime() - t0
     ST['log']('[찾기] %s %s (%.1f s)' % (name, '찾음' if found else '못 찾음', sup.getTime() - t0))
     return found
+
+
+
+# ---------------------------------------------------------------- 11/18 (4) 운반 중 떨어뜨림 막기·알아채기 (리드: 화면 시뮬 2/4)
+CUTLERY_SQUEEZE = float(os.environ.get('SEMMAP_CUTLERY_SQUEEZE', '0.010'))   # 수저 닫기 = 폭 - 이것 (전 0.006)
+CARRY_PLATE_V = float(os.environ.get('SEMMAP_CARRY_PLATE_V', '0.35'))      # 접시 쥠 = 라이다 앞이 가려짐 -> 넓은 곳 최대 속도
+CARRY_CUTLERY_W = 0.6        # 수저 쥠: 제자리·곡선 회전 최대 (rad/s, 빠른 실물형 1.2). 식기함에서 빠져 돌 때 젓가락이 빠졌다
+CARRY_CUTLERY_JV = 0.8       # 수저 쥠: 팔 관절 속도 한계 (rad/s, 빠른 실물형 1.5). 식탁 옆에서 팔 돌릴 때 숟가락이 빠졌다
+
+
+def _carry_mode(item):
+    G, L = ST['G'], ST['L']
+    c0 = ST.get('carry0')
+    if not c0:
+        return
+    L.V_FAST, L.W_ROT, L.W_PLAN, L.W_MAX = c0['V_FAST'], c0['W_ROT'], c0['W_PLAN'], c0['W_MAX']
+    G['JOINT_VMAX'] = c0['JOINT_VMAX']
+    if item == 'plate':
+        L.V_FAST = min(c0['V_FAST'], CARRY_PLATE_V)
+    elif item in ('spoon', 'chopsticks'):
+        L.W_ROT = min(c0['W_ROT'], CARRY_CUTLERY_W)
+        L.W_MAX = min(c0['W_MAX'], CARRY_CUTLERY_W)
+        L.W_PLAN = min(c0['W_PLAN'], CARRY_CUTLERY_W * 0.8)
+        G['JOINT_VMAX'] = min(c0['JOINT_VMAX'], CARRY_CUTLERY_JV)
+    ST['carry_item'] = item
+
+
+class DropWatch:
+    """운반 중 쥔 물건 확인 (실물에도 같은 방식으로 옮길 수 있게 센서 값만 씀):
+    (1) 그리퍼 위치: 쥐고 있으면 물건 폭에서 멈춰 있고, 빠지면 닫기 명령 값까지 닫힌다 (집을 때 판정과 같은 기준).
+    (2) 손목 카메라: 쥔 물건은 손목에 붙어 화면 같은 자리에 있다. 운반 처음 1.5 s 동안 거의 안 변하는 화소(손가락 + 물건)를 고르고
+        그 화소가 처음과 30 넘게 달라진 비율이 0.25 넘게 3번 연속이면 빠짐으로 본다 (배경은 움직이며 바뀌므로 고르지 않음).
+    (1) 이 '빠짐' 이면 멈춘다. (2) 는 기록만 (SEMMAP_CAM_DROP=1 이면 (2) 로도 멈춤): 첫 시험에서 쥐고 있는데 '빠짐' 이 나와 결과 표에서 정답과 맞춰 본다."""
+    def __init__(self, key):
+        self.key = key
+        self.frames = []
+        self.mask = None
+        self.ref = None
+        self.cam_bad = 0
+        self.t_last = -1.0
+        self.n_img = ST.get('img_n', 0)
+        self.fracs = []
+        self.cam_flag = False
+
+    def gripper_dropped(self):
+        G, L = ST['G'], ST['L']
+        g = G['JS'].get('gripper_joint_1', 0.0)
+        return g < L.GRIP[self.key[0]][1] + G['GRIP_HELD_MARGIN'] * 0.7
+
+    def camera_dropped(self, t):
+        img = ST.get('img')
+        if img is None or ST.get('img_n', 0) == self.n_img or t - self.t_last < 0.25:
+            return False
+        self.n_img = ST['img_n']
+        self.t_last = t
+        g = img
+        if self.mask is None:
+            self.frames.append(g)
+            if len(self.frames) >= 6:
+                F = np.stack(self.frames)
+                sd = F.std(axis=0)
+                self.ref = F.mean(axis=0)
+                bg_moving = float(np.mean(sd)) > 2.0
+                self.mask = sd < 6.0
+                if not bg_moving or self.mask.mean() > 0.6 or self.mask.mean() < 0.01:
+                    self.mask = False          # 배경이 안 움직였거나 고를 수 없으면 카메라 확인 안 함
+            return False
+        if self.mask is False:
+            return False
+        frac = float(np.mean(np.abs(g - self.ref)[self.mask] > 30))
+        self.fracs.append(round(frac, 2))
+        self.cam_bad = self.cam_bad + 1 if frac > 0.25 else 0
+        if self.cam_bad >= 3:
+            self.cam_flag = True
+        return self.cam_bad >= 3
+
+
+def _wrist_cb(m):
+    ch = len(m.data) // (m.width * m.height)
+    a = np.frombuffer(bytes(m.data), np.uint8).reshape(m.height, m.width, ch)[..., :3].astype(np.float32).mean(axis=2)
+    ST['img'] = a[::8, ::8]
+    ST['img_n'] = ST.get('img_n', 0) + 1
+
+
+def watch_drive(gen, key):
+    """운반 주행 생성기를 한 스텝씩 돌리며 쥔 물건 확인. 빠지면 멈추고 {'status': 'dropped'}."""
+    G = ST['G']
+    if ST.get('wrist_sub') is None:
+        from sensor_msgs.msg import Image
+        ST['wrist_sub'] = ST['node'].create_subscription(Image, '/camera1/image_raw', _wrist_cb, 2)
+    w = DropWatch(key)
+    t0 = G['sup'].getTime()
+    while True:
+        try:
+            next(gen)
+        except StopIteration as e:
+            tp, _ = G['tool_frame']()
+            held = math.dist(tp, G['OBJ'][key]['node'].getPosition()) < 0.06
+            # 카메라 판정 검증용 기록: (물건, 운반 끝, 카메라가 빠짐이라 했나, 정답으로 쥐고 있나)
+            ST.setdefault('watch_log', []).append((key[0], 'end', 'cam_drop' if w.cam_flag else 'cam_ok', 'held' if held else 'lost'))
+            return e.value
+        t = G['sup'].getTime()
+        if t - t0 > 0.5 and G['HELD'][0] == key:
+            gd, cd = w.gripper_dropped(), w.camera_dropped(t)
+            if gd or (cd and CAM_DECIDES):
+                G['cmd'](0.0, 0.0)
+                why = '그리퍼 %s, 손목 카메라 %s' % ('빠짐' if gd else '쥠', '빠짐' if cd else '쥠/모름')
+                tp, _ = G['tool_frame']()          # 정답 확인 (기록용): 물건이 손끝 6 cm 안에 있으면 실제로는 쥐고 있음
+                op = G['OBJ'][key]['node'].getPosition()
+                why += ', 정답 %s' % ('쥐고 있었음(잘못 판정)' if math.dist(tp, op) < 0.06 else '실제로 빠짐')
+                ST['log']('[운반 확인] %s 이 손에서 빠짐 (%s) -> 멈추고 다시 집으러' % (key[0], why))
+                ST.setdefault('watch_log', []).append((key[0], 'dropped', why))
+                ST['dropping'] = True
+                G['detach']()
+                return {'status': 'dropped', 'goal': None, 't_move': t - t0, 't_park': 0.0, 'err': (0, 0), 'why': why}
+        yield

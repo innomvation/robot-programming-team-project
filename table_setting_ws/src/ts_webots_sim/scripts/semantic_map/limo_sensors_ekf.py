@@ -26,6 +26,7 @@ ODOM_SCALE = 1.0 + (_RNG.uniform(-0.02, 0.03) if S2R else 0.0)
 YAW_DRIFT = (math.radians(_RNG.normal(0.0, 0.3)) / 60.0) if S2R else 0.0      # rad/s
 DARK = float(os.environ.get('S2R_DARK', '90'))       # 시뮬 검은 판 회색 45~90 (조명), 바닥·벽 190 이상
 OCC_DEG = float(os.environ.get('S2R_OCC_DEG', '35'))
+AMCL_GATE = os.environ.get('SEMMAP_AMCL_GATE', '1') == '1'
 if S2R:
     LS.CAMERA_PERIOD_MS = 66
 
@@ -49,8 +50,21 @@ class LimoSensorsEkf(LimoSensors):
         self._held = ''
         self._noise = np.random.default_rng(int(os.environ.get('SEMMAP_SEED', '0') or 0) + 31)
         self._t0 = None
+        from sensor_msgs.msg import LaserScan
+        from rclpy.qos import qos_profile_sensor_data
+        # AMCL 용 스캔 (/scan_amcl): /scan 과 같고, AMCL_GATE 이면 접시를 쥔 동안(라이다 앞이 가려짐)은 내지 않는다
+        # -> 그동안 AMCL 은 바퀴·IMU(EKF) 로만 따라감 (11/18 (4): 가려진 스캔으로 AMCL 이 39 cm 틀린 곳으로 감, 시험 26번)
+        self._amcl_pub = self._LimoSensors__lidar_node.create_publisher(LaserScan, '/scan_amcl', qos_profile_sensor_data)
+        self._LimoSensors__lidar_node.create_subscription(String, '/ts/sim/held', lambda m: setattr(self, '_held', m.data), 10)
+        orig_pub = self._LimoSensors__scan_pub
+
+        class _Both:
+            def publish(_s, msg):
+                orig_pub.publish(msg)
+                if not (AMCL_GATE and self._held == 'plate'):
+                    self._amcl_pub.publish(msg)
+        self._LimoSensors__scan_pub = _Both()
         if S2R:
-            self._LimoSensors__lidar_node.create_subscription(String, '/ts/sim/held', lambda m: setattr(self, '_held', m.data), 10)
             self._LimoSensors__base_node.get_logger().info('S2R: 오도메트리 거리 배율 %.3f, IMU 표류 %.2f 도/분, 검은색 깊이 없음 (< %.0f), 접시 가림 ±%.0f 도' % (
                 ODOM_SCALE, math.degrees(YAW_DRIFT) * 60, DARK, OCC_DEG))
 

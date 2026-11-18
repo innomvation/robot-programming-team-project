@@ -165,6 +165,13 @@ class GlobalLocalizer(Node):
         self.pub_cmd.publish(m)
 
     def lookup(self, target, source, stamp=None):
+        if target == 'map' and stamp is None:
+            # map->odom(최근) x odom->source(최근): AMCL 스캔이 잠깐 끊겨도(접시 운반 중) 오래된 시각으로 가지 않게
+            a_ = self.lookup('map', 'odom', rclpy.time.Time())
+            b_ = self.lookup('odom', source)
+            if a_ is None or b_ is None:
+                return None
+            return compose(a_, b_)
         try:
             t = self.tf.lookup_transform(target, source, stamp if stamp is not None else rclpy.time.Time(),
                                          timeout=rclpy.duration.Duration(seconds=0.2))

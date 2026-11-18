@@ -16,7 +16,7 @@ amcl:
     base_frame_id: base_link
     odom_frame_id: odom
     global_frame_id: map
-    scan_topic: scan
+    scan_topic: scan_amcl       # 11/18 (4): /scan 과 같고 접시를 쥔 동안만 안 나옴 (limo_sensors_ekf.py AMCL_GATE)
     laser_model_type: likelihood_field
     laser_likelihood_max_dist: 0.5
     laser_max_range: 8.0
