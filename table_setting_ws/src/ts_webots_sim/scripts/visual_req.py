@@ -232,6 +232,50 @@ def side(rid, x, y, mode='put', h=0.07, pitch=0.15, back=0.07, z_board=0.16, ope
 
 
 
+
+# ---------------------------------------------------------------- 보정 범위: 숫자 한계 대신 실제로 닿는지 (11/18 리드: "주차는 정확했고 6 cm 정도는 팔이 잡아야")
+_CFG = None
+
+
+def _cfg():
+    global _CFG
+    if _CFG is None:
+        import yaml
+        d = yaml.safe_load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'arm_daemon.yaml')))
+        _CFG = (arm_traj.settings(d), [float(v) for v in d['fold_q']], float(d.get('gripper_open_max', 0.70)))
+    return _CFG
+
+
+def grasp_feasible(name, gdx, gj1, mode='put', q_from=None, open_g=None):
+    """보정 (gdx, gj1) 로 보기 자세 → 잡기 동작이 팔 데몬 검사(관절 한계·점프·바닥·LIMO 몸통)를 통과하나. 통과면 None, 아니면 이유.
+    데몬과 같은 검사를 미리 돌린다 → 숫자로 정한 보정 한계 (앞뒤 ±6 cm, 회전 ±0.3 rad) 대신 팔이 실제로 닿는 데까지 받는다."""
+    c, fq, gmax = _cfg()
+    try:
+        _, approach, _, _, _, _ = parts(name)
+        hi = _shift([_bare(approach[-1], 'high')], gdx, gj1, ('high',))[0]['q']
+        g = grasp('chk', name, gdx, gj1, mode, from_high=True, open_g=open_g)
+        arm_traj.plan(dict(g), hi, 0.55, fq, c, gmax)
+        lk = {'id': 'chk', 'waypoints': _clean([_bare(w) for w in approach[:-1]] + [{'q': hi, 'tag': 'high_c', 'g': 0.55}]), 'speed_scale': 1.0,
+              'end': 'hold', 'hold_s': 0.0, 'tol': TOL}
+        arm_traj.plan(dict(lk), q_from or fq, 0.55, fq, c, gmax)
+    except Exception as e:      # TrajRefused, IK ValueError
+        return str(e)[:160]
+    return None
+
+
+def need_move(name, gdx, gj1, dx_ok, dj1_ok):
+    """물체가 기준 자리 (dx_ok, dj1_ok 로 잡히던 곳) 에서 (gdx, gj1) 자리로 옮겨 있을 때, LIMO 가 얼마나 움직이면 기준 자리로 돌아오나 (LIMO base 기준 m, dx 앞 +, dy 왼쪽 +).
+    LIMO 가 (dx, dy) 움직이면 물체는 LIMO 기준으로 (-dx, -dy) 옮겨 보이므로, 필요한 이동 = 지금 물체 자리 - 기준 자리."""
+    import omx_ik
+    _, _, _, gr, _, _ = parts(name)
+    q0 = _shift([copy.deepcopy(gr)], dx_ok, dj1_ok, ('grasp',))[0]['q']
+    x0, y0, _ = omx_ik.fk([float(v) for v in q0]); jx, jy = omx_ik.J1[0], omx_ik.J1_Y
+    r0, a0 = math.hypot(x0 - jx, y0 - jy), math.atan2(y0 - jy, x0 - jx)
+    r, a = r0 + (gdx - dx_ok), a0 + (gj1 - dj1_ok)
+    x, y = jx + r * math.cos(a), jy + r * math.sin(a)
+    return {'dx': round(x - x0, 3), 'dy': round(y - y0, 3)}
+
+
 # ---------------------------------------------------------------- 사람이 손으로 잡아 준 자세로 잡기 (config/visual_teach/<preset>_taught.json)
 def shift_pose(q, dr=0.0, dj1=0.0, q4min=-1.80):
     """자세 q 의 손끝을 팔 축에서 바깥으로 dr m 옮기고 joint1 을 dj1 rad 돌린 자세. 숙임은 처음 값에서 손목(14번)이 한계 안에 들 때까지만 바꾼다."""

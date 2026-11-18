@@ -273,7 +273,7 @@ class Vision(Node):
                 self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'search %d' % it, 'looks': looks, 't': time.time()}
                 continue
             step, st = va.servo(t, st, img, [u[0] - u0[0], u[1] - u0[1]], feature=f, tol_px=float(req.get('tol_px', 25)), adapt=False,
-                                max_dx=0.09, max_j1=0.6)
+                                max_dx=0.30, max_j1=1.2)    # 큰 한계: 실제로 닿는지는 아래 grasp_feasible 이 본다
             looks.append({'u': [round(v, 4) for v in u], 'err_px': step.get('err_px'), 'conf': f.get('conf')})
             self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'look %d' % it, 'looks': looks, 't': time.time()}
             if step.get('done') and f['conf'] >= CONF_OBJ.get(obj, CONF_MIN):
@@ -283,6 +283,13 @@ class Vision(Node):
             if not step.get('ok'):
                 return {'ok': False, 'why': step.get('why'), 'looks': looks}
             nu = [step['next_u'][0] + u0[0], step['next_u'][1] + u0[1]]
+            # 이 보정으로 잡을 수 있나 (팔 데몬과 같은 검사). 못 잡으면 LIMO 가 얼마나 움직여야 하는지를 낸다 → 실행기가 다시 세우고 다시 요청
+            gdx_n, gj1_n = t['dx_ok'] + nu[0] - u0[0], t.get('dj1_ok', 0.0) + nu[1] - u0[1]
+            why = vr.grasp_feasible(preset, gdx_n, gj1_n, mode='carry' if req.get('mode') == 'carry' else 'put')
+            if why:
+                mv = vr.need_move(preset, gdx_n, gj1_n, t['dx_ok'], t.get('dj1_ok', 0.0))
+                return {'ok': False, 'why': '팔이 닿지 않음: %s' % why, 'need_move': mv, 'looks': looks,
+                        'note': 'LIMO 를 앞 %+.3f m, 왼쪽 %+.3f m 옮기면 기준 자리' % (mv['dx'], mv['dy'])}
             k = max(1.0, abs(nu[0] - u[0]) / 0.05, abs(nu[1] - u[1]) / 0.25)      # 한 걸음은 5 cm·0.25 rad 까지: 멀리서 본 값으로 한 번에 가면 화면 밖으로 나간다
             u = [u[0] + (nu[0] - u[0]) / k, u[1] + (nu[1] - u[1]) / k]
         else:
