@@ -12,6 +12,7 @@
 """
 import json
 import math
+import re
 import os
 import sys
 
@@ -33,9 +34,13 @@ OBJECTS = [
 ]
 # 식탁 배치가 무작위라 id(tA·tB)와 번호는 상관없다. 시작은 기본 규칙(식기함에 가까운 쪽 = 1번)으로 붙이고 table_assign=default.
 # FAKE_ASSIGN=needed 로 켜면 번호 없이 시작 (앱에서 정해야 주문을 받음)
+# FAKE_MERGED=1 이면 두 식탁을 붙여 하나로 (번호 1 = 작은 번호, 2번은 없어짐). 형식은 실행기 확정 전 가정: merged
+if os.environ.get('FAKE_MERGED') == '1':
+    OBJECTS[1:] = [{'id': 'tAB', 'kind': 'table', 'x': 2.9, 'y': -0.6, 'yaw': 0.0, 'w': 1.30, 'h': 0.61, 'confirmed': True,
+                    'number': 1, 'number_by': 'default', 'merged': True}]
 ODOM_IN_HOME = (0.4, -0.25, 0.35)     # odom 원점이 home 에서 본 자리 (x, y, yaw). 진짜 LIMO 도 둘이 다를 수 있다
 SPOTS = {'holder': (1.6, 0.85, 0.0), 'home': (0.0, 0.0, 0.0)}   # 서는 자리
-TABLE_SPOTS = {'tA': (2.9, -0.5, 0.0), 'tB': (2.9, 1.15, 0.0)}     # 식탁마다 서는 자리 (식탁 옆, 식기함 쪽 변)
+TABLE_SPOTS = {'tA': (2.9, -0.5, 0.0), 'tB': (2.9, 1.15, 0.0), 'tAB': (2.9, 0.0, 0.0)}   # 식탁마다 서는 자리 (식탁 옆, 식기함 쪽 변)
 ITEMS = ['plate', 'cup', 'spoon', 'chopsticks']
 PLAN = [(it, st) for it in ITEMS for st in ['holder', 'pick', 'table', 'place']] + [('', 'home')]
 SPEED, TURN = 0.35, 1.2               # m/s, rad/s
@@ -80,14 +85,14 @@ class FakeLimo(Node):
         self.create_subscription(Empty, '/ts/demo/stop', self.on_stop, 10)
         self.create_subscription(String, '/ts/demo/assign', self.on_assign, 10)
         self.assign = os.environ.get('FAKE_ASSIGN', 'default')
-        if self.assign == 'default':
+        if self.assign == 'default' and os.environ.get('FAKE_MERGED') != '1':
             h = OBJECTS[0]
             ts = sorted([o for o in OBJECTS if o['kind'] == 'table'], key=lambda o: math.hypot(o['x'] - h['x'], o['y'] - h['y']))
             for n, o in enumerate(ts, 1):
                 o['number'], o['number_by'] = n, 'default'
         self.x = self.y = self.yaw = 0.0           # home 기준
         self.state, self.i, self.wait = 'idle', 0, 0.0
-        self.order, self.rejected, self.message, self.seq, self.table = '', '', '주문을 기다립니다', 0, 1
+        self.order, self.rejected, self.message, self.seq, self.table, self.people = '', '', '주문을 기다립니다', 0, 1, 1
         self.create_timer(0.05, self.tick_move)
         self.create_timer(0.1, self.tick_scan)
         self.create_timer(1.0, self.tick_status)
@@ -100,13 +105,14 @@ class FakeLimo(Node):
         text = m.data.strip()
         if self.state == 'running':
             self.rejected, self.message = text, '실행 중이라 새 주문을 받지 않았습니다'
-        elif text.replace(' ', '') not in ('1번테이블1명', '2번테이블1명'):
-            self.rejected, self.message = text, '지금은 1·2번 테이블 1명만 차릴 수 있습니다'
+        elif not re.fullmatch(r'([12])번테이블([12])명', text.replace(' ', '')):
+            self.rejected, self.message = text, '주문 형식을 모르겠습니다'
         elif self.table_id(int(text.replace(' ', '')[0])) is None:
             self.rejected, self.message = text, '식탁 번호 지정 필요'
         else:
             self.order, self.rejected, self.message = text, '', ''
             self.table = int(text.replace(' ', '')[0])
+            self.people = int(text.replace(' ', '')[-2])
             self.speak(text + ' 세팅을 시작합니다')
             self.state, self.i, self.wait = 'running', 0, 1.5
             self.x = self.y = self.yaw = 0.0
@@ -212,7 +218,7 @@ class FakeLimo(Node):
         if self.state == 'done':
             n_done = len(ITEMS)
         d = {'state': self.state, 'step': '', 'item': '', 'result': '', 'message': self.message,
-             'order': self.order, 'table': self.table, 'people': 1,
+             'order': self.order, 'table': self.table, 'people': self.people,
              'done': ITEMS[:n_done], 'failed': [], 'left': ITEMS[n_done:] if self.state != 'idle' else [],
              'error': '', 'rejected': self.rejected, 'seq': self.seq, 't': time.time(), 'table_assign': self.assign}
         if self.state == 'running':

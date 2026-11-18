@@ -153,6 +153,14 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                         drawCircle(if (o.number != null) col else Palette.Warn, r, ctr)
                         val t = measurer.measure(o.number?.toString() ?: "?", TextStyle(color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black))
                         drawText(t, topLeft = ctr - Offset(t.size.width / 2f, t.size.height / 2f))
+                        if (o.merged) {    // 붙인 식탁: 번호 원 왼쪽 위에 "합쳐짐"
+                            val m = measurer.measure("합쳐짐", TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold))
+                            val tl = ctr + Offset(-r * 0.55f - m.size.width - 8.dp.toPx(), -r * 0.9f)
+                            drawRoundRect(Palette.Ok, tl - Offset(4.dp.toPx(), 1.dp.toPx()),
+                                androidx.compose.ui.geometry.Size(m.size.width + 8.dp.toPx(), m.size.height + 2.dp.toPx()),
+                                androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
+                            drawText(m, topLeft = tl)
+                        }
                         if (o.number != null && o.numberBy.isNotEmpty()) {     // 누가 붙였나 (앱/자동/기본) 작게
                             // 번호 원 오른쪽 아래에 작은 알약 (라이다 점·테두리와 안 겹치게 바탕을 깔아 둠)
                             val b = measurer.measure(o.numberByKo, TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold))

@@ -62,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -124,7 +125,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Pane(Modifier.weight(1f)) {
                         StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
-                        OrderCard(connected) { t, p -> vm.sendOrder(t, p) }
+                        OrderCard(connected, scene.objects.filter { it.kind == "table" }) { t, p -> vm.sendOrder(t, p) }
                     }
                     Pane(Modifier.weight(1f)) { map(); SayCard(say) }
                 }
@@ -132,7 +133,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
                     map()
-                    OrderCard(connected) { t, p -> vm.sendOrder(t, p) }
+                    OrderCard(connected, scene.objects.filter { it.kind == "table" }) { t, p -> vm.sendOrder(t, p) }
                     SayCard(say)
                 }
             }
@@ -269,23 +270,30 @@ private fun Color.compositeOver(bg: Color): Color {
 
 // ───────────────────────── 주문 ─────────────────────────
 @Composable
-fun OrderCard(enabled: Boolean, onSend: (Int, Int) -> Unit) {
+fun OrderCard(enabled: Boolean, tables: List<SceneObject>, onSend: (Int, Int) -> Unit) {
     var table by remember { mutableIntStateOf(1) }
     var people by remember { mutableIntStateOf(1) }   // 실행기는 지금 1번 식탁 1명만 (다른 주문은 거절하고 이유를 상태로 알림)
     var confirm by remember { mutableStateOf(false) }
+    // 지도(scene)에 번호 붙은 식탁이 오면 그 번호만 고를 수 있다 (두 개를 붙이면 큰 번호가 없어짐).
+    // 아직 scene 이 없으면 기본 지도대로 1~2 번 모두.
+    val numbered = tables.filter { it.number != null }
+    val tableOk = { t: Int -> numbered.isEmpty() || numbered.any { it.number == t } }
+    if (!tableOk(table)) (1..Topics.MAX_TABLE).firstOrNull(tableOk)?.let { table = it }
     SectionCard("새 주문") {
         Label("테이블")
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             (1..Topics.MAX_TABLE).forEach { t ->
-                SelectTile(selected = t == table, modifier = Modifier.weight(1f), onClick = { table = t }) { sel ->
+                val merged = numbered.firstOrNull { it.number == t }?.merged == true
+                SelectTile(selected = t == table, modifier = Modifier.weight(1f), enabled = tableOk(t), onClick = { table = t }) { sel ->
                     Text("$t", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = tileText(sel))
-                    Text("번 테이블", fontSize = 12.sp, color = tileText(sel).copy(alpha = 0.8f))
+                    Text(if (!tableOk(t)) "합쳐져 없음" else if (merged) "번 (합쳐짐)" else "번 테이블",
+                        fontSize = 12.sp, color = tileText(sel).copy(alpha = 0.8f))
                 }
             }
         }
         Label("인원")
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            (1..2).forEach { n ->
+            Topics.PEOPLE.forEach { n ->
                 SelectTile(selected = n == people, modifier = Modifier.weight(1f), onClick = { people = n }) { sel ->
                     Row { repeat(n) { Icon(Icons.Filled.Person, null, tint = tileText(sel), modifier = Modifier.size(26.dp)) } }
                     Text("${n}명", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = tileText(sel))
@@ -328,12 +336,14 @@ fun OrderCard(enabled: Boolean, onSend: (Int, Int) -> Unit) {
 private fun tileText(selected: Boolean) = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
 
 @Composable
-private fun SelectTile(selected: Boolean, modifier: Modifier, onClick: () -> Unit, content: @Composable ColumnScope.(Boolean) -> Unit) {
+private fun SelectTile(selected: Boolean, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit,
+                       content: @Composable ColumnScope.(Boolean) -> Unit) {
     val bg by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, label = "tile")
     Column(
         modifier.height(84.dp).clip(MaterialTheme.shapes.medium).background(bg)
             .border(if (selected) 0.dp else 1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick),
+            .alpha(if (enabled) 1f else 0.35f)
+            .clickable(enabled = enabled, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) { content(selected) }

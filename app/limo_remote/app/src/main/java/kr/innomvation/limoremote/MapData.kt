@@ -12,7 +12,9 @@ data class Pose2(val x: Double, val y: Double, val yaw: Double)
 /** 지도에 그릴 물체 (가운데 x,y, 방향 yaw, 크기 w×h). kind: holder | table | other. confirmed=false 면 점선 (아직 가까이서 안 맞춤) */
 data class SceneObject(val kind: String, val name: String, val x: Double, val y: Double, val yaw: Double, val w: Double, val h: Double,
                        val confirmed: Boolean = true, val id: String = "", val number: Int? = null,
-                       val numberBy: String = "") {   // 번호를 누가 붙였나: app | auto | default | ""
+                       val numberBy: String = "",     // 번호를 누가 붙였나: app | auto | default | ""
+                       val merged: Boolean = false,   // 식탁 두 개를 붙여 하나로 본 것 (번호는 작은 번호, 큰 번호는 없어짐)
+                       val seats: Int? = null) {      // 실행기가 주면 그대로 들고만 있음 (앱 인원 선택은 1·2 고정)
     /** 지도에 번호 아래 작게: 앱/자동/기본 */
     val numberByKo: String get() = when (numberBy) { "app", "manual" -> "앱"; "auto" -> "자동"; "default" -> "기본"; else -> numberBy }
 
@@ -38,6 +40,7 @@ data class SceneObject(val kind: String, val name: String, val x: Double, val y:
  * {"frame":"home", "robot":{"x","y","yaw"},
  *  "furniture":[{"id":"holder"|"tA"|"tB"…,"kind","x","y","yaw","w","h","confirmed","number":1|2|null}],
  *  식탁 배치가 무작위라 식탁 id(tA·tB)는 번호와 상관없다. number 가 null 이면 아직 번호 없음 → 앱에서 눌러 /ts/demo/assign 으로 정함.
+ *  식탁 두 개를 붙이면 큰 식탁 하나로 온다: "merged":true, number 는 작은 번호 (형식은 실행기에서 확정 예정). 인원은 그대로 1·2.
  *  옛 형식 id "table1"·"table2" 는 number 가 없으면 id 의 숫자를 번호로 본다.
  *  "goal":{"name","x","y","yaw"} 또는 null, "path":[[x,y],…], "seq", "t"}
  * robot 은 home 기준 LIMO 자세 → 앱은 이것과 /odometry/filtered(odom 기준)를 비교해 두 좌표를 맞춘다.
@@ -59,7 +62,8 @@ data class Scene(val objects: List<SceneObject> = emptyList(), val goal: Pose2? 
                         else Regex("^table(\\d)$").find(id)?.groupValues?.get(1)?.toInt()
                     SceneObject(kind, a.optString("name").ifEmpty { NAME[id] ?: id }, a.optDouble("x"), a.optDouble("y"),
                         a.optDouble("yaw", 0.0), a.optDouble("w", 0.3), a.optDouble("h", 0.3), a.optBoolean("confirmed", true),
-                        id = id, number = number, numberBy = a.optString("number_by").ifEmpty { a.optString("assigned_by") })
+                        id = id, number = number, numberBy = a.optString("number_by").ifEmpty { a.optString("assigned_by") },
+                        merged = a.optBoolean("merged", false), seats = if (a.has("seats") && !a.isNull("seats")) a.optInt("seats") else null)
                 },
                 robot = o.optJSONObject("robot")?.let { Pose2(it.optDouble("x"), it.optDouble("y"), it.optDouble("yaw", 0.0)) },
                 goal = o.optJSONObject("goal")?.let { Pose2(it.optDouble("x"), it.optDouble("y"), it.optDouble("yaw", 0.0)) },

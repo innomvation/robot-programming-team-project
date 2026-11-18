@@ -25,6 +25,7 @@ LIMO 의 앱 전용 rosbridge(ROS 토픽을 웹소켓으로 열어 주는 프로
 |---|---|---|---|
 | `/ts/order` | std_msgs/String `"1번 테이블 1명"` | 앱 → LIMO | — |
 | `/ts/demo/stop` | std_msgs/Empty | 앱 → LIMO | — |
+| `/ts/demo/assign` | std_msgs/String (JSON) | 앱 → LIMO | — (식탁 번호 지정, 예비) |
 | `/ts/demo/status` | std_msgs/String (JSON) | LIMO → 앱 | 받는 대로 (실행기가 1초마다 + 단계가 바뀔 때) |
 | `/ts/say` | std_msgs/String | LIMO → 앱 | 받는 대로 |
 | `/ts/demo/scene` | std_msgs/String (JSON) | LIMO → 앱 | 0.5초 |
@@ -58,6 +59,13 @@ LIMO 의 앱 전용 rosbridge(ROS 토픽을 웹소켓으로 열어 주는 프로
 - 좌표는 **출발 자리(home) 기준** (x 앞, y 왼쪽, m, yaw rad). `w` 긴 변, `h` 짧은 변
 - `/odometry/filtered` 는 odom 기준이라 원점이 home 과 다를 수 있다. 앱은 `robot`(home 기준)과 같은 때의 odom 자세를 비교해 둘을 맞춘 뒤 그린다 (5 Hz 로 부드럽게 움직이면서도 가구와 어긋나지 않게)
 - `confirmed: false` (아직 가까이서 모서리까지 맞추지 않은 가구) 는 점선 테두리
+- 식탁: `id` (tA·tB 처럼 번호와 무관), `number` (1·2, 없으면 null → "?"), `number_by` (app·auto·default, 번호 옆에 작게),
+  `merged: true` = 두 식탁을 붙여 하나로 본 것 (번호는 작은 번호, 지도에 "합쳐짐", 없어진 번호의 주문 버튼은 비활성). 인원은 합쳐도 1·2
+- 기본은 미리 정해진 지도(식탁 번호 고정). 번호 지정은 예비 기능
+
+### 식탁 번호 지정 `/ts/demo/assign` (예비)
+std_msgs/String JSON. 지도에서 식탁을 눌러 하나씩 `{"table1":"tA"}`, "한꺼번에 지정" `{"table1":"tA","table2":"tB"}`,
+"자동 번호" `{"auto": true}` (실행기가 LIMO 에서 가까운 식탁부터 1·2번). 상태의 `table_assign` (needed·default·manual) 로 안내 띠를 띄운다.
 
 ## LIMO 쪽: 앱 전용 rosbridge 9093
 설정 파일과 켜고 끄는 명령은 **Jazzy 포팅 브랜치**(`feature/limo-jazzy-port`)가 한 곳에서 관리한다.

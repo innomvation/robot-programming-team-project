@@ -50,3 +50,12 @@ class TableNumberTest {
         assertEquals("default", DemoStatus.parse("""{"state":"idle","table_assign":"default"}""").tableAssign)
     }
 }
+
+class MergedTableTest {
+    @Test fun mergedTable() {
+        val t = Scene.parse("""{"furniture":[{"id":"tAB","kind":"table","x":2.9,"y":-0.3,"w":1.3,"h":0.61,"number":1,"merged":true}]}""")!!.objects[0]
+        org.junit.Assert.assertTrue(t.merged); assertEquals(1, t.number); assertEquals("1번 식탁", t.label)
+    }
+
+    @Test(expected = IllegalArgumentException::class) fun noFourPeople() { Topics.orderText(1, 4) }
+}
