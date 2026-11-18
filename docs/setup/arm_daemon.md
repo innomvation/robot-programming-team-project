@@ -665,3 +665,17 @@ traj 웨이포인트에 두 가지 표시를 새로 쓸 수 있다 (`arm_traj.pl
    - 이렇게 한 이유: 실행기 컨테이너(ts_apps)에는 docker 가 없어 `docker cp` 가 안 된다. 그렇다고 공유 폴더를 쓰려면 ROBOTIS 컨테이너(physical_ai_server)를 새로 만들어 폴더를 붙여야 한다. 반면 Jazzy 이전 뒤에는 모두 한 ROS 그래프라, 토픽이면 컨테이너를 건드리지 않아도 된다.
    - 실행기 쪽 할 일 (demo 브랜치 담당): `wrist_files()` 가 폴더 대신 이 토픽을 구독해 `rid` 로 시작하는 `frame_id` 를 로그 폴더에 쓴다.
    - 파일 저장(`WV_OUT_DIR`, 기본 `/tmp/ts_vision`)은 그대로 둔다. 그래서 physical_ai_server 에 이미 호스트 폴더가 붙어 있으면(`docker inspect physical_ai_server` 의 Mounts, 확인 필요) `WV_OUT_DIR` 을 그쪽으로 돌리는 방법도 쓸 수 있다.
+
+### 9-17. 데스크탑에서 한 줄로 다루기 (`scripts/limo_arm.sh`, `scripts/vision_cli.py`, 11/19)
+리드가 Claude·MCP 없이 터미널에서 팔 쪽 준비와 손목 노드 명령을 바로 쓰게 했다. 팔을 움직이는 명령은 `v ...` 와 `torque` 뿐이다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `limo_arm.sh up` | 자동 시작 기록 → 팔 데몬·손목 노드 올리기(백업, 바뀐 파일 목록) → 확인. 팔은 안 움직임 |
+| `limo_arm.sh check` | 드라이버·데몬·rosbridge 9092·손목 노드·`/ts/arm/status` 확인 |
+| `limo_arm.sh v <명령> 이름=값 ..` | 손목 노드 명령. 진행을 찍고, 끝나면 결과 JSON (예: `v get object=plate`, `v taught_pick preset=cup_2 tries=3`) |
+| `limo_arm.sh stop` | 팔 멈춤 (`/ts/arm/stop`). `v` 가 도는 중 Ctrl+C 도 같음 |
+| `limo_arm.sh torque off` / `on` | 손으로 가르치기. `off` 는 y 확인을 받는다 (팔이 떨어짐). `on` 은 먼저 목표를 지금 자세로 맞춘 뒤 힘을 넣는다 |
+
+- `vision_cli.py` 는 physical_ai_server 컨테이너 안에서 돈다. 데스크탑의 가짜 손목 노드로 보내기 → 진행 표시 → 결과를 확인했다. LIMO 에서는 아직 안 돌려 봤다.
+- 인자는 ssh 너머에서 따옴표가 깨지지 않게 base64 로 넘긴다.
