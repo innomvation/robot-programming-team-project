@@ -45,6 +45,11 @@ limo = sup.getFromDef('LIMO')
 view = sup.getFromDef('VIEW')
 arm = limo.getField('armSlot').getMFNode(0)
 link5 = arm.getFromProtoDef('LINK5')
+SEMMAP = os.environ.get('SCEN_SEMMAP') == '1'   # 11/18 물체 지도 모드: 위치 찾기 + 식탁·식기함 자세 갱신 (scripts/semantic_map/semmap_hook.py)
+if SEMMAP:
+    sys.path.insert(0, os.path.join(PKG, 'scripts', 'semantic_map'))
+    import semmap_hook as SMH  # noqa: E402
+    SMH.setup_world(sup)
 
 rclpy.init()
 REAL = os.environ.get('SCEN_REAL') == '1'
@@ -62,6 +67,8 @@ ORDER_MSG = []
 if os.environ.get('SCEN_WAIT_ORDER') == '1':   # BT 의 order.py ("order.py 1 2") 가 보내는 /ts/order 를 받아 시작
     node.create_subscription(String, '/ts/order', lambda m: ORDER_MSG.append(m.data), 10)
 node.create_subscription(JointState, '/joint_states', lambda m: JS.update(zip(m.name, m.position)), 10)
+if SEMMAP:
+    SMH.attach(node, L, lambda s_: log(s_), globals())
 
 LOG_T0 = time.time()
 
@@ -1088,6 +1095,7 @@ def judge(tasks, T_SET=0.0, T_HOME=None):
             100 * EST['sum_err'] / EST['n'], 100 * EST['max_err'], EST['n']))
     if ABORT[0]:
         lines.append('STOPPED: %s' % ABORT[0])
+    lines += SMH.summary_lines() if SEMMAP else []
     lines.append('SUMMARY: %s' % SUMMARY[0])
     for l_ in lines:
         log(l_)
@@ -1117,7 +1125,7 @@ def main():
         spin_some()
         obj_step()
         if 'joint1' in JS and pub_arm.get_subscription_count() > 0 and pub_vel.get_subscription_count() > 0 \
-                and pub_grip.get_subscription_count() > 0 and (not REAL or TF_BUF.can_transform('map', 'base_link', rclpy.time.Time())):
+                and pub_grip.get_subscription_count() > 0 and (not REAL or SEMMAP or TF_BUF.can_transform('map', 'base_link', rclpy.time.Time())):
             break
         if time.time() - t0 > 180:
             log('FAIL: controllers not ready')
@@ -1144,7 +1152,7 @@ def main():
             obj_step()
             view_step()
         log('주문 받음: "%s"' % (ORDER_MSG[0] if ORDER_MSG else ''))
-    task = setting_task()
+    task = setting_task() if not SEMMAP else SMH.then(SMH.startup(sup, cmd, limo_pose, log, wait), setting_task, log)
     done = False
     while sup.step(DT) != -1:
         spin_some()

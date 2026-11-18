@@ -1,0 +1,33 @@
+# 11/18 물체 지도 모드: 바퀴 오도메트리 + IMU 를 robot_localization EKF 로 합쳐 odom -> base_link TF 를 낸다 (실물 wego 와 같은 구조).
+# 실물 wego 의 EKF 설정 파일은 이 PC 에 없다 -> 아래는 robot_localization 기본 예(ekf.yaml) 를 LIMO 에 맞춘 것 (확인 필요).
+# /odom: limo_base (시뮬 limo_sensors) — 바퀴 거리의 앞 속도(vx). LIMO 4륜은 돌 때 옆으로 미끄러져 바퀴 회전 값이 틀리므로 방향은 IMU 만.
+# /imu : 방향(yaw)·각속도(vyaw). 상대값(imu0_relative)이라 켤 때 방향 = 0.
+ekf_filter_node:
+  ros__parameters:
+    use_sim_time: true
+    frequency: 50.0
+    sensor_timeout: 0.2
+    two_d_mode: true
+    publish_tf: true
+    map_frame: map
+    odom_frame: odom
+    base_link_frame: base_link
+    world_frame: odom
+    odom0: /odom
+    odom0_config: [false, false, false,
+                   false, false, false,
+                   true,  true,  false,
+                   false, false, false,
+                   false, false, false]
+    odom0_differential: false
+    odom0_queue_size: 10
+    imu0: /imu
+    imu0_config: [false, false, false,
+                  false, false, true,
+                  false, false, false,
+                  false, false, true,
+                  false, false, false]
+    imu0_relative: true
+    imu0_differential: false
+    imu0_remove_gravitational_acceleration: true
+    imu0_queue_size: 20

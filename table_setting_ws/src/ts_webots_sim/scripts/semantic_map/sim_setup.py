@@ -1,0 +1,145 @@
+"""시뮬 시험용: Webots 감독으로 LIMO 를 아무 데나 옮기고(무작위 출발), 식탁·식기함을 옮긴다 (11/18 물체 지도 시험).
+
+식기함을 옮길 때는 판 위 물건(접시·컵·수저·수저통)도 같이 강체로 옮긴다 (실물에서 판을 통째로 민 것과 같음).
+옮김 표기: "table1:0.2,0,0;holder:0,0,10"  (이름:dx m, dy m, 돌림 도 — 물체 가운데 기준 돌림). 실행기·시험 controller 가 같이 쓴다.
+"""
+import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..'))
+import scenario_layout as L  # noqa: E402
+import gen_objects  # noqa: E402
+
+NOMINAL = gen_objects.nominal()
+HOLDER_ITEMS = ['PLATE1', 'PLATE2', 'CUP1', 'CUP2', 'SPOON1', 'SPOON2', 'CHOP1', 'CHOP2']
+HOLDER_NAMES = ['chopsticks_holder', 'spoon_holder']
+
+
+def parse_moves(s):
+    out = {}
+    for tok in (s or '').split(';'):
+        tok = tok.strip()
+        if not tok:
+            continue
+        name, _, v = tok.partition(':')
+        dx, dy, dyaw = (float(a) for a in v.split(','))
+        out[name.strip()] = (dx, dy, dyaw)
+    return out
+
+
+def actual_pose(name, mv):
+    n = NOMINAL[name]
+    dx, dy, dyaw = mv
+    return (n[0] + dx, n[1] + dy, n[2] + dyaw)
+
+
+def _rot_z(axis_angle, dth):
+    """회전(축-각) 앞에 z 축 dth 돌림을 곱한 축-각."""
+    ax, ay, az, a = axis_angle
+    n = math.sqrt(ax * ax + ay * ay + az * az) or 1.0
+    ax, ay, az = ax / n, ay / n, az / n
+    c, s, C = math.cos(a), math.sin(a), 1 - math.cos(a)
+    R = [[c + ax * ax * C, ax * ay * C - az * s, ax * az * C + ay * s],
+         [ay * ax * C + az * s, c + ay * ay * C, ay * az * C - ax * s],
+         [az * ax * C - ay * s, az * ay * C + ax * s, c + az * az * C]]
+    cz, sz = math.cos(dth), math.sin(dth)
+    Z = [[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]]
+    M = [[sum(Z[i][k] * R[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    tr = max(-1.0, min(1.0, (M[0][0] + M[1][1] + M[2][2] - 1) / 2))
+    ang = math.acos(tr)
+    if ang < 1e-9:
+        return [0, 0, 1, 0]
+    if abs(ang - math.pi) < 1e-6:
+        x = math.sqrt(max(0, (M[0][0] + 1) / 2))
+        y = math.sqrt(max(0, (M[1][1] + 1) / 2))
+        z = math.sqrt(max(0, (M[2][2] + 1) / 2))
+        if x > 1e-6:
+            y, z = M[0][1] / (2 * x), M[0][2] / (2 * x)
+        elif y > 1e-6:
+            z = M[1][2] / (2 * y)
+        return [x, y, z, ang]
+    s2 = 2 * math.sin(ang)
+    return [(M[2][1] - M[1][2]) / s2, (M[0][2] - M[2][0]) / s2, (M[1][0] - M[0][1]) / s2, ang]
+
+
+def _move_node(node, center, mv, base=None):
+    """노드를 center 둘레로 mv (dx, dy, dyaw도) 만큼. base = (처음 translation, 처음 rotation) (되돌리기용)."""
+    tr, rf = node.getField('translation'), node.getField('rotation')
+    p0, r0 = base if base else (list(tr.getSFVec3f()), list(rf.getSFRotation()))
+    th = math.radians(mv[2])
+    c, s = math.cos(th), math.sin(th)
+    rx, ry = p0[0] - center[0], p0[1] - center[1]
+    tr.setSFVec3f([center[0] + c * rx - s * ry + mv[0], center[1] + s * rx + c * ry + mv[1], p0[2]])
+    rf.setSFRotation(_rot_z(r0, th))
+    node.resetPhysics()
+    return (p0, r0)
+
+
+def _find_by_name(sup, name):
+    root = sup.getRoot().getField('children')
+    for i in range(root.getCount()):
+        n = root.getMFNode(i)
+        f = n.getField('name')
+        if f is not None and f.getSFString() == name:
+            return n
+    return None
+
+
+class Mover:
+    """처음 자리를 기억하고, 매번 처음 자리 기준으로 옮긴다 (시험을 여러 번 해도 쌓이지 않게)."""
+
+    def __init__(self, sup):
+        self.sup = sup
+        self.base = {}
+        self.nodes = {'holder': [sup.getFromDef('HOLDER')] + [sup.getFromDef(d) for d in HOLDER_ITEMS] +
+                      [_find_by_name(sup, n) for n in HOLDER_NAMES]}
+        for t in L.TABLES:
+            self.nodes['table%d' % t] = [sup.getFromDef('TABLE%d' % t)]
+        for k, ns in self.nodes.items():
+            for n in ns:
+                if n is not None:
+                    self.base[n.getId()] = (list(n.getField('translation').getSFVec3f()), list(n.getField('rotation').getSFRotation()))
+
+    def move(self, moves):
+        """moves = {이름: (dx, dy, dyaw도)}. 빠진 이름은 처음 자리로."""
+        for name, ns in self.nodes.items():
+            mv = moves.get(name, (0.0, 0.0, 0.0))
+            c = NOMINAL[name]
+            for n in ns:
+                if n is not None:
+                    _move_node(n, c, mv, self.base[n.getId()])
+
+
+def place_robot(sup, pose):
+    """LIMO 를 (x, y, yaw도) 로 순간 이동 (바퀴 오도메트리는 모름 = '납치된 로봇')."""
+    limo = sup.getFromDef('LIMO')
+    limo.getField('translation').setSFVec3f([pose[0], pose[1], L.LIMO_Z])
+    limo.getField('rotation').setSFRotation([0, 0, 1, math.radians(pose[2])])
+    limo.resetPhysics()
+
+
+def free_start(rng, moves=None, margin=0.05, room_margin=0.05):
+    """방 안 무작위 출발 자세: 제자리 돌기(모든 방향)에 몸이 식탁·식기함·벽에 안 닿는 곳."""
+    import semmap_core as C
+    obst = []
+    for name in NOMINAL:
+        mv = (moves or {}).get(name, (0, 0, 0))
+        a = actual_pose(name, mv)
+        size = (L.H['size_x'], L.H['size_y']) if name == 'holder' else (L.T['size_x'], L.T['size_y'])
+        obst.append((a, size))
+    rr = math.hypot(L.R['front'], L.R['half_width']) + margin
+    while True:
+        x = rng.uniform(L.ROOM_WALLS['x0'] + rr + room_margin, L.WALL_X - rr - room_margin)
+        y = rng.uniform(L.ROOM_WALLS['y0'] + rr + room_margin, L.ROOM_WALLS['y1'] - rr - room_margin)
+        ok = True
+        for (a, size) in obst:
+            loc = C.to_local([[x, y]], (a[0], a[1], math.radians(a[2])))[0]
+            dx = max(abs(loc[0]) - size[0] / 2, 0.0)
+            dy = max(abs(loc[1]) - size[1] / 2, 0.0)
+            if math.hypot(dx, dy) < rr:
+                ok = False
+                break
+        if ok:
+            return (x, y, rng.uniform(-180.0, 180.0))

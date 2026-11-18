@@ -44,8 +44,16 @@ def generate_launch_description():
     world = os.environ.get('WEBOTS_WORLD', os.path.join(S, 'worlds', 'generated', 'scenario_2seat.wbt'))
     webots = WebotsLauncher(world=world, mode=os.environ.get('WEBOTS_MODE', 'realtime'), ros2_supervisor=True,
                             gui=os.environ.get('WEBOTS_GUI', '1') == '1', port=port)
+    semmap = os.environ.get('SCEN_SEMMAP') == '1'   # 11/18 물체 지도 모드: scripts/semantic_map/semmap_launch.py 가 노드를 더함
+    if semmap:
+        import sys
+        sys.path.insert(0, os.path.join(S, 'scripts', 'semantic_map'))
+        import semmap_launch
+        urdf = semmap_launch.driver_args(S)
+    else:
+        urdf = os.path.join(S, 'resource', 'limo_omx.urdf')
     driver = WebotsController(robot_name='LIMO', port=port, parameters=[
-        {'robot_description': os.path.join(S, 'resource', 'limo_omx.urdf'), 'use_sim_time': True, 'set_robot_state_publisher': True},
+        {'robot_description': urdf, 'use_sim_time': True, 'set_robot_state_publisher': True},
         os.path.join(S, 'resource', 'ros2control.yaml')])
     rsp = Node(package='robot_state_publisher', executable='robot_state_publisher', output='screen',
                parameters=[{'robot_description': '<robot name=""><link name=""/></robot>'}])
@@ -53,7 +61,9 @@ def generate_launch_description():
                arguments=['joint_state_broadcaster', 'diffdrive_controller', 'arm_controller', 'gripper_controller',
                           '--controller-manager-timeout', '50'])]
     nodes = [webots, webots._supervisor, rsp, driver, WaitForControllerConnection(target_driver=driver, nodes_to_start=sp)]
-    if os.environ.get('SCEN_REAL') == '1':
+    if semmap:
+        nodes += semmap_launch.nodes(S)
+    elif os.environ.get('SCEN_REAL') == '1':
         # 실물형: 라이다 + 미리 만든 지도로 AMCL. base_link -> laser_link 는 URDF 에 없어 고정 TF 로 (LimoOmx.proto: 앞 0.103 m)
         import sys
         sys.path.insert(0, os.path.join(S, 'scripts'))
