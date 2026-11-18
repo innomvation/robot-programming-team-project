@@ -416,6 +416,28 @@ def _quat_mat(t):
     return R, np.array([t.transform.translation.x, t.transform.translation.y, t.transform.translation.z])
 
 
+def _seg_hits_rect(a, P, pose, hx, hy):
+    """점 a 에서 각 점 P 까지 선분이 (pose, hx, hy) 사각형을 지나거나 끝점이 안에 있으면 True (점마다)."""
+    A = F.C.to_local(np.asarray(a, float).reshape(1, 2), pose)[0]
+    Q = F.C.to_local(P, pose)
+    D = Q - A
+    t0 = np.zeros(len(Q))
+    t1 = np.ones(len(Q))
+    for ax, h in ((0, hx), (1, hy)):
+        d = D[:, ax]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ta = (-h - A[ax]) / d
+            tb = (h - A[ax]) / d
+        lo, hi = np.minimum(ta, tb), np.maximum(ta, tb)
+        par = np.abs(d) < 1e-12
+        inside = abs(A[ax]) < h
+        lo = np.where(par, -np.inf if inside else np.inf, lo)
+        hi = np.where(par, np.inf if inside else -np.inf, hi)
+        t0 = np.maximum(t0, lo)
+        t1 = np.minimum(t1, hi)
+    return t0 <= t1
+
+
 def _track_lines(self):
     """바닥 트랙 선 보조: 가구로 1.5 s 넘게 못 고쳤을 때, 본체 컬러 화면의 검은 화소를 바닥 평면에 비춰 지도로 옮기고,
     알고 있는 트랙 선(track_map) 옆 10 cm 띠 안 점으로 RANSAC 직선 -> 방향 차(선이 지도 축과 나란)와 옆 차를 구해 map<-odom 을 조금(0.3) 고친다.
@@ -457,6 +479,18 @@ def _track_lines(self):
     cx, cy = TM.CENTER
     inmat = (np.abs(Pm[:, 0] - cx) < TM.SIZE[0] / 2 + 0.05) & (np.abs(Pm[:, 1] - cy) < TM.SIZE[1] / 2 + 0.05)
     Pm = Pm[inmat]
+    # 가구 그림자 빼기: 카메라에서 그 바닥 점까지 선이 가구 바닥 사각형(+5 cm)을 지나면 바닥이 아니다 (검은 치마 화소가 바닥에 비춰진 것).
+    # 이것을 안 빼서 옮겨진 식탁의 치마 아래 끝(트랙 선과 7 cm)이 선으로 잡혀 map<-odom 을 30 cm 끌고 갔다 (11/19 시험 B1)
+    cam = F.C.to_world(F.C.to_world(np.array([t[:2]]), o), T)[0]
+    objs, models = self.objmap()
+    keep = np.ones(len(Pm), bool)
+    for ob in objs.values():
+        mdl = models.get(ob['model'], {})
+        if 'size' not in mdl:
+            continue
+        pose = (ob['pose'][0], ob['pose'][1], math.radians(ob['pose'][2]))
+        keep &= ~_seg_hits_rect(cam, Pm, pose, mdl['size'][0] / 2 + 0.05, mdl['size'][1] / 2 + 0.05)
+    Pm = Pm[keep]
     rng = np.random.default_rng(0)
     dyaws, shifts = [], []
     for x0, y0, x1, y1 in TM.lines():
