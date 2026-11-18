@@ -153,6 +153,7 @@ def rec(kind):
     return lambda m: f.write(json.dumps({'t': time.monotonic(), 'k': kind, 'd': json.loads(m.data)}, ensure_ascii=False) + '\n')
 n.create_subscription(String, '/ts/arm/result', rec('result'), 10)
 n.create_subscription(String, '/ts/arm/status', rec('status'), 10)
+n.create_subscription(String, '/ts/arm/events', rec('event'), 50)
 def stdin():
     for line in sys.stdin:
         cmd, _, arg = line.strip().partition(' ')
@@ -816,6 +817,32 @@ def traj_tests():
     check('14j ROS /ts/arm/traj → result (같은 id), timeout_s 4 → 멈추고 거꾸로 접기, status.last_result 에 id·why',
           ok1 and lr.get('id') == 't2' and '시간 제한' in (lr.get('why') or '') and r2 and r2['code'] == 4 and '시간 제한' in r2['why'] and r2['fold']['done'] and near_fold(r2['q']),
           't1 %.1f s (timeout %s), t2 %s / %s' % (r and r['total_s'], r and r['timeout_s'], r2 and r2['why'][:30], r2 and r2['fold']))
+
+    # 14n 이어 받기 대기열 (임시책 C1) + 단계 이벤트 (C2) + 움직이며 그리퍼 열기 (g_move, E1), 11/19
+    QA, QB = [0.0, -1.0, 1.2, 1.0, 0.0], [0.3, -1.0, 1.2, 1.0, 0.0]
+    def tsend(d):
+        rc.stdin.write('run ' + json.dumps(d) + '\n'); rc.stdin.flush()
+    tsend({'id': 'c1', 'waypoints': [{'q': QA}, {'q': QB, 'g': 0.60, 'g_move': True}], 'end': 'hold', 'hold_s': 4.0, 'chain': True})
+    time.sleep(0.6)                      # c1 이 아직 움직이는 중 (예전 데몬은 여기서 busy 거부)
+    tsend({'id': 'c2', 'waypoints': [{'q': QA}], 'end': 'fold'})
+    r1, r2 = ros_result(rp, 'c1', 60), ros_result(rp, 'c2', 60)
+    evs = [x['d'] for x in ros_lines(rp) if x['k'] == 'event' and x['d'].get('id') == 'c1']
+    phases = [e['phase'] for e in evs]
+    check('14n1 움직이는 중에 보낸 다음 traj 를 받아 두었다가 hold 에서 바로 이어 감 (busy 거부 없음), 단계 이벤트 start→step→hold→end',
+          r1 and r1['ok'] and r1.get('chained') and r2 and r2['ok'] and r2['fold']['done']
+          and phases[:1] == ['start'] and 'step_end' in phases and 'hold' in phases and phases[-1:] == ['end']
+          and not any(s_['op'] == 'G' for s_ in r1['steps']),
+          'c1 chained %s, 단계 %s, c2 %s, 이벤트 %s' % (r1 and r1.get('chained'), r1 and [s_['op'] for s_ in r1['steps']],
+                                                     r2 and r2.get('why'), phases))
+    tsend({'id': 'c3', 'waypoints': [{'q': QB, 't': 3.0}, {'q': QA, 't': 3.0}], 'end': 'hold', 'hold_s': 4.0, 'chain': True})
+    time.sleep(0.6)
+    tsend({'id': 'c4', 'waypoints': [{'q': QB}], 'end': 'fold'})
+    time.sleep(0.6)
+    rc.stdin.write('stop\n'); rc.stdin.flush()
+    r3, r4 = ros_result(rp, 'c3', 60), ros_result(rp, 'c4', 60)
+    check('14n2 앞 traj 가 멈추면 받아 둔 다음 traj 는 실행하지 않고 그 id 로 거부 결과 (기다리는 쪽이 안다), 앞 traj 는 접음',
+          r3 and r3['code'] == 4 and r3['fold']['done'] and r4 and r4['code'] == 2 and r4.get('chain_refused'),
+          'c3 code %s, c4 %s' % (r3 and r3['code'], r4 and (r4.get('code'), r4.get('why', '')[:50])))
     stop('roscli14')
 
     # 14k 녹화: 가짜 MJPEG 서버 → record true → 프레임·행 → (있으면) LeRobot v2.1 변환

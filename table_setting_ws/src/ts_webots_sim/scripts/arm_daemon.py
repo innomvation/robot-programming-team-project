@@ -233,7 +233,7 @@ class ArmDaemon:
         self.ros_run_id = None
         self.chain_open = False     # traj 의 hold 동안 다음 traj 를 이어 받는 창이 열렸나 (요청에 "chain": true)
         self.chain_data = None      # 그 창에 들어온 다음 traj (JSON 문자열)
-        self.res_pub = self.stat_pub = None
+        self.res_pub = self.stat_pub = self.ev_pub = None
         if self.d['ros_entry']:   # ROS 입구 (ROS MCP/rosbridge). 팔 명령 토픽은 열지 않고, 이 토픽들로 데몬에 부탁만 한다
             from std_msgs.msg import Empty, String
             self.String = String
@@ -243,6 +243,8 @@ class ArmDaemon:
             self.res_pub = self.node.create_publisher(
                 String, self.d['ros_result_topic'], QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
             self.stat_pub = self.node.create_publisher(String, self.d['ros_status_topic'], 10)
+            # 단계 이벤트 (11/19, 임시책 C2): traj id·단계 번호·종류·태그·시작/끝·그리퍼 판단. 노드가 status 값을 엿보며 진행을 짐작하지 않게
+            self.ev_pub = self.node.create_publisher(String, self.d.get('ros_events_topic', '/ts/arm/events'), 50)
             self.node.create_subscription(String, self.d['ros_run_topic'], self._on_ros_run, 10)
             self.node.create_subscription(Empty, self.d['ros_stop_topic'], self._on_ros_stop, 10)
             self.node.create_subscription(String, self.d['ros_traj_topic'], self._on_ros_traj, 10)
@@ -660,12 +662,24 @@ class ArmDaemon:
             rec = self._rec_start(req, p)
             res['record'] = rec.info() if rec else {'ok': False, 'why': '녹화 시작 실패 (로그)'}
         self.log('traj %s %d 웨이포인트, speed_scale %.2f, 예상 %.1f s' % (p['preset'] or '', p['n_waypoints'], p['speed_scale'], p['est_s']))
+        rid = req.get('id')
+        # 이어 받기 (chain): 이 traj 가 시작된 때부터 다음 traj 를 받아 둔다 (임시책 C1 근본 해결, 11/19).
+        # 예전에는 hold 창이 열린 뒤에만 받아서, 노드가 쥐기 단계가 끝나기 전에 보내면 busy 로 거부돼 0.3 s 마다 다시 보냈다.
+        chain_req = bool(req.get('chain')) and isinstance(conn, RosClient) and p['end'] == 'hold' and p['hold_s'] > 0
+        if chain_req:
+            self.chain_data = None
+            self.chain_open = True
+        self._event(rid, phase='start', kind='traj', n_steps=len(p['steps']), chain=chain_req)
         passed = []
         failed = False
         for i, st in enumerate(p['steps']):
             r = {'i': i + 1, 'op': {'arm': 'A', 'grip': 'G', 'check': 'J', 'wait': 'W'}[st['kind']]}
             out.append(r)
             ts = time.monotonic()
+            ev = {'i': i + 1, 'op': r['op'], 'tag': st.get('label') or (st.get('labels') or [''])[-1]}
+            if st['kind'] == 'grip':
+                ev.update(g=st['g'], closing=bool(st['closing']))
+            self._event(rid, phase='step_start', **ev)
             if self.cancel.is_set():
                 r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
             elif st['kind'] == 'arm':
@@ -700,6 +714,9 @@ class ArmDaemon:
             r['elapsed_s'] = round(time.monotonic() - ts, 3)
             self.log('  %d %s %s %.2f s%s' % (i + 1, r['op'], 'OK' if r['ok'] else 'FAIL', r['elapsed_s'],
                                              '' if r['ok'] else ' - ' + r.get('why', '')))
+            _, g_now, _, _ = self.state()
+            self._event(rid, phase='step_end', ok=bool(r['ok']), elapsed_s=r['elapsed_s'], why=r.get('why', ''),
+                        g=None if g_now is None else round(g_now, 4), judge=r.get('judge'), **{k: v for k, v in ev.items() if k != 'g'})
             if not r['ok']:
                 stopped = self.cancel.is_set() and not r.get('timeout')
                 res.update(ok=False, code=4 if stopped else 3, fail={'step': i + 1, 'op': r['op'], 'why': r.get('why', '')})
@@ -714,8 +731,8 @@ class ArmDaemon:
             chain_ok = bool(req.get('chain')) and isinstance(conn, RosClient)
             self.log('  hold %.1f s 뒤 접기%s' % (p['hold_s'], ' (그 안에 다음 traj 가 오면 이어 감)' if chain_ok else ''))
             if chain_ok:
-                self.chain_data = None
-                self.chain_open = True
+                self.chain_open = True          # 실행 중에 이미 받아 둔 다음 traj 가 있으면 그대로 쓴다 (지우지 않음)
+                self._event(rid, phase='hold', hold_s=p['hold_s'], queued=self._chain_id())
             if not self.dry or chain_ok:
                 t_end = time.monotonic() + p['hold_s']
                 while time.monotonic() < t_end and not self.cancel.is_set() and not (chain_ok and self.chain_data is not None):
@@ -734,6 +751,15 @@ class ArmDaemon:
                     res['chained'] = True
                 else:
                     self.chain_data = None
+        if self.chain_open or (chain_req and self.chain_data is not None and not res.get('chained')):
+            # 실패·멈춤으로 hold 까지 못 갔으면 받아 둔 다음 traj 는 버리고, 기다리는 쪽이 알게 그 id 로 거부 결과를 낸다
+            self.chain_open = False
+            if self.chain_data is not None and not res.get('chained'):
+                qid = self._chain_id()
+                self.chain_data = None
+                why = '앞 traj (id=%s) 가 끝까지 못 가서 (%s) 이어 받기 취소' % (rid, (res.get('fail') or {}).get('why', '실패'))
+                self.log('  ' + why)
+                self._pub_json(self.res_pub, {'ok': False, 'code': 2, 'refused': why, 'why': why, 'id': qid, 'warnings': [], 'chain_refused': True})
         if res.get('chained'):
             res['fold'] = {'done': False, 'chained': True, 'why': '다음 traj 로 이어 감'}
         else:
@@ -743,7 +769,19 @@ class ArmDaemon:
         res['total_s'] = round(time.monotonic() - t0, 3)
         q, g, src, _ = self.state()
         res.update(q=None if q is None else [round(v, 4) for v in q], g=None if g is None else round(g, 4), src=src)
+        self._event(rid, phase='end', kind='traj', ok=bool(res['ok']), code=res['code'], chained=bool(res.get('chained')),
+                    fold_done=bool((res.get('fold') or {}).get('done')), holding_object=res.get('holding_object'))
         return res
+
+    def _chain_id(self):
+        try:
+            return json.loads(self.chain_data).get('id') if self.chain_data else None
+        except (ValueError, AttributeError):
+            return None
+
+    def _event(self, rid, **kw):
+        """/ts/arm/events 한 줄 (JSON). 노드는 이것으로 단계 진행을 안다 (임시책 C2)."""
+        self._pub_json(self.ev_pub, dict(kw, id=rid, t=round(time.time(), 3)))
 
     def _chain_bad(self, data):
         """이어 받은 traj 가 지금 자세에서 검사를 통과하나. 통과면 None, 아니면 이유 (그 id 로 거부 결과도 낸다 → 앞 traj 는 평소처럼 접는다)."""
@@ -1087,6 +1125,7 @@ class ArmDaemon:
                 'grip_goal': self.grip_goal, 'zero_msgs_dropped': zd, 'enabled': self.enabled, 'busy': self.busy.locked(),
                 'locked': bool(locks), 'lock_reasons': locks,
                 'ros_entry': bool(self.d['ros_entry']), 'ros_run_id': self.ros_run_id, 'alarm': self.alarm_state(),
+                'chain_open': self.chain_open, 'chain_queued': self._chain_id(),
                 'last_result': None if self.last_result is None else {
                     k: self.last_result.get(k) for k in ('id', 'kind', 'ok', 'code', 'why', 'total_s', 'fail', 'holding_object',
                                                          'grip_pos', 'fold')}}

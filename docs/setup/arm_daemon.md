@@ -679,3 +679,20 @@ traj 웨이포인트에 두 가지 표시를 새로 쓸 수 있다 (`arm_traj.pl
 
 - `vision_cli.py` 는 physical_ai_server 컨테이너 안에서 돈다. 데스크탑의 가짜 손목 노드로 보내기 → 진행 표시 → 결과를 확인했다. LIMO 에서는 아직 안 돌려 봤다.
 - 인자는 ssh 너머에서 따옴표가 깨지지 않게 base64 로 넘긴다.
+
+### 9-18. 이어 받기 대기열과 단계 이벤트 (11/19, 임시책 C1·C2)
+- **이어 받기 대기열 1개 (C1):** `chain: true` 이고 `end: hold` 인 traj 는 시작한 때부터 다음 traj 하나를 받아 둔다. 예전에는 hold 창이 열린 뒤에만 받았다.
+  - 그래서 노드가 쥐기 단계가 끝나기 전에 다음 traj 를 보내도 거부되지 않고, hold 에 들어가자마자 이어 간다.
+  - 앞 traj 가 실패하거나 멈추면 받아 둔 traj 는 실행하지 않는다. 대신 그 id 로 `{"ok": false, "code": 2, "chain_refused": true, "why": "앞 traj (id=..) 가 끝까지 못 가서 .. 이어 받기 취소"}` 를 `/ts/arm/result` 에 낸다.
+  - `/ts/arm/status` 에 `chain_open`(받는 중인가)과 `chain_queued`(받아 둔 id)를 넣었다.
+- **단계 이벤트 (C2):** `/ts/arm/events` (`std_msgs/String`, JSON 한 줄씩). 모든 줄에 `id`(traj id)와 `t`(유닉스 초)가 들어간다.
+
+| phase | 언제 | 그 밖의 칸 |
+|---|---|---|
+| `start` | traj 시작 | `n_steps`, `chain` |
+| `step_start` | 단계 시작 | `i`, `op` (A 팔, G 그리퍼, J 쥠 확인, W 기다림), `tag`, 그리퍼면 `g`·`closing` |
+| `step_end` | 단계 끝 | 위와 같음 + `ok`, `elapsed_s`, `why`, `g`(지금 그리퍼 값), `judge`(닫은 뒤 쥠 판단) |
+| `hold` | 끝 자세에서 기다리기 시작 | `hold_s`, `queued`(받아 둔 다음 traj id) |
+| `end` | traj 끝 | `ok`, `code`, `chained`, `fold_done`, `holding_object` |
+
+- 가짜 팔 검사에서 확인했다: 14n1 은 움직이는 중에 보낸 traj 가 거부 없이 이어지는지와 이벤트 순서, 14n2 는 앞 traj 를 멈추면 받아 둔 traj 에 거부 결과가 가는지다.
