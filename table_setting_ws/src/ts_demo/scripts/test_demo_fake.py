@@ -223,6 +223,69 @@ def make_world(rng, mode=None):
     raise RuntimeError('배치를 못 만듦')
 
 
+def merged_rect(W):
+    """붙은 두 식탁 = 큰 직사각형 (가운데, 방향, (긴 변, 짧은 변)) 또는 None."""
+    if not W.get('merged'):
+        return None
+    c1, y = W['table']
+    c2 = W['table2'][0]
+    c = (np.asarray(c1) + np.asarray(c2)) / 2
+    d = np.asarray(c2) - np.asarray(c1)
+    u = np.array([math.cos(y), math.sin(y)])
+    if abs(float(d @ u)) > 0.3:                       # 0.651 축으로 붙음 -> 1.302 x 0.609
+        return c, y, (2 * TABLE_TRUE[0], TABLE_TRUE[1])
+    return c, y + math.pi / 2, (2 * TABLE_TRUE[1], TABLE_TRUE[0])     # 0.609 축으로 붙음 -> 1.218 x 0.651
+
+
+def make_map_world(rng, mode, map_path):
+    """정해진 맵 시험 (리드 11/19): 맵 파일 = 처음 배치 (출발 자리 기준), 실제 세상 = mode 에 따라
+    exact (그대로) / moved (식탁 하나를 10~50 cm, ±15° 옮김) / merged_long (2번 식탁을 1번 긴 축으로 붙임 -> 130 x 61) / merged_wide (짧은 축 -> 65 x 122)."""
+    for _ in range(500):
+        W = make_world(rng, 'ok')
+        home = W['start']
+        H = dr.inv(home)
+        fur = []
+        for k, idd, num in (('holder', 'holder', None), ('table', 'tA', 1), ('table2', 'tB', 2)):
+            c, y = W[k]
+            q = dr.compose(H, (c[0], c[1], y))
+            dims = HOLDER_TRUE if k == 'holder' else TABLE_TRUE
+            f = {'id': idd, 'kind': 'holder' if k == 'holder' else 'table', 'x': round(q[0], 4), 'y': round(q[1], 4), 'yaw': round(q[2], 5),
+                 'w': dims[0], 'h': dims[1]}
+            if num:
+                f['number'] = num
+            fur.append(f)
+        W2 = dict(W)
+        if mode == 'moved':
+            k = 'table' if rng.uniform() < 0.5 else 'table2'
+            d = rng.uniform(0.1, 0.5)
+            a = rng.uniform(-math.pi, math.pi)
+            W2[k] = (np.asarray(W[k][0]) + d * np.array([math.cos(a), math.sin(a)]), W[k][1] + math.radians(rng.uniform(-15, 15)))
+            ok, why = layout_ok(W2)
+            if not ok:
+                continue
+            W2['moved'] = (k, round(d, 2))
+        elif mode in ('merged_long', 'merged_wide'):
+            c1, y = W['table']
+            u = np.array([math.cos(y), math.sin(y)])
+            v = np.array([-u[1], u[0]])
+            W2['table2'] = (np.asarray(c1) + (u * TABLE_TRUE[0] if mode == 'merged_long' else v * TABLE_TRUE[1]), y)
+            W2['merged'] = True
+            mc, my, md = merged_rect(W2)
+            P = np.array(dr.rect_corners(mc, my, md))
+            H_ = np.array(dr.rect_corners(W['holder'][0], W['holder'][1], HOLDER_TRUE))
+            if P[:, 0].min() < 0 or P[:, 0].max() > AREA[0] or P[:, 1].min() < 0 or P[:, 1].max() > AREA[1] or rect_gap(P, H_) < MIN_GAP:
+                continue
+            if any(np.linalg.norm(np.asarray(c) - mc) < 1.0 for c, _ in W['legs']):
+                W2['legs'] = []                        # 의자는 빼고 (붙인 식탁 자리에 걸리지 않게)
+            sp = np.array(W['start'][:2])
+            if dr.seg_hits_rect(sp, sp + np.array([1e-6, 0.0]), mc, my, md, 0.45):
+                continue
+        dr.save_yaml(map_path, {'frame': 'home', 'furniture': fur})
+        W2['map_mode'] = mode
+        return W2
+    raise RuntimeError('맵 시험 배치를 못 만듦')
+
+
 def people_legs(W, t, robot=None):
     """사람 다리 (중심, 반지름). 사람은 LIMO 를 피한다: LIMO 에서 1.0 m 안으로 오면 그만큼 옆으로 비켜 지나감."""
     out = []
@@ -387,6 +450,9 @@ class Judge:
                 w = dr.compose(pose, (cd['center'][0], cd['center'][1], cd['yaw']))
                 key = min(OBJS[cd['kind']], key=lambda k_: float(np.linalg.norm(np.array(w[:2]) - W[k_][0])))
                 tc = W[key][0]
+                mr = merged_rect(W)
+                if mr is not None and cd['kind'] == 'table' and cd.get('merged'):
+                    tc = mr[0]                 # 붙은 식탁을 하나로 본 것
                 d = float(np.linalg.norm(np.array(w[:2]) - tc))
                 if d < 0.15:
                     if f['kind'] == 'ambiguous':
@@ -427,7 +493,13 @@ class FakeIO:
         cfg['log_root'] = os.path.join(tmp, 'logs')
         cfg.setdefault('geom', {})['objects_path'] = os.path.join(tmp, 'objects.yaml')
         lcfg['stations_path'] = os.path.join(tmp, 'stations.yaml')
-        self.W = make_world(RNG)
+        self.map_mode = os.environ.get('FAKE_MAP', '')
+        cfg.setdefault('geom', {})['map_path'] = os.path.join(tmp, 'map.yaml')
+        if self.map_mode:
+            self.W = make_map_world(RNG, self.map_mode, cfg['geom']['map_path'])
+        else:
+            cfg['geom']['use_map'] = False
+            self.W = make_world(RNG)
         dr.save_yaml(cfg['poses_path'], {'poses': {'home': [round(float(x), 4) for x in self.W['start']]}})   # 출발 자리만 기록
         dr.save_yaml(lcfg['stations_path'], {'stations': {}})                                               # 가르친 자리 없음
         self.true = self.W['start']
@@ -658,7 +730,12 @@ class FakeIO:
             c = np.asarray(rn.reg[dr.table_key(n)]['center'], float)
             key = min(('table', 'table2'), key=lambda k: float(np.linalg.norm(np.asarray(self.W[k][0]) - c)))
         t = {'center': self.W[key][0], 'yaw': self.W[key][1], 'dims': list(TABLE_TRUE)}
+        mr = merged_rect(self.W)
+        if mr is not None:                     # 붙은 식탁: 큰 직사각형의 긴 변 자리 (이음새 비킴)
+            t = {'center': mr[0], 'yaw': mr[1], 'dims': list(mr[2]), 'merged': True, 'low_half': list(self.W['table'][0])}
         mid, n_out, L = dr.seat_sides(t, np.asarray(self.W['holder'][0]))[seat]
+        if mr is not None:
+            mid = mid + dr.seam_shift(self.cfg, t, mid, n_out)
         self.cur_seat = base
         self.T_MID, self.T_N = mid, n_out
         self.T_IN = -n_out
@@ -740,7 +817,8 @@ class FakeIO:
                            'world': {'holder': [list(map(float, self.W['holder'][0])), self.W['holder'][1]],
                                      'table': [list(map(float, self.W['table'][0])), self.W['table'][1]],
                                      'table2': [list(map(float, self.W['table2'][0])), self.W['table2'][1]], 'start': list(self.W['start'])},
-                           'reg': reg, 'obj_off': self.obj_off, 'need_move': self.n_need}, f, ensure_ascii=False, default=float)
+                           'reg': reg, 'obj_off': self.obj_off, 'need_move': self.n_need, 'map_mode': self.map_mode,
+                           'moved': self.W.get('moved'), 'merged_reg': any(v.get('merged') for v in rn.reg.values())}, f, ensure_ascii=False, default=float)
 
     def close(self):
         self.running = False

@@ -161,7 +161,12 @@ geom:
     size: [0.65, 0.61]         # 리드 실측 65.1 x 60.9. 11/18 스캔: 정면 2.2 m 에서 한 변 0.643
     tol_m: 0.03
     graze_deg: 45.0            # 면을 이보다 비스듬히 보는 끝은 길이 측정에 안 씀
-    refl: [0.45, 0.2, 0.85, 0.1]   # 검은 면 반사 모델 (11/18 실측): cos(입사각) > clip(k·거리, lo, hi) 일 때만 보임. + margin 보다 비스듬한 끝은 '뒤가 안 보였을 수 있음'
+    refl: [0.45, 0.2, 0.85, 0.1]
+    merged_sizes: [[1.30, 0.61], [1.22, 0.65]]   # 식탁 두 개가 붙은 직사각형 (긴 변끼리 / 짧은 변끼리). 0.8 m 넘는 변을 봤을 때만 이 가정을 씀   # 검은 면 반사 모델 (11/18 실측): cos(입사각) > clip(k·거리, lo, hi) 일 때만 보임. + margin 보다 비스듬한 끝은 '뒤가 안 보였을 수 있음'
+  use_map: true                # 정해진 맵이 기본 (리드 11/19): map_path 의 가구 위치·번호로 시작, 없거나 옮겨졌으면 찾아서 갱신
+  map_path: ~/.config/ts_demo/map.yaml
+  merged_order: reject         # 합쳐진 식탁 때문에 없어진 번호 주문: reject (이유 알리고 거절) | use_merged (합쳐진 식탁 번호로 진행)
+  item_radius: {plate: 0.07, cup: 0.035, spoon: 0.02, chopsticks: 0.02}   # 합쳐진 식탁 이음새에서 비킬 물건 크기
   table_seat_side: near_holder # 식탁의 어느 변 옆에 서나: 식기함에 가장 가까운 변 (시뮬 scenario 자리 1 = 식기함 쪽 변)
   look_scans: 6                # 한 번 볼 때 스캔 장 수
   confirm_scans: 3             # 같은 자리(±match_m, ±match_deg)로 이만큼 나와야 등록

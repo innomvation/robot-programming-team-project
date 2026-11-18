@@ -81,6 +81,7 @@ def load_yaml(p):
 
 
 def save_yaml(p, d):
+    d = json.loads(json.dumps(d, default=lambda x: x.tolist() if hasattr(x, 'tolist') else float(x)))   # numpy 수 -> 보통 수
     p = os.path.expanduser(p)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p + '.tmp', 'w') as f:
@@ -497,6 +498,14 @@ def seat_sides(t, holder_c):
     c = np.asarray(t['center'], float)
     dims = [float(v) for v in t['dims']]
     sides = []
+    if t.get('merged'):           # 합쳐진 식탁: 긴 변 두 개만 (자리 1 = 식기함 쪽 긴 변, 자리 2 = 맞은편 긴 변: 마주 봄)
+        long_i = 0 if dims[0] >= dims[1] else 1
+        for sg in (1, -1):
+            a = t['yaw'] + (math.pi / 2 if long_i == 0 else 0.0) + (0 if sg > 0 else math.pi)
+            n_out = np.array([math.cos(a), math.sin(a)])
+            sides.append((c + n_out * dims[1 - long_i] / 2, n_out, dims[long_i]))
+        i1 = min(range(2), key=lambda i: float(np.linalg.norm(sides[i][0] - holder_c)))
+        return {1: sides[i1], 2: sides[1 - i1]}
     for k in range(4):
         a = t['yaw'] + k * math.pi / 2
         n_out = np.array([math.cos(a), math.sin(a)])
@@ -522,6 +531,34 @@ def lane_free(sp, look_m, others, extra=None):
                 if extra(q):
                     return False
     return True
+
+
+def seam_shift(cfg, t, mid, n_out):
+    """합쳐진 식탁 자리: 긴 변 가운데의 이음새에서 모든 물건(접시·컵·수저, 반지름 geom.item_radius + 2 cm)이 비켜나게 자리를 면 따라 옮길 양 (세상 벡터).
+    작은 번호 식탁 쪽 반(low_half) 으로 먼저. 손님 오른쪽(u) 방향에 따라 물건 위치 부호가 바뀌므로 그 부호로 계산."""
+    side_dir = np.array([-n_out[1], n_out[0]])
+    T_IN = -np.asarray(n_out)
+    T_R = np.array([T_IN[1], -T_IN[0]])
+    sg = float(np.sign(T_R @ side_dir)) or 1.0
+    rad = (cfg.get('geom') or {}).get('item_radius') or {'plate': 0.07, 'cup': 0.035, 'spoon': 0.02, 'chopsticks': 0.02}
+    items = cfg.get('items') or {}
+    pref = 1.0
+    if t.get('low_half') is not None:
+        pref = 1.0 if float((np.asarray(t['low_half'], float) - np.asarray(t['center'], float)) @ side_dir) >= 0 else -1.0
+    half = 0.5 * max(float(x) for x in t['dims'])
+    for k in range(0, 60):
+        for d in (pref, -pref):
+            sh = d * 0.005 * k
+            ok = True
+            for nm, it in items.items():
+                u = sh + sg * float(it['uv'][0])
+                r = float(rad.get(nm, 0.03)) + 0.02
+                if abs(u) < r or abs(u) + r > half:
+                    ok = False
+                    break
+            if ok:
+                return side_dir * sh
+    return np.zeros(2)
 
 
 def geo_station_poses(cfg, reg, extra=None):
@@ -585,6 +622,8 @@ def geo_station_poses(cfg, reg, extra=None):
         others = [r for k, r in rects.items() if k != key]
         for seat, (mid, n_out, length) in seat_sides(t, np.asarray(h['center'], float)).items():
             tb = 'table%d_seat%d' % (n, seat)
+            if t.get('merged'):            # 이음새(두 판이 맞닿은 선 = 긴 변 가운데) 위에 물건이 안 오게 자리를 옆으로
+                mid = mid + seam_shift(cfg, t, mid, n_out)
             g = eg_of(cfg, tb) or {}
             arm_x = float(cfg['layout']['arm_x'])
             got = None
@@ -1754,9 +1793,67 @@ class Runner:
         if self.reg:
             self.log('지난번 등록 위치 (먼저 확인): %s' % {k: (round(v['center'][0], 2), round(v['center'][1], 2)) for k, v in self.reg.items()})
 
+    def map_path(self):
+        return os.path.expanduser((self.c.get('geom') or {}).get('map_path', '~/.config/ts_demo/map.yaml'))
+
+    def map_load(self):
+        """정해진 맵 (리드 11/19 기본): 식기함·식탁 위치·방향·번호를 출발 자리(home) 기준으로 적은 파일. 있으면 그대로 등록해 두고
+        (확인 전) 출발하면 그 위치에서 가구를 보고 LIMO 위치를 맞춘다. 없거나 옮겨졌으면 찾기·갱신 경로 (번호는 맵의 같은 식탁에서 이어받음)."""
+        path = self.map_path()
+        if not (self.c.get('geom') or {}).get('use_map', True) or not os.path.exists(path):
+            return False
+        m = load_yaml(path)
+        home = self.poses.get(self.c['start'])
+        H = tuple(home) if home is not None else (0.0, 0.0, 0.0)
+        n = 0
+        for f in m.get('furniture') or []:
+            w = compose(H, (float(f['x']), float(f['y']), float(f['yaw'])))
+            ent = {'kind': f['kind'], 'center': [w[0], w[1]], 'yaw': la.wrap(w[2]), 'dims': [float(f['w']), float(f['h'])],
+                   'uid': f.get('id'), 'verified': False, 'from_map': True}
+            if f['kind'] == 'holder':
+                ent['face'] = la.wrap(float(f.get('face', f['yaw'])) + H[2]) if 'face' in f else ent['yaw']
+                self.reg['holder'] = ent
+            else:
+                ent.update(number=f.get('number'), fixed_number=bool(f.get('number')), num_how='map', merged=bool(f.get('merged')),
+                           absorbed=list(f.get('absorbed') or []))
+                if f.get('low_half') is not None:
+                    lh = compose(H, (float(f['low_half'][0]), float(f['low_half'][1]), 0.0))
+                    ent['low_half'] = [lh[0], lh[1]]
+                self.reg[table_key(f['number']) if f.get('number') else 'tableX%d' % (n + 1)] = ent
+            n += 1
+        self.numbering = 'map'
+        self.log('맵 %s: 가구 %d 개 (%s) -> 출발하면 그 위치에서 확인' % (path, n, ', '.join('%s=%s' % (k, v.get('uid')) for k, v in self.reg.items())))
+        self.geo_apply(quiet=True)             # 맵 위치로 자리를 먼저 계산 (보이면 고침)
+        return True
+
+    def map_save(self):
+        """지금 등록 가구를 맵 파일로 (출발 자리 home 기준). 확인한 것만."""
+        home = self.poses.get(self.c['start'])
+        H = inv(tuple(home)) if home is not None else (0.0, 0.0, 0.0)
+        fur = []
+        for k, v in sorted(self.reg.items()):
+            if not v.get('verified'):
+                continue
+            q = compose(H, (v['center'][0], v['center'][1], v['yaw']))
+            f = {'id': v.get('uid') or k, 'kind': v.get('kind', k), 'x': round(q[0], 4), 'y': round(q[1], 4), 'yaw': round(la.wrap(q[2]), 5),
+                 'w': float(v['dims'][0]), 'h': float(v['dims'][1])}
+            if v.get('kind') == 'holder' and 'face' in v:
+                f['face'] = round(la.wrap(float(v['face']) + H[2]), 5)
+            if v.get('kind') == 'table':
+                f.update(number=v.get('number'), merged=bool(v.get('merged')), absorbed=list(v.get('absorbed') or []))
+                if v.get('low_half') is not None:
+                    lh = compose(H, (v['low_half'][0], v['low_half'][1], 0.0))
+                    f['low_half'] = [round(lh[0], 4), round(lh[1], 4)]
+            fur.append(f)
+        save_yaml(self.map_path(), {'frame': 'home' if home is not None else 'odom', 'furniture': fur,
+                                    'saved': datetime.now().isoformat(timespec='seconds')})
+        return fur
+
     def geo_save(self, force=False):
         if not self.live and not force:
             return
+        if (self.c.get('geom') or {}).get('use_map', True) and any(v.get('verified') for v in self.reg.values()):
+            self.map_save()                    # 맵 갱신 (옮겨짐·합쳐짐·새로 찾음)
         save_yaml(self.c['geom'].get('objects_path', '~/.config/ts_demo/objects.yaml'),
                   {'objects': json.loads(json.dumps({k: {kk: vv for kk, vv in v.items() if kk != 'verified'} for k, v in self.reg.items()},
                                                     default=float)), 'assign': self.assign,
@@ -1792,7 +1889,7 @@ class Runner:
             ws = []
             for cd in f['ok']:
                 w = compose(p, (cd['center'][0], cd['center'][1], cd['yaw']))
-                ws.append({'kind': cd['kind'], 'center': np.array(w[:2]), 'yaw': w[2], 'dims': cd['dims'], 'how': f['how'],
+                ws.append({'kind': cd['kind'], 'merged': bool(cd.get('merged')), 'center': np.array(w[:2]), 'yaw': w[2], 'dims': cd['dims'], 'how': f['how'],
                            'amb': amb, 'sides': f['sides'], 'robot': p})
             if amb:
                 # 애매한 특징: 종류마다 등록 위치에 가장 가까운 가정 하나만 (방향 차 10° 안). 한 끝 후보('end')는 등록된 종류만
@@ -1853,8 +1950,8 @@ class Runner:
             while left:            # 겹치는 무리를 큰 것부터 (식탁은 여러 개일 수 있음)
                 best = None
                 for o in left:
-                    grp = [q for q in left if np.linalg.norm(q['center'] - o['center']) < mm
-                           and abs(yaw_near(q['yaw'], o['yaw'], sym) - o['yaw']) < md]
+                    grp = [q for q in left if np.linalg.norm(q['center'] - o['center']) < mm and q.get('merged') == o.get('merged')
+                           and abs(yaw_near(q['yaw'], o['yaw'], sym if not o.get('merged') else math.pi) - o['yaw']) < md]
                     if best is None or len(grp) > len(best):
                         best = grp
                 left = [q for q in left if not any(q is b_ for b_ in best)]
@@ -1868,6 +1965,8 @@ class Runner:
                 dims = best[0]['dims']
                 hows = sorted({q['how'] for q in best})
                 near = self.reg_near(kind, c)
+                if near is not None and kind == 'table' and bool(best[0].get('merged')) != bool(self.reg[near[0]].get('merged')):
+                    near = None        # 붙은 식탁(큰 직사각형)을 봤는데 등록은 식탁 하나 (또는 반대): 고치기가 아니라 새로 등록 (합치기·나누기)
                 if near is not None:
                     key, d = near
                     r = self.reg[key]
@@ -1903,6 +2002,11 @@ class Runner:
                 ent = {'kind': kind, 'center': [round(float(c[0]), 4), round(float(c[1]), 4)], 'yaw': round(y, 5), 'dims': dims,
                        'n': len(best), 'how': hows, 'seen_from': [round(robot[0], 3), round(robot[1], 3)], 'verified': True,
                        'at': datetime.now().isoformat(timespec='seconds')}
+                if best[0].get('merged'):
+                    ent['merged'] = True
+                elif kind == 'table' and any(v.get('merged') and seg_hits_rect(c, c + np.array([1e-6, 0.0]), np.asarray(v['center'], float), v['yaw'], v['dims'], 0.05)
+                                             for v in self.reg.values()):
+                    continue           # 합쳐진 식탁의 반쪽을 식탁 하나로 본 것
                 if kind == 'holder':        # LIMO 가 볼 방향 = 등록할 때 LIMO 에서 멀어지는 긴 변 방향 (한 번 정하면 안 바꿈)
                     old = self.reg.get('holder')
                     f = old['face'] if old else (y if math.cos(y) * (c[0] - robot[0]) + math.sin(y) * (c[1] - robot[1]) > 0 else y + math.pi)
@@ -1925,6 +2029,8 @@ class Runner:
                 self.geo_save()
                 self.geo_apply()
                 self.pub_scene()
+        if len(fixes) >= 2:
+            fixes = self.drop_moved(fixes)          # 옮겨진 가구는 LIMO 자세 고치기에서 빼고 등록 위치를 고친다 (맵 갱신)
         if fixes:
             if len(fixes) >= 2:      # 두 물체: 가운데 두 점으로 강체 맞추기 (방향은 두 점을 잇는 선 -> 한 물체 변 방향보다 튼튼)
                 q = np.array([f[1] for f in fixes])
@@ -1935,14 +2041,69 @@ class Runner:
                 kind, c, yo, r, d, dy, hows, nb = fixes[0]
                 C = compose((r['center'][0], r['center'][1], r['yaw']), inv((c[0], c[1], yo)))
             self.anchor = compose(C, self.anchor)
+            newly = False
             for kind, c, yo, r, d, dy, hows, nb in fixes:
                 if not r.get('verified'):
                     self.log('  %s 지난 위치에서 확인 (%.1f cm, %+.1f°)' % (self.label(kind), 100 * d, math.degrees(dy)))
+                    newly = True
                 r['verified'] = True
+            if newly:
+                self.geo_apply(quiet=True)
                 if not quiet or d > 0.05:
                     self.log('  %s 보임 (%s, %d 장): 등록 위치와 %.1f cm, %+.1f° -> LIMO 자세 고침' % (self.label(kind), '/'.join(hows), nb, 100 * d, math.degrees(dy)))
                 self.event('geo_fix', obj=kind, fix_cm=round(100 * d, 1), fix_deg=round(math.degrees(dy), 2), n=nb, how=hows)
         return seen
+
+    def drop_moved(self, fixes, tol=0.08):
+        """여러 가구가 보일 때 서로의 거리가 등록(맵)과 다른 것 = 옮겨진 가구. 하나씩 빼 보며 나머지가 tol 안으로 맞으면 뺀 것이 옮겨진 것.
+        둘뿐이면 식기함을 기준으로 본다 (리드가 주로 식탁을 옮김). 옮겨진 가구는 지금 본 위치로 등록을 고친다 (번호·id 그대로)."""
+        def resid(F):
+            q = np.array([f[1] for f in F])
+            pp = np.array([f[3]['center'] for f in F], float)
+            t, th, R = la.fit_rigid(q, pp)
+            return np.linalg.norm((q @ R.T + t) - pp, axis=1), (t, th, R)
+        res, _ = resid(fixes)
+        if float(res.max()) <= tol:
+            return fixes
+        moved = None
+        if len(fixes) >= 3:
+            for i in range(len(fixes)):
+                rest = fixes[:i] + fixes[i + 1:]
+                r2, _ = resid(rest)
+                if float(r2.max()) <= tol / 2:
+                    moved = i
+                    break
+        else:
+            hi = [i for i, f in enumerate(fixes) if f[0] == 'holder']
+            moved = (1 - hi[0]) if hi else None
+        if moved is None:
+            self.log('  보인 가구끼리의 거리가 등록과 달라 (%.0f cm) 어느 것이 옮겨졌는지 모름 -> 이번에는 자세 안 고침' % (100 * float(res.max())))
+            return []
+        key, c, yo, r, d, dy, hows, nb = fixes[moved]
+        rest = fixes[:moved] + fixes[moved + 1:]
+        if len(rest) >= 2:
+            _, (t, th, R) = resid(rest)
+            C = (float(t[0]), float(t[1]), float(th))
+        else:
+            k2, c2, yo2, r2_, d2, dy2, h2, n2 = rest[0]
+            C = compose((r2_['center'][0], r2_['center'][1], r2_['yaw']), inv((c2[0], c2[1], yo2)))
+        w = compose(C, (c[0], c[1], yo))                  # 고친 틀에서 본 옮겨진 가구 위치
+        old = list(r['center'])
+        r['center'] = [round(float(w[0]), 4), round(float(w[1]), 4)]
+        r['yaw'] = round(float(w[2]), 5)
+        r.pop('used', None) if False else None
+        self.log('  %s 가 옮겨짐: 등록 (%.2f, %.2f) -> (%.2f, %.2f), 번호·id 그대로 (맵 갱신)' % (self.label(key), old[0], old[1], r['center'][0], r['center'][1]))
+        self.event('moved', obj=key, old=old, new=r['center'])
+        self.geo_save(force=True)
+        self.geo_apply(quiet=True)
+        return rest
+
+    def absorbed_by(self, n):
+        """n 번 식탁이 합쳐진 식탁에 흡수됐으면 그 합쳐진 식탁 번호, 아니면 None."""
+        for v in self.reg.values():
+            if v.get('merged') and int(n) in [int(x) for x in (v.get('absorbed') or [])]:
+                return int(v.get('number') or 1)
+        return None
 
     def label(self, key):
         return {'table': '1번 식탁', 'table2': '2번 식탁', 'table3': '3번 식탁'}.get(key, gd.NAME.get(key, key))
@@ -1959,12 +2120,30 @@ class Runner:
         return best
 
     def add_table(self, ent):
-        """새로 등록한 식탁에 고유 id (tA, tB, ...) 를 주고 번호를 다시 붙인다. 반환: 새 식탁 등록 이름 ('table' = 1번, 'table2' = 2번, 'tableX' = 번호 없음)."""
+        """새로 등록한 식탁에 고유 id (tA, tB, ...) 를 주고 번호를 다시 붙인다. 반환: 새 식탁 등록 이름 ('table' = 1번, 'table2' = 2번, 'tableX' = 번호 없음).
+        합쳐진 식탁 (두 판이 붙음): 그 안에 가운데가 있던 식탁들을 지우고, 번호는 그중 작은 번호, 지운 번호는 absorbed 로 남긴다 (그 번호 주문은 거절)."""
+        if ent.get('merged'):
+            c = np.asarray(ent['center'], float)
+            inner = [(k, v) for k, v in self.reg.items() if v.get('kind') == 'table' and not v.get('merged') and
+                     seg_hits_rect(np.asarray(v['center'], float), np.asarray(v['center'], float) + np.array([1e-6, 0.0]), c, ent['yaw'], ent['dims'], 0.15)]
+            nums = sorted(v.get('number') for k, v in inner if v.get('number'))
+            for k, v in inner:
+                self.reg.pop(k)
+            if nums:
+                ent['number'], ent['fixed_number'] = nums[0], True
+                ent['absorbed'] = nums[1:]
+                low = min(inner, key=lambda kv: kv[1].get('number') or 99)[1]
+                ent['low_half'] = [round(float(x), 4) for x in low['center']]        # 작은 번호 식탁 쪽 (자리를 이쪽 반에)
+            self.log('  식탁 두 개가 붙어 하나로 보임 -> 합쳐진 식탁 %.2f x %.2f (번호 %s, 없어진 번호 %s)' % (
+                ent['dims'][0], ent['dims'][1], ent.get('number'), ent.get('absorbed')))
+            self.event('merged_table', center=ent['center'], dims=ent['dims'], number=ent.get('number'), absorbed=ent.get('absorbed'))
         tabs = [v for k, v in self.reg.items() if v.get('kind', 'table' if k.startswith('table') else k) == 'table']
         used = {v.get('uid') for v in tabs}
         if not ent.get('uid') and getattr(self, '_carry_uid', None) and self._carry_uid not in used:
             ent['uid'] = self._carry_uid
-        self._carry_uid = None
+            if getattr(self, '_carry_num', None):
+                ent.update(number=self._carry_num, fixed_number=True, num_how='map')
+        self._carry_uid, self._carry_num = None, None
         if not ent.get('uid'):
             ent['uid'] = next('t%s' % ch for ch in 'ABCDEFGH' if 't%s' % ch not in used)
         tabs.append(ent)
@@ -1981,8 +2160,8 @@ class Runner:
             self.reg.pop(k)
         num = {}
         how = set()
-        for v in tabs:                                     # 이미 쓴 식탁은 그대로
-            if v.get('used') and v.get('number'):
+        for v in tabs:                                     # 이미 쓴 식탁·맵에서 온 번호·합쳐진 식탁 번호는 그대로
+            if (v.get('used') or v.get('fixed_number')) and v.get('number') and v['number'] not in num.values():
                 num[v['uid']] = v['number']
                 how.add(v.get('num_how', 'auto'))
         for num_key, uid in sorted(self.assign.items()):   # 앱 지정
@@ -2005,7 +2184,8 @@ class Runner:
             n = num.get(v.get('uid'))
             nm = table_key(n)
             v['kind'], v['number'] = 'table', n
-            v['num_how'] = 'app' if any(self.assign.get('table%d' % n) == v.get('uid') for _ in [0]) else 'auto'
+            if not (v.get('fixed_number') and v.get('num_how') in ('map', 'app')):
+                v['num_how'] = 'app' if self.assign.get('table%d' % n) == v.get('uid') else 'auto'
             self.reg[nm] = v
         self.numbering = '+'.join(sorted(how)) if how else 'none'
         if tabs:
@@ -2057,7 +2237,7 @@ class Runner:
                 continue
             self.log('  자리 %s 계산: (%.2f, %.2f, %+.0f°)%s' % (k, v[0], v[1], math.degrees(v[2]),
                      '' if old is None else ' (전: (%.2f, %.2f, %+.0f°))' % (old[0], old[1], math.degrees(old[2]))))
-        for nt in notes:
+        for nt in notes if not quiet else []:
             self.log('  ' + nt)
 
     def grid_blocked(self, q):
@@ -2120,7 +2300,8 @@ class Runner:
                 self._guarded(self.rotate_to, math.atan2(r['center'][1] - p[1], r['center'][0] - p[0]), None)
             if kind in self.geo_look() and (self.reg.get(key) or {}).get('verified'):
                 return True
-            self.log('  안 보임 -> 지난 위치는 버리고 찾기')
+            self.log('  안 보임 -> 맵/지난 위치는 버리고 찾기 (찾으면 같은 id·번호를 이어받음)')
+            self._carry_uid, self._carry_num = r.get('uid'), r.get('number')
             self.reg.pop(key, None)
         return self.geo_search(kind, key)
 
@@ -2239,6 +2420,10 @@ class Runner:
             self.wait_s = float(G.get('blocked_short_s', 4.0))
             try:
                 self.escape_to_turn(occ, r_rot)
+            except Abort as e:
+                if '막힘' not in str(e) or isinstance(e, NoPath):
+                    raise
+                self.log('  돌 곳으로 가다 막힘 -> 그대로 길 고르기')
             finally:
                 self.wait_s = old
             p = self.pose()
@@ -2297,7 +2482,7 @@ class Runner:
         p = self.pose()
         if dd(p[:2]) >= r_rot and not self.blocked(0.0, 0.3):
             return
-        for s_ in np.arange(0.1, 0.81, 0.05):
+        for s_ in np.arange(0.1, 1.21, 0.05):
             q = compose(p, (s_, 0.0, 0.0))[:2]
             if dd(q) < 0.12:
                 break
@@ -2379,7 +2564,11 @@ class Runner:
                     self.log('  [DRY] 줄 맞추는 곳에서 %s 윤곽 확인 예정' % gd.NAME[kind])
                     ok = True
                     break
-                return self._fail_park(name, '줄 맞추는 곳에서 %s 윤곽이 안 보임' % gd.NAME[kind], t)
+                rr = self.reg.get(self.reg_key_of(name)) or {}
+                if not rr.get('verified'):
+                    return self._fail_park(name, '줄 맞추는 곳에서 %s 윤곽이 안 보임' % gd.NAME[kind], t)
+                # 이번 실행에서 이미 확인한 가구: 끝면이 의자 등에 가려 안 보여도 등록 위치로 들어간다 (판 앞에서 모서리로 다시 잼)
+                self.log('  줄 맞추는 곳에서 끝면이 안 보임 (가려짐?) -> 확인한 등록 위치로 계속, 판 앞에서 모서리로 다시 잼')
             self.track_hint()
             if k < 3:
                 self.corner_fix(name)
@@ -2579,6 +2768,11 @@ class Runner:
         d = float(np.median(meas)) - float(exp[0])
         if abs(d) < 0.003:
             return True
+        if abs(d) > 0.08:
+            # 등록보다 8 cm 넘게 다름 = 변 길이 잘못이 아니라 다른 판이 붙었거나 끝을 잘못 봄 -> 앞뒤 고치기에 안 씀 (자리는 이 판 위라 그대로 안전)
+            self.log('  옆면 앞 끝이 등록과 %+.0f cm 다름 (다른 판이 붙었을 수 있음) -> 앞뒤는 odom' % (100 * d))
+            self.event('front_fix_skip', name=b, d=d)
+            return False
         # 가까운 쪽 모서리는 그대로, 먼 쪽 끝을 d 만큼: 변 가운데 d/2, 그 변 길이 + d
         L_old = float(np.linalg.norm(cs[far_i] - cs[near_i]))
         k = 0 if abs(L_old - float(r['dims'][0])) < abs(L_old - float(r['dims'][1])) else 1
@@ -2599,7 +2793,7 @@ class Runner:
         r = self.reg.get(self.reg_key_of(name))
         if not r:
             return
-        rc = max(float(self.c['rotate_body_r']), float(self.c['rotate_clear_m'])) + float(self.c['exit_margin_m'])
+        rc = max(float(self.c['rotate_body_r']), self.rot_clear()) + float(self.c['exit_margin_m'])     # 쥔 물체만큼 더 (회전 검사와 같은 반지름)
         p = self.pose()
         cs = rect_corners(r['center'], r['yaw'], r['dims'])
         rel = [compose(inv(p), (q[0], q[1], 0.0))[:2] for q in cs]
@@ -2770,7 +2964,7 @@ class Runner:
     def note_exit(self, name):
         """판 옆에서 빠져 제자리 회전해도 되는 앞으로 거리 = 판 앞 끝 + 회전 여유. 직선 자리는 옆면 앞 끝, 다리 자리는 앞 다리 + 판 돌출."""
         b = base_name(name)
-        rc = max(float(self.c['rotate_body_r']), float(self.c['rotate_clear_m'])) + float(self.c['exit_margin_m'])
+        rc = max(float(self.c['rotate_body_r']), self.rot_clear()) + float(self.c['exit_margin_m'])     # 쥔 물체만큼 더 (회전 검사와 같은 반지름)
         st = self.feed.get().get('station') or {}
         e = st.get('edge_now')
         if st.get('source') == 'edge' and e:
@@ -2880,10 +3074,17 @@ class Runner:
         return st
 
     # ---- 상태 (/ts/demo/status, 리모컨 앱: app/limo_remote/README 형식 + 덧붙인 칸)
+    def table_assign(self):
+        """앱용 {needed: 번호 없는 식탁이 있음, default: 자동 규칙으로 붙은 번호가 있음 (앱 지정·맵이 아님)}."""
+        tabs = [v for v in self.reg.values() if v.get('kind') == 'table']
+        return {'needed': any(not v.get('number') for v in tabs) or (not tabs and False),
+                'default': any(v.get('number') and v.get('num_how') == 'auto' for v in tabs)}
+
     def set_status(self, **kw):
         """앱 형식 {state, step, item, result, message} + 덧붙임 {order, table, people, done, failed, left, error, seq, t}.
         단계가 바뀔 때마다 바로 보내고, run 중에는 1 초마다 다시 보낸다 (status_loop)."""
         self.st.update(kw)
+        self.st['table_assign'] = self.table_assign()
         self.st['seq'] = self.st.get('seq', 0) + 1
         self.st['t'] = round(time.time(), 2)
         js = json.dumps(self.st, ensure_ascii=False)
@@ -2902,7 +3103,8 @@ class Runner:
         fur = []
         for k, v in sorted(self.reg.items()):
             x, y, yw = tf(v['center'][0], v['center'][1], v['yaw'])
-            fur.append({'id': v.get('uid') or k, 'number': v.get('number'), 'kind': v.get('kind', k), 'x': x, 'y': y, 'yaw': yw,
+            fur.append({'id': v.get('uid') or k, 'number': v.get('number'), 'number_by': v.get('num_how') if v.get('number') else None,
+                        'merged': bool(v.get('merged')), 'kind': v.get('kind', k), 'x': x, 'y': y, 'yaw': yw,
                         'w': float(v['dims'][0]), 'h': float(v['dims'][1]), 'confirmed': bool(v.get('confirmed'))})
         out = {'frame': 'home' if home is not None else 'odom', 'furniture': fur, 'goal': None, 'path': [], 'table_numbering': self.numbering,
                'assign': self.assign,
@@ -3014,6 +3216,12 @@ class Runner:
 
     def do_item(self, it, steps, last, seat=(1, 1)):
         c, ic = self.c, self.c['items'][it]
+        ab = self.absorbed_by(seat[0])
+        if ab is not None:                      # 하는 중에 식탁이 합쳐진 것을 알게 됨
+            if (c.get('geom') or {}).get('merged_order', 'reject') == 'use_merged':
+                seat = (ab, seat[1])
+            else:
+                raise Abort('%d번 식탁은 %d번 식탁과 붙어 합쳐졌습니다 (설정 merged_order: reject). %d번 테이블로 주문해 주세요' % (seat[0], ab, ab))
         self.tb = 'table%d_seat%d' % seat
         self.job_key = it if int(self.st.get('people', 1)) == 1 else '%s#%d' % (it, seat[1])
         holder, tname = ic['holder'], '%s@%s' % (self.tb, it)
@@ -3126,6 +3334,7 @@ class Runner:
         table_no = int(table_no or c.get('table_no', 1))
         seats = [(table_no, m) for m in range(1, int(people) + 1)]
         jobs = [(st_, it) for st_ in seats for it in items]          # 한 사람 자리를 다 차린 뒤 다음 자리 (scenario order: seat_first)
+        self.req_table = table_no
         self.st.update(state='running', step='', item='', result='', message='시작', order=order or '', done=[], failed=[],
                        left=['%s#%d' % (it, st_[1]) for st_, it in jobs] if people > 1 else list(items), error='',
                        table=table_no, people=int(people))
@@ -3141,7 +3350,8 @@ class Runner:
             c0 = compose(self.anchor, o)[:2] if o is not None else (0.0, 0.0)
             self.grid = OccGrid(float(self.c['geom'].get('grid_res_m', 0.05)), float(self.c['geom'].get('grid_size_m', 20.0)), c0)
             self.auto_ref = compose(self.anchor, o) if o is not None else None    # 식탁 자동 번호 기준 = 시작 자리 LIMO
-            self.geo_load()
+            if not self.map_load():
+                self.geo_load()
             self.log('크기로 찾기: 식기함 %s, 식탁 %s (± %.0f cm). 자리는 등록 위치로 계산 (teach 안 씀)' % (
                 self.spec['holder']['size'], self.spec['table']['size'], 100 * float(self.spec['table'].get('tol_m', 0.03))))
             miss = []
@@ -3150,6 +3360,20 @@ class Runner:
             miss += ['%s (라이다 다리)' % h for h in {c['items'][it]['holder'] for it in items} if not (st.get(h) or {}).get('edge') and not (st.get(h) or {}).get('legs')]
         if miss:
             self.log('!! 기록 안 된 자리: %s (demo.sh pose / teach). 그 자리를 쓰는 물건은 실패로 넘어간다' % sorted(set(miss)))
+        ab = self.absorbed_by(table_no)
+        if ab is not None:
+            # 주문한 번호의 식탁이 다른 식탁과 붙어 합쳐짐 (그 번호가 없어짐)
+            if (self.c.get('geom') or {}).get('merged_order', 'reject') == 'use_merged':
+                self.log('%d번 식탁은 %d번과 합쳐짐 -> 합쳐진 %d번 식탁으로 진행 (설정 merged_order: use_merged)' % (table_no, ab, ab))
+                jobs = [((ab, st_[1]), it) for st_, it in jobs]
+                self.st['table'] = ab
+            else:
+                msg = '%d번 식탁은 %d번 식탁과 붙어 합쳐졌습니다. %d번 테이블로 주문해 주세요' % (table_no, ab, ab)
+                self.log('!! ' + msg)
+                self.set_status(state='failed', result='fail', message=msg, error='합쳐진 식탁')
+                self.say('check')
+                self._st_end = True
+                return False
         self.feed = self.io.make_feed(self.lcfg)
         self.plan_here()
         self.say('start')
@@ -3427,6 +3651,42 @@ def cmd_refl(cfg, lcfg, io, reset=False, n=10):
     return 0
 
 
+def cmd_map(cfg, lcfg, io, what, n=12):
+    """맵 만들기 (읽기만, 바퀴 안 움직임): 'save' = 지금 보이는 식기함·식탁을 판별해 맵 파일에 (번호: 앱 지정이 있으면 그것, 없으면 LIMO 에서 가까운 순).
+    출발 자리(home) 를 먼저 기록해 두어야 맵이 home 기준이 된다. 'show' = 맵 파일 보기."""
+    path = os.path.expanduser((cfg.get('geom') or {}).get('map_path', '~/.config/ts_demo/map.yaml'))
+    if what == 'show':
+        m = load_yaml(path)
+        print('맵 %s (%s, %s)' % (path, m.get('frame'), m.get('saved')))
+        for f in m.get('furniture') or []:
+            print('  %s %s 번호 %s: (%.2f, %.2f) %+.0f°, %.2f x %.2f%s' % (f['id'], f['kind'], f.get('number'), f['x'], f['y'], math.degrees(f['yaw']),
+                  f['w'], f['h'], ' (합쳐짐, 없어진 번호 %s)' % f.get('absorbed') if f.get('merged') else ''))
+        return 0
+    time.sleep(2.0)
+    logdir = os.path.join(os.path.expanduser(cfg['log_root']), datetime.now().strftime('%Y%m%d_%H%M%S') + '_map')
+    os.makedirs(logdir, exist_ok=True)
+    rn = Runner(cfg, lcfg, io, False, logdir)
+    if not rn.set_anchor(cfg['start']):
+        print('!! 출발 자리 %s 기록이 없음 -> 맵이 odom 틀이 됨 (demo.sh pose %s 를 먼저)' % (cfg['start'], cfg['start']))
+    o = io.odom_pose()
+    rn.auto_ref = compose(rn.anchor, o) if o is not None else None
+    rn.assign = dict(load_yaml(os.path.expanduser(cfg['geom'].get('objects_path', '~/.config/ts_demo/objects.yaml'))).get('assign') or {})
+    for _ in range(3):
+        rn.geo_look(n=n // 3 or 4)
+    if not rn.reg:
+        print('가구를 못 찾음 (식기함·식탁이 1~2 m 앞에 정면 가까이 보이게)')
+        return 1
+    rn.renumber_tables()
+    fur = rn.map_save()
+    print('맵 저장 %s: %d 개' % (path, len(fur)))
+    for f in fur:
+        print('  %s %s 번호 %s: (%.2f, %.2f) %+.0f°' % (f['id'], f['kind'], f.get('number'), f['x'], f['y'], math.degrees(f['yaw'])))
+    missing = {'holder'} - {f['kind'] for f in fur}
+    if missing or sum(1 for f in fur if f['kind'] == 'table') < 2:
+        print('  !! 아직 못 본 가구가 있음: 자리를 옮겨 다시 (demo.sh map save 는 지금 보이는 것만 더함)')
+    return 0
+
+
 def cmd_detect(cfg, lcfg, io, n):
     """읽기만: 지금 라이다로 식기함·식탁을 크기로 판별해 보이고, 등록되면 어디로 주차할지 계산만 한다 (파일·바퀴·팔 안 건드림)."""
     time.sleep(2.0)
@@ -3596,6 +3856,9 @@ def main():
     sv.add_argument('--live', action='store_true', help='바퀴·팔·음성 명령을 실제로 보냄 (없으면 DRY)')
     sv.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_ORDER 로 주문)')
     sub.add_parser('check')
+    mp = sub.add_parser('map', help='맵 만들기·보기 (읽기만): save = 지금 보이는 가구를 맵 파일로, show = 보기')
+    mp.add_argument('what', choices=['save', 'show'])
+    mp.add_argument('--fake', action='store_true')
     rf = sub.add_parser('refl', help='검은 스커트 반사 재기 (읽기만): 자리를 바꿔 3~5 번, 맞춘 geom.table.refl 값을 보여 줌')
     rf.add_argument('--reset', action='store_true', help='쌓인 시료를 지우고 새로')
     rf.add_argument('--fake', action='store_true')
@@ -3604,7 +3867,7 @@ def main():
     dt.add_argument('--fake', action='store_true', help='가짜 세상 스캔으로 (ROS 없음)')
     args = ap.parse_args()
     cfg, lcfg = load_cfgs(args)
-    if args.cmd in ('run', 'detect', 'serve', 'refl') and args.fake:
+    if args.cmd in ('run', 'detect', 'serve', 'refl', 'map') and args.fake:
         import test_demo_fake
         io = test_demo_fake.FakeIO(cfg, lcfg)
         live = True
@@ -3620,6 +3883,8 @@ def main():
             return cmd_check(cfg, lcfg, io)
         if args.cmd == 'detect':
             return cmd_detect(cfg, lcfg, io, args.n)
+        if args.cmd == 'map':
+            return cmd_map(cfg, lcfg, io, args.what)
         if args.cmd == 'refl':
             return cmd_refl(cfg, lcfg, io, args.reset)
         if args.cmd == 'serve':

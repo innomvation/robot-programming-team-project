@@ -384,6 +384,11 @@ def find_rects(F, spec=None):
     반환 [{'kind': 'holder'|'table'|'ambiguous', 'cands': [후보...], 'how', 'sides'}] (후보 = 종류별 가운데·방향)."""
     spec = spec or DEFAULT_SPEC
     kinds = {k: ([float(v) for v in spec[k]['size']], float(spec[k].get('tol_m', 0.03))) for k in ('holder', 'table') if spec.get(k, {}).get('size')}
+    # 붙은 식탁 두 개 (리드 11/19): 65x61 두 개가 긴 변끼리/짧은 변끼리 붙으면 약 130x61 / 65x122 직사각형 하나 -> '합쳐진 식탁' (종류는 table)
+    for i_, ms in enumerate((spec.get('table') or {}).get('merged_sizes') or []):
+        kinds['table#m%d' % i_] = ([float(v) for v in ms], float(spec['table'].get('tol_m', 0.03)))
+    label = lambda k: k.split('#')[0]
+    long_seen = lambda sd: max(float(sd['a'][0]), float((sd.get('b') or (0, 0))[0])) > 0.8   # 합쳐진 식탁 가정은 0.8 m 넘는 변을 봤을 때만
     L = F['lines']
     for ln in L:
         ln['ends'] = (_end_kind(F, ln, 0), _end_kind(F, ln, 1))
@@ -426,7 +431,10 @@ def find_rects(F, spec=None):
                             continue
                         cen = C + ua * dims[ia] / 2 + ub * dims[ib] / 2
                         long_dir = ua if ia == 0 else ub
-                        cd = _rect_cand(F, kind, dims, cen, math.atan2(long_dir[1], long_dir[0]), 'corner', sides, spec)
+                        if '#m' in kind and not long_seen(sides):
+                            continue
+                        cd = _rect_cand(F, label(kind), dims, cen, math.atan2(long_dir[1], long_dir[0]), 'corner', sides, spec)
+                        cd['merged'] = '#m' in kind
                         cd['strict'] = ia in sa and ib in sb
                         cands.append(cd)
             used.update((i, j))
@@ -449,7 +457,10 @@ def find_rects(F, spec=None):
                     other = dims[1 - k]
                     cen = mid + n_in * other / 2
                     d = ln['u'] if k == 0 else n_in
-                    cd = _rect_cand(F, kind, dims, cen, math.atan2(d[1], d[0]), 'side', sides, spec)
+                    if '#m' in kind and not long_seen(sides):
+                        continue
+                    cd = _rect_cand(F, label(kind), dims, cen, math.atan2(d[1], d[0]), 'side', sides, spec)
+                    cd['merged'] = '#m' in kind
                     cd['strict'] = k in strict
                     cands.append(cd)
         how = 'side' if exact else 'partial'
@@ -467,7 +478,10 @@ def find_rects(F, spec=None):
                     other = dims[1 - k]
                     cen = C + ua * dims[k] / 2 + n_in * other / 2
                     d = ua if k == 0 else n_in
-                    cd = _rect_cand(F, kind, dims, cen, math.atan2(d[1], d[0]), 'end', sides, spec)
+                    if '#m' in kind and not long_seen(sides):
+                        continue
+                    cd = _rect_cand(F, label(kind), dims, cen, math.atan2(d[1], d[0]), 'end', sides, spec)
+                    cd['merged'] = '#m' in kind
                     cd['strict'] = True
                     cands.append(cd)
         feats.append({'how': how, 'sides': sides, 'cands': cands, 'lines': (i,)})
