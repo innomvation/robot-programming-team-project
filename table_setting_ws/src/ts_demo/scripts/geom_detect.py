@@ -167,7 +167,8 @@ def extract(a0, inc, ranges, lidar_x=0.103, spec=None):
                 lines.append({'c': cc, 'u': u, 'n': n, 'p0': cc + u * t.min(), 'p1': cc + u * t.max(), 'len': float(np.ptp(t)),
                               'rms': rms, 'npts': int(e - s + 1), 'beams': (b0, b1), 'cl': (int(c[0]), int(c[-1]))})
     return {'a': a, 'r': r, 'P': P, 'legs': legs, 'lines': lines, 'sensor': sensor, 'inc': inc, 'zero': np.isfinite(raw) & (raw <= 0.05),
-            'graze_deg': float(spec['table'].get('graze_deg', 45.0))}
+            'graze_deg': float(spec['table'].get('graze_deg', 45.0)),
+            'refl': tuple(float(x) for x in spec['table'].get('refl', (0.45, 0.2, 0.85, 0.1)))}
 
 
 def _end_kind(F, ln, end):
@@ -202,8 +203,12 @@ def _end_kind(F, ln, end):
         # 빔이 면을 아주 비스듬히 스치는 끝(검은 면은 비스듬하면 반사가 안 옴)은 실제 모서리보다 앞에서 끊긴다 -> 길이를 모름
         p = F['P'][b]
         v = p - F['sensor']
-        sinang = abs(float(v @ ln['n'])) / max(1e-9, float(np.linalg.norm(v)))
-        if sinang < math.sin(math.radians(F.get('graze_deg', 45.0))):
+        rng = max(1e-9, float(np.linalg.norm(v)))
+        cosi = abs(float(v @ ln['n'])) / rng          # cos(입사각)
+        # 검은 면 반사 모델 (11/18 실측 스캔): 반사가 오는 가장 비스듬한 각이 거리에 따라 줄어든다 (0.5 m 77°, 1 m 63°, 1.5 m 47°, 2 m+ 32°)
+        # = cos(입사각) > clip(k r, lo, hi). 끝이 그 문턱 + margin 보다 비스듬하면 그 뒤는 '안 보였을 수 있음' -> 진짜 끝인지 모름
+        k, lo, hi, mg = F.get('refl', (0.45, 0.2, 0.85, 0.1))
+        if cosi < min(0.99, max(lo, min(hi, k * rng)) + mg) or cosi < math.sin(math.radians(F.get('graze_deg', 45.0))):
             return 'graze'
     return kind
 

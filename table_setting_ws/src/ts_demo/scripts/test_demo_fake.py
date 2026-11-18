@@ -7,6 +7,7 @@
   python3 test_demo_fake.py bench N    # 판별기만: 무작위 배치·자세 N 장 -> 판별 성공률·오판 표 (주행 없음)
 
 세상 (시뮬 environment.yaml scenario 와 같은 배치, 원점 = 식기함 판의 벽 반대쪽 변 가운데, x = 벽 쪽):
+- 검은 면 반사: 실측 (11/18 스캔) 처럼 거리가 멀수록 덜 비스듬해야 보임 (0.5 m 77°, 1 m 63°, 1.5 m 47°, 2 m 넘게 32°).
 - 식기함: 스커트(가림판) 직사각형 윤곽 0.59 x 0.39 (등록 치수 0.60 x 0.40 보다 1 cm 안쪽, 스커트가 판보다 안쪽일 수 있어서). 가운데 (0.30, 0).
 - 1번 식탁: 스커트 윤곽 0.651 x 0.609, 가운데 (-0.65, -1.30). 둘 다 검은 면: 빔이 면에 60° 넘게 비스듬하면 반사가 안 옴 (실측 scan10/11).
 - 둘 다 위치 ±0.3 m, 방향 ±20° 무작위. 출발 자리·방향도 무작위. 의자 2개 (다리 4개, 0.40 x 0.40, 반지름 1.2 cm) = 방해물·헷갈림.
@@ -64,7 +65,7 @@ HOLDER_TRUE = (0.59, 0.39)
 TABLE_TRUE = (0.651, 0.609)
 ARM_REACH = float(os.environ.get('FAKE_ARM_REACH', '0.05'))   # 팔(손목 화면 맞추기)이 앞뒤로 고칠 수 있는 양 (가정)
 CHAIR_R, CHAIR_S = 0.012, 0.40
-GRAZE_DROP_DEG = 60.0
+GRAZE_DROP_DEG = None          # (예전 고정 60°) -> 거리에 따른 실측 모델 (ray_scan)
 
 
 def _clear(p, W, keys=('holder', 'table', 'table2'), m=0.3):
@@ -187,7 +188,10 @@ def ray_scan(W, pose, origin=(0.103, 0.0), fov=FOV, inc=INC, rmax=8.0, noise=0.0
         if black:      # 검은 면: 비스듬하면 반사가 안 옴. 단 빔은 막힘 -> 그 빔은 '못 잼'(0)
             nrm = np.array([-e[1], e[0]]) / np.linalg.norm(e)
             cosi = np.abs(d @ nrm)
-            dropped = np.where(closer, cosi < math.cos(math.radians(GRAZE_DROP_DEG)), dropped)
+            # 실측 (11/18 스캔, 식탁 검은 면): 반사가 오는 가장 비스듬한 각이 거리에 따라 줄어듦
+            # 0.5 m 약 77°, 1 m 약 63°, 1.5 m 약 47°, 2 m 넘게 약 32° -> cos(입사각) > clip(0.45 r, 0.2, 0.85)
+            cmin = np.clip(0.45 * hit_r, 0.2, 0.85)
+            dropped = np.where(closer, cosi < cmin, dropped)
         else:
             dropped = np.where(closer, False, dropped)
     r = np.where(dropped, -1.0, r)
@@ -340,6 +344,9 @@ class FakeIO:
         self.holding = None
         self.parks, self.placed_true = [], {}
         self.J = Judge()
+        self.t_start = time.time()
+        self.orders_sent = set()
+        self.statuses = []
         # 식기함 위 물건이 판 가운데에서 면을 따라 어긋난 양 (FAKE_OBJ_OFF=plate:0.08,cup:-0.1 또는 rand = 물건마다 ±6~12 cm, 기본 없음)
         oo = os.environ.get('FAKE_OBJ_OFF', '')
         self.obj_off = {}
@@ -397,7 +404,11 @@ class FakeIO:
             self.odom = dr.compose(self.odom, (nv * v * dt, 0.0, nw * w * dt))
             k += 1
             if (v or w) and k % 3 == 0:
-                self.min_clear = min(self.min_clear, self._body_clear())
+                cl = self._body_clear()
+                if cl < 0.01 and cl < self.min_clear - 0.002:
+                    print('[fake] !! 몸이 가구에 %.1f cm (참 자세 %.2f, %.2f, %+.0f°, 명령 v %.2f w %.2f)' % (
+                        100 * cl, self.true[0], self.true[1], math.degrees(self.true[2]), v, w), flush=True)
+                self.min_clear = min(self.min_clear, cl)
             time.sleep(0.02)
 
     def make_feed(self, lcfg):
@@ -480,6 +491,35 @@ class FakeIO:
 
     def stop_requested(self):
         return False
+
+    # 주문·상태 (serve --fake): FAKE_ORDER 는 2 s 뒤에, FAKE_ORDER2 는 실행 중 40 s 뒤에 (거절 확인)
+    def next_order(self):
+        now = time.time() - self.t_start
+        for k, at in (('FAKE_ORDER0', 1.0), ('FAKE_ORDER', 2.5), ('FAKE_ORDER2', 40.0)):
+            v = os.environ.get(k)
+            if v and k not in self.orders_sent and now >= at:
+                self.orders_sent.add(k)
+                print('[fake] /ts/order "%s"' % v, flush=True)
+                return v
+        return None
+
+    def serve_done(self, n_runs):
+        return n_runs >= 1
+
+    def status(self, js):
+        self.statuses.append(js)
+        if len(self.statuses) == 1 or '"seq": ' in js and json.loads(js).get('step') != getattr(self, '_last_step', None):
+            print('[fake] /ts/demo/status %s' % js, flush=True)
+            self._last_step = json.loads(js).get('step')
+
+    def clear_stop(self):
+        pass
+
+    def scene(self, js):
+        self.last_scene = js
+        if not getattr(self, '_scene_shown', False) and '"furniture": [{' in js:
+            print('[fake] /ts/demo/scene %s' % js[:400], flush=True)
+            self._scene_shown = True
 
     def snap(self, path):
         return False
