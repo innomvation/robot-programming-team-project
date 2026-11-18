@@ -8,8 +8,10 @@ look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick �
                              "src": "yolo"|"blob", "wait_motion": true, "timeout_s": 25}
         look   = (wait_motion 이면 팔이 움직였다 멈출 때까지 기다린 뒤) 한 장 찍어 특징을 찾고 servo 한 걸음 계산. reset = 새 자리에서 처음 볼 때
         detect = 지금 한 장에서 특징만
+        calib  = 물체가 제자리에 있을 때 그 물체(preset)의 기준 화면과 화면→팔 관계를 한 번에 잰다 (보기 3번, 그 뒤 스스로 든 자세로). 새 물체는 이것부터.
         place  = 쥔 물건을 놓는다: {"side": "left"|"right", "x", "y" (LIMO base_link 기준 물건 가운데 m), "z_top": 0.162 (놓을 면 높이 m)}. pick 에 "mode": "carry" 를 주면
                  되놓지 않고 쥔 채 든 기본 자세에서 끝나므로, 그다음에 place 를 보낸다.
+        (pick 은 시작 자세에서 물체가 안 보이면 둘레를 훑고, 신뢰도 0.25 이상인 상자가 보이면 그쪽으로 다가가 다시 본다. 잡기 직전에는 0.5 이상이어야 한다)
         pick   = LIMO 혼자 끝까지: high 에서 보기 → 보정 (최대 max_looks 번) → 잡기 → 3 s 들기 → 정해진 자리에 되놓기 → 든 자세.
                  {"object": "plate", "preset": "plate_1", "tol_px": 25, "speed": 0.8, "fresh": false}. fresh = 지난번 잡힌 자세를 안 쓰고 처음부터. 이때만 노드가 /ts/arm/traj 로 팔 명령을 보낸다 (팔 데몬의 검사를 그대로 거친다).
                  결과: held (그리퍼 값으로 판단), looks (걸음마다 화면 오차), n_looks, grasp_s. 멈추려면 /ts/arm/stop.
@@ -47,6 +49,8 @@ MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 �
 TEACH_DIR = os.environ.get('WV_TEACH_DIR', os.path.join(HERE, '..', 'config', 'visual_teach'))
 OUT_DIR = os.environ.get('WV_OUT_DIR', '/tmp/ts_vision')
 CONF_MIN = float(os.environ.get('WV_CONF', 0.5))
+CONF_SEARCH = float(os.environ.get('WV_CONF_SEARCH', 0.25))   # 찾는 동안은 이 정도면 '그쪽에 뭔가 있다' 로 보고 다가가서 다시 본다 (잡기 직전에는 CONF_MIN)
+SCAN = [(0.0, 0.2), (0.0, -0.2), (0.04, 0.0), (0.04, 0.2), (0.04, -0.2), (-0.03, 0.0), (0.0, 0.4), (0.04, 0.4)]   # 아무것도 안 보일 때 시작 자세에서 옮겨 볼 (dx m, joint1 rad)
 DEFAULT_J = {'dx': [-6650.0, 975.0], 'j1': [60.0, 900.0]}      # 접시에서 잰 값 (11/18). 다른 물체는 이 값으로 시작해 servo 가 고친다
 
 
@@ -153,7 +157,7 @@ class Vision(Node):
         with self.lock:
             return (None if self.frame is None else self.frame.copy()), self.last_motion >= t0
 
-    def feature(self, obj, img, src):
+    def feature(self, obj, img, src, conf_min=None):
         if src == 'blob':
             f = va.plate_feature(img)
             return (dict(f, src='blob') if f else None), []
@@ -165,14 +169,25 @@ class Vision(Node):
             self.model = YOLO(os.path.join(YOLO_DIR, 'models', path)); self.model_name = obj
         r = self.model.predict(img, imgsz=MODELS[obj][1], device=0, half=True, conf=0.25, verbose=False)[0]
         boxes = [[round(float(v), 1) for v in b] + [round(float(c), 2)] for b, c in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy())]
-        good = [b for b in boxes if b[4] >= CONF_MIN]
+        good = [b for b in boxes if b[4] >= (CONF_MIN if conf_min is None else conf_min)]
         if not good:
             return None, boxes
         b = max(good, key=lambda b: b[4])
         return {'x': b[0], 'y': round((b[1] + b[3]) / 2, 1), 'conf': b[4], 'box': b[:4], 'src': 'yolo'}, boxes
 
-    def teach_path(self, obj, src):
-        return os.path.join(TEACH_DIR, '%s%s.json' % (obj if obj != 'plate' or src == 'yolo' else 'plate_1', '_yolo' if src == 'yolo' else ''))
+    def teach_path(self, key, src):
+        """key = preset 이름 (plate_1 만 옛 이름 plate 를 쓴다). 물체가 놓인 자리마다 보는 자세·잡는 값이 달라 preset 마다 따로 기록한다."""
+        key = 'plate' if key in ('plate', 'plate_1') else key
+        return os.path.join(TEACH_DIR, '%s%s.json' % (key if src == 'yolo' else 'plate_1', '_yolo' if src == 'yolo' else ''))
+
+    @staticmethod
+    def refs(f, t):
+        """기준 파일의 xref·yref (x1 왼쪽 변, x2 오른쪽 변, xc 가운데 / y1 위, y2 아래, yc 가운데) 로 특징 (x, y) 를 고른다.
+        상자가 화면 밖으로 잘리는 물체는 안 잘리는 변을 써야 한다 (접시: x1, y2). 기본은 접시 때 값 (x1, yc)."""
+        if f is None or 'box' not in f:
+            return f
+        b = f['box']; v = {'x1': b[0], 'x2': b[2], 'xc': (b[0] + b[2]) / 2, 'y1': b[1], 'y2': b[3], 'yc': (b[1] + b[3]) / 2}
+        return dict(f, x=round(v[t.get('xref', 'x1')], 1), y=round(v[t.get('yref', 'yc')], 1))
 
     # ---- pick: LIMO 혼자 보고 → 고치고 → 잡고 → 정해진 자리에 되놓기 (리드 결정 11/18: 시험이 아닐 때는 노드가 팔 명령을 보내도 된다)
     def arm_wait(self, cond, timeout, what, rid=None):
@@ -210,7 +225,7 @@ class Vision(Node):
     def pick(self, req, t0):
         import visual_req as vr
         obj, preset = req.get('object', 'plate'), req.get('preset', 'plate_1')
-        tp = self.teach_path(obj, 'yolo')
+        tp = self.teach_path(preset, 'yolo')
         if not os.path.exists(tp):
             return {'ok': False, 'why': '기준 파일 없음: %s' % tp}
         t = json.load(open(tp)); u0 = t.get('u_at_teach', [0, 0])
@@ -224,43 +239,91 @@ class Vision(Node):
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
         # 왕복 없이: high 로 가서 본다 → 어긋났으면 그 자리에서 조금 옮겨 다시 본다 → 맞으면 그 자리에서 바로 내려가 잡는다.
         # 각 traj 는 hold 3 s (chain) 로 끝나고, 그 안에 다음 traj 를 보낸다. 못 보내면 데몬이 스스로 든 자세로 돌아간다.
-        for it in range(int(req.get('max_looks', 5))):
-            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next')
+        u_start = list(u); scan = list(SCAN)
+        for it in range(int(req.get('max_looks', 10))):
+            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next', name=preset)
             qh = tr['waypoints'][-1]['q']
             self.traj_pub.publish(String(data=json.dumps(tr)))
-            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.08 and a.get('ros_run_id') == tr['id'], 20, 'high 도착', rid=tr['id'])
+            # 도착은 느슨하게(0.2 rad) 보고 멈춘 것은 arm_settle 로 확인한다: 팔을 멀리 뻗으면 처져서 목표와 0.08 rad 넘게 차이 나 '도착' 이 안 났다 (11/18 18:46)
+            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.2 and a.get('ros_run_id') == tr['id'], 20, 'high 도착', rid=tr['id'])
             self.arm_settle()                                # 팔이 실제로 멈춘 뒤에 찍는다 (작은 옮김은 '도착' 이 먼저 참이 돼 움직이는 중에 찍혔다, 11/18)
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
-            f, boxes = self.feature(obj, img, 'yolo')
-            if f is not None and t.get('yref') in ('y1', 'y2'):
-                f = dict(f, y=f['box'][1 if t['yref'] == 'y1' else 3])
+            f, boxes = self.feature(obj, img, 'yolo', conf_min=CONF_SEARCH)
+            f = self.refs(f, t)
             cv2.imwrite(os.path.join(OUT_DIR, '%s_look%d.jpg' % (rid, it)), img)
             if f is None:
-                return {'ok': False, 'why': '%s 를 못 찾음' % obj, 'looks': looks, 'boxes': boxes[:5]}
-            step, st = va.servo(t, st, img, [u[0] - u0[0], u[1] - u0[1]], feature=f, tol_px=float(req.get('tol_px', 25)), adapt=False)
+                # 적극 찾기: 이 자세에서 안 보이면 시작 자세 둘레를 훑는다 (11/18 리드: "안 보이면 적극적으로 찾아라"). 그 자리에서 조금 옮기는 것이라 왕복은 없다.
+                looks.append({'u': [round(v, 4) for v in u], 'found': False, 'boxes': boxes[:2]})
+                if not scan:
+                    return {'ok': False, 'why': '%s 를 못 찾음 (둘레 %d 곳을 훑음)' % (obj, len(looks)), 'looks': looks}
+                d = scan.pop(0); u = [u_start[0] + d[0], u_start[1] + d[1]]; st = None
+                self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'search %d' % it, 'looks': looks, 't': time.time()}
+                continue
+            step, st = va.servo(t, st, img, [u[0] - u0[0], u[1] - u0[1]], feature=f, tol_px=float(req.get('tol_px', 25)), adapt=False,
+                                max_dx=0.09, max_j1=0.6)
             looks.append({'u': [round(v, 4) for v in u], 'err_px': step.get('err_px'), 'conf': f.get('conf')})
             self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'look %d' % it, 'looks': looks, 't': time.time()}
-            if step.get('done'):
+            if step.get('done') and f['conf'] >= CONF_MIN:
                 break
+            if step.get('done'):                             # 자리는 맞는데 신뢰도가 낮다 → 그 자리에서 한 번 더 본다 (다른 물건일 수 있어 그대로 잡지 않는다)
+                continue
             if not step.get('ok'):
                 return {'ok': False, 'why': step.get('why'), 'looks': looks}
-            u = [step['next_u'][0] + u0[0], step['next_u'][1] + u0[1]]
+            nu = [step['next_u'][0] + u0[0], step['next_u'][1] + u0[1]]
+            k = max(1.0, abs(nu[0] - u[0]) / 0.05, abs(nu[1] - u[1]) / 0.25)      # 한 걸음은 5 cm·0.25 rad 까지: 멀리서 본 값으로 한 번에 가면 화면 밖으로 나간다
+            u = [u[0] + (nu[0] - u[0]) / k, u[1] + (nu[1] - u[1]) / k]
         else:
             return {'ok': False, 'why': '보기 %d 번 안에 화면이 안 맞음' % len(looks), 'looks': looks}
         gdx = round(t['dx_ok'] + u[0] - u0[0], 4); gj1 = round(t.get('dj1_ok', 0.0) + u[1] - u0[1], 4)
         self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'grasp dx %.4f dj1 %.4f' % (gdx, gj1), 'looks': looks, 't': time.time()}
         mode = 'carry' if req.get('mode') == 'carry' else 'put'      # carry = 되놓지 않고 쥔 채 든 기본 자세에서 끝 (그다음 place)
-        gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, mode, from_high=True); gr['speed_scale'] = float(req.get('speed', 0.8))
+        put = (0.03, 0.0) if preset == 'plate_1' else (None, None)       # 접시는 정해진 자리에 되놓는다 (잡은 자리에 놓으면 매번 밀려남). 다른 물체는 잡은 자리에
+        gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, mode, put[0], put[1], from_high=True); gr['speed_scale'] = float(req.get('speed', 0.8))
         self.traj_pub.publish(String(data=json.dumps(gr)))       # 앞 look 의 hold 창으로 들어가 그 자리에서 이어진다
         self.arm_wait(lambda a: gr['id'] in self.results and not a.get('busy'), 80, '잡기 끝', rid=gr['id'])
         r = self.results[gr['id']]
         g = r.get('grip_pos')
-        held = None if g is None else bool(g > float(req.get('grip_held_min', -0.04)))   # 접시 11/18: 잡음 -0.022 ~ +0.015, 빈손 -0.058 ~ -0.075
+        # 그리퍼 값으로 잡음 판단: 접시 > -0.04 (11/18: 잡음 -0.022 ~ +0.015, 빈손 -0.058 ~ -0.075), 컵 >= 0.30 (시범 0.38 ~ 0.46, 빈손 약 -0.06, arm_daemon.md 9-6).
+        # 숟가락·젓가락은 쥔 값이 빈손과 겹쳐 판단 못 함 → held null (사진으로 확인해야 함)
+        gmin = req.get('grip_held_min', {'plate': -0.04, 'cup': 0.30}.get(obj))
+        held = None if g is None or gmin is None else bool(g > float(gmin))
         if held:
             json.dump({'u': u, 't': time.strftime('%F %T')}, open(mp, 'w'))
         return {'ok': True, 'held': held, 'mode': mode, 'grip_pos': g, 'grasp_dx': gdx, 'grasp_dj1': gj1, 'looks': looks, 'n_looks': len(looks),
                 'grasp_s': r.get('total_s')}
+
+    def calib(self, req):
+        """물체가 제자리에 놓인 상태에서 기준을 기록한다: high 에서 한 장 (기준 화면) → dx 를 probe_dx 만큼 → joint1 을 probe_j1 만큼 옮겨 한 장씩.
+        화면이 얼마나 움직였는지로 J (px/m, px/rad) 를 재서 기준 파일에 같이 쓴다 — 물체마다 손목 굴림이 달라 화면의 가로·세로가 팔의 어느 쪽인지가 다르다.
+        {"cmd": "calib", "object": "cup", "preset": "cup_1", "dx_ok": 0.0, "dj1_ok": 0.0, "xref": "xc", "yref": "yc"} — dx_ok = 이 자리에서 잡히는 dx (모르면 0 으로 재고, 잡아 본 뒤 고친다)."""
+        import visual_req as vr
+        obj, preset = req.get('object', 'plate'), req.get('preset', 'plate_1')
+        rid = req.get('id') or 'calib'; pdx, pj1 = float(req.get('probe_dx', 0.02)), float(req.get('probe_j1', 0.1))
+        t = {'xref': req.get('xref', 'xc'), 'yref': req.get('yref', 'yc')}
+        self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
+        self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
+        fs = []
+        for it, u in enumerate(([0.0, 0.0], [pdx, 0.0], [0.0, pj1])):
+            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next', name=preset)
+            qh = tr['waypoints'][-1]['q']
+            self.traj_pub.publish(String(data=json.dumps(tr)))
+            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.2 and a.get('ros_run_id') == tr['id'], 20, 'high 도착', rid=tr['id'])
+            self.arm_settle()
+            with self.lock:
+                img = self.frame.copy()
+            f, boxes = self.feature(obj, img, 'yolo')
+            cv2.imwrite(os.path.join(OUT_DIR, '%s_look%d.jpg' % (rid, it)), img)
+            if f is None:
+                return {'ok': False, 'why': '%s 를 못 찾음 (보기 %d, 상자 %s)' % (obj, it, boxes[:2])}
+            fs.append(self.refs(f, t))
+        J = {'dx': [round((fs[1]['x'] - fs[0]['x']) / pdx, 1), round((fs[1]['y'] - fs[0]['y']) / pdx, 1)],
+             'j1': [round((fs[2]['x'] - fs[0]['x']) / pj1, 1), round((fs[2]['y'] - fs[0]['y']) / pj1, 1)]}
+        det = J['dx'][0] * J['j1'][1] - J['dx'][1] * J['j1'][0]
+        if abs(det) < 1e5:          # 두 움직임이 화면에서 거의 같은 방향이거나 거의 안 움직임 → 이 J 로는 못 맞춘다
+            return {'ok': False, 'why': 'J 가 이상함 (det %.0f): %s' % (det, J), 'features': fs}
+        out = self.save_teach(obj, 'yolo', dict(req, u=[0.0, 0.0], dx_ok=req.get('dx_ok', 0.0), J=J, xref=t['xref'], yref=t['yref']), fs[0])
+        return dict(out, J=J, features=[{k: f[k] for k in ('x', 'y', 'conf', 'box')} for f in fs])
 
     def place(self, req):
         """쥔 물건을 놓는다 (pick mode carry 다음). {"cmd": "place", "side": "left"|"right", "x", "y", "z_top": 0.162, "preset": "plate_1", "at": "center"|"tip", "speed": 0.5}"""
@@ -271,9 +334,9 @@ class Vision(Node):
         return {'ok': True, 'placed': tr['place'], 'place_s': r.get('total_s'), 'grip_after': (self.arm or {}).get('g')}
 
     def save_teach(self, obj, src, req, tg):
-        tp = self.teach_path(obj, src)
+        tp = self.teach_path(req.get('preset', obj), src)
         t = {'target': {'x': tg['x'], 'y': tg['y']}, 'dx_ok': float(req['dx_ok']), 'dj1_ok': float(req.get('dj1_ok', 0.0)),
-             'u_at_teach': req.get('u', [0, 0]), 'J': DEFAULT_J, 'src': src, 'yref': req.get('yref', 'yc'),
+             'u_at_teach': req.get('u', [0, 0]), 'J': DEFAULT_J, 'src': src, 'xref': req.get('xref', 'x1'), 'yref': req.get('yref', 'yc'),
              'note': '기준 = 이 화면일 때 잡기 dx 는 dx_ok, joint1 보정은 dj1_ok (그 사진을 찍은 high 자세가 u_at_teach). %s' % time.strftime('%F %T')}
         if os.path.exists(tp):
             t['J'] = json.load(open(tp)).get('J', DEFAULT_J)
@@ -290,6 +353,8 @@ class Vision(Node):
             return self.pick(req, t0)
         if cmd == 'place':
             return self.place(req)
+        if cmd == 'calib':
+            return self.calib(req)
         if cmd == 'teach' and req.get('target'):      # 앞서 찍은 사진의 특징으로 기준을 기록 (지금 사진은 안 본다)
             return self.save_teach(obj, src, req, req['target'])
         img, moved = self.wait_still(t0, float(req.get('timeout_s', 25)), bool(req.get('wait_motion', cmd == 'look')))
@@ -310,14 +375,14 @@ class Vision(Node):
             return out
         if cmd == 'detect':
             return out
-        tp = self.teach_path(obj, src)
+        tp = self.teach_path(req.get('preset', obj), src)
         if cmd == 'teach':
             return dict(out, **self.save_teach(obj, src, req, f))
         if not os.path.exists(tp):
             return dict(out, ok=False, why='기준 파일 없음: %s (먼저 teach)' % tp)
         t = json.load(open(tp)); key = obj + ':' + src
-        if src == 'yolo' and t.get('yref') in ('y1', 'y2'):     # 상자가 화면 밖으로 잘리면 세로 가운데가 반만 움직인다 → 안 잘린 변을 쓴다 (11/18 접시: 위가 잘림 → 아래 변 y2)
-            f = dict(f, y=f['box'][1 if t['yref'] == 'y1' else 3]); out['feature'] = f
+        if src == 'yolo':     # 상자가 화면 밖으로 잘리면 가운데가 반만 움직인다 → 기준 파일이 정한 안 잘린 변을 쓴다 (11/18 접시: 위가 잘림 → 아래 변 y2)
+            f = self.refs(f, t); out['feature'] = f
         if req.get('reset'):
             self.state.pop(key, None)
         u0 = t.get('u_at_teach', [0, 0]); u = [float(v) for v in req.get('u', [0, 0])]
