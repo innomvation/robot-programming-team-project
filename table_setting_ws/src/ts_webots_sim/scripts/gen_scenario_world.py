@@ -119,7 +119,14 @@ def cam_fields():
         f(c['render_fov']), f(c['pitch']), f(c['yaw']), f(c['roll']), *(f(v) for v in RL['arm_rgb'])))
 
 
+CUT_DAMP = float(os.environ.get('SCEN_CUTLERY_DAMP', '0.9'))   # 수저 속도 감쇠 (0 = 끔)
 SKIRT = os.environ.get('SCEN_SKIRT') == '1'   # 식탁 옆면 가림(치마). 물체 지도 모드(run_semmap.sh)는 기본 켬
+
+
+# 손가락 패드 접촉. 예전 'coulombFriction 1.5 bounce 0 softCFM 0.0001' 은 쥔 수저(10 g, 두께 4~9 mm)가 멈춰 있어도 1~14도로 떨고
+# 그리퍼가 조금씩 닫히며 몇 초 뒤 빠졌다 (11/18 (4) 시뮬 기록). 고무 패드처럼 마찰 3 + 조금 무른 접촉으로 바꾸니 숟가락을 식탁까지 들고 감.
+# (A: 마찰 1.5 + 구름 마찰은 여전히 2번 다 빠짐.) 실물 패드 마찰은 확인 필요. SCEN_FINGER_CONTACT 로 바꿔 시험
+FINGER_CONTACT = 'coulombFriction 3 bounce 0 softCFM 0.001 softERP 0.4'
 
 
 def world():
@@ -134,7 +141,7 @@ WorldInfo {
   basicTimeStep 10
   contactProperties [
     ContactProperties { material1 "wheel" material2 "default" coulombFriction 1.0 forceDependentSlip 0.01 bounce 0 }
-    ContactProperties { material1 "finger" coulombFriction 1.5 bounce 0 softCFM 0.0001 }
+    ContactProperties { material1 "finger" %s }
   ]
 }
 DEF VIEW Viewpoint {
@@ -147,7 +154,7 @@ Solid {
   children [ Shape { appearance %s geometry Plane { size 4.6 4.8 } } ]
   name "floor"
   boundingObject Plane { size 4.6 4.8 }
-}''' % (RL['lights'] if LOOK else '''Background { skyColor [0.85 0.87 0.9] }
+}''' % (os.environ.get('SCEN_FINGER_CONTACT', FINGER_CONTACT), RL['lights'] if LOOK else '''Background { skyColor [0.85 0.87 0.9] }
 DirectionalLight { direction -0.4 0.3 -1 intensity 1.6 castShadows FALSE }
 DirectionalLight { direction 0.4 -0.6 -1 intensity 0.7 castShadows FALSE }''',
        look('floor', None, (4.6 / 0.25, 4.8 / 0.25)) if LOOK else 'PBRAppearance { baseColor 0.78 0.76 0.72 roughness 1 metalness 0 }'))
@@ -315,8 +322,11 @@ DirectionalLight { direction 0.4 -0.6 -1 intensity 0.7 castShadows FALSE }''',
   name "%s%d"
   children [ %s ]
   boundingObject %s
-  physics Physics { density -1 mass %s }
-}''' % (defn, k + 1, f(x), f(y), f(o['z']), f(yaw), name, k + 1, ' '.join(kids), bound, f(mass)))
+  physics Physics { density -1 mass %s%s }
+}''' % (defn, k + 1, f(x), f(y), f(o['z']), f(yaw), name, k + 1, ' '.join(kids), bound, f(mass),
+        # 실물형(마찰로 쥐기): 10~20 g 수저가 손가락 패드 사이에서 0.5 s 마다 1도<->14도로 떨다(10 ms 스텝 접촉 떨림) 미끄러져 빠졌다 (11/18 (4)).
+        # 속도 감쇠로 떨림만 없앤다 (무게는 그대로)
+        ' damping Damping { linear %s angular %s }' % (f(CUT_DAMP), f(CUT_DAMP)) if REAL and CUT_DAMP > 0 else ''))
     # 식탁 (2개): 검정 상판 + 자리 2개 표시(옅은 파랑 테두리) + 종이컵 다리. 긴 변이 x
     sx, sy = T['size_x'], T['size_y']
     for t, tc in L.TABLES.items():

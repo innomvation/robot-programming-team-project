@@ -812,6 +812,51 @@ def percep_pick(item, k, pose, head):
         elif c[0] == 'log':
             log('%s:%s' % (head, c[1]))
 PICKSTAT = []             # (물건, 시도 횟수, 그리퍼 판정, 정답(든 뒤 물건 높이))
+GRASP_DBG = os.environ.get('SCEN_GRASP_DBG') == '1'
+
+
+def stick_tilts():
+    """디버그(정답 값): 수저 4개 기울기(도)와 아래 끝 밀림(mm)."""
+    out = []
+    for key, o in OBJ.items():
+        if key[0] in ('spoon', 'chopsticks'):
+            R = mat(o['node'])
+            out.append('%s%d %.0f도/%.0fmm' % (key[0][:4], key[1], math.degrees(math.acos(max(-1, min(1, R[2][2])))),
+                                              1000 * math.dist(o['node'].getPosition()[:2], o['p0'][:2])))
+    return ', '.join(out)
+
+
+def snap_near(tag, views=(('a', (-0.25, 0.25, 0.12)), ('b', (0.0, -0.3, 0.05)))):
+    """디버그: 손끝 가까이에서 찍기 (SCEN_SNAP_DIR)."""
+    d_ = os.environ.get('SCEN_SNAP_DIR')
+    if not d_:
+        return
+    tp, _ = tool_frame()
+    vp, vo = view.getField('position').getSFVec3f(), view.getField('orientation').getSFRotation()
+    for nm, off in views:
+        eye = [tp[0] + off[0], tp[1] + off[1], tp[2] + off[2]]
+        view.getField('position').setSFVec3f(eye)
+        view.getField('orientation').setSFRotation(look_at(eye, tp))
+        sup.step(DT)
+        sup.step(DT)
+        sup.exportImage(os.path.join(d_, '%s_%.0f_%s.jpg' % (tag, sup.getTime() * 10, nm)), 85)
+    view.getField('position').setSFVec3f(vp)
+    view.getField('orientation').setSFRotation(vo)
+
+
+def grasp_rel(key):
+    """디버그(정답 값): 수저의 손끝 높이 점이 손끝 좌표계(link5)에서 어디 있나 + 수저 기울기."""
+    tp, TR = tool_frame()
+    n = OBJ[key]['node']
+    R = mat(n)
+    h = tp[2] - n.getPosition()[2]
+    ax = [R[0][2], R[1][2], R[2][2]]
+    s = h / max(0.2, ax[2])
+    pt = [n.getPosition()[i] + ax[i] * s for i in range(3)]
+    rel = mv(mT(TR), [pt[i] - tp[i] for i in range(3)])
+    wy = mv(mT(TR), [R[0][1], R[1][1], R[2][1]])     # 수저 넓은 쪽(로컬 y) 이 손끝 좌표계에서
+    return '손끝 기준 수저 (%+.1f, %+.1f, %+.1f) mm, 기울기 %.1f도, 넓은 쪽 방향 (%+.2f, %+.2f, %+.2f)' % (
+        1000 * rel[0], 1000 * rel[1], 1000 * rel[2], math.degrees(math.acos(max(-1, min(1, ax[2])))), *wy)
 
 
 def run_steps(steps, key, expect_tool=None):
@@ -820,8 +865,16 @@ def run_steps(steps, key, expect_tool=None):
     for st in steps:
         if st[0] == 'arm':
             yield from arm_go(st[1], st[2])
+            if GRASP_DBG and REAL and key[0] == 'chopsticks' and HELD[0] is None:
+                log('  [쥐기 디버그] 팔 단계 뒤 %s | %s' % (grasp_rel(key), stick_tilts()))
+                snap_near('%s%d_arm' % key)
         elif st[0] == 'grip':
+            dbg = GRASP_DBG and REAL and key[0] in ('spoon', 'chopsticks') and st[1] == L.GRIP[key[0]][1]
+            if dbg:
+                log('  [쥐기 디버그] 닫기 전 %s' % grasp_rel(key))
             yield from grip(st[1], st[2])
+            if dbg:
+                log('  [쥐기 디버그] 닫은 뒤 %s, 그리퍼 %.3f' % (grasp_rel(key), JS.get('gripper_joint_1', 0.0)))
         elif st[0] == 'attach' and REAL:
             # 실물처럼 그리퍼 위치로 잡음 판정: 빈손이면 명령 값까지 닫히고, 물건이 있으면 그 폭에서 멈춘다
             item = key[0]
@@ -962,7 +1015,39 @@ def setting_task():
             label(head + ' - pick (demo grasp pose)')
             try:
                 pk = L.plan_pick(item, k, pose)
-            except ValueError as e:
+            except ValueError as e0:
+                pk, e = None, str(e0)
+                if REAL:
+                    # 11/18 (4): 식기함을 돌려 놓으면(±20도) 컵 집기가 joint1 한계(149도)를 1~10도 넘거나 손이 2~3 cm 안 닿았다.
+                    # 계획이 되는 가까운 자리(앞뒤 ±6 cm, 방향 ±12도)를 찾아 그 자리로 라이다 맞추기를 다시 하고 계획을 다시 짠다 (한 번)
+                    nudge = None
+                    for dyaw in (0, 4, -4, 8, -8, 12, -12):
+                        for dx in (0, 0.02, -0.02, 0.04, -0.04, 0.06, -0.06):
+                            c_, s_ = math.cos(math.radians(pose[2])), math.sin(math.radians(pose[2]))
+                            cand = (pose[0] + c_ * dx, pose[1] + s_ * dx, pose[2] + dyaw)
+                            if (dyaw or dx) and not L.blocked(cand):
+                                try:
+                                    L.plan_pick(item, k, cand)
+                                    nudge = (dx, dyaw)
+                                    break
+                                except ValueError:
+                                    pass
+                        if nudge:
+                            break
+                    if nudge:
+                        gl = tuple(r['goal'])
+                        cg, sg = math.cos(math.radians(gl[2])), math.sin(math.radians(gl[2]))
+                        g2 = (gl[0] + cg * nudge[0], gl[1] + sg * nudge[0], gl[2] + nudge[1])
+                        log('%s: 집기 계획 안 됨 (%s) -> 앞 %+.0f cm, 회전 %+.0f도 옮겨 다시 맞추고 계획' % (head, e, 100 * nudge[0], nudge[1]))
+                        if abs(nudge[1]) > 0.1:
+                            yield from odom_turn(nudge[1])
+                        la, lp = yield from lidar_align(g2, '%s 식기함(옮김)' % head)
+                        pose = lp if lp is not None else limo_pose()
+                        try:
+                            pk = L.plan_pick(item, k, pose)
+                        except ValueError as e2:
+                            e = str(e2)
+            if pk is None:
                 log('PICK PLAN REFUSED %s: %s' % (key, e))
                 RESULT.append((item, t, seat, 'FAIL', 'pick plan: %s' % e))
                 ABORT[0] = '%s: 집기 계획 실패' % head

@@ -77,10 +77,19 @@ def _items():
         it['plate'].append({'xy': (ax + dx, PLATE_Y), 'z': TOP})
     for dx in H['cup_dx']:
         it['cup'].append({'xy': (bx + dx, COL_Y), 'z': TOP})
+    # 통 안 두 개는 팔(joint1) 쪽 반지름 방향으로 앞뒤에 둔다 (실물: 집을 것을 로봇 쪽에, 다른 것은 컵 먼 쪽 벽에 기대 둠 - environment.yaml B7·B8).
+    # 예전엔 x 로 ±1.2 cm 나란히 = 손가락 닫는 방향으로 옆이라(젓가락 사이 2 mm) 벌린 손가락이 옆 것을 쳐서 집기가 거의 다 빈손이었다 (11/18 (4) 시험).
+    sb = STATIONS['holder_b']
+    cy_, sy_ = math.cos(math.radians(sb[2])), math.sin(math.radians(sb[2]))
+    j1b = (sb[0] + cy_ * omx_ik.J1[0] - sy_ * omx_ik.J1_Y, sb[1] + sy_ * omx_ik.J1[0] + cy_ * omx_ik.J1_Y)
     for name, dx, length in (('chopsticks', H['chop_dx'], I['chop_len']), ('spoon', H['spoon_dx'], I['spoon_len'])):
-        for s in (-1, 1):   # 벽에서 먼 것부터
-            it[name].append({'xy': (bx + dx + s * H['stick_spread'], COL_Y), 'z': STICK_BOTTOM, 'len': length,
-                             'holder_xy': (bx + dx, COL_Y)})
+        hx_, hy_ = bx + dx, COL_Y
+        ux, uy = j1b[0] - hx_, j1b[1] - hy_
+        n_ = math.hypot(ux, uy)
+        ux, uy = ux / n_, uy / n_
+        for s in (1, -1):   # 팔 쪽 것부터
+            it[name].append({'xy': (hx_ + s * H['stick_spread'] * ux, hy_ + s * H['stick_spread'] * uy), 'z': STICK_BOTTOM, 'len': length,
+                             'holder_xy': (hx_, hy_)})
     return it
 
 
@@ -229,7 +238,10 @@ GRIP = {   # 그리퍼 명령 (gripper_joint_1, rad): 벌림, 닫기 (닫기 = �
               (0.55, cmd_for_gap(PLATE_RIM_T - SQUEEZE))),      # 접시 테두리 (테두리엔 충돌 모양 없음, 보이는 테두리를 끼운다)
     'cup': (0.70, cmd_for_gap(0.054 - SQUEEZE)),        # 엎은 컵 몸통 (지름 약 5.5 cm)
     'spoon': (0.55, cmd_for_gap(0.012 - SQUEEZE)),      # 숟가락 손잡이 폭 1.2 cm
-    'chopsticks': (0.55, cmd_for_gap(0.022 - SQUEEZE)), # 포장 젓가락 폭 2.2 cm
+    # 포장 젓가락 폭 2.2 cm. 벌림: 통 안 옆 젓가락이 닫는 방향으로 2.4 cm 옆(사이 2 mm)이라 0.55(6.5 cm) 로 벌리면 손가락 패드(3.25~3.85 cm)가
+    # 옆 젓가락(1.3~3.5 cm)을 쳐서 둘 다 19~24도 기울어 빈손이 됐다 (11/18 (4) 시뮬: 젓가락 집기 23/26 실패). 8.5 cm 로 벌려 패드가 옆 것 바깥(4.25 cm~)으로 지나가게
+    'chopsticks': (cmd_for_gap(0.085), cmd_for_gap(0.022 - SQUEEZE)),
+
 }
 
 
@@ -256,7 +268,17 @@ def grasp_target(item, k, pose):
     else:
         c = obj['xy']
         tgt = (c[0], c[1], I['grip_z'])
+        dz = STICK_REACH.get(item, 0.0)
+        if dz:   # 손끝 점을 수저 축보다 팔 바깥쪽(다가가는 방향)으로 더 넣는다
+            j1 = joint1_world(pose)
+            u = _unit(c[0] - j1[0], c[1] - j1[1])
+            tgt = (c[0] + dz * u[0], c[1] + dz * u[1], I['grip_z'])
     return tgt, fw
+
+
+# 숟가락 손잡이(두께 4 mm)는 패드(길이 12 mm) 가운데보다 3~5 mm 앞·5~10 mm 위에서 닿아 닫을 때 밀려 나갔다 (11/18 (4) 시뮬 쥐기 기록).
+# 손끝 점을 다가가는 방향으로 더 넣어 손잡이가 패드 가운데에 오게 한다. 젓가락(두께 9 mm)은 그대로 잡혔다
+STICK_REACH = {'spoon': float(os.environ.get('SCEN_SPOON_REACH', '0.006'))}
 
 
 def _vq5(pose, p_world, zw, rad_angle):
@@ -482,9 +504,43 @@ def plan_pick(item, k, pose):
                 raise ValueError('%s %d lift z %.3f' % (item, k + 1, z))
             p_cur = p
             up.append(q)
-        carry = _carry_q(pose, side, zl, p_cur, q5g, r=0.20)
+        carry = None
+        for pd_ in (0, -5, 5, -10, 10):      # 몸 가까이(0.14 m) 들고 다닌다: 옆 통(joint1 에서 0.19 m)을 지나지 않게
+            try:
+                carry = _ik(pose, to_world((omx_ik.J1[0], side * 0.14), pose), zl - 0.02, p_cur + math.radians(pd_), q5g)
+                break
+            except ValueError:
+                continue
+        if carry is None:
+            carry = _carry_q(pose, side, zl, p_cur, q5g, r=0.20)
+        # 든 높이에서 joint1 쪽으로 곧게 물러난 뒤 옆으로 돈다. 바로 carry 로 가면 joint1 이 돌며 든 수저 아래 끝(통 테두리 + 2 cm)이
+        # 옆 통의 젓가락(테두리 위 12.5 cm)·같은 통의 남은 것을 쓸고 지나가 넘어뜨렸다 (11/18 (4) 시뮬: 숟가락 운반 뒤 젓가락 9~13도)
+        j1_ = joint1_world(pose)
+        bdir = math.atan2(tgt[1] - j1_[1], tgt[0] - j1_[0])
+        back = None
+        for r_ret in (0.13, 0.12, 0.15):
+            for dz_ in (0.0, -0.015, -0.03):
+                for pd_ in (0, 3, -3, 6, -6):
+                    try:
+                        back = _ik(pose, (j1_[0] + r_ret * math.cos(bdir), j1_[1] + r_ret * math.sin(bdir)), zl + dz_,
+                                   p_cur + math.radians(pd_), q5g)
+                        break
+                    except ValueError:
+                        continue
+                if back is not None:
+                    break
+            if back is not None:
+                break
+        if back is not None:
+            up = up + [back]
     steps = [('grip', o, 0.4), ('arm', 3.0, [q_hi]), ('arm', 1.2, [q_pre]), ('arm', 1.6, approach), ('grip', c, 1.0),
              ('attach',), ('arm', 1.8, up), ('arm', 2.5, [carry])]
+    if item in ('spoon', 'chopsticks'):
+        # 접은 자세에서 q_hi 로 한 번에 가면 joint1 이 돌면서 손이 수저 윗끝(0.375 m) 높이를 옆으로 쓸고 지나가 젓가락이 20도 넘어졌다
+        # (11/18 (4) 시뮬). 접은 채 joint1 만 먼저 돌리고, 그 다음 팔을 펴서 수저 쪽으로 곧게 나간다
+        q_turn = list(FOLD)
+        q_turn[0] = q_hi[0]
+        steps = [steps[0], ('arm', 1.5, [q_turn])] + steps[1:]
     # 놓을 때 쓰는 값: 물건 기준점이 손끝에서 어디 있는지 (팔 방향 기준), 손 기울기
     j1 = joint1_world(pose)
     a1 = math.atan2(tgt[1] - j1[1], tgt[0] - j1[0])
