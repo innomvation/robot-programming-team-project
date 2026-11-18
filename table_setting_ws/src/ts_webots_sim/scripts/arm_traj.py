@@ -368,6 +368,8 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
             ss, float(c['traj_speed_scale_min']), float(c['traj_speed_scale_max'])))
     if abs(dx) > 0.05 or abs(dz) > 0.05:
         raise TrajRefused('dx/dz 는 ±0.05 m 안 (dx %.3f, dz %.3f)' % (dx, dz))
+    if req.get('arrive') not in (None, 'tol', 'settled'):
+        raise TrajRefused('arrive 는 "tol" (기본: 허용 오차 안) 또는 "settled" (멈췄고 오차가 tol × settled_tol_mult 안)')
     end = get('end', 'fold')
     if end not in ('fold', 'hold'):
         raise TrajRefused('end 는 "fold" 또는 "hold"')

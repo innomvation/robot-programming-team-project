@@ -349,6 +349,8 @@ def _taught_req(rid, wps, end='hold', hold_s=3.0, chain=True, speed=0.4, T=None)
         out.append(o)
     req = {'id': rid, 'waypoints': subdivide(out), 'speed_scale': speed, 'end': end, 'object': (T or {}).get('object', 'cup'),
            'tol': [0.06, 0.06, 0.06, 0.18, 0.08], 'timeout_s': 110, 'body_margin': float((T or {}).get('body_margin', 0.015))}
+    if (T or {}).get('arrive'):         # 자세 파일에 "arrive": "settled" 를 쓰면 처짐으로 tol 밖이어도 멈췄으면 도착 (arm_daemon.md 9-21, 기본은 꺼짐)
+        req['arrive'] = T['arrive']
     if end == 'hold':
         req.update(hold_s=hold_s, chain=chain)
     return req

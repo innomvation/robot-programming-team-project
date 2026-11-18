@@ -683,7 +683,7 @@ class ArmDaemon:
             if self.cancel.is_set():
                 r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
             elif st['kind'] == 'arm':
-                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol, 'smooth': st.get('smooth'),
+                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol, 'smooth': st.get('smooth'), 'arrive': req.get('arrive'),
                      'gs': st.get('gs') if any(g is not None for g in st.get('gs') or []) else None}
                 if st.get('blend_off'):
                     r['blend_off'] = st['blend_off'][:120]
@@ -979,6 +979,11 @@ class ArmDaemon:
         settle = float(self.d['settle_s'])
         in_since = None
         last_check = 0.0
+        # arrive 'settled' (요청에서 고름, 11/19 임시책 A1·E3): 처짐 때문에 목표와 tol 넘게 차이 나도, 팔이 실제로 멈췄고 (관절 속도 settle_v 아래가
+        # settle_s 이어짐) 오차가 안전 한계 (tol × settled_tol_mult) 안이면 도착으로 본다. 그 오차를 steady_err 로 남겨 자세별 처짐 표를 만든다.
+        settled = st.get('arrive') == 'settled'
+        v_eps, mult = float(self.d.get('settle_v', 0.03)), float(self.d.get('settled_tol_mult', 3.0))
+        prev_q, prev_t, still_since = None, None, None
         while True:
             time.sleep(0.01)
             now = time.monotonic() - t0
@@ -1001,6 +1006,19 @@ class ArmDaemon:
                 r.update(ok=False, arrived=False, timeout=True, why='관절 상태 끊김 (%s s)' % (age and round(age, 2)))
                 return
             inside = all(e <= t for e, t in zip(err, tol))
+            if settled and q is not None:
+                if prev_q is not None and now - prev_t >= 0.05:
+                    vel = max(abs(a - b) for a, b in zip(q, prev_q)) / (now - prev_t)
+                    still_since = (still_since if still_since is not None else now) if vel < v_eps else None
+                    prev_q, prev_t = list(q), now
+                elif prev_q is None:
+                    prev_q, prev_t = list(q), now
+                if (not inside and now >= T and still_since is not None and now - still_since >= max(settle, 0.3)
+                        and all(e <= t * mult for e, t in zip(err, tol))):
+                    r.update(ok=True, arrived=True, settled=True, q=[round(v, 4) for v in q],
+                             steady_err={j: round(b - a, 4) for j, a, b in zip(ARM, goal, q)},
+                             worst=ARM[max(range(5), key=lambda k: err[k] / tol[k])])
+                    return
             if inside:
                 in_since = now if in_since is None else in_since
                 if now >= T and now - in_since >= settle:

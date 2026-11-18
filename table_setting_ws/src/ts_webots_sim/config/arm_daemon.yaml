@@ -15,6 +15,10 @@ max_state_age_s: 1.0        # 쓰는 상태값이 이보다 오래되면 run 거
 # 도착 판정: 관절별 |실제 - 목표| <= tol 인 상태가 settle_s 이어지고, 요청 시간이 지났으면 도착
 tol: [0.06, 0.06, 0.06, 0.18, 0.08]   # joint1..5 (rad). 손목 joint4 는 실물이 0.1~0.15 덜 감 (sim_code_on_real_limo.md)
 settle_s: 0.2
+# arrive "settled" 를 고른 traj 만 (11/19, 임시책 A1·E3): 팔이 멈췄고 (관절 속도 settle_v rad/s 아래) 오차가 tol × settled_tol_mult 안이면 도착.
+# 처짐으로 목표에 못 미친 채 서 있는 것을 시간 초과로 기다리지 않게. 그 오차는 결과의 steady_err 로 남긴다 (자세별 처짐 표 → 보상)
+settle_v: 0.03
+settled_tol_mult: 3.0
 # 시간 제한 = 궤적 시간 + max(timeout_extra_s, 궤적 시간 × timeout_ratio). 넘으면 그 단계 실패 → 지금 자세 유지 궤적 → 멈춤
 timeout_extra_s: 1.5
 timeout_ratio: 0.3

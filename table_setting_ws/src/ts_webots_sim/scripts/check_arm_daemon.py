@@ -818,6 +818,15 @@ def traj_tests():
           ok1 and lr.get('id') == 't2' and '시간 제한' in (lr.get('why') or '') and r2 and r2['code'] == 4 and '시간 제한' in r2['why'] and r2['fold']['done'] and near_fold(r2['q']),
           't1 %.1f s (timeout %s), t2 %s / %s' % (r and r['total_s'], r and r['timeout_s'], r2 and r2['why'][:30], r2 and r2['fold']))
 
+    # 14o arrive settled (임시책 A1·E3): 가짜 팔 손목이 0.12 덜 감 → 허용 오차 0.05 로는 도착이 안 나지만, 멈췄고 0.15 안이면 도착 + 처짐 기록
+    qo = [0.2, -1.0, 1.2, 0.3, 0.0]     # 손목이 접은 자세(0.94)에서 0.6 넘게 움직여야 가짜 팔이 0.12 덜 감
+    ro_tol = treq({'waypoints': [{'q': qo}], 'tol': [0.05] * 5, 'end': 'fold'})
+    ro_set = treq({'waypoints': [{'q': qo}], 'tol': [0.05] * 5, 'end': 'fold', 'arrive': 'settled'})
+    s0 = (ro_set.get('steps') or [{}])[0]
+    check('14o arrive settled: 처짐(손목 0.12 덜 감)으로 tol 0.05 밖이어도 멈췄으면 도착 + steady_err 기록, 기본(tol)은 그대로 실패',
+          ro_tol.get('code') == 3 and ro_set.get('ok') and s0.get('settled') and abs(abs((s0.get('steady_err') or {}).get('joint4', 0)) - 0.12) < 0.03,
+          'tol: code %s / settled: ok %s, steady_err %s, %.1f s' % (ro_tol.get('code'), ro_set.get('ok'), s0.get('steady_err'), s0.get('elapsed_s') or 0))
+
     # 14n 이어 받기 대기열 (임시책 C1) + 단계 이벤트 (C2) + 움직이며 그리퍼 열기 (g_move, E1), 11/19
     QA, QB = [0.0, -1.0, 1.2, 1.0, 0.0], [0.3, -1.0, 1.2, 1.0, 0.0]
     def tsend(d):
