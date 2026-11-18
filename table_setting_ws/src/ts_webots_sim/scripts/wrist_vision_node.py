@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """손목 카메라 상주 노드: YOLO 인식 + 화면 맞추기(visual_align.servo)를 한 프로세스에서 한다. LIMO 의 physical_ai_server 컨테이너에서 돈다
 (/opt/venv python: torch+CUDA, ultralytics(/tmp/wy_yolo/pylib), rclpy). 손목 카메라는 한 프로세스만 열 수 있어서 여기서만 연다.
-팔 명령은 보내지 않는다 — 결과만 낸다. 팔은 ROS MCP 가 /ts/arm/traj 로 움직인다. 켜기/끄기: scripts/wrist_vision.sh.
+look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick 은 노드가 /ts/arm/traj 로 팔 명령도 보낸다. 켜기/끄기: scripts/wrist_vision.sh.
 
 토픽 (std_msgs/String JSON, rosbridge 9092 허용 목록 /ts/arm/* 안):
   /ts/arm/vision_req  요청  {"id": "v1", "cmd": "look", "object": "plate", "u": [dx 옮긴 양 m, joint1 돌린 양 rad], "reset": true,
                              "src": "yolo"|"blob", "wait_motion": true, "timeout_s": 25}
         look   = (wait_motion 이면 팔이 움직였다 멈출 때까지 기다린 뒤) 한 장 찍어 특징을 찾고 servo 한 걸음 계산. reset = 새 자리에서 처음 볼 때
         detect = 지금 한 장에서 특징만
+        pick   = LIMO 혼자 끝까지: high 에서 보기 → 보정 (최대 max_looks 번) → 잡기 → 3 s 들기 → 정해진 자리에 되놓기 → 든 자세.
+                 {"object": "plate", "preset": "plate_1"}. 이때만 노드가 /ts/arm/traj 로 팔 명령을 보낸다 (팔 데몬의 검사를 그대로 거친다).
+                 결과: held (그리퍼 값으로 판단), looks (걸음마다 화면 오차), n_looks, grasp_s. 멈추려면 /ts/arm/stop.
         ("both": true 면 같은 사진에서 다른 src 의 특징도 feature_other 로 준다. teach 에 "target": {"x", "y"} 를 주면 그 값을 기준으로 쓴다)
+        (teach 의 "yref": "y1"|"y2"|"yc" = 세로 특징으로 상자의 위 변 / 아래 변 / 가운데 중 무엇을 쓸지. 상자가 잘리는 물체는 안 잘리는 변)
         teach  = 지금 한 장의 특징을 그 물체의 기준으로 저장 {"dx_ok": 이 자리에서 잡히는 dx, "dj1_ok": 잡히는 joint1 보정, "u": 지금 자세} (J 는 있던 값 또는 접시 값으로 시작, servo 가 고친다)
   /ts/arm/vision      결과 (마지막 결과를 5 Hz 로 되풀이: ROS MCP subscribe_once 가 0.5 s 안에 받게). id 로 어느 요청의 답인지 본다.
 특징: YOLO 상자의 왼쪽 변 x 와 세로 가운데 y (화면 가로 = 팔 앞뒤, 세로 = 좌우. arm_daemon.md 9-10). src "blob" = 흰 덩어리 (접시만).
@@ -50,6 +54,9 @@ class Vision(Node):
         self.pub = self.create_publisher(String, '/ts/arm/vision', 10)
         self.create_subscription(String, '/ts/arm/vision_req', self.on_req, 10)
         self.create_timer(0.2, self.repub)
+        self.traj_pub = self.create_publisher(String, '/ts/arm/traj', 10)       # pick 때만 쓴다 (데몬의 검사를 거치는 입구)
+        self.create_subscription(String, '/ts/arm/status', self.on_arm, 10)
+        self.arm = None; self.arm_t = 0.0
         self.last = {'id': None, 'ok': True, 'note': 'ready', 't': time.time()}
         self.model = None; self.model_name = None
         self.state = {}                      # 물체 → servo state
@@ -76,6 +83,12 @@ class Vision(Node):
                 elif d < 1.5 and self.still_since is None:
                     self.still_since = now
             time.sleep(0.01)
+
+    def on_arm(self, msg):
+        try:
+            self.arm = json.loads(msg.data); self.arm_t = time.time()
+        except ValueError:
+            pass
 
     def repub(self):
         self.pub.publish(String(data=json.dumps(self.last, ensure_ascii=False)))
@@ -134,10 +147,72 @@ class Vision(Node):
     def teach_path(self, obj, src):
         return os.path.join(TEACH_DIR, '%s%s.json' % (obj if obj != 'plate' or src == 'yolo' else 'plate_1', '_yolo' if src == 'yolo' else ''))
 
+    # ---- pick: LIMO 혼자 보고 → 고치고 → 잡고 → 정해진 자리에 되놓기 (리드 결정 11/18: 시험이 아닐 때는 노드가 팔 명령을 보내도 된다)
+    def arm_wait(self, cond, timeout, what):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            a = self.arm
+            if a is not None and time.time() - self.arm_t < 1.5 and cond(a):
+                return a
+            time.sleep(0.05)
+        raise RuntimeError('팔 기다리다 시간 초과: %s' % what)
+
+    def arm_send(self, req, timeout):
+        """traj 를 보내고 끝날 때까지. 반환 last_result. 팔이 바쁘거나 잠겨 있으면 보내지 않는다."""
+        self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
+        self.traj_pub.publish(String(data=json.dumps(req)))
+        a = self.arm_wait(lambda a: (a.get('last_result') or {}).get('id') == req['id'] and not a.get('busy'), timeout, '%s 끝' % req['id'])
+        r = a['last_result']
+        if not r.get('ok'):
+            raise RuntimeError('팔이 %s 를 못 함: code %s %s' % (req['id'], r.get('code'), r.get('why')))
+        return r
+
+    def pick(self, req, t0):
+        import visual_req as vr
+        obj, preset = req.get('object', 'plate'), req.get('preset', 'plate_1')
+        tp = self.teach_path(obj, 'yolo')
+        if not os.path.exists(tp):
+            return {'ok': False, 'why': '기준 파일 없음: %s' % tp}
+        t = json.load(open(tp)); u0 = t.get('u_at_teach', [0, 0]); u = [float(v) for v in req.get('u', [0, 0])]
+        rid = req.get('id') or 'pick'; st = None; looks = []
+        for it in range(int(req.get('max_looks', 4))):
+            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], wait=2.5, speed=1.0)
+            qh = tr['waypoints'][-1]['q']
+            self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
+            self.traj_pub.publish(String(data=json.dumps(tr)))
+            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.06, 20, 'high 도착')    # 사진은 팔이 high 에 도착한 뒤에
+            time.sleep(0.8)
+            with self.lock:
+                img = None if self.frame is None else self.frame.copy()
+            f, boxes = self.feature(obj, img, 'yolo')
+            if f is not None and t.get('yref') in ('y1', 'y2'):
+                f = dict(f, y=f['box'][1 if t['yref'] == 'y1' else 3])
+            cv2.imwrite(os.path.join(OUT_DIR, '%s_look%d.jpg' % (rid, it)), img)
+            self.arm_wait(lambda a: (a.get('last_result') or {}).get('id') == tr['id'] and not a.get('busy'), 30, 'look 끝')
+            if f is None:
+                return {'ok': False, 'why': '%s 를 못 찾음' % obj, 'looks': looks, 'boxes': boxes[:5]}
+            step, st = va.servo(t, st, img, [u[0] - u0[0], u[1] - u0[1]], feature=f, tol_px=float(req.get('tol_px', 15)))
+            looks.append({'u': [round(v, 4) for v in u], 'err_px': step.get('err_px'), 'conf': f.get('conf')})
+            self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'look %d' % it, 'looks': looks, 't': time.time()}
+            if step.get('done'):
+                break
+            if not step.get('ok'):
+                return {'ok': False, 'why': step.get('why'), 'looks': looks}
+            u = [step['next_u'][0] + u0[0], step['next_u'][1] + u0[1]]
+        else:
+            return {'ok': False, 'why': '보기 %d 번 안에 화면이 안 맞음' % len(looks), 'looks': looks}
+        gdx = round(t['dx_ok'] + u[0] - u0[0], 4); gj1 = round(t.get('dj1_ok', 0.0) + u[1] - u0[1], 4)
+        self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'grasp dx %.4f dj1 %.4f' % (gdx, gj1), 'looks': looks, 't': time.time()}
+        r = self.arm_send(vr.grasp(rid + '_grasp', preset, gdx, gj1, 'put'), 80)
+        g = r.get('grip_pos')
+        held = None if g is None else bool(g > float(req.get('grip_held_min', -0.04)))   # 접시 11/18: 잡음 -0.022 ~ +0.015, 빈손 -0.058 ~ -0.075
+        return {'ok': True, 'held': held, 'grip_pos': g, 'grasp_dx': gdx, 'grasp_dj1': gj1, 'looks': looks, 'n_looks': len(looks),
+                'grasp_s': r.get('total_s')}
+
     def save_teach(self, obj, src, req, tg):
         tp = self.teach_path(obj, src)
         t = {'target': {'x': tg['x'], 'y': tg['y']}, 'dx_ok': float(req['dx_ok']), 'dj1_ok': float(req.get('dj1_ok', 0.0)),
-             'u_at_teach': req.get('u', [0, 0]), 'J': DEFAULT_J, 'src': src,
+             'u_at_teach': req.get('u', [0, 0]), 'J': DEFAULT_J, 'src': src, 'yref': req.get('yref', 'yc'),
              'note': '기준 = 이 화면일 때 잡기 dx 는 dx_ok, joint1 보정은 dj1_ok (그 사진을 찍은 high 자세가 u_at_teach). %s' % time.strftime('%F %T')}
         if os.path.exists(tp):
             t['J'] = json.load(open(tp)).get('J', DEFAULT_J)
@@ -150,6 +225,8 @@ class Vision(Node):
         cmd, obj, src = req.get('cmd', 'look'), req.get('object', 'plate'), req.get('src', 'yolo')
         if obj not in MODELS:
             return {'ok': False, 'why': '모르는 물체 %r (%s)' % (obj, ', '.join(MODELS))}
+        if cmd == 'pick':
+            return self.pick(req, t0)
         if cmd == 'teach' and req.get('target'):      # 앞서 찍은 사진의 특징으로 기준을 기록 (지금 사진은 안 본다)
             return self.save_teach(obj, src, req, req['target'])
         img, moved = self.wait_still(t0, float(req.get('timeout_s', 25)), bool(req.get('wait_motion', cmd == 'look')))
@@ -176,6 +253,8 @@ class Vision(Node):
         if not os.path.exists(tp):
             return dict(out, ok=False, why='기준 파일 없음: %s (먼저 teach)' % tp)
         t = json.load(open(tp)); key = obj + ':' + src
+        if src == 'yolo' and t.get('yref') in ('y1', 'y2'):     # 상자가 화면 밖으로 잘리면 세로 가운데가 반만 움직인다 → 안 잘린 변을 쓴다 (11/18 접시: 위가 잘림 → 아래 변 y2)
+            f = dict(f, y=f['box'][1 if t['yref'] == 'y1' else 3]); out['feature'] = f
         if req.get('reset'):
             self.state.pop(key, None)
         u0 = t.get('u_at_teach', [0, 0]); u = [float(v) for v in req.get('u', [0, 0])]
