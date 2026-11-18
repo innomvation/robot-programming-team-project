@@ -11,6 +11,7 @@ object Topics {
     const val SAY = "/ts/say"                   // std_msgs/String  음성으로 말한 문장
     const val POSE = "/odometry/filtered"       // nav_msgs/Odometry  LIMO 자세 (실행기 pose_topic 과 같음, 출발 자리 home 기준)
     const val SCAN = "/scan"                    // sensor_msgs/LaserScan  라이다 (벽·장애물 점)
+    const val ASSIGN = "/ts/demo/assign"        // std_msgs/String  JSON {"table1":"tA","table2":"tB"} 식탁 번호 지정 (앱 → 실행기)
     const val SCENE = "/ts/demo/scene"          // std_msgs/String  JSON 식기함·식탁 위치·갈 곳 (제안, 아래 Scene)
 
     const val ODOM = "nav_msgs/Odometry"

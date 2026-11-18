@@ -20,6 +20,7 @@ data class DemoStatus(
     val rejected: String = "",      // 거절한 주문 문장
     val error: String = "",         // 중단 이유
     val seq: Long = -1,             // 보낸 번호 (늘어나야 살아 있음)
+    val tableAssign: String = "",   // 식탁 번호: needed(지정 필요) | default(기본 규칙으로 붙임) | manual(앱에서 정함) | ""
 ) {
     /** 진행 비율. 실행기가 done·failed·left 를 주면 그것으로, 아니면 null (화면이 단계로 대신 계산). */
     val fraction: Float?
@@ -40,6 +41,10 @@ data class DemoStatus(
                 done = list(o, "done"), failed = list(o, "failed"), left = list(o, "left"),
                 rejected = o.optString("rejected"), error = o.optString("error"),
                 seq = o.optLong("seq", -1),
+                tableAssign = o.optString("table_assign").ifEmpty {
+                    val m = o.optString("message")
+                    when { "번호 지정 필요" in m -> "needed"; "기본 규칙으로 번호" in m -> "default"; else -> "" }
+                },
             )
         } catch (e: Exception) {
             DemoStatus(message = text)

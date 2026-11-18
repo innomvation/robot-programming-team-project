@@ -22,8 +22,8 @@ class MapDataTest {
                          {"id":"table2","x":2.9,"y":0.3,"yaw":0,"w":0.65,"h":0.61,"confirmed":false}],
             "goal":null,"path":[],"seq":3}""")!!
         assertEquals(2, sc.objects.size)
-        assertEquals("식기함", sc.objects[0].name)
-        assertEquals("table", sc.objects[1].kind); assertEquals("2번 식탁", sc.objects[1].name); assertFalse(sc.objects[1].confirmed)
+        assertEquals("식기함", sc.objects[0].label)
+        assertEquals("table", sc.objects[1].kind); assertEquals("2번 식탁", sc.objects[1].label); assertFalse(sc.objects[1].confirmed)
         assertEquals(null, sc.goal)
         assertEquals(1.0, sc.robot!!.x, 1e-9)
     }
@@ -32,5 +32,21 @@ class MapDataTest {
         val st = DemoStatus.parse("""{"state":"running","done":["plate"],"failed":[],"left":["cup","spoon","chopsticks"],"seq":57}""")
         assertEquals(0.25f, st.fraction!!, 1e-6f)
         assertEquals(57L, st.seq)
+    }
+}
+
+class TableNumberTest {
+    @Test fun tableIdsWithoutNumbers() {
+        val sc = Scene.parse("""{"furniture":[{"id":"tA","kind":"table","x":1,"y":0,"w":0.6,"h":0.6,"number":null},
+            {"id":"tB","kind":"table","x":2,"y":0,"w":0.6,"h":0.6,"number":2}]}""")!!
+        assertEquals(null, sc.objects[0].number); assertEquals("식탁 ?", sc.objects[0].label)
+        assertEquals(2, sc.objects[1].number); assertEquals("2번 식탁", sc.objects[1].label)
+        org.junit.Assert.assertTrue(sc.objects[0].contains(1.2, 0.1))
+        assertFalse(sc.objects[0].contains(1.6, 0.0))
+    }
+
+    @Test fun assignFromStatus() {
+        assertEquals("needed", DemoStatus.parse("""{"state":"idle","message":"식탁 번호 지정 필요"}""").tableAssign)
+        assertEquals("default", DemoStatus.parse("""{"state":"idle","table_assign":"default"}""").tableAssign)
     }
 }

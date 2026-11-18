@@ -1,7 +1,21 @@
 package kr.innomvation.limoremote
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,8 +60,14 @@ import kotlin.math.sin
 private val GOAL = Color(0xFFB98CFF)   // 지금 가는 곳 (점선 끝). 식기함 색과 헷갈리지 않게 따로
 
 @Composable
-fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, scene: Scene, live: Boolean) {
+fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, scene: Scene, live: Boolean,
+            assign: String = "", canAssign: Boolean = false, onAssign: (String, Int) -> Unit = { _, _ -> },
+            onAssignAll: (Map<Int, String>) -> Unit = {}, onAuto: () -> Unit = {}) {
     val cs = MaterialTheme.colorScheme
+    val view = remember { View() }                       // 마지막으로 그린 화면 ↔ 세계 변환 (누른 곳 찾기용)
+    var picking by remember { mutableStateOf<SceneObject?>(null) }
+    var pickAll by remember { mutableStateOf(false) }
+    val tables = scene.objects.filter { it.kind == "table" }
     val measurer = rememberTextMeasurer()
     val gridC = cs.outline.copy(alpha = 0.35f)
     val scanC = cs.onSurfaceVariant.copy(alpha = 0.75f)
@@ -58,8 +78,29 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
             Text(if (live) "실시간" else "자세 안 옴", fontSize = 12.sp, color = cs.onSurfaceVariant)
         }
     }) {
+        // 식탁 번호 안내 (실행기 status 의 table_assign)
+        val unnumbered = tables.any { it.number == null }
+        if (tables.isNotEmpty() && (assign == "needed" || assign == "default" || unnumbered)) {
+            val need = assign == "needed" || unnumbered
+            Text(
+                if (need) "식탁 번호를 정해 주세요 — 지도에서 식탁을 눌러 1번·2번을 고르세요"
+                else "기본 규칙으로 식탁 번호를 붙였어요. 다르면 식탁을 눌러 바꾸세요",
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    .background((if (need) Palette.Warn else Palette.Running).copy(alpha = 0.16f)).padding(horizontal = 12.dp, vertical = 8.dp),
+                color = if (need) Palette.Warn else cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (tables.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onAuto, enabled = canAssign, modifier = Modifier.weight(1f)) { Text("자동 번호", fontSize = 14.sp) }
+            OutlinedButton(onClick = { pickAll = true }, enabled = canAssign, modifier = Modifier.weight(1f)) { Text("한꺼번에 지정", fontSize = 14.sp) }
+        }
         Box(Modifier.fillMaxWidth().aspectRatio(1.1f).clip(MaterialTheme.shapes.medium).background(cs.surfaceVariant.copy(alpha = 0.5f))) {
-            Canvas(Modifier.fillMaxWidth().aspectRatio(1.1f)) {
+            Canvas(Modifier.fillMaxWidth().aspectRatio(1.1f).pointerInput(tables) {
+                detectTapGestures { off ->
+                    val (wx, wy) = view.toWorld(off)
+                    tables.firstOrNull { it.contains(wx, wy) }?.let { picking = it }
+                }
+            }) {
                 // 1) 보이는 범위 (세계 x = 화면 위, 세계 y = 화면 왼쪽)
                 val xs = ArrayList<Double>(); val ys = ArrayList<Double>()
                 fun add(x: Double, y: Double) { xs += x; ys += y }
@@ -74,6 +115,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 val cx = (minX + maxX) / 2; val cy = (minY + maxY) / 2
                 // 화면 세로 = 세계 x, 가로 = 세계 y
                 val scale = min(size.height / spanX, size.width / spanY).toFloat()
+                view.set(cx, cy, scale, size.width, size.height)
                 fun P(x: Double, y: Double) = Offset(
                     (size.width / 2 - (y - cy) * scale).toFloat(),
                     (size.height / 2 - (x - cx) * scale).toFloat(),
@@ -104,7 +146,25 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                     // 아직 가까이서 모서리까지 안 맞춘 가구는 점선
                     drawPath(path, col, style = Stroke(2.dp.toPx(),
                         pathEffect = if (o.confirmed) null else PathEffect.dashPathEffect(floatArrayOf(8f, 8f))))
-                    label(measurer, o.name.ifEmpty { o.kind }, P(o.x, o.y) - Offset(14.dp.toPx(), 7.dp.toPx()), col, bold = true)
+                    if (o.kind == "table") {
+                        // 식탁 번호를 크게 (번호 없으면 "?")
+                        val ctr = P(o.x, o.y)
+                        val r = 15.dp.toPx()
+                        drawCircle(if (o.number != null) col else Palette.Warn, r, ctr)
+                        val t = measurer.measure(o.number?.toString() ?: "?", TextStyle(color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black))
+                        drawText(t, topLeft = ctr - Offset(t.size.width / 2f, t.size.height / 2f))
+                        if (o.number != null && o.numberBy.isNotEmpty()) {     // 누가 붙였나 (앱/자동/기본) 작게
+                            // 번호 원 오른쪽 아래에 작은 알약 (라이다 점·테두리와 안 겹치게 바탕을 깔아 둠)
+                            val b = measurer.measure(o.numberByKo, TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold))
+                            val tl = ctr + Offset(r * 0.55f, r * 0.35f)
+                            drawRoundRect(Palette.Navy, tl - Offset(4.dp.toPx(), 1.dp.toPx()),
+                                androidx.compose.ui.geometry.Size(b.size.width + 8.dp.toPx(), b.size.height + 2.dp.toPx()),
+                                androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
+                            drawText(b, topLeft = tl)
+                        }
+                    } else {
+                        label(measurer, o.label, P(o.x, o.y) - Offset(14.dp.toPx(), 7.dp.toPx()), col, bold = true)
+                    }
                 }
 
                 // 5) 지나온 길
@@ -149,6 +209,9 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                     }
                 }
             }
+            if (tables.isNotEmpty())
+                Text("식탁을 누르면 번호를 바꿀 수 있어요", Modifier.align(Alignment.BottomCenter).padding(6.dp),
+                    fontSize = 11.sp, color = cs.onSurfaceVariant)
             if (pose == null)
                 Text("LIMO 자세(/odometry/filtered)가 아직 안 옵니다", Modifier.align(Alignment.Center).padding(16.dp),
                     color = cs.onSurfaceVariant, fontSize = 13.sp)
@@ -158,6 +221,70 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
             Legend(GOAL, "목적지"); Legend(scanC, "라이다")
         }
     }
+
+    if (pickAll) {
+        // 한꺼번에: 식탁마다 번호 하나씩, 겹치면 보내기 막음
+        val choice = remember(tables) { mutableStateMapOf<String, Int>().apply { tables.forEach { t -> t.number?.let { put(t.id, it) } } } }
+        val nums = (1..Topics.MAX_TABLE)
+        val valid = choice.size == minOf(tables.size, Topics.MAX_TABLE) && choice.values.toSet().size == choice.size
+        AlertDialog(
+            onDismissRequest = { pickAll = false },
+            title = { Text("식탁 번호 한꺼번에", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    tables.forEach { t ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${t.id}  (${"%.1f".format(t.x)}, ${"%.1f".format(t.y)} m)", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            nums.forEach { n ->
+                                val sel = choice[t.id] == n
+                                if (sel) Button(onClick = { choice.remove(t.id) }, modifier = Modifier.padding(start = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Ok)) { Text("${n}번") }
+                                else OutlinedButton(onClick = { choice[t.id] = n }, modifier = Modifier.padding(start = 6.dp)) { Text("${n}번") }
+                            }
+                        }
+                    }
+                    Text(if (valid) "이대로 보냅니다" else "식탁마다 다른 번호를 하나씩 골라 주세요", fontSize = 12.sp,
+                        color = if (valid) cs.onSurfaceVariant else Palette.Warn)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onAssignAll(choice.entries.associate { it.value to it.key }); pickAll = false },
+                    enabled = valid && canAssign) { Text("보내기") }
+            },
+            dismissButton = { TextButton(onClick = { pickAll = false }) { Text("취소") } },
+        )
+    }
+    picking?.let { t ->
+        AlertDialog(
+            onDismissRequest = { picking = null },
+            title = { Text("이 식탁은 몇 번인가요?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("지금: ${t.label} (id ${t.id})", fontSize = 14.sp, color = cs.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        (1..Topics.MAX_TABLE).forEach { n ->
+                            Button(onClick = { onAssign(t.id, n); picking = null }, enabled = canAssign,
+                                modifier = Modifier.weight(1f).height(56.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Palette.Ok)) {
+                                Text("${n}번", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (!canAssign) Text("LIMO 와 연결돼야 보낼 수 있어요", fontSize = 12.sp, color = Palette.Stop)
+                    else Text("이 식탁 하나만 보냅니다. 다른 식탁 번호는 LIMO 가 정리해 지도로 알려 줍니다.", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { picking = null }) { Text("취소") } },
+        )
+    }
+}
+
+/** 마지막으로 그린 지도의 화면 ↔ 세계 변환 (화면 세로 = 세계 x, 가로 = 세계 y) */
+private class View {
+    var cx = 0.0; var cy = 0.0; var scale = 1f; var w = 1f; var h = 1f
+    fun set(cx: Double, cy: Double, scale: Float, w: Float, h: Float) { this.cx = cx; this.cy = cy; this.scale = scale; this.w = w; this.h = h }
+    fun toWorld(o: Offset): Pair<Double, Double> = (cx + (h / 2 - o.y) / scale) to (cy + (w / 2 - o.x) / scale)
 }
 
 private fun DrawScope.label(m: androidx.compose.ui.text.TextMeasurer, t: String, at: Offset, c: Color, bold: Boolean = false) {

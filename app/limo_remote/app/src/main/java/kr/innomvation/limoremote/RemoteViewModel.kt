@@ -50,6 +50,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     init {
         bridge.advertise(Topics.ORDER, Topics.STRING)
         bridge.advertise(Topics.STOP, Topics.EMPTY)
+        bridge.advertise(Topics.ASSIGN, Topics.STRING)
         bridge.subscribe(Topics.STATUS, Topics.STRING) { m ->
             val st = DemoStatus.parse(m.optString("data"))
             val prev = _status.value
@@ -104,6 +105,27 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             _notice.value = if (sent > 0) "${now()} 비상 정지 보냄 (${sent}번)"
             else "비상 정지 못 보냄! 연결 끊김 — LIMO 를 직접 멈추세요"
         }
+    }
+
+    /**
+     * 식탁 번호 지정 → /ts/demo/assign (std_msgs/String JSON). 세 가지 (리드 결정 11/19):
+     *  - 하나씩: {"table1":"tA"}       식탁 하나 눌러 번호 고르면 그 하나만 보냄
+     *  - 한꺼번에: {"table1":"tA","table2":"tB"}
+     *  - 자동: {"auto": true}          실행기가 LIMO 에서 가까운 식탁부터 1번, 2번
+     * 겹치는 번호 정리·최종 번호는 실행기가 정하고 /ts/demo/scene 의 number·number_by 로 알려 준다 (앱은 그것을 그린다).
+     */
+    fun assignOne(id: String, number: Int) = sendAssign(JSONObject().put("table$number", id), "${number}번 = $id")
+
+    fun assignAll(map: Map<Int, String>) {
+        val o = JSONObject(); map.forEach { (n, id) -> o.put("table$n", id) }
+        sendAssign(o, map.entries.sortedBy { it.key }.joinToString(", ") { "${it.key}번 = ${it.value}" })
+    }
+
+    fun assignAuto() = sendAssign(JSONObject().put("auto", true), "자동 (가까운 식탁부터)")
+
+    private fun sendAssign(o: JSONObject, what: String) {
+        val ok = bridge.publish(Topics.ASSIGN, JSONObject().put("data", o.toString()))
+        _notice.value = if (ok) "${now()} 식탁 번호 보냄: $what" else "번호 못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 
     override fun onCleared() {
