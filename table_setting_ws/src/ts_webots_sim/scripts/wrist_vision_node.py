@@ -9,7 +9,7 @@ look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick �
         look   = (wait_motion 이면 팔이 움직였다 멈출 때까지 기다린 뒤) 한 장 찍어 특징을 찾고 servo 한 걸음 계산. reset = 새 자리에서 처음 볼 때
         detect = 지금 한 장에서 특징만
         pick   = LIMO 혼자 끝까지: high 에서 보기 → 보정 (최대 max_looks 번) → 잡기 → 3 s 들기 → 정해진 자리에 되놓기 → 든 자세.
-                 {"object": "plate", "preset": "plate_1"}. 이때만 노드가 /ts/arm/traj 로 팔 명령을 보낸다 (팔 데몬의 검사를 그대로 거친다).
+                 {"object": "plate", "preset": "plate_1", "tol_px": 25, "speed": 0.8, "fresh": false}. fresh = 지난번 잡힌 자세를 안 쓰고 처음부터. 이때만 노드가 /ts/arm/traj 로 팔 명령을 보낸다 (팔 데몬의 검사를 그대로 거친다).
                  결과: held (그리퍼 값으로 판단), looks (걸음마다 화면 오차), n_looks, grasp_s. 멈추려면 /ts/arm/stop.
         ("both": true 면 같은 사진에서 다른 src 의 특징도 feature_other 로 준다. teach 에 "target": {"x", "y"} 를 주면 그 값을 기준으로 쓴다)
         (teach 의 "yref": "y1"|"y2"|"yc" = 세로 특징으로 상자의 위 변 / 아래 변 / 가운데 중 무엇을 쓸지. 상자가 잘리는 물체는 안 잘리는 변)
@@ -173,10 +173,15 @@ class Vision(Node):
         tp = self.teach_path(obj, 'yolo')
         if not os.path.exists(tp):
             return {'ok': False, 'why': '기준 파일 없음: %s' % tp}
-        t = json.load(open(tp)); u0 = t.get('u_at_teach', [0, 0]); u = [float(v) for v in req.get('u', [0, 0])]
+        t = json.load(open(tp)); u0 = t.get('u_at_teach', [0, 0])
+        # 지난번 잡힌 자세와 그때까지 고쳐진 화면→팔 관계(J)에서 시작한다: 처음부터 하면 매번 같은 만큼 어긋난 데서 3~4번 봐야 했다 (11/18)
+        mp = tp[:-5] + '_last.json'; mem = json.load(open(mp)) if os.path.exists(mp) and not req.get('fresh') else {}
+        if mem.get('J'):
+            J = mem['J']; t = dict(t, J={'dx': [J[0][0], J[1][0]], 'j1': [J[0][1], J[1][1]]})
+        u = [float(v) for v in (req.get('u') or mem.get('u') or [0, 0])]
         rid = req.get('id') or 'pick'; st = None; looks = []
         for it in range(int(req.get('max_looks', 4))):
-            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], wait=2.5, speed=1.0)
+            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], wait=1.3, speed=1.0)
             qh = tr['waypoints'][-1]['q']
             self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
             self.traj_pub.publish(String(data=json.dumps(tr)))
@@ -203,9 +208,12 @@ class Vision(Node):
             return {'ok': False, 'why': '보기 %d 번 안에 화면이 안 맞음' % len(looks), 'looks': looks}
         gdx = round(t['dx_ok'] + u[0] - u0[0], 4); gj1 = round(t.get('dj1_ok', 0.0) + u[1] - u0[1], 4)
         self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'grasp dx %.4f dj1 %.4f' % (gdx, gj1), 'looks': looks, 't': time.time()}
-        r = self.arm_send(vr.grasp(rid + '_grasp', preset, gdx, gj1, 'put'), 80)
+        gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, 'put'); gr['speed_scale'] = float(req.get('speed', 0.8))
+        r = self.arm_send(gr, 80)
         g = r.get('grip_pos')
         held = None if g is None else bool(g > float(req.get('grip_held_min', -0.04)))   # 접시 11/18: 잡음 -0.022 ~ +0.015, 빈손 -0.058 ~ -0.075
+        if held:
+            json.dump({'u': u, 'J': st['J'] if st else mem.get('J'), 't': time.strftime('%F %T')}, open(mp, 'w'))
         return {'ok': True, 'held': held, 'grip_pos': g, 'grasp_dx': gdx, 'grasp_dj1': gj1, 'looks': looks, 'n_looks': len(looks),
                 'grasp_s': r.get('total_s')}
 
