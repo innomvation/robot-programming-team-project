@@ -152,15 +152,17 @@ class SemanticMap(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def lookup_map(self, source, stamp):
-        """지도 <- 센서 변환 (4x4) at 측정 시각. map->odom 은 가장 최근 값(AMCL 보정, 천천히 바뀜), odom->센서 는 측정 시각 값(EKF 50 Hz).
+        """지도 <- 센서 변환 (4x4) at 측정 시각. map->odom 은 가장 최근 값(AMCL 보정, 천천히 바뀜), odom->base_link 는 측정 시각 값(EKF 50 Hz),
+        base_link->센서 는 가장 최근 값(몸에 고정).
         tf2 의 '가장 최근 공통 시각'으로 map->센서 를 한 번에 찾으면, AMCL 이 멈춰 있는 동안 오래된 시각으로 가서
         그때(돌던 중) 자세가 나왔다 (11/18 시험: 깊이 '다리' 가 로봇 둘레로 7~40도 돌아가 잘못 갱신)."""
         try:
             t1 = self.tf.lookup_transform('map', 'odom', rclpy.time.Time())
-            t2 = self.tf.lookup_transform('odom', source, stamp, timeout=rclpy.duration.Duration(seconds=0.1))
+            t2 = self.tf.lookup_transform('odom', 'base_link', stamp, timeout=rclpy.duration.Duration(seconds=0.1))
+            t3 = self.tf.lookup_transform('base_link', source, rclpy.time.Time())   # 몸에 붙은 센서 (카메라 TF 는 10 Hz 라 측정 시각 값이 없을 때가 많음)
         except Exception:
             return None
-        return tf_to_mat(t1) @ tf_to_mat(t2)
+        return tf_to_mat(t1) @ tf_to_mat(t2) @ tf_to_mat(t3)
 
     # ---------------------------------------------------------------- 재기
     def _not_wall(self, P):
