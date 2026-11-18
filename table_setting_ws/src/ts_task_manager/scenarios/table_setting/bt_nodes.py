@@ -8,6 +8,7 @@
 std_srvs/Trigger (/ts/fold_arm). 숫자·이름은 config.yaml 의 table_setting 아래에서 바꾼다 (상수로 박지 않는다).
 """
 
+import itertools
 import json
 import math
 import os
@@ -1242,6 +1243,28 @@ class FindObject(TimedAction):
         return Status.SUCCESS
 
 
+_TASK_SEQ = itertools.count(1)
+
+
+def new_task_id(bb, key):
+    """집기·놓기 요청 이름 (docs/design/pick-place-contract.md). 보낼 때마다 새 이름: 다시 시도도 새 요청이다.
+    같은 이름은 '같은 요청을 다시 보냄' (응답 유실 뒤 재전송) 에만 쓴다 → 서버는 다시 움직이지 않고 처음 결과를 준다."""
+    t = bb.get('task') or {}
+    return f'{os.getpid()}-{next(_TASK_SEQ)}-{t.get("item", "?")}@{t.get("seat", "?")}-{key}'
+
+
+def _result_note(result):
+    """결과의 오류 코드·판정 근거를 한 줄로 (기록용). 예전 서버(필드 없음)면 빈 글."""
+    code = getattr(result, 'error_code', None)
+    if code is None:
+        return ''
+    by = [n for n, f in (('그리퍼', 'judged_by_gripper'), ('손목 카메라', 'judged_by_wrist_camera'), ('본체 카메라', 'judged_by_body_camera'))
+          if getattr(result, f, False)]
+    held = getattr(result, 'held_object_id', '')
+    return f' [error_code {code}{", 들고 있음 " + held if held else ""}{", 판정 " + "·".join(by) if by else ""}' \
+           f'{", 재요청 결과" if getattr(result, "duplicate", False) else ""}]'
+
+
 class PickObject(TimedAction):
     def __init__(self, name, agent):
         super().__init__(name, agent, PickObject_, 'pick')
@@ -1254,6 +1277,7 @@ class PickObject(TimedAction):
         goal.object = bb['task']['item']
         if bb.get('object_pose') is not None:
             goal.pose = bb['object_pose']
+        goal.task_id = bb['task_id'] = new_task_id(bb, 'pick')
         return goal
 
     def judge(self, result, agent, bb):
@@ -1263,10 +1287,10 @@ class PickObject(TimedAction):
             if result.holding_object:
                 # 쥐었지만 이동 자세까지 못 감. 새로 집지도, 그대로 주행하지도 않는다 → 이동 자세로 만든 뒤 멈추고 사람 확인
                 bb['abort'], bb['abort_kind'] = f'{bb["task"]["item"]} 을 쥔 채 집기 실패 — 사람 확인', 'holding'
-            return self.fail(agent, bb, f'집기 실패 ({result.message}, 쥐고 있음={result.holding_object})')
+            return self.fail(agent, bb, f'집기 실패 ({result.message}, 쥐고 있음={result.holding_object}){_result_note(result)}')
         if not result.holding_object:
             return self.fail(agent, bb, '집기 성공이라는데 쥐고 있지 않다고 보고함')
-        say(agent, f'집음: {bb["task"]["item"]} (이동 자세)')
+        say(agent, f'집음: {bb["task"]["item"]} (이동 자세){_result_note(result)}')
         return Status.SUCCESS
 
     def state_unknown(self, agent, bb):
@@ -1288,6 +1312,7 @@ class PlaceObject(TimedAction):
         goal.object = t['item']
         goal.seat = t['seat']
         goal.target = make_pose(seat_entry(t['seat'])['place'][t['item']])
+        goal.task_id = bb['task_id'] = new_task_id(bb, 'place')
         return goal
 
     def judge(self, result, agent, bb):
@@ -1296,12 +1321,12 @@ class PlaceObject(TimedAction):
             if result.holding_object:
                 # 놓기 전에 실패해서 아직 쥐고 있다 (서버는 지지 위치가 확인되기 전에는 그리퍼를 열지 않는다).
                 # 다시 할 때는 집기를 건너뛰고 (Holding) 이동 자세로 만든 뒤 자리에서 놓기만 다시 한다.
-                return self.fail(agent, bb, f'놓기 실패, 아직 쥐고 있음 ({result.message})')
+                return self.fail(agent, bb, f'놓기 실패, 아직 쥐고 있음 ({result.message}){_result_note(result)}')
             # 놓은 뒤 실패 (예: 놓았지만 위치·방향이 틀림): 빈손. 물건이 어디 있는지 모르므로 바로 다시 하지 않고,
             # 완료 확인(CheckSetting)이 빠졌다고 하면 다시 가져온다.
             bb['no_retry'] = True
             bb['drops'] = bb.get('drops', 0) + 1
-            return self.fail(agent, bb, f'놓기 실패, 손은 비었음 ({result.message})')
+            return self.fail(agent, bb, f'놓기 실패, 손은 비었음 ({result.message}){_result_note(result)}')
         if result.holding_object:
             return self.fail(agent, bb, '놓기 성공이라는데 아직 쥐고 있다고 보고함')
         bb['arm_folded'] = True                        # 놓기 서버는 팔을 이동 자세로 접고 끝낸다 (PlaceObject.action)

@@ -33,6 +33,13 @@
   MOCK_PERSON="5:2,9:2"       /ts/person_near (std_msgs/Bool) 에 이 서버가 켜진 뒤 5~7 초, 9~11 초(실제 초)에 true, 나머지는 false 를
                               0.2 초마다 보낸다. BT 의 person_near_topic 을 같은 이름으로 켜야 쓴다
 
+집기·놓기 서버 규칙 (11/18, docs/design/pick-place-contract.md, PickObject.action 머리말) 을 흉내 낸다:
+  - 같은 task_id 를 다시 받으면 움직이지 않고 처음 결과를 돌려준다 (duplicate=true). 진행 중인 task_id 와 같으면 거절
+  - 집기·놓기 중 하나가 진행 중이면 새 집기·놓기 goal 은 거절 (팔은 하나) → "MOTION 거절" 줄
+  - 취소: 멈춘 뒤 빈손이면 접기, 쥐고 있으면 carry 자세 (fold 시간만큼) 를 하고 나서 canceled (error_code ERR_CANCELED)
+  - feedback stage (다가가기 → 쥐기 → 들기 → carry → 쥠 확인 / 놓을 곳 위 → 내려놓기 → 열기 → 빠지기 → 접기)
+  - 결과에 error_code, held_object_id, judged_by_gripper, gripper_position
+
 시험용 기록: BT 가 /ts/say 로 보낸 문장을 "SAY t=... 문장" 줄로 남긴다 (스피커 대신 받아 적기).
 
 시험용 기록: 움직이는 서버(nav, align, find, pick, place, fold, carry)는 아래 형식의 줄을 남긴다.
@@ -147,6 +154,10 @@ class Mock(Node):
         self.first_find = {}      # 물건 -> 처음 찾은 시각 (MOCK_REFILL)
         self.stock = {}           # 물건 -> 남은 개수
         self.last_cand = {}       # 물건 -> 마지막 찾기의 후보 번호
+        self.arm_busy = None      # 진행 중인 집기·놓기 (kind, task_id)
+        self.task_results = {}    # task_id -> 끝난 결과 (같은 task_id 재요청에 그대로)
+        self.task_running = set()
+        self.holding = False      # 가짜 팔이 지금 쥐고 있나 (취소 뒤 접기/carry 고르기)
         specs = [('nav', NavigateToPose, '/navigate_to_pose'), ('align', AlignToStation, '/ts/align_to_station'),
                  ('find', FindObject, '/ts/find_object'), ('pick', PickObject, '/ts/pick_object'),
                  ('place', PlaceObject, '/ts/place_object')]
@@ -156,7 +167,7 @@ class Mock(Node):
                 continue
             self.servers.append(ActionServer(
                 self, typ, name, execute_callback=lambda h, k=kind, t=typ: self.execute(k, t, h),
-                goal_callback=lambda _g, k=kind: self.accept(k),
+                goal_callback=lambda g, k=kind: self.accept(k, g),
                 cancel_callback=lambda _h: CancelResponse.ACCEPT, callback_group=self.cb))
         if (not ONLY or 'fold' in ONLY) and ARM != 'missing':
             self.create_service(Trigger, '/ts/fold_arm', lambda q, r: self.arm('fold', r), callback_group=self.cb)
@@ -183,14 +194,60 @@ class Mock(Node):
     def motion(self, event, kind, gid, extra=''):
         self.get_logger().info(f'MOTION {event} {kind}#{gid} t={time.time():.3f} {extra}')
 
-    def accept(self, kind):
+    def accept(self, kind, goal=None):
         d = SLOW_ACCEPT.get(kind, 0.0) * SCALE
         if d > 0:
             self.get_logger().info(f'[{kind}] goal 응답을 {d:.2f} s 늦게 보냄')
             time.sleep(d)
+        if kind in ('pick', 'place'):
+            tid = getattr(goal, 'task_id', '') if goal is not None else ''
+            with lock:
+                if tid and tid in self.task_results:
+                    return GoalResponse.ACCEPT          # 같은 task_id: 움직이지 않고 처음 결과 (execute)
+                if tid and tid in self.task_running:
+                    self.motion('거절', kind, 0, f'task_id {tid} 진행 중')
+                    return GoalResponse.REJECT
+                if self.arm_busy is not None:
+                    self.motion('거절', kind, 0, f'팔 사용 중 ({self.arm_busy[0]} {self.arm_busy[1]})')
+                    return GoalResponse.REJECT
+                self.arm_busy = (kind, tid)
+                if tid:
+                    self.task_running.add(tid)
         return GoalResponse.ACCEPT
 
+    def feedback(self, kind, typ, handle, stage, state):
+        fb = typ.Feedback()
+        fb.stage, fb.state = stage, state
+        handle.publish_feedback(fb)
+
     def execute(self, kind, typ, handle):
+        if kind in ('pick', 'place'):
+            tid = handle.request.task_id
+            with lock:
+                cached = self.task_results.get(tid) if tid else None
+            if cached is not None:
+                res = typ.Result()
+                for k in ('success', 'holding_object', 'message', 'error_code', 'held_object_id', 'judged_by_gripper',
+                          'judged_by_wrist_camera', 'judged_by_body_camera', 'gripper_position'):
+                    setattr(res, k, getattr(cached, k))
+                res.duplicate = True
+                self.get_logger().info(f'[{kind}] task_id {tid} 재요청 → 움직이지 않고 처음 결과 (success={res.success})')
+                handle.succeed()
+                return res
+            try:
+                res = self._execute(kind, typ, handle)
+            finally:
+                with lock:
+                    if self.arm_busy is not None and self.arm_busy[0] == kind:
+                        self.arm_busy = None
+                    self.task_running.discard(tid)
+            with lock:
+                if tid:
+                    self.task_results[tid] = res
+            return res
+        return self._execute(kind, typ, handle)
+
+    def _execute(self, kind, typ, handle):
         g = handle.request
         gid = next(_ids)
         what = {'nav': lambda: f'({g.pose.pose.position.x:.2f}, {g.pose.pose.position.y:.2f})',
@@ -198,18 +255,39 @@ class Mock(Node):
                 'place': lambda: f'{g.object} → {g.seat}'}[kind]()
         hang = take_hang(kind)
         self.motion('시작', kind, gid, what + (' (스스로 안 끝남)' if hang else ''))
-        end = time.monotonic() + DURATION[kind] * SCALE
+        t_start = time.monotonic()
+        end = t_start + DURATION[kind] * SCALE
         cancel_t = None
+        stages = {'pick': [(0.0, 1, '다가가기'), (0.4, 2, '쥐기'), (0.55, 3, '들기'), (0.7, 4, 'carry 자세로'), (0.9, 5, '쥠 확인')],
+                  'place': [(0.0, 1, '놓을 곳 위로'), (0.35, 2, '내려놓기'), (0.6, 3, '그리퍼 열기'), (0.7, 4, '위로 빠지기'), (0.85, 5, '접기')]}.get(kind, [])
+        sent = 0
         while True:
             now = time.monotonic()
+            while sent < len(stages) and cancel_t is None and now >= t_start + stages[sent][0] * DURATION[kind] * SCALE:
+                if kind == 'place' and stages[sent][1] == 3:
+                    self.holding = False
+                if kind == 'pick' and stages[sent][1] == 2:
+                    self.holding = True
+                self.feedback(kind, typ, handle, stages[sent][1], stages[sent][2])
+                sent += 1
             if cancel_t is None and handle.is_cancel_requested:
                 cancel_t = now
                 self.motion('취소요청', kind, gid, '(무시함)' if kind in IGNORE_CANCEL else
                             (f'({SLOW_CANCEL[kind] * SCALE:.2f} s 더 움직인 뒤 멈춤)' if kind in SLOW_CANCEL else ''))
             if cancel_t is not None and kind not in IGNORE_CANCEL and now >= cancel_t + SLOW_CANCEL.get(kind, 0.0) * SCALE:
+                res = typ.Result()
+                if kind in ('pick', 'place'):
+                    # 규칙: 멈춘 뒤 빈손이면 접기, 쥐고 있으면 그리퍼를 열지 않고 carry 자세. 그게 끝난 뒤에 canceled
+                    held = self.holding
+                    self.feedback(kind, typ, handle, 6, '멈춤 → ' + ('carry 자세 (쥔 채)' if held else '접기'))
+                    self.get_logger().info(f'[{kind}] 취소 → 멈춤 → {"쥔 채 carry 자세" if held else "접기"}')
+                    time.sleep(DURATION['fold'] * SCALE)
+                    res.error_code, res.holding_object = typ.Result.ERR_CANCELED, held
+                    res.held_object_id = g.object if held else ''
+                    res.message = '취소됨 (' + ('쥔 채 carry 자세' if held else '접은 자세') + ')'
                 handle.canceled()
                 self.motion('정지', kind, gid, '(취소됨)')
-                return typ.Result()
+                return res
             if cancel_t is None and not hang and now >= end:
                 break
             time.sleep(0.02)
@@ -267,13 +345,23 @@ class Mock(Node):
                 with lock:
                     self.stock[g.object] = self.stock_of(g.object) - 1
             res.holding_object = not bad
+            self.holding = res.holding_object
             res.message = '' if res.success else (why or '그리퍼 끝까지 닫힘 (빈손)' if bad else '쥐었지만 이동 자세로 못 감')
+            res.error_code = (PickObject.Result.ERR_NONE if res.success else
+                              PickObject.Result.ERR_EMPTY_GRASP if bad else PickObject.Result.ERR_INTERNAL)
+            res.held_object_id = g.object if res.holding_object else ''
+            res.judged_by_gripper, res.gripper_position = True, 0.40 if res.holding_object else -0.14
             bad = bad or hold_fail
         elif kind == 'place':
             drop_fail = not bad and fails('place_drop')
             res.success = not bad and not drop_fail
             res.holding_object = bad                     # 놓기 전 실패면 아직 쥐고 있음
+            self.holding = res.holding_object
             res.message = '' if res.success else ('놓을 곳 막힘, 그리퍼 안 엶' if bad else '놓았지만 방향 틀림')
+            res.error_code = (PlaceObject.Result.ERR_NONE if res.success else
+                              PlaceObject.Result.ERR_COLLISION if bad else PlaceObject.Result.ERR_PLACED_WRONG)
+            res.held_object_id = g.object if res.holding_object else ''
+            res.judged_by_gripper, res.gripper_position = True, 0.40 if res.holding_object else 1.39
             if res.success:
                 self.placed.setdefault(g.seat, set()).add(g.object)
             bad = bad or drop_fail

@@ -112,6 +112,9 @@ src/ts_task_manager/scripts/test_mock.sh 1 2
 #    실패 섞기:  MOCK_FAIL=nav:0.1,find:0.3,pick:0.3,place:0.15 MOCK_SEED=3 TS_ITEMS=plate,cup,spoon src/ts_task_manager/scripts/test_mock.sh 1 2
 #    빠진 물건:  MOCK_LOSE=cup@table1_seat2 …
 
+# 2-1. 집기·놓기 서버 규칙 시험 (task_id 재요청·동시 요청 거절·취소 뒤 접기·feedback 단계, 약 15초, docs/design/pick-place-contract.md)
+src/ts_task_manager/scripts/test_contract.sh
+
 # 3. 따로 띄우기 (진짜 서버를 하나씩 붙일 때)
 python3 src/ts_task_manager/scripts/mock_servers.py      # MOCK_ONLY=find,pick 처럼 아직 없는 것만 가짜로
 src/ts_task_manager/scripts/run_bt.sh                     # ~/py_bt_ros 필요 (PY_BT_ROS 로 다른 위치 지정)
