@@ -18,7 +18,7 @@
 응답 (JSON 한 줄): ok, code (0 성공 / 2 거부 / 3 단계 실패 / 4 멈춤), 단계별 결과 ...
 ROS 입구 (ros_entry, std_msgs 만 — ROS MCP/rosbridge 용): /ts/arm/run (String JSON {"id", "seq", "timeout_s"?, "scale"?, "tol"?})
   → 소켓 run 과 같은 경로, 결과는 /ts/arm/result (String JSON, 소켓 응답 + id, why, timeout_s, warnings).
-  /ts/arm/stop (Empty) = stop. /ts/arm/status (String JSON, 1 Hz) = status 응답.
+  /ts/arm/stop (Empty) = stop. /ts/arm/status (String JSON, 5 Hz) = status 응답.
   rosbridge 클라이언트가 끊겨도 데몬은 모르므로 ROS run 은 timeout_s (기본 = 단계별 시간 제한 합 + 여유, 상한 ros_timeout_max_s) 가 지나면 stop.
 설정: config/arm_daemon.yaml (ARMD_*) + config/robot_io.yaml (ROBOT_MODE, RIO_*, DRY_RUN)
 """
@@ -45,7 +45,7 @@ LOCAL_HOSTS = ('127.0.0.1', 'localhost', '::1')
 # yaml 에 없을 때 쓰는 값 (컨테이너에 예전 yaml 만 복사된 경우에도 뜨게)
 DEFAULTS = {
     'ros_entry': True, 'ros_run_topic': '/ts/arm/run', 'ros_stop_topic': '/ts/arm/stop',
-    'ros_result_topic': '/ts/arm/result', 'ros_status_topic': '/ts/arm/status', 'ros_status_hz': 1.0,
+    'ros_result_topic': '/ts/arm/result', 'ros_status_topic': '/ts/arm/status', 'ros_status_hz': 5.0,
     'ros_timeout_max_s': 30.0, 'ros_timeout_extra_s': 1.0,
     'fold_q': [0.0, -1.68, 1.67, 1.20, 0.0], 'fold_tol': [0.2, 0.15, 0.15, 0.35, 0.3],
     'alarm_topic': '/dynamic_joint_states', 'temp_interfaces': ['Present Temperature'],

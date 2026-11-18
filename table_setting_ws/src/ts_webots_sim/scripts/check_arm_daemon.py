@@ -433,8 +433,8 @@ def main():
     check('12b 접은 자세로 끝나면 경고 없음', r and r['ok'] and not r['warnings'], r and str(r['warnings']))
     st = [x for x in ros_lines(rp) if x['k'] == 'status']
     span = st[-1]['t'] - st[0]['t'] if len(st) > 1 else 0
-    check('12c /ts/arm/status 약 1 Hz (busy, 잠금, 그리퍼 목표 포함)',
-          len(st) >= 3 and 0.7 < (len(st) - 1) / span < 1.5 and all(k in st[-1]['d'] for k in ('busy', 'lock_reasons', 'grip_goal')),
+    check('12c /ts/arm/status 약 5 Hz (busy, 잠금, 그리퍼 목표 포함)',
+          len(st) >= 3 and 3.5 < (len(st) - 1) / span < 7.5 and all(k in st[-1]['d'] for k in ('busy', 'lock_reasons', 'grip_goal')),
           '%d 개 / %.1f s' % (len(st), span))
     home()
     rrun('r3', 'A 6.0 [0.8,-0.2,0.4,0.2,0.0]')

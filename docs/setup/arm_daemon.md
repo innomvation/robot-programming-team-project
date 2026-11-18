@@ -235,7 +235,7 @@ ROS 입구는 std_msgs 만 쓴다 — 팔 컨테이너(Jazzy)에는 `ts_interfac
 | `/ts/arm/traj` | MCP → 데몬 | `std_msgs/String` | JSON 관절값 목록 따라가기 / 미리 만든 시퀀스 (9-5, 11/18). 결과는 `/ts/arm/result` |
 | `/ts/arm/stop` | MCP → 데몬 | `std_msgs/Empty` | 지금 run 을 멈추고 지금 자세 유지 (소켓 `stop` 과 같음) |
 | `/ts/arm/result` | 데몬 → MCP | `std_msgs/String` | JSON: 소켓 응답 + `id`, `why`, `timeout_s`, `est_s`, `warnings` |
-| `/ts/arm/status` | 데몬 → MCP | `std_msgs/String` | JSON, 1초에 한 번: 소켓 `status` 응답 (`busy`, `lock_reasons`, `grip_goal`, `alarm`, `ros_run_id` ...) |
+| `/ts/arm/status` | 데몬 → MCP | `std_msgs/String` | JSON, 1초에 5번 (`ros_status_hz`): 소켓 `status` 응답 (`busy`, `lock_reasons`, `grip_goal`, `alarm`, `ros_run_id` ...) |
 
 - `seq` 는 3절의 묶음 문법 그대로다 (`A T [q];[q] | G g ramp from | C min | W s | M name`).
 - 실행 중에 새 run 이 오면 **거부**한다: `code 2`, `why` = `busy: 다른 run 이 실행 중 (ROS run id=...)`. 줄 세우지 않는다.
@@ -407,6 +407,9 @@ JTC 도 같은 5차 다항식으로 보간한다 (같은 문서 "Quintic"). 데�
 
 1. 연결: `connect_to_robot(ip="100.74.196.60", port=9092)` → `subscribe_once(topic="/ts/arm/status", msg_type="std_msgs/msg/String", timeout=3)`.
    `data` 의 JSON 에서 `src: controller_state`, `state_age_s` < 0.1, `busy: false`, `locked: false`, `alarm.state` (ok 또는 unknown), `q` ≈ 접은 자세 확인.
+   **시간 초과가 나면** (11/18 실물): ros-mcp 3.1.2 의 `subscribe_once` 는 0.5 s (`subscribe_for_duration` 은 1 s) 동안 메시지가 안 오면 웹소켓을 닫고
+   다시 붙지만 **다시 구독하지는 않는다** (`utils/websocket.py` 의 `receive` 가 시간 초과 때 `close()`). 그래서 `timeout` 을 길게 줘도 첫 0.5 s 안에 온 메시지만 받는다.
+   상태를 5 Hz (`ros_status_hz`) 로 내보내 그 안에 들어오게 했다. 그래도 못 받으면 한 번 더 부르고, rosbridge 자체는 `rb9092.sh log` 로 본다.
 2. 보내기 (publish_once 는 막혀도 "success" 라서 **결과로만** 판단):
    ```
    publish_once(topic="/ts/arm/traj", msg_type="std_msgs/msg/String",

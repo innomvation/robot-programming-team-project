@@ -56,7 +56,8 @@ ros_run_topic: /ts/arm/run
 ros_stop_topic: /ts/arm/stop
 ros_result_topic: /ts/arm/result
 ros_status_topic: /ts/arm/status
-ros_status_hz: 1.0
+# 5 Hz: ROS MCP subscribe_once 는 구독하고 0.5 s 안에 메시지가 안 오면 연결을 끊고 다시 구독하지 않는다 (11/18 실물, 1 Hz 에서 시간 초과 4번)
+ros_status_hz: 5.0
 # rosbridge 클라이언트가 끊겨도 데몬은 모른다 → ROS run 은 시간 제한이 지나면 stop.
 # 기본 시간 제한 = 단계별 시간 제한(A: 궤적+여유, G: 이동+여유, W) 합 + ros_timeout_extra_s, 최대 ros_timeout_max_s.
 # 예상 시간(궤적·그리퍼·W 합)이 상한을 넘는 묶음은 거부 (나눠 보낸다)
