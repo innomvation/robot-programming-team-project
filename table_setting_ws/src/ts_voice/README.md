@@ -23,29 +23,33 @@ PR #45가 아직 로컬에 없으면 `--bt-config`를 생략할 수 있다. 이 
 
 LIMO의 ROS 2 Humble 호스트에 USB 오디오 카드·스피커를 연결한다. `espeak-ng`는 **가변 도움 요청을 정확히 읽기 위해 필요**하다. 고정 WAV만 재생할 때는 없어도 노드가 켜지지만, 그 경우 목록 밖 문장은 기본 안내로 대체된다.
 
-데스크탑에서 먼저 파일 전체를 복사한다. 아래 주소는 이전에 사용한 Tailscale 주소이므로 현장에서 다시 확인한다. 비밀번호나 토큰을 명령에 적지 않는다.
+데스크탑에서 먼저 **이 패키지 코드와 음성 파일 전체**를 복사한다. 아래 주소는 이전에 사용한 Tailscale 주소이므로 현장에서 다시 확인한다. 비밀번호나 토큰을 명령에 적지 않는다. `ts_voice`가 LIMO에 이미 있다면 덮어쓰기 전에 파일과 작업 상태를 확인한다.
 
 ```bash
 LIMO_HOST=100.74.196.60
-ssh "wego@$LIMO_HOST" 'mkdir -p ~/.local/share'
-scp -r ~/ts_voice_wav "wego@$LIMO_HOST:~/.local/share/ts_voice"
+ssh "wego@$LIMO_HOST" 'mkdir -p /home/wego/table_setting_ws/src /home/wego/.local/share'
+scp -r /home/songwoojoo/robot-project-review-20261104/table_setting_ws/src/ts_voice "wego@$LIMO_HOST:/home/wego/table_setting_ws/src/"
+scp -r /home/songwoojoo/ts_voice_wav "wego@$LIMO_HOST:/home/wego/.local/share/ts_voice"
 ```
 
-LIMO에서 USB 카드·스피커를 연결하고 다음을 실행한다.
+LIMO에서 `ls /home/wego/table_setting_ws/src/ts_voice/package.xml`과 `ls /home/wego/.local/share/ts_voice/manifest.json`으로 두 종류의 파일이 도착했는지 확인한다. USB 카드·스피커를 연결하고 다음을 실행한다.
 
 ```bash
 sudo apt install alsa-utils espeak-ng
 aplay -l
 AUDIO_CARD=1  # aplay -l에 나온 USB 카드 번호로 바꾸기
 amixer -c "$AUDIO_CARD" scontrols
+aplay -D "plughw:$AUDIO_CARD,0" /home/wego/.local/share/ts_voice/434abf0cd9e09606cd03.wav  # "안내 내용을 확인해 주세요"
 cd ~/table_setting_ws
 source /opt/ros/humble/setup.bash
 colcon build --packages-select ts_voice
 source install/setup.bash
-ros2 run ts_voice say_node --ros-args -p voice_dir:=~/.local/share/ts_voice -p alsa_device:=default
+ros2 run ts_voice say_node --ros-args -p voice_dir:=/home/wego/.local/share/ts_voice -p alsa_device:="plughw:$AUDIO_CARD,0"
 ```
 
 **실행 순서:** LIMO의 `ts_voice`를 먼저 켠다 → 데스크탑 BT와 LIMO의 `ROS_DOMAIN_ID`가 같은지 확인한다 → 데스크탑에서 `ros2 topic info /ts/say -v`로 구독자가 보이는지 확인한다 → BT를 켠다. 늦게 켜진 구독자는 앞선 안내를 다시 받을 수 없다. `alsa_device`가 다르면 `plughw:<카드번호>,<장치번호>`를 사용한다. 실제 카드 번호는 `aplay -l`로 확인한다.
+
+`aplay -l`에서 장치 번호가 0이 아니면 위 `plughw:$AUDIO_CARD,0`의 마지막 숫자도 바꾼다. 믹서가 있다면 `amixer -c "$AUDIO_CARD" scontrols`에 나온 이름으로 출력 50%에서 시작한다. 믹서 항목이 없다면 스피커 본체의 음량 조절부를 사용한다. 실제로 들은 뒤 1 m·3 m에서 알아들을 수 있는 가장 낮은 음량을 기록한다.
 
 BT의 안내 문구는 송우주가 관리한다. PR #45의 `speech` 주문 확인·시작·완료·사람 접근 문구와 `ReportDone` 도움 요청 틀을 11/18에 확인했고 현재는 그대로 사용한다. `{people}`은 주문 자리 수(현재 한 사람당 한 자리)다. 문구가 바뀌면 `--bt-config`를 지정해 WAV를 다시 만들고 LIMO에 다시 복사한다.
 
