@@ -781,7 +781,7 @@ def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, ex
         P = P[np.linalg.norm(P - prior[:2], axis=1) < max(hx, hy) * 1.45 + gate]
     if len(P) < 10:
         return None
-    segs = line_segments(P)
+    segs = line_segments(P, max_segs=30, iters=300) if global_search else line_segments(P)   # 방 전체 찾기: 다른 가구·사람 자국 직선이 많아 더 많이
     segs = [s for s in segs if np.linalg.norm(s['b'] - s['a']) < 2 * max(hx, hy) + 0.06]
     if not segs:
         return None
@@ -822,7 +822,13 @@ def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, ex
 
 def good_skirt(f, min_pts=15):
     """믿을 만한 치마 측정: 둘레 점 15개 이상, 잔차 1.2 cm 안, 판 안쪽 점 3개 이하, 모서리 또는 한 변 전체."""
-    return (f is not None and f['n_near'] >= min_pts and f['rms'] < 0.012 and f['inside'] <= 3 and f.get('overrun', 0) <= 1 and f.get('thru', 0) <= 3 and f.get('bad_len', 0) == 0
+    if f is None:
+        return False
+    # 반대 증거 수는 모은 점 수에 비례해 본다: 한 장 스캔(둘레 점 수십 개)은 예전 그대로(안쪽 3, 뚫음 3, 넘침 1),
+    # 한 바퀴 모은 점(수백~수천 개)은 몇 개의 번진 점(먼 가구, 돌 때 방향 오차)으로 맞는 가구를 버리지 않게 비율(안쪽·뚫음 1 %, 넘침 2 %)로
+    n = f['n_near']
+    return (n >= min_pts and f['rms'] < 0.012 and f['inside'] <= max(3, 0.01 * n) and f.get('overrun', 0) <= max(1, 0.02 * n)
+            and f.get('thru', 0) <= max(3, 0.01 * n) and f.get('bad_len', 0) == 0
 
             and (f['corner'] or f['full_face']))
 

@@ -132,7 +132,7 @@ def free_start(rng, moves=None, margin=0.05, room_margin=0.05):
     rr = math.hypot(L.R['front'], L.R['half_width']) + margin
     while True:
         # 주행 계획이 쓰는 바닥 안(L.ROOM) 기준 (벽 안쪽 면보다 좁음). 벽 기준으로 뽑으면 출발 자리가 '막힘' 이라 경로가 없었다 (11/18 (3) 시험 27번)
-        x = rng.uniform(L.ROOM[0] + rr + room_margin, min(L.ROOM[1], L.WALL_X) - rr - room_margin)
+        x = rng.uniform(L.ROOM[0] + rr + room_margin, (L.ROOM[1] if L.NOWALLS else min(L.ROOM[1], L.WALL_X)) - rr - room_margin)
         y = rng.uniform(L.ROOM[2] + rr + room_margin, L.ROOM[3] - rr - room_margin)
         ok = True
         for (a, size) in obst:
@@ -177,6 +177,38 @@ def _rect_dist(a, b):
                 t = max(0.0, min(1.0, float(np.dot(p - u, v - u) / np.dot(v - u, v - u))))
                 best = min(best, float(np.linalg.norm(p - (u + t * (v - u)))))
     return best
+
+
+# 11/19 리드 결정: 실제 시연은 식탁 2개 + 식기함을 거리·배치 모두 무작위로 (강의실, 벽 없음). 약 4 x 5 m 안에서 자리·방향(0~360도) 완전 무작위.
+# 최소 조건: 가구 사이 0.8 m 이상 (= 집기·놓기 면 앞 0.6 m 가 다른 가구 없이 빔), 가구는 구역 안. 구역 밖 바닥은 비어 있음. 못 맞춘 뽑기는 '불가능 배치'로 센다.
+# 식탁 번호: 식기함에서 가까운 식탁 = 1번.
+AREA = (-2.85, 1.15, -3.8, 1.2)       # x0, x1, y0, y1 (4 x 5 m, 예전 방 가운데)
+
+
+def random_layout(rng, area=AREA, gap=0.8, clear=0.0, max_draws=2000):
+    """반환 (moves, 불가능 뽑기 수). moves = 배치 자세 기준 (dx, dy, dyaw도) — 실행기·판정이 쓰는 꼴 그대로."""
+    names = ['holder', 'table1', 'table2']
+    bad = 0
+    for _ in range(max_draws):
+        poses = {n: (float(rng.uniform(area[0], area[1])), float(rng.uniform(area[2], area[3])), float(rng.uniform(-180.0, 180.0)))
+                 for n in names}
+        rects = {n: _rect_corners(poses[n], (L.H['size_x'], L.H['size_y']) if n == 'holder' else (L.T['size_x'], L.T['size_y']))
+                 for n in names}
+        ok = all(_rect_dist(rects[a], rects[b]) >= gap for i, a in enumerate(names) for b in names[i + 1:])
+        for r in rects.values():
+            ok &= bool(r[:, 0].min() >= area[0] + clear and r[:, 0].max() <= area[1] - clear and
+                       r[:, 1].min() >= area[2] + clear and r[:, 1].max() <= area[3] - clear)
+        if not ok:
+            bad += 1
+            continue
+        h = poses['holder']
+        d1 = math.hypot(poses['table1'][0] - h[0], poses['table1'][1] - h[1])
+        d2 = math.hypot(poses['table2'][0] - h[0], poses['table2'][1] - h[1])
+        if d2 < d1:                       # 식기함에서 가까운 식탁 = 1번
+            poses['table1'], poses['table2'] = poses['table2'], poses['table1']
+        mv = {n: (poses[n][0] - NOMINAL[n][0], poses[n][1] - NOMINAL[n][1], poses[n][2] - NOMINAL[n][2]) for n in names}
+        return mv, bad
+    raise RuntimeError('배치 못 찾음 (%d 번 불가능)' % bad)
 
 
 def random_moves(rng, dpos=0.3, dyaw=20.0, gap=0.55, wall_gap=0.03, room_gap=0.45, only=None):

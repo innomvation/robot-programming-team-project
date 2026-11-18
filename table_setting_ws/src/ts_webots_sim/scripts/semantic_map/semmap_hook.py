@@ -44,7 +44,10 @@ def setup_world(sup):
         if os.environ.get('SEMMAP_RANDOM_ONE') == '1':
             # 11/18 (5) 리드: 가구 하나가 옮겨지면 다른 가구와의 상대 배치로 어느 것이 옮겨졌는지 판단 -> 무작위로 하나만 옮김
             only = sorted(NOMINAL)[int(rng_.integers(len(NOMINAL)))]
-        moves = SS.random_moves(rng_, only=only)
+        if os.environ.get('SEMMAP_LAYOUT') == 'random':      # 11/19 리드: 완전 무작위 배치 (4 x 5 m, 0~360도)
+            moves, ST['impossible'] = SS.random_layout(rng_)
+        else:
+            moves = SS.random_moves(rng_, only=only)
     if moves:
         SS.Mover(sup).move(moves)
     st = os.environ.get('SEMMAP_START', '')
@@ -238,7 +241,19 @@ def _patch(L):
     if S2R.ON and os.environ.get('SEMMAP_REAL_UV', '1') == '1':
         for k_, v_ in REAL_UV.items():
             L.S[k_] = list(v_)
-    orig = {n: getattr(L, n) for n in ('seat_frame', 'leg_points', 'plan_pick', 'plan_place', 'seat_goals', 'blocked', 'clearance')}
+    orig = {n: getattr(L, n) for n in ('seat_frame', 'leg_points', 'plan_pick', 'plan_place', 'seat_goals', 'blocked', 'clearance', 'tasks')}
+
+    def tasks(order=None, people=None, table=None):
+        """11/19 붙인 식탁: 1번(작은 번호) 식탁 2명이면 두 번째 사람은 붙은 반쪽(2번)의 자리 1 — 같은 긴 변, 가운데에서 대칭,
+        이음새 위가 아니라 각 반쪽 가운데. 붙지 않았으면 그대로."""
+        out = orig['tasks'](order, people, table)
+        o = ((ST['objects'] or {}).get('objects') or {}).get('table%d' % (table or 1)) or {}
+        mate = o.get('pair')
+        if not mate:
+            return out
+        mt = int(mate.replace('table', ''))
+        return [(it, k, (mt if seat == 2 else t), (1 if seat == 2 else seat)) for (it, k, t, seat) in out]
+    L.tasks = tasks
     L.STATIONS = _Stations(L.STATIONS)
 
     def seat_frame(t, seat):
@@ -317,10 +332,11 @@ def _patch(L):
         for b in _boxes():
             if _inside(pts, b):
                 return b[0]
-        x0, x1, y0, y1 = L.OBSTACLES['wall']
-        for p in pts:
-            if x0 < p[0] < x1 and y0 < p[1] < y1:
-                return 'wall'
+        if 'wall' in L.OBSTACLES:          # 벽 없는 시연장(SCEN_NOWALLS)에는 벽 장애물이 없다
+            x0, x1, y0, y1 = L.OBSTACLES['wall']
+            for p in pts:
+                if x0 < p[0] < x1 and y0 < p[1] < y1:
+                    return 'wall'
         for p in pts:
             if not (L.ROOM[0] < p[0] < L.ROOM[1] and L.ROOM[2] < p[1] < L.ROOM[3]):
                 return 'room'
@@ -491,6 +507,7 @@ def summary_lines():
     for e in (ST['objects'] or {}).get('events', []):
         out.append('SEMMAP event %s' % (e,))
     out.append('SEMMAP localize %.1f s, holder find %s s, table find %s s' % (ST.get('t_loc') or -1, ST.get('t_find'), ST.get('t_find_table')))
+    out.append('SEMMAP impossible_draws %d' % ST.get('impossible', 0))
     out.append('SEMMAP locmatch %s truth_moved %s' % (json.dumps(ST.get('loc_match'), ensure_ascii=False),
                                                      json.dumps(sorted(n for n, v in ST.get('moves', {}).items() if any(abs(x) > 1e-6 for x in v)))))
     out.append('SEMMAP locstate %s' % json.dumps({k: v for k, v in (ST.get('loc') or {}).items() if k in ('track', 'track_lines')}, ensure_ascii=False))
@@ -743,6 +760,8 @@ EDGE_MIN_SEEN = 0.15            # 이보다 짧게 보인 직선은 옆면으로
 def _near_wall(P, pose, tol=0.04):
     """LIMO 기준 점 -> 지도 벽(방 둘레 직선) tol 안이면 True."""
     L = ST['L']
+    if L.NOWALLS:                        # 벽 없는 시연장: 뺄 벽이 없다 (있지도 않은 벽 선 근처의 가구 점을 지우면 안 됨)
+        return np.zeros(len(P), bool)
     c, s_ = math.cos(math.radians(pose[2])), math.sin(math.radians(pose[2]))
     X = pose[0] + c * P[:, 0] - s_ * P[:, 1]
     Y = pose[1] + s_ * P[:, 0] + c * P[:, 1]

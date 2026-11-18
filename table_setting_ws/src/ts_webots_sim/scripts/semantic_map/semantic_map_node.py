@@ -332,6 +332,33 @@ class SemanticMap(Node):
         for name, o in list(self.om.objects.items()):
             model = self.om.models[o['model']]
             prior = self.om.prior(name)
+            mate = o.get('pair')
+            if mate and mate in self.om.objects and 'table_pair' in self.om.models:
+                # 붙인 식탁: 반쪽만 맞추면 옆면이 모서리 너머로 이어져(붙은 반쪽) 버려진다 -> 두 반쪽 가운데에 130 x 61 모델을 맞추고 반쪽 자세를 낸다
+                if name > mate:
+                    continue                      # 두 반쪽 중 한 번만 (작은 이름에서)
+                pm = self.om.prior(mate)
+                mid = ((prior[0] + pm[0]) / 2, (prior[1] + pm[1]) / 2, prior[2])
+                if not len(scan_pts) or 'lidar' not in src:
+                    continue
+                near = np.linalg.norm(scan_pts - np.array(robot[:2]), axis=1) < self.p('max_range') + 1.0
+                fp = C.fit_skirt(self.om.models['table_pair'], mid, scan_pts[near], robot[:2], pts_all=all_pts)
+                if fp is None or not C.good_skirt(fp):
+                    continue
+                halves = [C.to_world(np.array([[sx * self.om.models['table_pair']['size'][0] / 4, 0.0]]), fp['pose'])[0] for sx in (-1, 1)]
+                # 저장된 반쪽 자리와 가까운 쪽을 짝지음
+                d0 = math.hypot(halves[0][0] - prior[0], halves[0][1] - prior[1])
+                d1 = math.hypot(halves[1][0] - prior[0], halves[1][1] - prior[1])
+                mine, other = (halves[0], halves[1]) if d0 <= d1 else (halves[1], halves[0])
+                t = self.now()
+                for nm, xy in ((name, mine), (mate, other)):
+                    r = self.om.observe(nm, np.array([xy[0], xy[1], fp['pose'][2]]), t)
+                    obs = {'t': round(t, 3), 'name': nm, 'src': src, 'good': True, 'pair': True, 'result': r,
+                           'pose': [round(float(xy[0]), 4), round(float(xy[1]), 4), round(math.degrees(fp['pose'][2]), 2)]}
+                    self.pub_obs.publish(String(data=json.dumps(obs)))
+                    if r == 'update':
+                        changed = True
+                continue
             searching = name in self.search
             if not searching and math.hypot(prior[0] - robot[0], prior[1] - robot[1]) > self.p('max_range'):
                 continue

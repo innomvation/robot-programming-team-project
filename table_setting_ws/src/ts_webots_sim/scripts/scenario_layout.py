@@ -646,8 +646,13 @@ CUSP_T = 0.6               # 앞뒤 바꿀 때 멈췄다 가는 데 더 드는 �
 PATH_MARGIN = 0.012        # 곧은 조각(빠지기·들어가기) 확인 때 LIMO 바닥 사각형 여유 (서는 자리 틈이 3 cm 라 그보다 작게)
 CURVE_MARGIN = 0.045       # 곡선 조각 여유 (따라가며 안쪽으로 몇 cm 파고들 수 있음). 굽은 정도(곡률 2.5 /m 이상이면 전부)에 비례
 ROOM = (-2.7, 0.95, -3.6, 1.0)   # 바닥 안 (x0, x1, y0, y1). 몸 모서리가 이 안에 있어야 한다
+NOWALLS = os.environ.get('SCEN_NOWALLS') == '1'
+if NOWALLS:   # 11/19 벽 없는 강의실: 가구 무작위 구역(4 x 5 m) + 1 m 를 다닐 수 있는 바닥으로, 벽 장애물 없음
+    ROOM = (-3.85, 2.15, -4.8, 2.2)
 # 장애물 사각형 (x0, x1, y0, y1): 식기함 판, 식탁, 벽
-OBSTACLES = {'holder': (HOLDER_X[0], HOLDER_X[1], HOLDER_Y[0], HOLDER_Y[1]), 'wall': (WALL_X, WALL_X + 0.5, -9.0, 9.0)}
+OBSTACLES = {'holder': (HOLDER_X[0], HOLDER_X[1], HOLDER_Y[0], HOLDER_Y[1])}
+if not NOWALLS:
+    OBSTACLES['wall'] = (WALL_X, WALL_X + 0.5, -9.0, 9.0)
 for _t in TABLES:
     OBSTACLES['table%d' % _t] = table_rect(_t)
 SLOW_OBS = [k for k in OBSTACLES if k != 'wall']

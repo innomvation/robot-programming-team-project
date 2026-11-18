@@ -147,23 +147,20 @@ def _legs(cx, cy, yaw, sx, sy, r, h, rgb):
 
 
 def classroom():
-    """강의실 책상(0.6 x 0.45, 다리 4개, 윗면 0.72 m)·의자(0.4 x 0.4, 다리 4개, 앉는 면 0.45 m). 일하는 곳(바닥 계획 범위 + 0.25 m) 밖,
-    식탁·식기함(배치 자세)에서 1.8~4.3 m (가구를 ±0.3 m 옮겨도 1.5~4 m)."""
+    """강의실 책상(0.6 x 0.45, 다리 4개, 윗면 0.72 m)·의자(0.4 x 0.4, 다리 4개, 앉는 면 0.45 m). 가구 구역 밖 1.5~4 m."""
     import numpy as np
     rng = np.random.default_rng(int(os.environ.get('SCEN_CLUTTER_SEED', '0') or 0))
-    x0, x1, y0, y1 = L.ROOM
-    furn = [((L.HOLDER_X[0] + L.HOLDER_X[1]) / 2, 0.0)] + [tuple(c[:2]) for c in L.TABLES.values()]
+    # 11/19: 가구가 4 x 5 m 구역(sim_setup.AREA) 어디에나 놓이므로 책상·의자는 구역 밖 1.5~4 m (구역 사각형까지 거리)
+    x0, x1, y0, y1 = (-2.85, 1.15, -3.8, 1.2)
     kids = []
     placed = []
     n_desk = int(os.environ.get('SCEN_CLUTTER_N', '8'))
     tries = 0
-    while len(placed) < n_desk and tries < 2000:
+    while len(placed) < n_desk and tries < 4000:
         tries += 1
         x, y = rng.uniform(x0 - 4.0, x1 + 4.0), rng.uniform(y0 - 4.0, y1 + 4.0)
-        if x0 - 0.6 < x < x1 + 0.6 and y0 - 0.6 < y < y1 + 0.6:
-            continue
-        d = min(math.hypot(x - fx, y - fy) for fx, fy in furn)
-        if not (1.8 <= d <= 4.3) or abs(x + 0.6) > 5.5 or abs(y + 1.3) > 5.5:
+        d = math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1))
+        if not (1.5 <= d <= 4.0) or abs(x + 0.6) > 5.6 or abs(y + 1.3) > 5.6:
             continue
         if any(math.hypot(x - px, y - py) < 1.0 for px, py in placed):
             continue

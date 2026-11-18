@@ -24,6 +24,9 @@ def models():
         # 식탁: 라이다 높이에서 다리가 아니라 곧은 옆면(치마)으로 보인다 (11/18 실물, SCEN_SKIRT=1 월드). 다리 값은 RViz 표시용으로만 남김
         'table': {'size': [L.T['size_x'], L.T['size_y']], 'top': L.T['top'], 'legs': legs(L.T['size_x'], L.T['size_y']),
                   'leg_r': 0.031, 'skirt': os.environ.get('SCEN_SKIRT', '1') == '1'},
+        # 11/19 리드: 식탁 두 개를 짧은 변끼리 붙인 것 (130 x 61). 찾기·물체 지도에서만 쓰고 자리는 두 식탁(반쪽)의 자리 1 로 계산
+        'table_pair': {'size': [2 * L.T['size_x'], L.T['size_y']], 'top': L.T['top'], 'legs': legs(2 * L.T['size_x'], L.T['size_y']),
+                       'leg_r': 0.031, 'skirt': True, 'pair_of': 'table', 'find_only': True},
     }
 
 

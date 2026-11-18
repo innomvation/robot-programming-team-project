@@ -28,6 +28,7 @@ import tf2_ros
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'semantic_map'))
+sys.path.insert(0, os.path.join(HERE, '..'))
 import furniture_loc as F  # noqa: E402
 import track_map as TM  # noqa: E402
 import semmap_core as C  # noqa: E402
@@ -53,6 +54,7 @@ class FurnitureLocalizer(Node):
         P('track_range', 2.5)
         P('track_gain', 0.5)
         P('track_aid', os.environ.get('SEMMAP_TRACK_AID', '0') == '1')   # 바닥 트랙 선 보조 (본체 카메라)
+        P('discover', os.environ.get('SEMMAP_DISCOVER', '0') == '1')     # 11/19 완전 무작위 배치: 지도 없이 식기함 1 + 식탁 2 찾기
         P('camera_frame', 'camera_color_optical_frame')
         P('base_height', 0.145)        # base_link 바닥 위 높이 (시뮬, semantic_map_node 와 같음)
         self.p = lambda n: self.get_parameter(n).value
@@ -82,6 +84,11 @@ class FurnitureLocalizer(Node):
             self.create_subscription(Image, '/camera/color/image_raw', lambda m: setattr(self, 'color', m), 2)
             self.create_subscription(CameraInfo, '/camera/depth/camera_info', lambda m: setattr(self, 'K', np.array(m.k, float).reshape(3, 3)), 2)
             self.create_timer(0.5, self._track_lines)
+        self.pub_reset = self.create_publisher(String, '/semantic_map/reset', 10)
+        self.depth, self.Kd = None, None
+        if self.p('discover'):
+            self.create_subscription(Image, '/camera/depth/image_raw', lambda m: setattr(self, 'depth', m), 2)
+            self.create_subscription(CameraInfo, '/camera/depth/camera_info', lambda m: setattr(self, 'Kd', np.array(m.k, float).reshape(3, 3)), 2)
         self.create_timer(0.05, self._publish_tf)
         self.create_timer(0.5, self._track)
         self._publish_state()
@@ -200,8 +207,14 @@ class FurnitureLocalizer(Node):
             self.sleep(0.1)
         ok = False
         res = None
+        if self.p('discover'):
+            try:
+                res = self._discover()
+                ok = res is not None
+            except Exception as e:  # noqa: BLE001
+                self.get_logger().error('찾기 오류: %r' % e)
         try:
-            for attempt in range(int(self.p('max_attempts'))):
+            for attempt in range(0 if self.p('discover') else int(self.p('max_attempts'))):
                 self._set(state='spinning', attempt=attempt + 1)
                 P, sensor, last = self._spin_collect()
                 self._set(state='matching')
@@ -232,11 +245,193 @@ class FurnitureLocalizer(Node):
         if ok and o is not None:
             q = F.compose(self.T, o)
             pose = [round(q[0], 4), round(q[1], 4), round(math.degrees(q[2]), 2)]
-        match = None if res is None else {k: res.get(k) for k in ('n', 'verified', 'anchor', 'moved', 'relative', 'n_dets', 'n_cands', 'provisional', 'holder_unseen')}
+        match = None if res is None else {k: res.get(k) for k in ('n', 'verified', 'anchor', 'moved', 'relative', 'n_dets', 'n_cands', 'provisional', 'holder_unseen',
+                                                                 'discovered', 'holder_side', 'side_counts', 'attempts', 'mode', 'pair')}
         self._set(state='converged' if ok else 'failed', t_end=self.now(), duration=round(self.now() - t0, 2), pose=pose,
                   spread=[0.0, 0.0], match=match)
         self.get_logger().info('가구 기준 위치 찾기 %s (%.1f s): %s %s' % (self.state['state'], self.now() - t0, pose, match))
         self.busy = False
+
+    # ---------------------------------------------------------------- 11/19 지도 없이 찾기
+    def _discover(self):
+        """제자리 한 바퀴씩 돌며 직사각형을 자리별로 모아 식기함 1 + 식탁 2 가 모이면 끝 (못 모으면 보인 가구 옆으로 옮겨 다시).
+        식기함 방향(직사각형이라 180도 모름)은 본체 깊이로 수저통의 수저(바닥 0.28~0.42 m)가 어느 쪽에 있는지 보고 정한다.
+        지도 원점 = 식기함 (배치 자세에 둠). 식탁 번호 = 식기함에서 가까운 것이 1번. 물체 지도를 이 값으로 바꿔 넣는다."""
+        objs, models = self.objmap()
+        found, a = [], None
+        n_try = int(self.p('max_attempts')) + 3
+        for attempt in range(n_try):
+            self._set(state='spinning', attempt=attempt + 1)
+            P, sensor, last = self._spin_collect()
+            self._set(state='matching')
+            dets = F.detect_rects(P, sensor, models, pts_all=self.spin_all, sensors_all=self.spin_all_sensors) if len(P) >= 30 else []
+            if os.environ.get('SEMMAP_FLOC_DUMP'):
+                np.savez(os.path.join(os.environ['SEMMAP_FLOC_DUMP'], 'disc_%d.npz' % attempt), P=P, sensor=sensor, all=self.spin_all,
+                         all_sensors=self.spin_all_sensors, models=json.dumps(models))
+            if attempt == 0 and objs:
+                # 정해진 지도(식기함·식탁 1·2 자리·번호)를 먼저 맞춘다. 맞으면 그대로 (옮겨진 가구는 상대 배치로 가려 물체 지도가 갱신).
+                # 안 맞으면(배치가 지도와 많이 다름) 이 스캔부터 지도 없이 찾기로 이어 간다
+                r0 = F.localize(P, sensor, objs, models, pts_all=self.spin_all, sensors_all=self.spin_all_sensors)
+                if r0 is not None:
+                    self.provisional = bool(r0.get('provisional'))
+                    with self.lock:
+                        self.T = tuple(r0['T'])
+                    self.converged = True
+                    r0['mode'] = 'map'
+                    r0['attempts'] = 1
+                    self.get_logger().info('정해진 지도와 맞음 -> 지도 그대로 (옮겨진 것 %s)' % r0.get('moved'))
+                    return r0
+                self.get_logger().info('정해진 지도와 안 맞음 -> 지도 없이 찾기')
+            F.merge_found(found, dets)
+            a = F.assign(found)
+            self.get_logger().info('찾기 %d: 자리 %s -> %s' % (attempt + 1, [(sorted(pl['cands']), [round(v, 2) for v in pl['xy']]) for pl in found],
+                                                         '모임' if a else '모자람'))
+            if a:
+                break
+            if attempt + 1 < n_try:
+                self._set(state='recovering', info='식기함·식탁이 다 안 보임 -> 찾은 가구 쪽으로 가서 다시')
+                self._explore(found, last, attempt)
+        if not a:
+            return None
+        h = a['holder']
+        side, cnt = self._holder_side(h)
+        if side < 0:
+            h = (h[0], h[1], C.wrap(h[2] + math.pi))
+        hn = objs['holder']['pose']
+        T = F.compose((hn[0], hn[1], math.radians(hn[2])), F.inverse(h))
+        tabs = []
+        pair_th = None
+        if a.get('pair') is not None:      # 붙인 식탁: 두 반쪽은 같은 방향이어야 자리 1 이 같은 긴 변에 온다
+            qp = F.compose(T, a['pair'])
+            pair_th = min((C.wrap(qp[2] + k * math.pi) for k in (0, 1)), key=abs)
+        for tp in a['tables']:
+            q = F.compose(T, tp)
+            th = pair_th if pair_th is not None else min((C.wrap(q[2] + k * math.pi) for k in (0, 1)), key=abs)     # 식탁은 180도 대칭 -> 0 에 가까운 쪽
+            tabs.append((math.hypot(q[0] - hn[0], q[1] - hn[1]), (q[0], q[1], th)))
+        tabs.sort()
+        new = {}
+        for n, o in objs.items():
+            new[n] = dict(o)
+        new['holder']['pose'] = [round(hn[0], 4), round(hn[1], 4), round(hn[2], 2)]
+        for k, (_, q) in enumerate(tabs):
+            nm = 'table%d' % (k + 1)
+            if nm in new:
+                new[nm]['pose'] = [round(q[0], 4), round(q[1], 4), round(math.degrees(q[2]), 2)]
+        for o in new.values():
+            o['confidence'] = 0.9
+            o.pop('pair', None)
+        if a.get('pair') is not None and 'table1' in new and 'table2' in new:
+            new['table1']['pair'], new['table2']['pair'] = 'table2', 'table1'   # 붙인 식탁 (번호는 작은 것 = 식기함에서 가까운 반쪽)
+        self.pub_reset.publish(String(data=json.dumps(new)))
+        with self.lock:
+            self.T = T
+        self.converged = True
+        self.sleep(1.0)
+        # relative: 지도 원점이 바닥(트랙)이 아니라 식기함 -> 트랙 선 보조는 안 씀 (선 자리를 가구 기준으로 먼저 익혀야 함, 아직 안 함)
+        return {'T': T, 'n': 1 + len(tabs), 'verified': sorted(new), 'anchor': ['holder'], 'moved': [], 'relative': True, 'mode': 'discover',
+                'pair': a.get('pair') is not None,
+                'discovered': {n: new[n]['pose'] for n in new}, 'holder_side': side, 'side_counts': cnt, 'attempts': attempt + 1}
+
+    def _explore(self, found, last, attempt):
+        """가구는 모두 4 x 5 m 구역 안. 찾은 가구 무리 둘레를 돌며 본다: 무리 가운데에서 (가장 먼 찾은 가구 + 1.0 m) 떨어진 자리를
+        지금 방향에서 90도씩 돌려 차례로 (가려진 뒤쪽·먼 가구가 보이게). 아무것도 못 찾았으면 가장 트인 쪽."""
+        o = self.lookup('odom', self.p('base_frame'))
+        if not found or o is None:
+            return self._move_open(last)
+        cx = float(np.mean([pl['xy'][0] for pl in found]))
+        cy = float(np.mean([pl['xy'][1] for pl in found]))
+        rad = max(math.hypot(pl['xy'][0] - cx, pl['xy'][1] - cy) for pl in found) + 1.0
+        a0 = math.atan2(o[1] - cy, o[0] - cx)
+        ang = a0 + math.radians(90) * (1 if attempt % 2 == 0 else -1) * ((attempt // 2) + 1)
+        tx, ty = cx + rad * math.cos(ang), cy + rad * math.sin(ang)
+        # 무리를 가로지르지 않게 둘레(지금 자리 -> 중간 자리 -> 목표)로: 중간 = 두 방향 사이 각
+        mid = (a0 + ang) / 2
+        legs = [(cx + rad * math.cos(mid), cy + rad * math.sin(mid)), (tx, ty)]
+        for gx, gy in legs:
+            o = self.lookup('odom', self.p('base_frame'))
+            d = math.hypot(gx - o[0], gy - o[1])
+            self._turn_to(math.atan2(gy - o[1], gx - o[0]))
+            self._straight_safe(min(d, 2.5))
+        self.get_logger().info('무리 둘레 보는 자리로 (각 %+.0f도, 반지름 %.2f m)' % (math.degrees(C.wrap(ang - a0)), rad))
+
+    def _turn_to(self, want, t_lim=12.0):
+        t_end = self.now() + t_lim
+        while self.now() < t_end:
+            o = self.lookup('odom', self.p('base_frame'))
+            e = C.wrap(want - o[2])
+            if abs(e) < math.radians(3):
+                break
+            self.cmd(0.0, math.copysign(max(S2R.W_MIN, min(0.6, abs(e) * 1.5)), e))
+            threading.Event().wait(0.02)
+        self.cmd(0, 0)
+
+    def _holder_side(self, h):
+        """식기함 쪽으로 돌아 본체 깊이를 보고 수저(높은 물건)가 기대 쪽(+1)인지 반대(-1)인지. 멀면(2.3 m 넘게) 다가가서 한 번 더."""
+        import scenario_layout as LYT
+        hc = (sum(LYT.HOLDER_X) / 2, 0.0)
+        expect = [(o['holder_xy'][0] - hc[0], o['holder_xy'][1] - hc[1]) for n in ('chopsticks', 'spoon') for o in LYT.ITEMS[n][:1]]
+        cnt = (0, 0)
+        for step in range(2):
+            o = self.lookup('odom', self.p('base_frame'))
+            d = math.hypot(h[0] - o[0], h[1] - o[1])
+            self._turn_to(math.atan2(h[1] - o[1], h[0] - o[0]))
+            if d > 2.3 and step == 0:
+                self._straight_safe(min(d - 1.6, 1.5))
+                continue
+            self.sleep(1.2)
+            pts = self._depth_odom()
+            if pts is None or not len(pts):
+                self.get_logger().info('식기함 방향: 깊이 점 없음 (영상 %s, 내부값 %s)' % (self.depth is not None, self.Kd is not None))
+                continue
+            zf = pts[:, 2] + float(self.p('base_height'))          # 바닥 위 높이
+            sel = (zf > 0.28) & (zf < 0.42)
+            loc = F.C.to_local(pts[sel, :2], h)
+            loc = loc[(np.abs(loc[:, 0]) < 0.32) & (np.abs(loc[:, 1]) < 0.22)]
+            self.get_logger().info('식기함 방향: 깊이 점 %d, 높이 0.28~0.42 m %d, 식기함 위 %d (거리 %.2f m)' % (len(pts), int(sel.sum()), len(loc), d))
+            side, a_, b_ = F.holder_side(loc, expect)
+            cnt = (a_, b_)
+            self.get_logger().info('식기함 방향: 수저 점 기대 쪽 %d, 반대 쪽 %d -> %s' % (a_, b_, {1: '그대로', -1: '180도 돌림', 0: '모름'}[side]))
+            if side != 0:
+                return side, cnt
+        return 0, cnt
+
+    def _straight_safe(self, dist, v=0.2):
+        o1 = self.lookup('odom', self.p('base_frame'))
+        t_end = self.now() + 15
+        while self.now() < t_end:
+            o = self.lookup('odom', self.p('base_frame'))
+            if math.hypot(o[0] - o1[0], o[1] - o1[1]) >= dist:
+                break
+            sc = self.scan
+            if sc is not None:
+                rr = np.asarray(sc.ranges, float)
+                aa = sc.angle_min + sc.angle_increment * np.arange(len(rr))
+                fr = np.isfinite(rr) & (np.abs(aa) < math.radians(30)) & (rr > 0.12)
+                if fr.any() and np.min(rr[fr]) < 0.45:
+                    break
+            self.cmd(v, 0.0)
+            threading.Event().wait(0.02)
+        self.cmd(0, 0)
+
+    def _depth_odom(self):
+        m = self.depth
+        if m is None or self.Kd is None:
+            return None
+        try:
+            t1 = self.tf.lookup_transform('odom', self.p('base_frame'), rclpy.time.Time.from_msg(m.header.stamp), timeout=rclpy.duration.Duration(seconds=0.2))
+            t2 = self.tf.lookup_transform(self.p('base_frame'), self.p('camera_frame'), rclpy.time.Time())
+        except Exception:
+            return None
+        R1, p1 = _quat_mat(t1)
+        R2, p2 = _quat_mat(t2)
+        M = np.eye(4)
+        M[:3, :3] = R1 @ R2
+        M[:3, 3] = R1 @ p2 + p1
+        if m.encoding in ('16UC1', 'mono16'):
+            img = np.frombuffer(bytes(m.data), np.uint16).reshape(m.height, m.width).astype(np.float32) / 1000.0
+        else:
+            img = np.frombuffer(bytes(m.data), np.float32).reshape(m.height, m.width)
+        return F.C.depth_points(img, self.Kd, M, step=2, rmin=0.3, rmax=3.0)
 
     def _spin_collect(self):
         """제자리 한 바퀴 (odom 닫힌 고리). 반환 (odom 점, 가운데 라이다 위치, 마지막 스캔)."""
