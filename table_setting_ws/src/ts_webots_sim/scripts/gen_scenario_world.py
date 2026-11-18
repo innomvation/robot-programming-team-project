@@ -181,6 +181,40 @@ DirectionalLight { direction 0.4 -0.6 -1 intensity 0.7 castShadows FALSE }''',
     pr, ph = L.PLATE_R, I['plate_h']
     for k, o in enumerate(L.ITEMS['plate']):
         x, y = o['xy']
+        if L.PLATE_FLAT:   # 실물형 일회용 접시: 평평한 바닥 + 비스듬한 테두리 + 납작한 가장자리 (벽 없음). scenario_layout.PLATE_FLAT 주석
+            t_ = L.PLATE_SHEET_T
+            parts = ['Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] }' % (f(t_ / 2), f(L.PLATE_FLOOR_R), f(t_))]
+            vis = [cyla((0, 0, t_ / 2), L.PLATE_FLOOR_R, t_, look('plate', WHITE))]
+            dr, dz = L.PLATE_SLOPE_R - L.PLATE_FLOOR_R, L.PLATE_LIP_Z
+            ls_, beta = math.hypot(dr, dz), math.atan2(dz, dr)
+            rm_s, rm_l = (L.PLATE_FLOOR_R + L.PLATE_SLOPE_R) / 2, (L.PLATE_SLOPE_R + pr) / 2
+            n_ = 24
+            for i in range(n_):
+                a_ = 2 * math.pi * i / n_
+                # 비스듬한 조각: z 축 a_ 돌림 후 y 축 -beta (바깥쪽이 올라감) -> 축-각
+                ca, sa, cb, sb = math.cos(a_), math.sin(a_), math.cos(-beta), math.sin(-beta)
+                R = [[ca * cb, -sa, ca * sb], [sa * cb, ca, sa * sb], [-sb, 0, cb]]
+                ang = math.acos(max(-1, min(1, (R[0][0] + R[1][1] + R[2][2] - 1) / 2)))
+                ax = (R[2][1] - R[1][2], R[0][2] - R[2][0], R[1][0] - R[0][1])
+                nn = math.sqrt(sum(v * v for v in ax)) or 1.0
+                seg = 'Pose { translation %s %s %s rotation %s %s %s %s children [ %%s ] }' % (
+                    f(rm_s * ca), f(rm_s * sa), f(dz / 2 + t_ / 2), f(ax[0] / nn), f(ax[1] / nn), f(ax[2] / nn), f(ang))
+                size = 'Box { size %s %s %s }' % (f(ls_ + 0.001), f(2 * math.pi * rm_s / n_ + 0.002), f(t_))
+                parts.append(seg % size)
+                vis.append(seg % ('Shape { appearance %s geometry %s }' % (look('plate', WHITE), size)))
+                seg = 'Pose { translation %s %s %s rotation 0 0 1 %s children [ %%s ] }' % (f(rm_l * ca), f(rm_l * sa), f(dz + t_ / 2), f(a_))
+                size = 'Box { size %s %s %s }' % (f(pr - L.PLATE_SLOPE_R), f(2 * math.pi * rm_l / n_ + 0.002), f(t_))
+                parts.append(seg % size)
+                vis.append(seg % ('Shape { appearance %s geometry %s }' % (look('plate', WHITE), size)))
+            w.append('''DEF PLATE%d Solid {
+  translation %s %s %s
+  name "plate%d"
+  children [ %s ]
+  boundingObject Group { children [ %s ] }
+  physics Physics { density -1 mass %s }
+}''' % (k + 1, f(x), f(y), f(L.TOP + 0.0005), k + 1, ' '.join(vis), ' '.join(parts),
+                 f(float(os.environ.get('SCEN_PLATE_MASS', I['plate_mass'])))))   # 일회용 플라스틱 접시 무게 비교용 (설정 0.06 은 추정)
+            continue
         if L.PLATE_DISH:   # 오목한 접시: 바닥판 + 테두리 벽 24 조각 (보이는 모양 = 충돌 모양). scenario_layout.PLATE_VERTICAL 주석
             parts, vis = ['Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] }' % (
                 f(L.PLATE_FLOOR_T / 2), f(L.PLATE_WALL_R - L.PLATE_WALL_T / 2), f(L.PLATE_FLOOR_T))], []

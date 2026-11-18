@@ -48,8 +48,9 @@ RAD = {'cup': C.CUP[0], 'plate': C.PLATE_RO}
 # 배치 제안 확인용 (확정 배치 파일은 그대로): PERCEP_SPOT_SHIFT="cup0:0.04,spoon:-0.02" = 컵1 자리 x +4 cm, 숟가락통(과 숟가락 2개) x -2 cm.
 # 배치 값(대략 위치)과 월드 물건을 같이 옮긴다.
 for tok in filter(None, os.environ.get('PERCEP_SPOT_SHIFT', '').split(',')):
-    nm, v = tok.split(':')
+    nm, v, *vy = tok.split(':')
     v = float(v)
+    vy = float(vy[0]) if vy else 0.0
     if nm in ('spoon', 'chopsticks'):
         for kk in (0, 1):
             o = L.ITEMS[nm][kk]
@@ -60,8 +61,9 @@ for tok in filter(None, os.environ.get('PERCEP_SPOT_SHIFT', '').split(',')):
     else:
         it, kk = nm[:-1], int(nm[-1])
         o = L.ITEMS[it][kk]
-        o['xy'] = (o['xy'][0] + v, o['xy'][1])
+        o['xy'] = (o['xy'][0] + v, o['xy'][1] + vy)
         INIT[DEFS[(it, kk)]][0] += v
+        INIT[DEFS[(it, kk)]][1] += vy
 
 
 def axis_angle(R):
@@ -216,6 +218,25 @@ def run_gen(gen, logs):
                 math.dist(tool[:2], o[:2]) * 100, (tool[2] - o[2]) * 100,
                 max(abs(sen[j].getValue() - v) for j, v in zip(JOINTS, cur))))
             print(logs[-1], flush=True)
+            if os.environ.get('PERCEP_PADS'):        # 디버그: 손가락 패드 가운데 (물건 기준 좌표)
+                arm_n = me.getField('armSlot').getMFNode(0)
+                on = r.getFromDef(DEFS[CUR[0]])
+                Ro, po = np.array(on.getOrientation()).reshape(3, 3), np.array(on.getPosition())
+                for fd, py in (('FINGER1', -0.006), ('FINGER2', 0.006)):
+                    fn = arm_n.getFromProtoDef(fd)
+                    pc = np.array(fn.getPosition()) + np.array(fn.getOrientation()).reshape(3, 3) @ np.array([0.059, py, 0])
+                    rel = Ro.T @ (pc - po)
+                    print('  [패드] %s 물건 기준 r %.1f cm z %.1f cm' % (fd, np.hypot(rel[0], rel[1]) * 100, rel[2] * 100), flush=True)
+                    R5, p5 = np.array(LINK5.getOrientation()).reshape(3, 3), np.array(LINK5.getPosition())
+                    print('  [패드] %s link5 기준 %s mm' % (fd, np.round((R5.T @ (pc - p5)) * 1000, 1)), flush=True)
+            if os.environ.get('PERCEP_VIEWSNAP'):      # 디버그: 손끝 옆에서 본 화면 (정답 위치 정보)
+                os.makedirs(os.environ['PERCEP_VIEWSNAP'], exist_ok=True)
+                for nm, off in (('a', (-0.12, 0.12, 0.05)), ('b', (0.0, -0.15, 0.02))):
+                    set_view(tool + np.array(off), tool)
+                    step(2)
+                    r.exportImage('%s/%s_%d_%s.jpg' % (os.environ['PERCEP_VIEWSNAP'], NAME[0], len(logs), nm), 90)
+        elif c[0] == 'phase':
+            pass
         elif c[0] == 'log':
             logs.append(c[1])
             print(c[1], flush=True)

@@ -42,8 +42,8 @@ CAMS = {
 
 TOP = L.TOP
 CUP = (L.I['cup_rim_d'] / 2, L.I['cup_base_d'] / 2, L.I['cup_h'])      # 엎은 컵: 아래(입구) 반지름, 위 반지름, 높이
-PLATE_RO = L.PLATE_WALL_R + L.PLATE_WALL_T / 2                           # 접시 바깥 반지름 (오목한 접시 0.068)
-PLATE_H = L.I['plate_h']
+PLATE_RO = L.PLATE_R if L.PLATE_FLAT else L.PLATE_WALL_R + L.PLATE_WALL_T / 2   # 접시 바깥 반지름 (일회용 7 cm, 오목한 접시 6.8 cm)
+PLATE_H = L.PLATE_LIP_Z + L.PLATE_SHEET_T if L.PLATE_FLAT else L.I['plate_h']
 Z_OBJ = TOP + 0.0005                                                     # 물건 바닥 높이 (월드)
 GRIP_HELD_MARGIN = 0.03         # scenario_runner 와 같음: 닫기 명령보다 이만큼 덜 닫혔으면 잡음
 MAX_RETRY = 2                   # 빈손이면 다시 재고 최대 2번 더
@@ -445,6 +445,7 @@ def pick(item, k, pose, P, rough_world=None):
         LAST.clear()
     for attempt in range(1 + MAX_RETRY):
         res['tries'] = attempt + 1
+        yield ('phase', 'look1')
         est, s, q_look = yield from measure(item, pose, P, aim, rough, '%d차 1단계' % (attempt + 1))
         res['looks'] += 1
         if est is None and (attempt == 0 or 'reaim' in LAST):
@@ -458,6 +459,7 @@ def pick(item, k, pose, P, rough_world=None):
         if item in STICKS and 'holder' in LAST:
             HOLDER_AIM['xy'] = np.array(L.to_world(LAST['holder'], pose))
         if np.linalg.norm(est - aim) * 100 > RELOOK_CM:     # 2단계: 잰 곳 위로 가까이 가서 다시
+            yield ('phase', 'look2')
             # 2단계는 1단계에서 잰 곳 4 cm 안만 본다 (다른 물건·통 안 다른 수저로 바뀌지 않게)
             e2, s2, q2 = yield from measure(item, pose, P, est, est, '%d차 2단계(가까이)' % (attempt + 1), near=True, gate=0.04)
             res['looks'] += 1
@@ -481,12 +483,28 @@ def pick(item, k, pose, P, rough_world=None):
             close = ('grip', L.cmd_for_gap(STICK_THIN[item] - 0.006), close[2])
         # 보는 자세에서 바로 쥐기 전 자세로 (plan 의 첫 'arm' 3 s 는 접은 자세 기준이라 짧게)
         pre = [(s[0], min(s[1], 1.5), s[2]) if s[0] == 'arm' else s for s in pre]
+        yield ('phase', 'grasp')
         yield from run(pre)
         yield close
+        yield ('phase', 'check')
         g = yield ('gripper',)
         held = g > close[1] + GRIP_HELD_MARGIN
         yield ('log', '  그리퍼 %.3f (닫기 %.3f) -> %s' % (g, close[1], '잡음' if held else '빈손'))
-        if held:
+        if item == 'plate' and L.PLATE_FLAT:
+            # 일회용 접시 입술(2 mm)은 빈손과 그리퍼 위치 차이가 0.02 rad 안팎이라 위치로 판정 못 함 -> 들어 보고 손목 화면으로 확인:
+            # 든 뒤에도 같은 자리(2 cm 안)에 접시 윤곽이 그대로 보이면 안 들린 것
+            yield from run(post[:1])
+            img, q_meas = yield ('image',)
+            xy_b, sc, _ = detect(img, q_meas, P, item, np.array(L.to_base(est, pose)), gate=0.02)
+            still = xy_b is not None and sc > 0.8
+            yield ('log', '  든 뒤 화면 확인: %s' % ('접시가 판에 그대로 (안 들림)' if still else '판 위 그 자리에 접시 없음 -> 들림'))
+            if not still:
+                res['ok'] = True
+                res['plan'] = plan
+                res['reason'] = '잡음 (화면 확인)'
+                return res
+            held = False
+        elif held:
             yield from run(post[:1])          # 곧게 들기 (운반 자세는 부르는 쪽에서)
             res['ok'] = True
             res['plan'] = plan                # 놓기 계획(plan_place)이 쓰는 값 (손끝-물건 관계, 운반 자세)
@@ -519,7 +537,7 @@ def pick_fixed(item, k, pose):
         yield from run(pre if attempt == 0 else pre[1:])
         yield close
         g = yield ('gripper',)
-        held = g > close[1] + GRIP_HELD_MARGIN
+        held = g > close[1] + GRIP_HELD_MARGIN or (item == 'plate' and L.PLATE_FLAT)   # 일회용 접시는 위치로 판정 못 함 (카메라 없음 -> 잡았다고 보고 진행)
         yield ('log', '  그리퍼 %.3f (닫기 %.3f) -> %s' % (g, close[1], '잡음' if held else '빈손'))
         if held:
             yield from run(post[:1])

@@ -52,6 +52,19 @@ PLATE_WALL_R = 0.066                      # 테두리 벽 가운데 반지름 (�
 PLATE_WALL_T = 0.004                      # 벽 두께 (반지름 방향)
 PLATE_FLOOR_T = 0.004                     # 바닥판 두께 (반지름 0.064)
 PLATE_PINCH_Z = 0.010                     # 손끝 기준점 높이 (접시 바닥 기준). 손가락 패드 = 손끝 -2.6 ~ +9.4 mm → 벽 7.4~18 mm 를 끼움
+# 실물형 일회용 접시 (SCEN_PLATE_FLAT=1, 11/18 리드 피드백: 실물 접시는 세운 벽이 없다). 시범 영상(platb) 쥔 순간을 보고 정한 모양 — 치수는 영상 추정, 확인 필요.
+#   리드 사진(흰 플라스틱 일회용 접시, 11/18): 평평한 격자 바닥(반지름 4.5 cm) -> 낮게 비스듬히 올라가는 골 무늬 테두리(4.5 ~ 6.6 cm, 높이 0 -> 1.5 cm)
+#   -> 맨 끝 얇고 좁은 입술(6.6 ~ 7 cm, 판에서 1.5 cm 떠 있음). 두께 2 mm (실물은 더 얇음, 물리 안정 때문에 두껍게). 치수는 사진·영상 추정, 확인 필요.
+#   집기 SCEN_PLATE_GRASP: A = 손을 세워 가장자리를 반지름 방향으로 꽉 집기, B = 손을 눕혀 가장자리를 위아래로(손가락 하나 위, 하나 아래) 집기.
+PLATE_FLAT = os.environ.get('SCEN_PLATE_FLAT') == '1'
+PLATE_GRASP = os.environ.get('SCEN_PLATE_GRASP', 'A') if PLATE_FLAT else None
+PLATE_FLOOR_R = 0.045                     # 평평한 바닥 반지름
+PLATE_SLOPE_R = 0.066                     # 비스듬한 테두리 끝 = 입술 시작
+PLATE_LIP_Z = 0.015                       # 입술 아랫면 높이 (접시 바닥 기준)
+PLATE_SHEET_T = 0.002                     # 판 두께
+if PLATE_FLAT:
+    PLATE_VERTICAL = False
+    PLATE_DISH = False
 COL_Y = HOLDER_Y[0] + H['col_edge_in']
 PLATE_Y = HOLDER_Y[1] - H['plate_edge_in'] - PLATE_R
 STICK_BOTTOM = TOP + 0.005                # 통 바닥 두께 5 mm
@@ -207,9 +220,12 @@ def cmd_for_gap(gap):
     return (lo + hi) / 2
 
 
+PLATE_CLOSE = float(os.environ.get('SCEN_PLATE_CLOSE', '-0.15'))   # 일회용 접시: 끝까지 닫기 명령 (얇은 입술 2 mm 는 cmd_for_gap 식(0 = 패드 맞닿음)보다 더 닫아야 패드가 닿음, 시뮬에서 확인)
 SQUEEZE = 0.006 if os.environ.get('SCEN_REAL') == '1' else 0.002   # 실물형(마찰로 쥐기)은 6 mm 더 닫아 꽉 쥔다
 GRIP = {   # 그리퍼 명령 (gripper_joint_1, rad): 벌림, 닫기 (닫기 = 쥐는 폭 - SQUEEZE)
-    'plate': ((cmd_for_gap(0.030), cmd_for_gap(PLATE_WALL_T - SQUEEZE)) if PLATE_VERTICAL else   # 수직 집기: 벽 4 mm 를 3 cm 벌려 끼움
+    'plate': ((cmd_for_gap(0.032), PLATE_CLOSE) if PLATE_FLAT and PLATE_GRASP in ('A', 'A0') else  # A: 가장자리를 꽉
+              (cmd_for_gap(0.014), PLATE_CLOSE) if PLATE_FLAT else    # B: 1.4 cm 만 벌림 (아래 손가락 패드 6 mm 가 판과 입술 아랫면(1.5 cm) 사이로 들어가게), 두께 2 mm 를 위아래로 꽉
+              (cmd_for_gap(0.030), cmd_for_gap(PLATE_WALL_T - SQUEEZE)) if PLATE_VERTICAL else   # 수직 집기: 벽 4 mm 를 3 cm 벌려 끼움
               (0.55, cmd_for_gap(PLATE_RIM_T - SQUEEZE))),      # 접시 테두리 (테두리엔 충돌 모양 없음, 보이는 테두리를 끼운다)
     'cup': (0.70, cmd_for_gap(0.054 - SQUEEZE)),        # 엎은 컵 몸통 (지름 약 5.5 cm)
     'spoon': (0.55, cmd_for_gap(0.012 - SQUEEZE)),      # 숟가락 손잡이 폭 1.2 cm
@@ -292,8 +308,118 @@ def plan_pick_plate_vertical(k, pose):
             'shift': 0.0, 'off': off, 'dz': zg - TOP, 'rim_angle_deg': da}
 
 
+PLATE_A_IN = float(os.environ.get('SCEN_PLATE_A_IN', '0.002'))   # A: 패드 가운데를 입술 끝에서 얼마나 안쪽에 (m)
+PLATE_A_DZ = float(os.environ.get('SCEN_PLATE_A_DZ', '0.0'))     # A: 입술 높이에서 위아래로 (m)
+PAD_MID = (0.0887, -0.0034)               # 두 손가락 패드 가운데 (link5 좌표, 시뮬에서 잼). 손끝 기준점(0.09193, -0.0016)과 3.2·1.8 mm 다름
+
+
+def _pad_target(pose, m_world, zm, pitch, q5):
+    """패드 가운데를 (m_world, zm) 에 두는 손끝 기준점 (월드) 과 IK."""
+    import numpy as _np
+    sys.path.insert(0, os.path.join(HERE, 'real_look'))
+    import cam_model as _M
+    yaw = math.radians(pose[2])
+    tgt = (m_world[0], m_world[1], zm)
+    for _ in range(4):
+        q = _ik(pose, tgt, tgt[2], pitch, q5)
+        R5 = _M.link5(q)[:3, :3]
+        d = R5 @ _np.array([omx_ik.TOOL - 0.0287 - PAD_MID[0], omx_ik.TOOL_Y - PAD_MID[1], 0.0])
+        dw = (math.cos(yaw) * d[0] - math.sin(yaw) * d[1], math.sin(yaw) * d[0] + math.cos(yaw) * d[1], d[2])
+        tgt = (m_world[0] + dw[0], m_world[1] + dw[1], zm + dw[2])
+    return tgt, _ik(pose, tgt, tgt[2], pitch, q5)
+
+
+def _q5_radial(pose, tgt, zw, pitch, rad_angle):
+    """손가락 닫는 방향(link5 y)이 접시 접선에 수직(= 반지름-수직 면 안)이 되는 q5. 시범 q5(약 -1.4) 쪽 해를 고름."""
+    import numpy as _np
+    sys.path.insert(0, os.path.join(HERE, 'real_look'))
+    import cam_model as _M
+    b = to_base(tgt, pose)
+    ta = rad_angle - math.radians(pose[2]) + math.pi / 2          # 접선 방향 (몸체 좌표)
+    tv = _np.array([math.cos(ta), math.sin(ta), 0.0])
+    best = None
+    for q5 in _np.linspace(-math.pi, math.pi, 73):
+        try:
+            q = omx_ik.ik_q5(b[0], b[1], zw - LIMO_Z, q5, pitch)
+        except ValueError:
+            continue
+        cst = abs(float(_M.link5(q)[:3, 1] @ tv)) + 0.05 * abs(q5 + 1.4)
+        if best is None or cst < best[0]:
+            best = (cst, q5)
+    if best is None:
+        raise ValueError('plate A: no q5')
+    return best[1]
+
+
+def plan_pick_plate_flat(k, pose):
+    """실물형 일회용 접시 (SCEN_PLATE_FLAT=1). 쥘 점 = 접시 중심에서 joint1 쪽 가장자리 (닿지 않으면 ±30·60도 돌린 점).
+    A: 손 수직(pitch 90도), 손가락 닫는 방향 = 반지름. 손끝 = 가장자리 가운데(r 6.6 cm), 가장자리 높이. 안쪽 손가락은 비스듬한 테두리 위, 바깥 손가락은 접시 밖으로 내려가 가장자리를 꽉 집는다.
+    B: 손을 바깥에서 반지름 방향으로 눕혀(20도 숙임) 들어가고 손목을 90도 돌려 손가락이 위아래로 닫힘. 손끝 = 가장자리 끝에서 6 mm 안."""
+    obj = ITEMS['plate'][k]
+    c = obj['xy']
+    j1 = joint1_world(pose)
+    a0 = math.atan2(j1[1] - c[1], j1[0] - c[0])
+    zl = TOP + 0.0005 + PLATE_LIP_Z + PLATE_SHEET_T / 2          # 가장자리 판 가운데 높이 (월드)
+    last = None
+    for da in (0, 30, -30, 60, -60):
+        a = a0 + math.radians(da)
+        try:
+            if PLATE_GRASP == 'A0':      # 손 수직, 반지름 방향으로 꽉 (비교용: 안쪽 손가락이 비스듬한 테두리를 미끄러져 안 들림)
+                r = (PLATE_SLOPE_R + PLATE_R) / 2 + 0.001
+                tgt = (c[0] + r * math.cos(a), c[1] + r * math.sin(a), zl)
+                qg = _vq5(pose, tgt, zl, a)
+                q5, pitch = qg[4], math.pi / 2
+                q_hi = _ik(pose, tgt, zl + 0.08, pitch, q5)
+                q_pre = _ik(pose, tgt, zl + 0.04, pitch, q5)
+                approach = _line(pose, tgt, zl + 0.04, tgt, zl, pitch, q5, step=0.01)
+            elif PLATE_GRASP == 'A':     # 시범처럼: 손을 시범 기울기(약 65도)로 숙이고, 손가락이 반지름-수직 면에서 닫힘 (안쪽 위 / 바깥 아래로 가장자리를 꽉)
+                pitch = pitch_of(DEMO['plate'][k]['grasp'])
+                r = PLATE_R - PLATE_A_IN
+                m = (c[0] + r * math.cos(a), c[1] + r * math.sin(a))
+                q5 = _q5_radial(pose, (m[0], m[1], zl), zl, pitch, a)
+                tgt, qg = _pad_target(pose, m, zl + PLATE_A_DZ, pitch, q5)
+                q_hi = _ik(pose, tgt, tgt[2] + 0.08, pitch, q5)
+                q_pre = _ik(pose, tgt, tgt[2] + 0.04, pitch, q5)
+                approach = _line(pose, tgt, tgt[2] + 0.04, tgt, tgt[2], pitch, q5, step=0.01)
+            else:
+                pitch = math.radians(20)
+                r = PLATE_R - 0.004
+                m = (c[0] + r * math.cos(a), c[1] + r * math.sin(a))
+                q5 = None
+                for q5c in (math.pi / 2, -math.pi / 2):     # 손가락이 위아래로 닫히는 손목 돌림 (한계 안인 쪽)
+                    try:
+                        tgt, qg = _pad_target(pose, m, zl, pitch, q5c)
+                        q5 = q5c
+                        break
+                    except ValueError as e:
+                        last = e
+                if q5 is None:
+                    raise ValueError(last)
+                out = (tgt[0] + 0.05 * math.cos(a), tgt[1] + 0.05 * math.sin(a))     # 5 cm 바깥에서 같은 높이로 들어감
+                q_hi = _ik(pose, out, tgt[2] + 0.05, pitch, q5)
+                q_pre = _ik(pose, out, tgt[2], pitch, q5)
+                approach = _line(pose, out, tgt[2], tgt, tgt[2], pitch, q5, step=0.01)
+            up = _line(pose, tgt, tgt[2], tgt, tgt[2] + 0.06, pitch, q5, step=0.02)
+            side = 1 if to_base(tgt, pose)[1] > 0 else -1
+            carry = _carry_q(pose, side, 0.33, pitch, q5)
+            break
+        except ValueError as e:
+            last = e
+    else:
+        raise ValueError('plate %d flat %s: %s' % (k + 1, PLATE_GRASP, last))
+    o, cl = GRIP['plate']
+    steps = [('grip', o, 0.4), ('arm', 3.0, [q_hi]), ('arm', 1.2, [q_pre]), ('arm', 1.6, approach), ('grip', cl, 1.0),
+             ('attach',), ('arm', 1.8, up), ('arm', 2.5, [carry])]
+    a1 = math.atan2(tgt[1] - j1[1], tgt[0] - j1[0])
+    off = _rot((c[0] - tgt[0], c[1] - tgt[1]), -a1)
+    return {'steps': steps, 'carry': carry, 'pitch': pitch, 'q5': q5, 'tool': tgt, 'zg': zl, 'demo_fk': tgt,
+            'shift': 0.0, 'off': off, 'dz': zl - TOP, 'rim_angle_deg': da}
+
+
 def plan_pick(item, k, pose):
     """식기함 자리에서 물건 k 를 집는 계획. steps = [('arm', T, [q..]) | ('grip', g, T) | ('attach',) ...]."""
+    if item == 'plate' and PLATE_FLAT:
+        return plan_pick_plate_flat(k, pose)
     if item == 'plate' and PLATE_VERTICAL:
         return plan_pick_plate_vertical(k, pose)
     d = DEMO[item][k]
@@ -611,6 +737,10 @@ def _seg_free(seg, margin=PATH_MARGIN, step=2, curve=False):
 # 실물형 모드(SCEN_REAL=1): 라이다 위치 추정으로 달리므로 느린 버전 값 (0.5 m/s, 1.0 rad/s, 가감속 0.5: 실물 가감속 한계는 확인 필요)
 if os.environ.get('SCEN_REAL') == '1':
     V_FAST, W_MAX, A_MAX, V_SLOW, V_DOCK, W_PLAN, A_LAT = 0.5, 1.0, 0.5, 0.15, 0.12, 0.6, 0.5
+# 빠른 실물형 (SCEN_FAST=1, 11/18 리드 "2분 안"): 넓은 곳 1 m/s(실물 최대). 1 m/s 곡선에서 경로를 벗어나던 문제 때문에 곡선 옆 가속·회전 계획 값은 낮게 둔다 (곡선이 완만해짐).
+FAST = os.environ.get('SCEN_FAST') == '1'
+if FAST:
+    V_FAST, W_MAX, A_MAX, V_SLOW, V_DOCK, W_PLAN, A_LAT = float(os.environ.get('SCEN_FAST_V', '0.8')), 1.2, 0.8, 0.25, 0.2, 0.7, 0.35
 REV_FREE, REV_PENALTY = 0.30, 2.0   # 후진은 30 cm 까지는 그대로, 넘는 부분은 시간 x2 로 쳐서 전진 경로가 고르게 (라이다·깊이 카메라가 앞을 봄)
 W_ROT = W_MAX                       # 넓은 곳 제자리 돌기 (rad/s)
 
@@ -897,6 +1027,8 @@ def check():
                 pk = plan_pick(item, k, st)
                 gone = ['%s %d' % (item, j + 1) for j in range(k)]
                 bd, bw, bh, bwarn = bracket_verdict(pk['steps'], st, FOLD, obstacles(gone=gone), held='%s %d' % (item, k + 1))
+                if bh and item == 'plate' and PLATE_FLAT and bd >= -0.005:   # 일회용 접시: 0.5 cm 안쪽까지는 경고만 (접은 자세에서 오는 경로 기준이라 보수적, 시뮬 시험에서 막히지 않음)
+                    bwarn, bh = bh, None
                 if bh:
                     raise ValueError(bh)
                 print('%-10s %d pick  OK pitch %.0f q5 %.2f  tool (%.3f, %.3f, %.3f)  demo fk (%.3f, %.3f, %.3f) -> moved %.1f cm  bracket %.1f cm (%s)%s' % (

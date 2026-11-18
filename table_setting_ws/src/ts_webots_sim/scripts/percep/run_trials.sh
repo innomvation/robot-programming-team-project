@@ -6,7 +6,7 @@
 trials=$(realpath $1); out=$2; WPORT=${3:-1301}
 S=$(cd "$(dirname "$(realpath "$0")")/../.." && pwd)
 mkdir -p $out; out=$(realpath $out)
-export SCEN_REAL=1 SCEN_LOOK=real SCEN_PLATE_VERTICAL=1 WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots} DISPLAY=${DISPLAY:-:1}
+export SCEN_REAL=1 SCEN_LOOK=real SCEN_PLATE_VERTICAL=${SCEN_PLATE_VERTICAL:-1} WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots} DISPLAY=${DISPLAY:-:1}
 export ROS_DOMAIN_ID=88 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 python3 $S/scripts/gen_scenario_world.py --out $out/scen.wbt > /dev/null || exit 1
 python3 $S/scripts/real_look/make_render_world.py $out/scen.wbt $out/world.wbt --physics > /dev/null || exit 1

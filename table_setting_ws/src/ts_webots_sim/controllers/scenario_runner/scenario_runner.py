@@ -292,9 +292,10 @@ ARM_BUSY = [0.0]      # 팔 궤적이 끝나는 시뮬 시각 (이동과 동시�
 ARM_SETTLE = 0.15     # 궤적 끝난 뒤 더 기다림 (s)
 
 
-ARM_SPEED = float(os.environ.get('SCEN_ARM_SPEED', '1.0' if REAL else '2.0'))   # 팔 동작 속도 배율 (빠른 버전 2.0 = 실물 시범보다 빠름, 실물형 1.0)
+FAST = os.environ.get('SCEN_FAST') == '1'   # 11/18 빠른 실물형: 팔 데몬 속도 한계 1.5 rad/s 안에서 계획 시간 절반, 인식 집기면 식기함 라이다 맞추기 생략 (아래)
+ARM_SPEED = float(os.environ.get('SCEN_ARM_SPEED', '2.0' if FAST or not REAL else '1.0'))   # 팔 동작 속도 배율 (빠른 버전 2.0 = 실물 시범보다 빠름, 실물형 1.0)
 # 실물형: 다이나믹셀 Profile Velocity 50 (x 0.229 rpm = 1.2 rad/s), omx_ws open_manipulator_description/ros2_control/omx_f.ros2_control.xacro
-JOINT_VMAX = 1.2 if REAL else 99.0
+JOINT_VMAX = (1.5 if FAST else 1.2) if REAL else 99.0   # 빠른 실물형 1.5 rad/s (리드: 데몬 속도 한계 1.2~1.5 안). 실물 Profile Velocity 를 올려야 함 (확인 필요)
 
 
 def arm_send(T, qs):
@@ -467,11 +468,21 @@ def line_seg(p0, p1, yaw, d, kind):
     return L.profile(s)
 
 
-def drive_to(goals, what):
+def drive_to(goals, what, tol=None):
     """goals 중 하나로 (계획이 고름). 반환 dict: status ok|tolerance|blocked|timeout|nopath, goal, t_move, t_park, err."""
     t0 = sup.getTime()
     for replan in range(REPLAN_TRIES + 1):
         plan = L.plan_leg(limo_pose(), goals)
+        if plan is None and replan > 0:
+            # 막혀서 멈춘 자리가 장애물에 너무 가까워 경로가 없을 때: 곧게 15 cm 물러난 뒤 한 번 더 (빠른 주행에서 생김)
+            log('경로 없음 -> 15 cm 물러나서 다시 계획')
+            t_b = sup.getTime() + 1.5
+            while sup.getTime() < t_b:
+                cmd(-0.1, 0.0)
+                yield
+            cmd(0.0, 0.0)
+            yield from wait(0.3)
+            plan = L.plan_leg(limo_pose(), goals)
         if plan is None:
             log('경로 없음: %s -> 멈춤' % what)
             return {'status': 'nopath', 'goal': None, 't_move': sup.getTime() - t0, 't_park': 0.0, 'err': (0, 0)}
@@ -508,14 +519,15 @@ def drive_to(goals, what):
         yield from wait(0.15)
         x, y, yaw = limo_pose()
         e, ey = math.hypot(g[0] - x, g[1] - y), abs(L.wrap_deg(g[2] - yaw))
-        if e <= TOL_POS and ey <= TOL_YAW:
+        tp_, ty_ = tol or (TOL_POS, TOL_YAW)
+        if e <= tp_ and ey <= ty_:
             break
         if attempt == ALIGN_TRIES or sup.getTime() - tA > ALIGN_TIME:
             status = 'tolerance'
             log('주차 맞추기 멈춤: 오차 %.1f cm, %.1f 도 (다시 %d 번, %.0f s) -> 더 하지 않고 보고, 팔 계획은 실제 자세로 다시 계산' % (
                 100 * e, ey, attempt, sup.getTime() - tA))
             break
-        if e <= TOL_POS:
+        if e <= tp_:
             log('주차: 방향만 %.1f 도 -> 제자리에서 맞춤' % ey)
             yield from turn_small(g[2])
             continue
@@ -734,16 +746,26 @@ def percep_image():
     return postproc.realize(a, rng=PC_RNG, jpeg=True), [JS.get(j, 0.0) for j in ARM_JOINTS]
 
 
+PHASES = {}
+
+
 def percep_pick(item, k, pose, head):
     """percep_core.pick 생성기를 이 실행기의 팔·그리퍼·ROS 화면으로 돌린다. 반환 = pick 결과 dict."""
     gen = PC.pick(item, k, pose, PC_CAM)
     reply = None
+    ph = {'name': 'look1', 't': sup.getTime()}
+    PHASES.clear()
     while True:
         try:
             c = gen.send(reply)
         except StopIteration as e:
+            PHASES[ph['name']] = PHASES.get(ph['name'], 0.0) + sup.getTime() - ph['t']
             return e.value
         reply = None
+        if c[0] == 'phase':      # 단계별 시간 (넓게 보기 look1 / 가까이 보기 look2 / 쥐기 grasp / 확인·들기 check)
+            PHASES[ph['name']] = PHASES.get(ph['name'], 0.0) + sup.getTime() - ph['t']
+            ph = {'name': c[1], 't': sup.getTime()}
+            continue
         if c[0] == 'arm':
             yield from arm_go(c[1], c[2])
         elif c[0] == 'grip':
@@ -848,13 +870,14 @@ def setting_task():
         head = '%d/%d table %d seat %d: %s' % (n + 1, len(tasks), t, seat, NAMES_EN[item])
         st_name = L.ITEM_STATION[item]
         label(head + ' - go to ' + st_name)
-        r = yield from drive_to([L.STATIONS[st_name]], '%s: %s 로' % (head, st_name))
+        r = yield from drive_to([L.STATIONS[st_name]], '%s: %s 로' % (head, st_name),
+                                tol=(0.025, 3.0) if FAST and PERCEP else None)   # 인식 집기: 식기함 앞은 2.5 cm·3도면 됨 (카메라가 상대 위치를 잼)
         rec['move'], rec['park1'], rec['err1'] = r['t_move'], r['t_park'], r['err']
         if r['status'] not in ('ok', 'tolerance'):
             ABORT[0] = '%s: 식기함으로 가다 %s' % (head, r['status'])
             break
         pose = limo_pose()
-        if REAL:
+        if REAL and not (FAST and PERCEP):     # 인식 집기는 손목 카메라가 몸 기준으로 재므로 식기함 앞 라이다 맞추기를 건너뜀 (빠른 실물형)
             t_la = sup.getTime()
             la, lp = yield from lidar_align(r['goal'], '%s 식기함' % head)
             rec['park1'] += sup.getTime() - t_la
@@ -894,6 +917,7 @@ def setting_task():
             PICKSTAT.append((item, out['tries'], True, lifted))
             log('%s: 든 뒤 정답 확인: 물건 높이 %+.1f cm -> %s' % (head, 100 * (z - OBJ[key]['p0'][2]), '들림' if lifted else '안 들림(놓침)'))
             note = ['인식 %d번 봄, 시도 %d번' % (out['looks'], out['tries'])]
+            rec['phases'] = dict(PHASES)
             yield from arm_async(steps[-1][1], steps[-1][2])
             rec['pick'] = sup.getTime() - tp
             label(head + ' - carry to table %d seat %d' % (t, seat))
@@ -1007,6 +1031,13 @@ def time_table(T_SET, T_HOME):
     if TIMES:
         s = {c: sum(r.get(c, 0.0) for r in TIMES) for c in cols}
         lines.append('TIME  sum              %5.1f  %5.1f  %5.1f  %5.1f  %5.1f  %5.1f  (%5.1f)' % tuple(s[c] for c in cols))
+    if any('phases' in r for r in TIMES):   # 인식 집기 안의 단계 (pick 을 나눔)
+        lines.append('TIME  pick 나눔 (sim s)  item        넓게보기  가까이보기  쥐기  확인·들기  들기·운반자세')
+        for r in TIMES:
+            ph = r.get('phases', {})
+            rest = r.get('pick', 0.0) - sum(ph.values())
+            lines.append('TIME  pick 나눔  %-10s %6.1f  %6.1f  %6.1f  %6.1f  %6.1f' % (
+                r['item'], ph.get('look1', 0.0), ph.get('look2', 0.0), ph.get('grasp', 0.0), ph.get('check', 0.0), rest))
     lines.append('TIME  setting total (start -> last place) %.1f s%s' % (T_SET, '' if T_HOME is None else ', with return home %.1f s' % T_HOME))
     return lines
 
