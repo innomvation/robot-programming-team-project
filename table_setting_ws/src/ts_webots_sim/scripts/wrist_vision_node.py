@@ -49,6 +49,8 @@ MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 �
 TEACH_DIR = os.environ.get('WV_TEACH_DIR', os.path.join(HERE, '..', 'config', 'visual_teach'))
 OUT_DIR = os.environ.get('WV_OUT_DIR', '/tmp/ts_vision')
 CONF_MIN = float(os.environ.get('WV_CONF', 0.5))
+# 물체마다 '이 정도면 그 물체' 로 보는 신뢰도 (LIMO ~/ts_models/wy_yolo_backup_1118/README.txt 의 추천값: 숟가락·젓가락은 실제 물체도 0.4~0.55 로 낮게 나온다)
+CONF_OBJ = {'plate': 0.5, 'cup': 0.4, 'spoon': 0.35, 'chopsticks': 0.35}
 CONF_SEARCH = float(os.environ.get('WV_CONF_SEARCH', 0.25))   # 찾는 동안은 이 정도면 '그쪽에 뭔가 있다' 로 보고 다가가서 다시 본다 (잡기 직전에는 CONF_MIN)
 SCAN = [(0.0, 0.2), (0.0, -0.2), (0.04, 0.0), (0.04, 0.2), (0.04, -0.2), (-0.03, 0.0), (0.0, 0.4), (0.04, 0.4)]   # 아무것도 안 보일 때 시작 자세에서 옮겨 볼 (dx m, joint1 rad)
 DEFAULT_J = {'dx': [-6650.0, 975.0], 'j1': [60.0, 900.0]}      # 접시에서 잰 값 (11/18). 다른 물체는 이 값으로 시작해 servo 가 고친다
@@ -169,7 +171,7 @@ class Vision(Node):
             self.model = YOLO(os.path.join(YOLO_DIR, 'models', path)); self.model_name = obj
         r = self.model.predict(img, imgsz=MODELS[obj][1], device=0, half=True, conf=0.25, verbose=False)[0]
         boxes = [[round(float(v), 1) for v in b] + [round(float(c), 2)] for b, c in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy())]
-        good = [b for b in boxes if b[4] >= (CONF_MIN if conf_min is None else conf_min)]
+        good = [b for b in boxes if b[4] >= (CONF_OBJ.get(obj, CONF_MIN) if conf_min is None else conf_min)]
         if not good:
             return None, boxes
         b = max(good, key=lambda b: b[4])
@@ -264,7 +266,7 @@ class Vision(Node):
                                 max_dx=0.09, max_j1=0.6)
             looks.append({'u': [round(v, 4) for v in u], 'err_px': step.get('err_px'), 'conf': f.get('conf')})
             self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'look %d' % it, 'looks': looks, 't': time.time()}
-            if step.get('done') and f['conf'] >= CONF_MIN:
+            if step.get('done') and f['conf'] >= CONF_OBJ.get(obj, CONF_MIN):
                 break
             if step.get('done'):                             # 자리는 맞는데 신뢰도가 낮다 → 그 자리에서 한 번 더 본다 (다른 물건일 수 있어 그대로 잡지 않는다)
                 continue
@@ -371,7 +373,7 @@ class Vision(Node):
         if req.get('both'):                     # 같은 사진에서 다른 방법의 특징도 (blob 으로 맞춘 자리에서 YOLO 기준을 기록할 때)
             out['feature_other'] = self.feature(obj, img, 'blob' if src == 'yolo' else 'yolo')[0]
         if f is None:
-            out['why'] = '%s 를 못 찾음 (신뢰도 %.2f 이상 없음)' % (obj, CONF_MIN)
+            out['why'] = '%s 를 못 찾음 (신뢰도 %.2f 이상 없음)' % (obj, CONF_OBJ.get(obj, CONF_MIN))
             return out
         if cmd == 'detect':
             return out
