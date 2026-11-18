@@ -231,6 +231,71 @@ def side(rid, x, y, mode='put', h=0.07, pitch=0.15, back=0.07, z_board=0.16, ope
             'side': {'axis': [round(x, 4), round(y, 4)], 'r': round(r, 4), 'z_board': z_board, 'h': h}}
 
 
+
+# ---------------------------------------------------------------- 사람이 손으로 잡아 준 자세로 잡기 (config/visual_teach/<preset>_taught.json)
+def shift_pose(q, dr=0.0, dj1=0.0, q4min=-1.80):
+    """자세 q 의 손끝을 팔 축에서 바깥으로 dr m 옮기고 joint1 을 dj1 rad 돌린 자세. 숙임은 처음 값에서 손목(14번)이 한계 안에 들 때까지만 바꾼다."""
+    import omx_ik
+    q = [float(v) for v in q]
+    if dr:
+        x, y, z = omx_ik.fk(q); jx, jy = omx_ik.J1[0], omx_ik.J1_Y
+        r, a = math.hypot(x - jx, y - jy) + dr, math.atan2(y - jy, x - jx)
+        p0 = q[1] + q[2] + q[3]; best = None
+        for k in range(40):
+            for p in (p0 + 0.01 * k, p0 - 0.01 * k):
+                try:
+                    t = omx_ik.ik_q5(jx + r * math.cos(a), jy + r * math.sin(a), z, q[4], p)
+                    if t[3] >= q4min:
+                        best = list(t); break
+                except ValueError:
+                    pass
+            if best:
+                break
+        if best is None:
+            raise ValueError('손끝을 %.3f m 옮긴 자세를 못 만듦' % dr)
+        q = best
+    q[0] += dj1
+    return [round(v, 4) for v in q]
+
+
+def _taught_req(rid, wps, end='hold', hold_s=3.0, chain=True, speed=0.4, T=None):
+    out = []
+    for w in wps:
+        o = dict(w); o['q'] = [round(float(v), 4) for v in w['q']]; out.append(o)
+    req = {'id': rid, 'waypoints': subdivide(out), 'speed_scale': speed, 'end': end, 'object': (T or {}).get('object', 'cup'),
+           'tol': [0.05, 0.05, 0.05, 0.10, 0.08], 'timeout_s': 110, 'body_margin': float((T or {}).get('body_margin', 0.015))}
+    if end == 'hold':
+        req.update(hold_s=hold_s, chain=chain)
+    return req
+
+
+def taught_approach(rid, T, dr=0.0, dj1=0.0, start_q=None, from_pre=False, speed=0.4):
+    """(지금 자세 →) 운반 자세 → 그 모양으로 pre 쪽까지 회전 → pre → down (1.5 s 멈춤: 처짐이 멎게) → grasp 에서 쥐기 → 3 s 기다림 (그 안에 다음을 이어 보냄).
+    사람이 보여 준 순서 그대로 움직인다 ('팔꿈치 먼저' 규칙은 쓰지 않음: 그 규칙 때문에 팔꿈치가 먼저 펴져 그리퍼가 컵 위로 나갔다, 11/18).
+    dr, dj1 = 다시 잡을 때 down·grasp 를 옮기는 양."""
+    og = float(T.get('open_g', 0.55)); carry, pre = T['carry'], shift_pose(T['pre'], 0.0, dj1)
+    wps = []
+    if not from_pre:
+        if start_q is not None:
+            wps.append({'q': start_q})
+        wps += [{'q': carry}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]]}]
+    wps += [{'q': pre, 'tag': 'pre', 'g': og}, {'q': shift_pose(T['down'], dr, dj1), 'tag': 'down', 't': 3.0, 'wait': 1.5},
+            {'q': shift_pose(T['grasp'], dr, dj1), 'tag': 'grasp', 't': 1.0, 'g': -0.14, 'grip_t': 1.2}]
+    return _taught_req(rid, wps, speed=speed, T=T)
+
+
+def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
+    """못 잡았을 때: 그 자리에서 그리퍼를 열고 pre 로 올라가 3 s 기다림 (그 안에 다시 잡기를 이어 보냄, 안 오면 데몬이 스스로 접는다)."""
+    return _taught_req(rid, [{'q': grasp_q, 'g': float(T.get('open_g', 0.55)), 'grip_t': 0.8}, {'q': shift_pose(T['pre'], 0.0, dj1), 'tag': 'pre', 't': 3.0}], speed=speed, T=T)
+
+
+def taught_lift(rid, T, grasp_q, dj1=0.0, speed=0.4):
+    """잡았을 때: 쥔 채 pre 로 올라가 → 운반 모양으로 → 운반 자세 (end fold 가 아니라 운반 자세에서 끝: hold 0 뒤 데몬 접기)."""
+    pre, carry = shift_pose(T['pre'], 0.0, dj1), T['carry']
+    wps = [{'q': grasp_q}, {'q': pre, 'tag': 'lift', 't': 3.0, 'check': True}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]]}, {'q': carry, 'tag': 'carry'}]
+    return _taught_req(rid, wps, end='fold', speed=speed, T=T)
+
+
 if __name__ == '__main__':
     a = sys.argv[1:]
     if len(a) >= 4 and a[0] == 'look':

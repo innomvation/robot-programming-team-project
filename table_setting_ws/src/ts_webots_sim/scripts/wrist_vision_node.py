@@ -8,6 +8,7 @@ look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick �
                              "src": "yolo"|"blob", "wait_motion": true, "timeout_s": 25}
         look   = (wait_motion 이면 팔이 움직였다 멈출 때까지 기다린 뒤) 한 장 찍어 특징을 찾고 servo 한 걸음 계산. reset = 새 자리에서 처음 볼 때
         detect = 지금 한 장에서 특징만
+        taught_pick = 사람이 손으로 잡아 준 자세(config/visual_teach/<preset>_taught.json)로 잡기. 쥐자마자 그리퍼 값으로 판단, 못 잡았으면 옮겨서 다시 (LIMO 혼자).
         calib  = 물체가 제자리에 있을 때 그 물체(preset)의 기준 화면과 화면→팔 관계를 한 번에 잰다 (보기 3번, 그 뒤 스스로 든 자세로). 새 물체는 이것부터.
         place  = 쥔 물건을 놓는다: {"side": "left"|"right", "x", "y" (LIMO base_link 기준 물건 가운데 m), "z_top": 0.162 (놓을 면 높이 m)}. pick 에 "mode": "carry" 를 주면
                  되놓지 않고 쥔 채 든 기본 자세에서 끝나므로, 그다음에 place 를 보낸다.
@@ -370,6 +371,64 @@ class Vision(Node):
                 break
         return {'ok': True, 'held': tries[-1].get('held'), 'mode': mode, 'n_tries': len(tries), 'tries': tries}
 
+    def taught_pick(self, req):
+        """사람이 손으로 잡아 준 자세로 잡기 — LIMO 혼자 판단하고 다시 잡는다 (11/18 리드: "못 잡았으면 바로 리플랜").
+        {"cmd": "taught_pick", "preset": "cup_2", "tries": 3}. 자세 파일: config/visual_teach/<preset>_taught.json (carry, pre, down, grasp, open_g, grip_held_min, retry).
+        ① (지금 자세 →) 운반 자세 → pre → down → grasp 에서 쥐기 → 그 자리에서 3 s 기다림
+        ② 쥐자마자 그리퍼 값으로 판단 (들어 올리기 전에): 잡았으면 쥔 채 pre → 운반 자세
+        ③ 못 잡았으면 그 자리에서 그리퍼를 열고 pre 로 올라가 손목 사진을 남기고, retry 의 다음 (dr m, dj1 rad) 만큼 옮겨 다시 내려간다
+        ④ tries 번 안에 못 잡으면 pre 에서 멈춘 뒤 데몬이 스스로 접고, 이유를 낸다. 쥐는 순간 사진: <id>_<k>_grasp.jpg, 다시 볼 때 <id>_<k>_pre.jpg
+        그리퍼 값으로 판단 못 하는 물체 (grip_held_min 이 없음: 숟가락·젓가락) 는 held null 로 두고 다시 잡지 않는다 (손목 사진으로 확인해야 함)."""
+        import visual_req as vr
+        preset = req.get('preset', 'cup_2'); rid = req.get('id') or 'tp'
+        tp = os.path.join(TEACH_DIR, '%s_taught.json' % preset)
+        if not os.path.exists(tp):
+            return {'ok': False, 'why': '손으로 잡아 준 자세 파일 없음: %s' % tp}
+        T = json.load(open(tp)); gmin = T.get('grip_held_min'); retry = T.get('retry') or [[0.0, 0.0]]
+        tries = []; from_pre = False
+        self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 10, '팔이 바쁨/잠김')
+        for k in range(min(int(req.get('tries', 3)), len(retry))):
+            dr, dj1 = float(retry[k][0]), float(retry[k][1])
+            ap = vr.taught_approach('%s_a%d' % (rid, k), T, dr, dj1, start_q=None if from_pre else list(self.arm['q']), from_pre=from_pre,
+                                    speed=float(req.get('speed', 0.4)))
+            gq = ap['waypoints'][-1]['q']
+            self.traj_pub.publish(String(data=json.dumps(ap)))
+            self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d (dr %.3f dj1 %.3f)' % (k, dr, dj1), 'tries': tries, 't': time.time()}
+            # 쥐기가 시작되면 (그리퍼 목표가 닫힘) 그리퍼가 멎을 때까지 보고 판단한다
+            self.arm_wait(lambda a: a.get('ros_run_id') == ap['id'] and (a.get('grip_goal') or 1.0) < 0.0, 90, '쥐기 시작', rid=ap['id'])
+            t1 = time.time(); prev = None
+            while time.time() - t1 < 3.0:
+                time.sleep(0.25); g = self.arm.get('g')
+                if prev is not None and g is not None and abs(g - prev) < 0.005 and time.time() - t1 > 1.0:
+                    break
+                prev = g
+            g = self.arm.get('g')
+            with self.lock:
+                img = None if self.frame is None else self.frame.copy()
+            if img is not None:
+                cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_grasp.jpg' % (rid, k)), img)
+            held = None if gmin is None or g is None else bool(g > float(gmin))
+            rec = {'dr': dr, 'dj1': dj1, 'grip': None if g is None else round(g, 3), 'held': held}; tries.append(rec)
+            if held or held is None:
+                lf = vr.taught_lift('%s_lift' % rid, T, gq, dj1, speed=float(req.get('speed', 0.4)))
+                self.traj_pub.publish(String(data=json.dumps(lf)))           # 쥔 자리의 hold 창으로 이어진다
+                self.arm_wait(lambda a: lf['id'] in self.results and not a.get('busy'), 90, '들기 끝', rid=lf['id'])
+                r = self.results[lf['id']]
+                return {'ok': bool(r.get('ok')), 'held': held, 'grip_after_lift': r.get('grip_pos'), 'n_tries': len(tries), 'tries': tries,
+                        'why': '' if held else '그리퍼 값으로 판단 못 하는 물체 → 손목 사진으로 확인 필요'}
+            # 못 잡음 → 열고 pre 로 올라가 다시
+            rt = vr.taught_retreat('%s_r%d' % (rid, k), T, gq, dj1, speed=float(req.get('speed', 0.4)))
+            self.traj_pub.publish(String(data=json.dumps(rt)))
+            pq = rt['waypoints'][-1]['q']
+            self.arm_wait(lambda a: a.get('ros_run_id') == rt['id'] and max(abs(x - y) for x, y in zip(a['q'], pq)) < 0.08, 40, 'pre 로 올라감', rid=rt['id'])
+            self.arm_settle()
+            with self.lock:
+                img = None if self.frame is None else self.frame.copy()
+            if img is not None:
+                cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_pre.jpg' % (rid, k)), img)
+            from_pre = True
+        return {'ok': False, 'held': False, 'n_tries': len(tries), 'tries': tries, 'why': '%d 번 다 못 잡음 → pre 에서 멈춘 뒤 스스로 접음' % len(tries)}
+
     def calib(self, req):
         """물체가 제자리에 놓인 상태에서 기준을 기록한다: high 에서 한 장 (기준 화면) → dx 를 probe_dx 만큼 → joint1 을 probe_j1 만큼 옮겨 한 장씩.
         화면이 얼마나 움직였는지로 J (px/m, px/rad) 를 재서 기준 파일에 같이 쓴다 — 물체마다 손목 굴림이 달라 화면의 가로·세로가 팔의 어느 쪽인지가 다르다.
@@ -462,6 +521,8 @@ class Vision(Node):
             return self.place(req)
         if cmd == 'calib':
             return self.calib(req)
+        if cmd == 'taught_pick':
+            return self.taught_pick(req)
         if cmd == 'grasp':
             return self.grasp(req)
         if cmd == 'teach' and req.get('target'):      # 앞서 찍은 사진의 특징으로 기준을 기록 (지금 사진은 안 본다)
