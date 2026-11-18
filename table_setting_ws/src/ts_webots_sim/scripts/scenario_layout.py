@@ -38,6 +38,8 @@ STATIONS = {   # 서는 자리 (x, y, yaw deg). 둘 다 벽을 봄
     'holder_b': (H['limo_x'], -LIMO_SIDE_Y, 0.0),    # 오른쪽 = 컵·수저 자리
 }
 HOME = (-0.40, LIMO_SIDE_Y, 0.0)
+if os.environ.get('SCEN_HOME'):           # 시험용 출발 자세 "x,y,yaw도" (기본 출발점은 그대로. 출발 위치 정하기는 feature/semantic-map-1118)
+    HOME = tuple(float(v) for v in os.environ['SCEN_HOME'].split(','))
 PLATE_R = I['plate_d'] / 2
 PLATE_FOOT_R = 0.045                      # 접시 충돌 모양 = 굽(지름 9 cm, 높이 6 mm). 테두리(4.5~7 cm)는 손가락이 끼운다
 PLATE_COLLIDE_H = 0.006

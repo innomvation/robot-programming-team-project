@@ -17,6 +17,7 @@
 """
 import math
 import os
+import json
 import sys
 import time
 
@@ -123,6 +124,12 @@ def gt_pose():
 
 
 EST = {'pose': None, 't': -1.0, 'max_err': 0.0, 'n': 0, 'sum_err': 0.0}
+# 본체 깊이 카메라로 다가가며 판 보기 (SCEN_BODYCAM=1, scripts/bodycam.py) + 시험용 위치 추정 오차 (SCEN_LOC_BIAS="dx,dy,dyaw도")
+BODYCAM = os.environ.get('SCEN_BODYCAM') == '1' and REAL
+LOC_BIAS = tuple(float(v) for v in os.environ['SCEN_LOC_BIAS'].split(',')) if os.environ.get('SCEN_LOC_BIAS') else None
+POSE_FIX = [None]          # 월드 보정 (믿는 자세 = POSE_FIX ∘ (AMCL ⊕ 오차))
+PARK_ONLY = os.environ.get('SCEN_PARK_ONLY') == '1'   # 시험: 첫 식기함 주차(+라이다)까지만 하고 결과 한 줄
+import bodycam as BC  # noqa: E402
 
 
 def est_pose():
@@ -138,6 +145,19 @@ def est_pose():
     except Exception:
         pass
     EST['t'] = t
+    if EST['pose'] is not None and EST.get('raw') is not EST['pose']:
+        # 시험: 지도 위치 추정이 일부러 틀림 (SCEN_LOC_BIAS) -> 본체 카메라로 고친 값 (POSE_FIX) 순서로 덧씌움
+        raw = EST['pose']
+        if LOC_BIAS:
+            raw = (raw[0] + LOC_BIAS[0], raw[1] + LOC_BIAS[1], raw[2] + LOC_BIAS[2])
+        if POSE_FIX[0] is not None:
+            raw = BC.compose(POSE_FIX[0], raw)
+        if os.environ.get('SCEN_BC_DEBUG') == '1' and int(t * 2) != EST.get('dbg', -1):
+            EST['dbg'] = int(t * 2)
+            g_ = gt_pose()
+            log('  [디버그] AMCL %s 오차·보정 후 %s 정답 %s' % (tuple(round(v, 3) for v in EST['pose']), tuple(round(v, 3) for v in raw), tuple(round(v, 3) for v in g_)))
+        EST['pose'] = raw
+        EST['raw'] = raw
     if EST['pose'] is not None:
         g = gt_pose()
         e = math.hypot(g[0] - EST['pose'][0], g[1] - EST['pose'][1])
@@ -849,6 +869,53 @@ TIMES = []
 ABORT = [None]
 
 
+DEPTH = {'n': 0, 'msg': None}
+if BODYCAM:
+    import numpy as np  # noqa: E402,F811
+    from sensor_msgs.msg import Image as _Img  # noqa: E402
+
+    def _on_depth(m):
+        DEPTH['msg'] = m
+        DEPTH['n'] += 1
+    # 깊이 구독은 잴 때만 (구독이 있으면 limo_sensors 가 깊이를 계속 렌더 -> 시뮬이 느려져 AMCL TF 가 멈췄다 튐, 11/18 시험)
+    BC_RNG = np.random.default_rng(int(os.environ.get('SCEN_SEED', '0')))
+
+
+def bodycam_fix(goal, what):
+    """멈춘 채 깊이 한 장 -> 판 앞면으로 자세를 재고 -> 믿는 자세를 고친다 (= 주차 목표를 판 기준으로 고친 것과 같음). 반환 (상태, 시간)."""
+    t0 = sup.getTime()
+    cmd(0.0, 0.0)
+    ok, worst, dmin = BC.sees_board(limo_pose(), margin_deg=-20.0)    # 판 일부라도 화각 안이면 시도
+    if worst > 60 or dmin > 3.0:
+        log('%s 본체 카메라: 판이 화면 밖 (모서리 최대 %.0f도) -> 건너뜀' % (what, worst))
+        return 'not_visible', sup.getTime() - t0
+    sub = node.create_subscription(_Img, '/camera/depth/image_raw', _on_depth, 2)
+    n0 = DEPTH['n']
+    while DEPTH['n'] < n0 + 2 and sup.getTime() - t0 < 3.0:
+        yield
+    node.destroy_subscription(sub)
+    m = DEPTH['msg']
+    if m is None:
+        log('%s 본체 카메라: 깊이 영상 없음' % what)
+        return 'no_depth', sup.getTime() - t0
+    d = np.frombuffer(bytes(m.data), np.uint16).reshape(m.height, m.width).astype(np.float32) / 1000.0
+    est = limo_pose()
+    g2, meas, info = BC.correct_goal(goal, est, d, BC_RNG)
+    gt = gt_pose()
+    if meas is None:
+        log('%s 본체 카메라: 못 잼 (%s)' % (what, info))
+        return 'fail', sup.getTime() - t0
+    e_before = math.hypot(gt[0] - est[0], gt[1] - est[1])
+    e_after = math.hypot(gt[0] - meas[0], gt[1] - meas[1])
+    # 믿는 자세를 잰 자세로: POSE_FIX <- meas ∘ est⁻¹ ∘ POSE_FIX
+    POSE_FIX[0] = BC.compose(BC.compose(meas, BC.inverse(est)), POSE_FIX[0] or (0.0, 0.0, 0.0))
+    EST['t'] = -1.0
+    log('%s 본체 카메라: 판 앞면 %s -> 자세 고침, 정답 대비 %.1f cm %.1f도 -> %.1f cm %.1f도 (목표를 판 기준으로 %.1f cm 옮긴 것과 같음)' % (
+        what, info, 100 * e_before, abs(L.wrap_deg(gt[2] - est[2])), 100 * e_after, abs(L.wrap_deg(gt[2] - meas[2])),
+        100 * math.dist(goal[:2], g2[:2])))
+    return 'ok', sup.getTime() - t0
+
+
 def setting_task():
     table, people, order = order_from_env()
     tasks = L.tasks(order, people, table)
@@ -870,14 +937,17 @@ def setting_task():
         head = '%d/%d table %d seat %d: %s' % (n + 1, len(tasks), t, seat, NAMES_EN[item])
         st_name = L.ITEM_STATION[item]
         label(head + ' - go to ' + st_name)
+        if BODYCAM:
+            bst, bt = yield from bodycam_fix(L.STATIONS[st_name], head)
+            rec['bodycam'] = (bst, bt)
         r = yield from drive_to([L.STATIONS[st_name]], '%s: %s 로' % (head, st_name),
-                                tol=(0.025, 3.0) if FAST and PERCEP else None)   # 인식 집기: 식기함 앞은 2.5 cm·3도면 됨 (카메라가 상대 위치를 잼)
+                                tol=(0.025, 3.0) if FAST and PERCEP and not BODYCAM and os.environ.get('SCEN_HOLDER_LIDAR') != '1' else None)   # 인식 집기: 식기함 앞은 2.5 cm·3도면 됨 (카메라가 상대 위치를 잼)
         rec['move'], rec['park1'], rec['err1'] = r['t_move'], r['t_park'], r['err']
         if r['status'] not in ('ok', 'tolerance'):
             ABORT[0] = '%s: 식기함으로 가다 %s' % (head, r['status'])
             break
         pose = limo_pose()
-        if REAL and not (FAST and PERCEP):     # 인식 집기는 손목 카메라가 몸 기준으로 재므로 식기함 앞 라이다 맞추기를 건너뜀 (빠른 실물형)
+        if REAL and (not (FAST and PERCEP) or BODYCAM or os.environ.get('SCEN_HOLDER_LIDAR') == '1'):   # 본체 카메라 흐름은 마지막을 라이다로     # 인식 집기는 손목 카메라가 몸 기준으로 재므로 식기함 앞 라이다 맞추기를 건너뜀 (빠른 실물형)
             t_la = sup.getTime()
             la, lp = yield from lidar_align(r['goal'], '%s 식기함' % head)
             rec['park1'] += sup.getTime() - t_la
@@ -886,6 +956,13 @@ def setting_task():
                 pose = lp
             rec['err1'] = gt_err(r['goal'])
         log('%s: 주차 %s (%.3f, %.3f, %.1f) 오차 %.1f cm %.1f 도%s' % (head, r['status'], *pose, 100 * r['err'][0], r['err'][1], pose_err_text()))
+        if PARK_ONLY:
+            g_, gl = gt_pose(), L.STATIONS[st_name]
+            res_ = {'bias': LOC_BIAS, 'bodycam': rec.get('bodycam'), 'park_status': r['status'], 'lidar': rec.get('lidar1'),
+                    't_total': round(sup.getTime() - rec['t0'], 2), 'gt_err_cm': round(100 * math.hypot(g_[0] - gl[0], g_[1] - gl[1]), 2),
+                    'gt_err_deg': round(abs(L.wrap_deg(g_[2] - gl[2])), 2)}
+            log('PARKRESULT ' + json.dumps(res_))
+            return
         tp = sup.getTime()
         if PERCEP:
             label(head + ' - pick (perception + IK)')

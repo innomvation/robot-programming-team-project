@@ -322,6 +322,7 @@ for tr in trials:
         res['est'] = [[round(v, 4) for v in e] for e in out['est_list']]
     if out['ok'] and not ok_true:
         res['reason'] = '그리퍼는 잡음 판정, 실제로는 안 들림'
+    res['chop_tilt_after'] = [round(math.degrees(math.acos(min(1.0, np.array(r.getFromDef(DEFS[('chopsticks', kk)]).getOrientation()).reshape(3, 3)[2, 2]))), 1) for kk in (0, 1)]
     print('RESULT', json.dumps(res, ensure_ascii=False), flush=True)
     if os.environ.get('PERCEP_SHOW') == '1':
         r.setLabel(1, 'result: %s, lifted %.1f cm, estimate error %s cm, %.1f s' % (
