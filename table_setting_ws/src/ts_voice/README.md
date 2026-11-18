@@ -23,19 +23,31 @@ PR #45가 아직 로컬에 없으면 `--bt-config`를 생략할 수 있다. 이 
 
 LIMO의 ROS 2 Humble 호스트에 USB 오디오 카드·스피커를 연결한다. `espeak-ng`는 **가변 도움 요청을 정확히 읽기 위해 필요**하다. 고정 WAV만 재생할 때는 없어도 노드가 켜지지만, 그 경우 목록 밖 문장은 기본 안내로 대체된다.
 
+데스크탑에서 먼저 파일 전체를 복사한다. 아래 주소는 이전에 사용한 Tailscale 주소이므로 현장에서 다시 확인한다. 비밀번호나 토큰을 명령에 적지 않는다.
+
+```bash
+LIMO_HOST=100.74.196.60
+ssh "wego@$LIMO_HOST" 'mkdir -p ~/.local/share'
+scp -r ~/ts_voice_wav "wego@$LIMO_HOST:~/.local/share/ts_voice"
+```
+
+LIMO에서 USB 카드·스피커를 연결하고 다음을 실행한다.
+
 ```bash
 sudo apt install alsa-utils espeak-ng
 aplay -l
-amixer -c <카드번호> scontrols
-# 데스크탑에서: scp -r ~/ts_voice_wav <LIMO사용자>@<LIMO주소>:~/.local/share/ts_voice
+AUDIO_CARD=1  # aplay -l에 나온 USB 카드 번호로 바꾸기
+amixer -c "$AUDIO_CARD" scontrols
 cd ~/table_setting_ws
-colcon build --packages-select ts_voice
 source /opt/ros/humble/setup.bash
+colcon build --packages-select ts_voice
 source install/setup.bash
 ros2 run ts_voice say_node --ros-args -p voice_dir:=~/.local/share/ts_voice -p alsa_device:=default
 ```
 
 **실행 순서:** LIMO의 `ts_voice`를 먼저 켠다 → 데스크탑 BT와 LIMO의 `ROS_DOMAIN_ID`가 같은지 확인한다 → 데스크탑에서 `ros2 topic info /ts/say -v`로 구독자가 보이는지 확인한다 → BT를 켠다. 늦게 켜진 구독자는 앞선 안내를 다시 받을 수 없다. `alsa_device`가 다르면 `plughw:<카드번호>,<장치번호>`를 사용한다. 실제 카드 번호는 `aplay -l`로 확인한다.
+
+BT의 안내 문구는 송우주가 관리한다. PR #45의 `speech` 주문 확인·시작·완료·사람 접근 문구와 `ReportDone` 도움 요청 틀을 11/18에 확인했고 현재는 그대로 사용한다. `{people}`은 주문 자리 수(현재 한 사람당 한 자리)다. 문구가 바뀌면 `--bt-config`를 지정해 WAV를 다시 만들고 LIMO에 다시 복사한다.
 
 ## 3. 시험
 
