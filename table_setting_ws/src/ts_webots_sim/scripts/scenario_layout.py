@@ -841,7 +841,12 @@ def plan_leg(start, goals, leads=(0.0, 0.15, 0.3, 0.45, 0.6), cusp=True):
             if blocked(pre) or not _seg_free(dock, step=3):
                 continue
             for s0 in (1, -1):
-                for a in leads:
+                # 곧게 빠지기도 들어가기와 같은 규칙: 출발점이 식탁·식기함 옆이면 옆을 벗어날 때까지 곧게 (최대 1.6 m).
+                # 붙인 식탁(130 cm) 긴 변 옆 자리에서는 0.6 m 빠지기로는 옆을 못 벗어나 제자리 돌면 닿아 '경로 없음' 이었다 (11/19 시험 P1·P2)
+                ln0 = 0.15
+                while ln0 < 1.6 and clearance((start[0] + _hd(start[2], s0 * ln0)[0], start[1] + _hd(start[2], s0 * ln0)[1], start[2])) < APPROACH_CLEAR:
+                    ln0 += 0.05
+                for a in sorted(set(leads) | ({round(ln0, 2)} if ln0 > max(leads) else set())):
                     if a > 0:
                         lead = _seg_straight(start, a, s0, 'lead')
                         if not _seg_free(lead, margin=0.004, step=3):   # 출발점이 장애물에 1 cm 안으로 붙어 있어도 빠질 수 있게
