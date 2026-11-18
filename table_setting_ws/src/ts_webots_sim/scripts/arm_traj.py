@@ -104,6 +104,12 @@ def pose_bad(q, c):
         b = point_bad(p, c, what)
         if b:
             return b
+    # 손목 카메라 브래킷 (연장값 = environment.yaml robot.camera_bracket_extension, 모양은 arm_geom.py)
+    import arm_geom
+    for what, p in arm_geom.bracket_points(q):
+        b = point_bad(p, c, '카메라 브래킷 ' + what)
+        if b:
+            return b
     return None
 
 
