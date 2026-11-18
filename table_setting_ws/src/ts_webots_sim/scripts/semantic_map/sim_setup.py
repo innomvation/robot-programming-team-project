@@ -185,6 +185,40 @@ def _rect_dist(a, b):
 AREA = (-2.85, 1.15, -3.8, 1.2)       # x0, x1, y0, y1 (4 x 5 m, 예전 방 가운데)
 
 
+def _stations_reachable(poses, rects, lane=0.6, margin=0.01):
+    """일에 쓰는 서는 자리(식기함 두 긴 변 holder_a·b, 식탁 1·2 의 자리 1·2) 마다 LIMO 몸 사각형이 들어가는 길(서는 자리에서 긴 변을 따라
+    앞이나 뒤로 lane m)이 다른 가구와 닿지 않는 쪽이 하나는 있어야 한다. 가구 사이 0.8 m 만으로는 다른 식탁이 들어가는 길을 막는
+    배치가 있었다 (11/19 시험: 자리에서 식기함으로 '경로 없음'). 못 맞추면 불가능 배치."""
+    import numpy as np
+    import semmap_core as C
+
+    def fp_rect(pose):
+        return _rect_corners(pose, (2 * L.R['front'] + 2 * margin, 2 * L.R['half_width'] + 2 * margin))   # LIMO 몸 (주행 계획 _fp_pts 와 같은 크기)
+
+    def free(pose, own):
+        r = fp_rect(pose)
+        return all(_rect_dist(r, rects[n]) > 0.0 for n in rects if n != own)
+
+    need = [('holder', L.STATIONS['holder_a']), ('holder', L.STATIONS['holder_b'])]
+    for t in (1, 2):
+        for seat in (1, 2):
+            need.append(('table%d' % t, L.seat_pose('plate', 0, t, seat, 0.0)))
+    for own, st in need:
+        T = C.delta(NOMINAL[own], poses[own])
+        g = C.apply_delta(T, st)
+        if not free(g, own):
+            return False
+        okdir = False
+        for sg in (1, -1):
+            pts = [(g[0] + sg * d * math.cos(math.radians(g[2])), g[1] + sg * d * math.sin(math.radians(g[2])), g[2]) for d in np.linspace(0.1, lane, 6)]
+            if all(free(p, own) for p in pts):
+                okdir = True
+                break
+        if not okdir:
+            return False
+    return True
+
+
 def random_layout(rng, area=AREA, gap=0.8, clear=0.0, max_draws=2000):
     """반환 (moves, 불가능 뽑기 수). moves = 배치 자세 기준 (dx, dy, dyaw도) — 실행기·판정이 쓰는 꼴 그대로."""
     names = ['holder', 'table1', 'table2']
@@ -198,6 +232,8 @@ def random_layout(rng, area=AREA, gap=0.8, clear=0.0, max_draws=2000):
         for r in rects.values():
             ok &= bool(r[:, 0].min() >= area[0] + clear and r[:, 0].max() <= area[1] - clear and
                        r[:, 1].min() >= area[2] + clear and r[:, 1].max() <= area[3] - clear)
+        if ok:
+            ok = _stations_reachable(poses, rects)
         if not ok:
             bad += 1
             continue
