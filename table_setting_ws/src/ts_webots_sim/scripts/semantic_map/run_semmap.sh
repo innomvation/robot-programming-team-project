@@ -4,7 +4,7 @@
 #   bash scripts/semantic_map/run_semmap.sh trial            시험 (TRIAL=loc|obj, TRIAL_N, TRIAL_METHOD, TRIAL_CONDS ... trial_runner.py 머리 주석)
 #   bash scripts/semantic_map/run_semmap.sh scenario         시나리오 (SCEN_SEMMAP=1: 시작 -> 위치 찾기 -> 식기함 찾기 -> 기존 흐름)
 #     SEMMAP_START="x,y,yaw도" 출발 자세 (비우면 무작위 SEMMAP_SEED), SEMMAP_MOVES="table1:0.2,0,0" 식탁·식기함 옮기기
-# 공통: WEBOTS_PORT (기본 1371), ROS_DOMAIN_ID (기본 171, 다른 시험과 겹치지 않게), SCEN_MINIMIZE (기본 1), WEBOTS_MODE (기본: 시험 fast, 시나리오 realtime), SEMMAP_DEPTH=0 (본체 카메라 끔),
+# 공통: WEBOTS_PORT (기본 1371), ROS_DOMAIN_ID (기본 171, 다른 시험과 겹치지 않게), SCEN_MINIMIZE (기본 1), WEBOTS_MODE (기본 realtime), SEMMAP_DEPTH=0 (본체 카메라 끔),
 #   SEMMAP_RVIZ=1 (RViz), SCEN_OUT (로그 폴더). 끝나면 launch 프로세스 그룹을 닫는다 (SEMMAP_KEEP=1 이면 둠).
 set +u
 MODE=${1:-trial}
@@ -13,8 +13,9 @@ for setup in /opt/ros/jazzy/setup.bash "$HOME/webots_ros2_ws/install/setup.bash"
   source "$setup" || { echo "FAIL: $setup"; exit 1; }
 done
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-171} WEBOTS_PORT=${WEBOTS_PORT:-1371} DISPLAY=${DISPLAY:-:1}
-# 시나리오는 realtime (fast 에서는 무거울 때 ROS 명령이 늦게 닿아 시뮬 시간으로 제어가 늦어짐 -> 주행 시간 초과·충돌), 시험은 fast
-if [ "$MODE" = trial ]; then DEFMODE=fast; else DEFMODE=realtime; fi
+# 기본 realtime: fast 에서는 (1) 무거울 때 ROS 명령이 시뮬 시간으로 늦게 닿아 주행 시간 초과·충돌, (2) 가벼울 때 시뮬이 수십 배 빨라
+# 파이썬 노드가 메시지를 못 따라가고 스캔 맞추기 계산(벽시계 1 s)이 시뮬 수백 s 로 잡힘. 그래서 시험·시나리오 모두 realtime
+DEFMODE=realtime
 export WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots} WEBOTS_GUI=1 WEBOTS_MODE=${WEBOTS_MODE:-$DEFMODE}
 export SCEN_SEMMAP=1 SCEN_REAL=1 SCEN_MINIMIZE=${SCEN_MINIMIZE:-1}
 # 이 ROS_DOMAIN_ID 로 내가 띄운 프로세스만 정리 (launch 프로세스 그룹을 닫아도 남는 것이 있었음 -> 다음 실행과 TF·/clock 이 섞임).

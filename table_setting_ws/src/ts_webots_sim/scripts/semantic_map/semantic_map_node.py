@@ -69,6 +69,7 @@ class SemanticMap(Node):
         P('n_confirm', 3)
         P('discover', True)
         P('obs_log', '')                # 측정 기록 파일 (json 줄, 평가·디버그용). 비우면 안 씀
+        P('min_wall_fit', 0.65)         # 지금 스캔 점 중 벽 5 cm 안 비율이 이보다 낮으면 위치 추정이 틀렸다고 보고 안 잼
         P('base_height', 0.145)         # base_link 이 바닥에서 몇 m 위인가 (map 은 base_link 높이 평면). 시뮬 LIMO 몸 기준점 0.145, 실물 확인 필요
         P('laser_frame', 'laser_link')
         P('camera_frame', 'camera_color_optical_frame')
@@ -211,6 +212,13 @@ class SemanticMap(Node):
                 lp = (Ml[0, 3], Ml[1, 3], math.atan2(Ml[1, 0], Ml[0, 0]))
                 robot = lp
                 legs_l, scan_pts, _ = C.lidar_leg_centers(m.ranges, m.angle_min, m.angle_increment, lp, 0.031, max_range=self.p('max_range') + 0.6)
+                # 위치 추정 확인: 벽에 맞는 점 비율 (11/18 시나리오에서 AMCL 이 잠깐 9 cm 틀린 사이에 식탁 2 를 9 cm 틀리게 갱신함)
+                if hasattr(self, 'gm') and len(scan_pts):
+                    near = np.linalg.norm(scan_pts - np.array(lp[:2]), axis=1) < 6.0
+                    fit = self.gm.inlier_ratio(C.to_local(scan_pts[near], (lp[0], lp[1], 0.0)), (lp[0], lp[1], 0.0)) if np.any(near) else 0.0
+                    if fit < self.p('min_wall_fit'):
+                        self.diag['skip_pose'] = self.diag.get('skip_pose', 0) + 1
+                        return
                 scan_pts = scan_pts[self._not_wall(scan_pts)] if len(scan_pts) else scan_pts
                 legs_l = legs_l[self._not_wall(legs_l)] if len(legs_l) else legs_l
                 src.append('lidar')

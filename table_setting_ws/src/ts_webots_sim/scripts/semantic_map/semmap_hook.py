@@ -17,6 +17,7 @@ import json
 import math
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -151,6 +152,14 @@ def _drive_to_wrapper(orig, L, log):
             if n:
                 Ts[n] = ST['T'].get(n)
         r = yield from orig(goals, what, tol)
+        if r.get('status') == 'timeout' and not ST.get('retried_' + what):
+            # 실행기 주행이 끝점 몇 cm 앞에서 아주 느린 속도로 멈춰 시간 초과가 나는 일이 있었다 (무거운 PC, 막힘 없음) -> 지금 자리에서 한 번 더 계획
+            G = ST.get('G') or {}
+            ST['retried_' + what] = True
+            log('[물체 지도] 주행 시간 초과 (막힘 %s) -> 지금 자리에서 한 번 더' % L.blocked(G['limo_pose'](), 0.0))
+            r2 = yield from orig(goals, what + ' (시간 초과 뒤 다시)', tol)
+            r2['t_move'] += r['t_move'] + r['t_park']
+            r = r2
         if r.get('status') not in ('ok', 'tolerance') or r.get('goal') is None:
             G = ST.get('G') or {}
             if 'gt_pose' in G:
@@ -279,18 +288,23 @@ def startup(sup, cmd, limo_pose, log, wait):
     from std_msgs.msg import String
     _wrap_drive_to()
     t0 = sup.getTime()
+    t_w = sup.getTime()
+    while ST['node'].get_clock().now().nanoseconds == 0 and sup.getTime() - t_w < 30.0:   # /clock 이 아직 안 왔으면 기다림
+        yield
+    t0 = sup.getTime()
     ck = ST['node'].get_clock().now().nanoseconds * 1e-9
     if abs(ck - t0) > 2.0:     # Ros2Supervisor 가 다른 Webots 에 붙으면 남의 /clock 이 나온다 (무거울 때 봄)
         log('[물체 지도] /clock %.1f s 와 Webots %.1f s 가 다름 -> 중단 (다시 띄울 것)' % (ck, t0))
         ST['abort'] = 'clock mismatch'
         return
+    w0 = time.time()
     log('[물체 지도] 위치 찾기 시작 (제자리 돌며 라이다를 벽 지도에 맞춤)')
     ST['pub_start'].publish(String(data=os.environ.get('SEMMAP_LOC_METHOD', 'scan')))
     while True:
         s = ST['loc']
         if s and s.get('t_start', -1) >= t0 - 0.5 and s.get('state') in ('converged', 'failed'):
             break
-        if sup.getTime() - t0 > 180:
+        if sup.getTime() - t0 > 180 and time.time() - w0 > 180:    # 시뮬·벽시계 둘 다 (계산 중 fast 모드 시뮬 시간이 빨리 흐름)
             s = {'state': 'timeout'}
             break
         yield

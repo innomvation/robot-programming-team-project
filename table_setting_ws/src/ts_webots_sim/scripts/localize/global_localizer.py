@@ -89,15 +89,18 @@ class GlobalLocalizer(Node):
         self.amcl_pose = None
         self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose', self._on_amcl, 10)
         self.particles = None
-        try:
-            from nav2_msgs.msg import ParticleCloud
-            self.create_subscription(ParticleCloud, '/particle_cloud', self._on_particles, qos_profile_sensor_data)
-        except ImportError:
-            pass
+        self.pc_sub = None      # 입자 구름은 크다 -> 위치 찾는 동안만 구독 (늘 받으면 파이썬 노드가 바빠져 스캔 맞추기가 늦어짐)
         self.reinit = self.create_client(Empty, '/reinitialize_global_localization')
         self.create_subscription(String, '/localize/start', lambda m: self.start(m.data or 'scan'), 10)
         self.state = {'state': 'idle'}
         self.busy = False
+        # 지켜보기: 수렴한 뒤 지금 스캔이 벽에 안 맞으면(멈춰 있을 때 3 s 연속 0.5 미만) 움직이지 않고 그 자리 스캔으로 다시 맞춘다.
+        # (11/18 시나리오 11번 중 1번, 식탁 옆에서 AMCL 이 44 cm 틀린 자리로 옮겨 감. 돌기는 식탁·식기함 옆에서 위험하므로 안 함)
+        P('watch', True)
+        P('watch_inlier', 0.5)
+        self.watch_low = 0
+        self.watch_prev = None   # (odom 자세) 1 s 전 -> 멈춤 판단 (odom 토픽 구독 대신 TF, 메시지 처리 부담 줄임)
+        self.create_timer(1.0, self._watch)
         self._publish_state()
         if self.p('autostart'):
             self.create_timer(1.0, self._autostart_once)
@@ -195,12 +198,20 @@ class GlobalLocalizer(Node):
         threading.Thread(target=self._run, args=(method,), daemon=True).start()
 
     def _set(self, **kw):
+        if 'state' in kw and kw['state'] != self.state.get('state'):
+            self.get_logger().info('상태 -> %s' % kw['state'])
         self.state.update(kw)
         self._publish_state()
 
     def _run(self, method):
         t0 = self.now()
+        self.w0 = __import__('time').time()
         self.particles = None
+        try:
+            from nav2_msgs.msg import ParticleCloud
+            self.pc_sub = self.create_subscription(ParticleCloud, '/particle_cloud', self._on_particles, qos_profile_sensor_data)
+        except ImportError:
+            pass
         self.state = {'state': 'spinning', 'method': method, 'attempt': 0, 't_start': t0}
         self._publish_state()
         ok = False
@@ -225,7 +236,10 @@ class GlobalLocalizer(Node):
         except Exception as e:  # noqa: BLE001
             self.get_logger().error('위치 찾기 오류: %r' % e)
         self.cmd(0, 0)
-        self._set(state='converged' if ok else 'failed', t_end=self.now(), duration=round(self.now() - t0, 2))
+        if self.pc_sub is not None:
+            self.destroy_subscription(self.pc_sub)
+            self.pc_sub = None
+        self._set(state='converged' if ok else 'failed', t_end=self.now(), duration=round(self.now() - t0, 2), wall=round(__import__('time').time() - self.w0, 2))
         self.get_logger().info('위치 찾기 %s (%.1f s): %s' % (self.state['state'], self.now() - t0, self.state.get('pose')))
         self.busy = False
 
@@ -288,7 +302,7 @@ class GlobalLocalizer(Node):
             self._set(info='점 부족 %d' % len(P))
             return False
         self._set(state='matching')
-        t = self.now()
+        tw = __import__('time').time()
         cands = self.matcher.search(P)
         objs = (self.objects or {}).get('objects')
         models = (self.objects or {}).get('models')
@@ -301,7 +315,7 @@ class GlobalLocalizer(Node):
         start_map = ch['pose']
         now_map = compose(start_map, compose(inverse(o0), o_now))
         self._set(state='verifying', match={'cands': info.get('pool'), 'ambiguous': info.get('ambiguous'), 'n_pts': int(len(P)),
-                                            'n_legs': int(len(Lm)), 'score': round(ch['score'], 3), 't_match': round(self.now() - t, 2),
+                                            'n_legs': int(len(Lm)), 'score': round(ch['score'], 3), 't_match_wall': round(__import__('time').time() - tw, 2),
                                             'have_objects': bool(objs)})
         self._initialpose(now_map, 0.03, math.radians(2.0))
         return self._verify()
@@ -397,6 +411,38 @@ class GlobalLocalizer(Node):
         sp, inl, pose = self._quality()
         self._set(spread=sp, inlier=inl, pose=pose, state='verifying')
         return sp is not None and sp[0] < self.p('conv_xy') and sp[1] < self.p('conv_yaw_deg') and inl >= self.p('conv_inlier')
+
+    # ---------------------------------------------------------------- 지켜보기 (잃어버림 -> 제자리 다시 맞추기)
+    def _watch(self):
+        if not self.p('watch') or self.busy or self.state.get('state') != 'converged' or self.scan is None:
+            return
+        o = self.lookup('odom', self.p('base_frame'))
+        prev, self.watch_prev = self.watch_prev, o
+        if o is None or prev is None or math.hypot(o[0] - prev[0], o[1] - prev[1]) > 0.01 or abs(C.wrap(o[2] - prev[2])) > 0.02:
+            self.watch_low = 0
+            return
+        pose = self.lookup('map', self.p('base_frame'))
+        if pose is None:
+            return
+        P = self.scan_points_base(self.scan)
+        P = P[np.linalg.norm(P, axis=1) < 6.0]
+        if len(P) < 30:
+            return
+        inl = self.matcher.inlier_ratio(P, pose)
+        self.watch_low = self.watch_low + 1 if inl < self.p('watch_inlier') else 0
+        if self.watch_low < 3:
+            return
+        self.watch_low = 0
+        cands = self.matcher.search(P, max_cands=12, keep=0.6)
+        near = [c for c in cands if math.hypot(c['pose'][0] - pose[0], c['pose'][1] - pose[1]) < 1.0]
+        if not near:
+            return
+        best = max(near, key=lambda c: c['inlier'])
+        if best['inlier'] > max(0.75, inl + 0.2):
+            self.get_logger().warn('위치 잃음 의심 (벽 맞음 %.2f) -> 그 자리 스캔으로 다시 맞춤 %s (맞음 %.2f)' % (inl, best['pose'], best['inlier']))
+            self._initialpose(best['pose'], 0.03, math.radians(2.0))
+            self.state['recovered'] = self.state.get('recovered', 0) + 1
+            self._publish_state()
 
     # ---------------------------------------------------------------- 실패하면 조금 움직이기
     def _move_a_bit(self):

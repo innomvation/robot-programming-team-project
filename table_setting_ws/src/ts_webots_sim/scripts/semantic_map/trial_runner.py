@@ -100,8 +100,9 @@ def write(rec):
 def localize(method, t_lim=150.0):
     """위치 찾기 한 번. 반환 (상태 dict, 걸린 시뮬 s)."""
     t0 = sup.getTime()
+    w0 = time.time()
     pub_start.publish(String(data=method))
-    while sup.getTime() - t0 < t_lim:
+    while sup.getTime() - t0 < t_lim or time.time() - w0 < 120:   # 스캔 맞추기 계산(벽시계 1~5 s) 동안 fast 모드 시뮬 시간이 많이 흐를 수 있음
         step()
         s = ST['loc']
         if s and s.get('t_start', -1) >= t0 - 0.5 and s.get('state') in ('converged', 'failed'):
@@ -258,6 +259,9 @@ def ready(t_wall=240.0):
                 node.count_publishers('/joint_states') > 0:
             # /clock 이 이 시뮬 시간과 맞는가 (Ros2Supervisor 가 다른 Webots 에 붙으면 남의 시계가 나옴 -> 다시 띄움)
             wait(1.0)
+            t_ck = time.time()
+            while node.get_clock().now().nanoseconds == 0 and time.time() - t_ck < 90:   # /clock 이 아직 안 옴 (Ros2Supervisor 가 늦게 붙음)
+                step()
             ck = node.get_clock().now().nanoseconds * 1e-9
             if abs(ck - sup.getTime()) > 2.0:
                 print('CLOCK MISMATCH ros %.1f vs webots %.1f -> 종료' % (ck, sup.getTime()), flush=True)
