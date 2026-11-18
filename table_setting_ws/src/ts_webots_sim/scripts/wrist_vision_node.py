@@ -8,6 +8,8 @@ look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick �
                              "src": "yolo"|"blob", "wait_motion": true, "timeout_s": 25}
         look   = (wait_motion 이면 팔이 움직였다 멈출 때까지 기다린 뒤) 한 장 찍어 특징을 찾고 servo 한 걸음 계산. reset = 새 자리에서 처음 볼 때
         detect = 지금 한 장에서 특징만
+        place  = 쥔 물건을 놓는다: {"side": "left"|"right", "x", "y" (LIMO base_link 기준 물건 가운데 m), "z_top": 0.162 (놓을 면 높이 m)}. pick 에 "mode": "carry" 를 주면
+                 되놓지 않고 쥔 채 든 기본 자세에서 끝나므로, 그다음에 place 를 보낸다.
         pick   = LIMO 혼자 끝까지: high 에서 보기 → 보정 (최대 max_looks 번) → 잡기 → 3 s 들기 → 정해진 자리에 되놓기 → 든 자세.
                  {"object": "plate", "preset": "plate_1", "tol_px": 25, "speed": 0.8, "fresh": false}. fresh = 지난번 잡힌 자세를 안 쓰고 처음부터. 이때만 노드가 /ts/arm/traj 로 팔 명령을 보낸다 (팔 데몬의 검사를 그대로 거친다).
                  결과: held (그리퍼 값으로 판단), looks (걸음마다 화면 오차), n_looks, grasp_s. 멈추려면 /ts/arm/stop.
@@ -232,7 +234,8 @@ class Vision(Node):
             return {'ok': False, 'why': '보기 %d 번 안에 화면이 안 맞음' % len(looks), 'looks': looks}
         gdx = round(t['dx_ok'] + u[0] - u0[0], 4); gj1 = round(t.get('dj1_ok', 0.0) + u[1] - u0[1], 4)
         self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'grasp dx %.4f dj1 %.4f' % (gdx, gj1), 'looks': looks, 't': time.time()}
-        gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, 'put', from_high=True); gr['speed_scale'] = float(req.get('speed', 0.8))
+        mode = 'carry' if req.get('mode') == 'carry' else 'put'      # carry = 되놓지 않고 쥔 채 든 기본 자세에서 끝 (그다음 place)
+        gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, mode, from_high=True); gr['speed_scale'] = float(req.get('speed', 0.8))
         self.traj_pub.publish(String(data=json.dumps(gr)))       # 앞 look 의 hold 창으로 들어가 그 자리에서 이어진다
         a = self.arm_wait(lambda a: (a.get('last_result') or {}).get('id') == gr['id'] and not a.get('busy'), 80, '잡기 끝')
         r = a['last_result']
@@ -242,8 +245,16 @@ class Vision(Node):
         held = None if g is None else bool(g > float(req.get('grip_held_min', -0.04)))   # 접시 11/18: 잡음 -0.022 ~ +0.015, 빈손 -0.058 ~ -0.075
         if held:
             json.dump({'u': u, 't': time.strftime('%F %T')}, open(mp, 'w'))
-        return {'ok': True, 'held': held, 'grip_pos': g, 'grasp_dx': gdx, 'grasp_dj1': gj1, 'looks': looks, 'n_looks': len(looks),
+        return {'ok': True, 'held': held, 'mode': mode, 'grip_pos': g, 'grasp_dx': gdx, 'grasp_dj1': gj1, 'looks': looks, 'n_looks': len(looks),
                 'grasp_s': r.get('total_s')}
+
+    def place(self, req):
+        """쥔 물건을 놓는다 (pick mode carry 다음). {"cmd": "place", "side": "left"|"right", "x", "y", "z_top": 0.162, "preset": "plate_1", "at": "center"|"tip", "speed": 0.5}"""
+        import visual_req as vr
+        tr = vr.place((req.get('id') or 'place') + '_place', req['side'], float(req['x']), float(req['y']), float(req.get('z_top', 0.162)),
+                      req.get('preset', 'plate_1'), float(req.get('radius', 0.07)), req.get('at', 'center'), float(req.get('speed', 0.5)))
+        r = self.arm_send(tr, 80)
+        return {'ok': True, 'placed': tr['place'], 'place_s': r.get('total_s'), 'grip_after': (self.arm or {}).get('g')}
 
     def save_teach(self, obj, src, req, tg):
         tp = self.teach_path(obj, src)
@@ -263,6 +274,8 @@ class Vision(Node):
             return {'ok': False, 'why': '모르는 물체 %r (%s)' % (obj, ', '.join(MODELS))}
         if cmd == 'pick':
             return self.pick(req, t0)
+        if cmd == 'place':
+            return self.place(req)
         if cmd == 'teach' and req.get('target'):      # 앞서 찍은 사진의 특징으로 기준을 기록 (지금 사진은 안 본다)
             return self.save_teach(obj, src, req, req['target'])
         img, moved = self.wait_still(t0, float(req.get('timeout_s', 25)), bool(req.get('wait_motion', cmd == 'look')))
