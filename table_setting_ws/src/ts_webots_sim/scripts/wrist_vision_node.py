@@ -47,8 +47,9 @@ import visual_align as va  # noqa: E402
 
 MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 학습 (메인 세션 보고: 접시 99~100 %, 숟가락 79 %, 젓가락 85 %)
     'plate': ('white_disposable_plate_wrist_1118.pt', 640),
-    'spoon': ('spoon_detector_wrist_1118.pt', 640),
-    'chopsticks': ('chopsticks_detector_wrist_1118.pt', 960),
+    # 숟가락·젓가락 방향 상자(OBB) 모델을 학습하면 파일 이름만 바꿔 넣는다 (WV_SPOON_MODEL·WV_CHOP_MODEL). 노드는 결과에 obb 가 있으면 방향을 읽는다
+    'spoon': (os.environ.get('WV_SPOON_MODEL', 'spoon_detector_wrist_1118.pt'), int(os.environ.get('WV_SPOON_IMGSZ', 640))),
+    'chopsticks': (os.environ.get('WV_CHOP_MODEL', 'chopsticks_detector_wrist_1118.pt'), int(os.environ.get('WV_CHOP_IMGSZ', 960))),
     'cup': (os.environ.get('WV_CUP_MODEL', 'cup_detector_wrist_1118.pt'), 960),
 }
 TEACH_DIR = os.environ.get('WV_TEACH_DIR', os.path.join(HERE, '..', 'config', 'visual_teach'))
@@ -278,7 +279,27 @@ class Vision(Node):
             self.model = None; torch.cuda.empty_cache()       # 메모리가 빠듯해 (Orin Nano 8 GB) 모델은 하나만 올린다
             self.model = YOLO(os.path.join(YOLO_DIR, 'models', path)); self.model_name = obj
         r = self.model.predict(img, imgsz=MODELS[obj][1], device=0, half=True, conf=0.25, verbose=False)[0]
-        boxes = [[round(float(v), 1) for v in b] + [round(float(c), 2)] for b, c in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy())]
+        return self.pick_box(r, obj, conf_min, near)
+
+    @staticmethod
+    def obb_angle(w, h, rot):
+        """OBB (가로 w, 세로 h, 회전 rot rad) 의 긴 축 방향을 (-π/2, π/2] 로. 숟가락·젓가락은 앞뒤가 같다고 보고 180° 를 같은 것으로 둔다."""
+        a = rot if w >= h else rot + math.pi / 2
+        while a > math.pi / 2:
+            a -= math.pi
+        while a <= -math.pi / 2:
+            a += math.pi
+        return a
+
+    def pick_box(self, r, obj, conf_min=None, near=None):
+        """YOLO 결과 하나에서 물체 특징을 고른다. 방향 상자(OBB) 모델이면 긴 축 각도 'angle' (rad, 화면 기준) 도 넣는다 (숟가락·젓가락 준비, 11/19)."""
+        obb = getattr(r, 'obb', None)
+        if obb is not None and len(obb):
+            xyxy, conf, xywhr = obb.xyxy.cpu().numpy(), obb.conf.cpu().numpy(), obb.xywhr.cpu().numpy()
+            boxes = [[round(float(v), 1) for v in b] + [round(float(c), 2), round(self.obb_angle(float(x[2]), float(x[3]), float(x[4])), 4)]
+                     for b, c, x in zip(xyxy, conf, xywhr)]
+        else:
+            boxes = [[round(float(v), 1) for v in b] + [round(float(c), 2)] for b, c in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy())]
         good = [b for b in boxes if b[4] >= (CONF_OBJ.get(obj, CONF_MIN) if conf_min is None else conf_min)]
         if not good:
             return None, boxes
@@ -286,7 +307,10 @@ class Vision(Node):
             b = max(good, key=lambda b: b[4])
         else:   # 같은 물체가 여럿 보이면 (컵 두 개) 기준 위치에 가까운 상자: 신뢰도가 높은 옆 컵을 고르는 일이 있었다 (11/18)
             b = min(good, key=lambda b: ((b[0] + b[2]) / 2 - near[0]) ** 2 + ((b[1] + b[3]) / 2 - near[1]) ** 2)
-        return {'x': b[0], 'y': round((b[1] + b[3]) / 2, 1), 'conf': b[4], 'box': b[:4], 'src': 'yolo'}, boxes
+        f = {'x': b[0], 'y': round((b[1] + b[3]) / 2, 1), 'conf': b[4], 'box': b[:4], 'src': 'yolo'}
+        if len(b) > 5:
+            f['angle'] = b[5]
+        return f, boxes
 
     def teach_path(self, key, src):
         """key = preset 이름 (plate_1 만 옛 이름 plate 를 쓴다). 물체가 놓인 자리마다 보는 자세·잡는 값이 달라 preset 마다 따로 기록한다."""
@@ -526,9 +550,15 @@ class Vision(Node):
             return None, None, '%s 가 안 보임 (상자 %s)' % (obj, boxes[:2])
         J = np.array([see['J']['dr'], see['J']['dj1']]).T
         e = np.array([see['target']['x'] - f['x'], see['target']['y'] - f['y']])
-        J_used = J @ np.array(used, float)          # 카메라를 used 만큼 옮겨서 보이는 차이를 빼고 계산
+        J_used = J @ np.array(used[:2], float)      # 카메라를 used 만큼 옮겨서 보이는 차이를 빼고 계산
         D = np.linalg.solve(J, e + J_used)
-        return [float(D[0]), float(D[1])], f, None
+        out = [float(D[0]), float(D[1])]
+        if see.get('angle') is not None and see.get('q5_gain') and f.get('angle') is not None:
+            # 방향 (OBB): 기준 때와 지금의 화면 각도 차이 × 손목 비율 (기준 잴 때 손목을 돌려 잰 값) = 손목을 돌릴 양.
+            # 앞뒤가 같은 물체라 차이는 (-π/2, π/2] 로 접는다
+            da = self.obb_angle(1.0, 0.0, f['angle'] - see['angle'])
+            out.append(float(see['q5_gain']) * da)
+        return out, f, None
 
     def taught_calib(self, req):
         """물체가 잡히는 자리에 있을 때: 보기 자세 look 에서 한 장 (기준 화면) → dj1 을 probe_j1 만큼, dr 을 probe_dr 만큼 옮긴 look 에서 한 장씩 → J. 자세 파일의 'see' 에 쓴다.
@@ -564,7 +594,28 @@ class Vision(Node):
         det = J['dr'][0] * J['dj1'][1] - J['dr'][1] * J['dj1'][0]
         if abs(det) < 1e5:
             return {'ok': False, 'why': 'J 가 이상함 (det %.0f): %s' % (det, J)}
-        T['see'] = dict(refs, target={'x': fs[0]['x'], 'y': fs[0]['y']}, J=J, t=time.strftime('%F %T'))
+        extra = {}
+        if fs[0].get('angle') is not None:
+            # 방향 상자 모델 (숟가락·젓가락): 손목을 probe_q5 만큼 돌려 화면 각도가 얼마나 변하는지 잰다. 카메라가 그리퍼에 붙어 같이 돌지만
+            # 그리퍼 축에서 49° 기울어 있어 1:1 이 아니다 → 잰 비율을 쓴다
+            pq5 = float(req.get('probe_q5', 0.3))
+            lq = vr._rot5(T['look'], pq5)
+            tr = vr._taught_req('%s_q5' % rid, [{'q': lq, 'tag': 'see_q5'}], T=T, hold_s=6.0)
+            self.send_chained(tr)
+            self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 30, '손목 돌린 보기 자세', rid=tr['id'])
+            self.arm_settle()
+            with self.lock:
+                img = self.frame.copy()
+            self.save('%s_q5.jpg' % rid, img)
+            f5, boxes = self.feature(obj, img, 'yolo', near=(fs[0]['x'], fs[0]['y']))
+            if f5 is None or f5.get('angle') is None:
+                return {'ok': False, 'why': '손목을 돌린 뒤 %s 방향을 못 읽음 (상자 %s)' % (obj, boxes[:2])}
+            da = self.obb_angle(1.0, 0.0, f5['angle'] - fs[0]['angle'])
+            if abs(da) < 0.05:
+                return {'ok': False, 'why': '손목을 %.2f rad 돌려도 화면 각도가 거의 안 변함 (%.3f rad)' % (pq5, da)}
+            # 물체가 화면에서 +a 만큼 돌아 보이면 손목을 -(a × 비율) ... 부호는 잰 값이 정한다: 손목 +pq5 → 화면 da 이므로 물체 각도 차 x 를 따라가려면 손목 -x·pq5/da
+            extra = {'angle': fs[0]['angle'], 'q5_gain': round(-pq5 / da, 4)}
+        T['see'] = dict(refs, target={'x': fs[0]['x'], 'y': fs[0]['y']}, J=J, t=time.strftime('%F %T'), **extra)
         json.dump(T, open(tp, 'w'), indent=1, ensure_ascii=False)
         return {'ok': True, 'see': T['see'], 'features': [{k: f[k] for k in ('x', 'y', 'conf')} for f in fs]}
 
@@ -673,16 +724,17 @@ class Vision(Node):
                 D, checks, why = self.taught_verify(T, D, rid, k)
                 if D is None:
                     return {'ok': False, 'held': False, 'why': why, 'tries': tries, 'checks': checks}
-                why_nf = vr.taught_feasible(T, D[0], D[1])           # 숫자 한계 대신 팔이 실제로 닿는지 (모든 물건 공통 규칙)
+                why_nf = vr.taught_feasible(T, D[0], D[1], dq5=D[2] if len(D) > 2 else 0.0)   # 숫자 한계 대신 팔이 실제로 닿는지 (모든 물건 공통 규칙)
                 if why_nf:
                     return {'ok': False, 'held': False, 'why': '팔이 닿지 않음: %s' % why_nf, 'tries': tries, 'need_move': vr.need_move_q(T['grasp'], D[0], D[1])}
                 dr, dj1 = D[0] + (0.0 if k == 0 else dr * 0), D[1]
+                dq5 = D[2] if len(D) > 2 else 0.0
             if not use_see:
                 why_nf = vr.taught_feasible(T, dr, dj1)
                 if why_nf:
                     tries.append({'dr': dr, 'dj1': dj1, 'skipped': why_nf[:80]}); continue
             ap = vr.taught_approach('%s_a%d' % (rid, k), T, dr, dj1, start_q=None if from_pre else list(self.arm['q']), from_pre=from_pre,
-                                    speed=float(req.get('speed', 0.4)))
+                                    speed=float(req.get('speed', 0.4)), dq5=dq5 if use_see else 0.0)
             gq = ap['waypoints'][-1]['q']
             if from_pre:
                 self.send_chained(ap)

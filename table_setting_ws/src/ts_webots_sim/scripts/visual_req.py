@@ -296,11 +296,11 @@ def plan_chain(reqs, q_from, g_from=0.55):
     return None
 
 
-def taught_feasible(T, dr, dj1, mode='put'):
+def taught_feasible(T, dr, dj1, mode='put', dq5=0.0):
     """손으로 가르친 자세 물건 (taught): pre 에서 (dr, dj1) 로 내려가 쥐고 → 들기 (또는 물러나기) 가 검사를 통과하나. 통과면 None."""
     try:
-        pre = shift_pose(T['pre'], 0.0, dj1)
-        ap = taught_approach('chk', T, dr, dj1, from_pre=True); gq = ap['waypoints'][-1]['q']
+        pre = _rot5(shift_pose(T['pre'], 0.0, dj1), dq5)
+        ap = taught_approach('chk', T, dr, dj1, from_pre=True, dq5=dq5); gq = ap['waypoints'][-1]['q']
     except Exception as e:
         return str(e)[:160]
     return plan_chain([ap, taught_lift('chk2', T, gq, dj1)], pre, float(T.get('open_g', 0.55))) or plan_chain([taught_retreat('chk3', T, gq, dj1)], gq, -0.06)
@@ -354,19 +354,25 @@ def _taught_req(rid, wps, end='hold', hold_s=3.0, chain=True, speed=0.4, T=None)
     return req
 
 
-def taught_approach(rid, T, dr=0.0, dj1=0.0, start_q=None, from_pre=False, speed=0.4):
+def _rot5(q, dq5):
+    """손목 굴림(joint5)만 dq5 더한 자세 (숟가락·젓가락 방향 맞추기, OBB)."""
+    q = list(q); q[4] = round(q[4] + dq5, 4)
+    return q
+
+
+def taught_approach(rid, T, dr=0.0, dj1=0.0, start_q=None, from_pre=False, speed=0.4, dq5=0.0):
     """(지금 자세 →) 운반 자세 → 그 모양으로 pre 쪽까지 회전 → pre → down (1.5 s 멈춤: 처짐이 멎게) → grasp 에서 쥐기 → 3 s 기다림 (그 안에 다음을 이어 보냄).
     사람이 보여 준 순서 그대로 움직인다 ('팔꿈치 먼저' 규칙은 쓰지 않음: 그 규칙 때문에 팔꿈치가 먼저 펴져 그리퍼가 컵 위로 나갔다, 11/18).
-    dr, dj1 = 다시 잡을 때 down·grasp 를 옮기는 양."""
-    og = float(T.get('open_g', 0.55)); carry, pre = T['carry'], shift_pose(T['pre'], 0.0, dj1)
+    dr, dj1 = 다시 잡을 때 down·grasp 를 옮기는 양. dq5 = 물체 방향에 맞춰 손목을 돌리는 양 (pre 에서 이미 돌려 둔다 → 공중에서 돌고 내려간다)."""
+    og = float(T.get('open_g', 0.55)); carry, pre = T['carry'], _rot5(shift_pose(T['pre'], 0.0, dj1), dq5)
     wps = []
     if not from_pre:
         if start_q is not None:
             wps.append({'q': start_q})
         wps += [{'q': carry, 'blend': BLEND}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]], 'blend': BLEND}]
     # 빈손: pre 로 가는 동안 그리퍼를 연다 (g_move)
-    wps += [{'q': pre, 'tag': 'pre', 'g': og, 'g_move': True}, {'q': shift_pose(T['down'], dr, dj1), 'tag': 'down', 't': 3.0, 'wait': 1.5},
-            {'q': shift_pose(T['grasp'], dr, dj1), 'tag': 'grasp', 't': 1.0, 'g': -0.14, 'grip_t': 1.2}]
+    wps += [{'q': pre, 'tag': 'pre', 'g': og, 'g_move': True}, {'q': _rot5(shift_pose(T['down'], dr, dj1), dq5), 'tag': 'down', 't': 3.0, 'wait': 1.5},
+            {'q': _rot5(shift_pose(T['grasp'], dr, dj1), dq5), 'tag': 'grasp', 't': 1.0, 'g': -0.14, 'grip_t': 1.2}]
     return _taught_req(rid, wps, speed=speed, T=T)
 
 
@@ -388,7 +394,7 @@ def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
     예전에는 첫 점이 쥐는 자세(grasp_q)라, 빗나간 손이 컵을 눌러 밀려 있으면 팔이 먼저 그 자리로 되돌아가려 해 더 눌렀고
     '도착' 이 안 나 멈췄다 (11/18 21:58: joint2 0.063). 그래서 허용 오차를 넓혀 덮었는데, 이제 접촉을 먼저 풀어 기본 허용 오차를 쓴다.
     grasp_q 는 올라가는 길의 중간 점을 나누는 기준으로만 쓴다 (팔은 그 자리로 되돌아가지 않고, 지금 실제 자세에서 연다)."""
-    up = subdivide([{'q': [float(v) for v in grasp_q]}, {'q': shift_pose(T['pre'], 0.0, dj1), 'tag': 'pre', 't': 3.0}])[1:]
+    up = subdivide([{'q': [float(v) for v in grasp_q]}, {'q': _rot5(shift_pose(T['pre'], 0.0, dj1), float(grasp_q[4]) - float(T['grasp'][4])), 'tag': 'pre', 't': 3.0}])[1:]
     if len(up) > 1:                       # 사람이 준 3 s 는 마지막 구간에만 있던 것 → 나눈 길 전체에 고르게 (자동 시간)
         up[-1] = {k: v for k, v in up[-1].items() if k != 't'}
     return _taught_req(rid, [{'g': float(T.get('open_g', 0.55)), 'grip_t': 0.8, 'tag': 'release'}] + up, speed=speed, T=T, hold_s=6.0)
@@ -396,7 +402,7 @@ def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
 
 def taught_lift(rid, T, grasp_q, dj1=0.0, speed=0.4):
     """잡았을 때: 쥔 채 pre 로 올라가 → 운반 모양으로 → 운반 자세 (end fold 가 아니라 운반 자세에서 끝: hold 0 뒤 데몬 접기)."""
-    pre, carry = shift_pose(T['pre'], 0.0, dj1), T['carry']
+    pre, carry = _rot5(shift_pose(T['pre'], 0.0, dj1), float(grasp_q[4]) - float(T['grasp'][4])), T['carry']   # 쥘 때 돌린 손목은 그대로 들어 올린다
     wps = [{'q': grasp_q}, {'q': pre, 'tag': 'lift', 't': 3.0, 'check': True}, {'q': [pre[0]] + list(carry[1:4]) + [pre[4]], 'blend': BLEND}, {'q': carry, 'tag': 'carry'}]
     return _taught_req(rid, wps, end='fold', speed=speed, T=T)
 
