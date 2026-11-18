@@ -265,6 +265,8 @@ class FurnitureLocalizer(Node):
             P, sensor, last = self._spin_collect()
             self._set(state='matching')
             dets = F.detect_rects(P, sensor, models, pts_all=self.spin_all, sensors_all=self.spin_all_sensors) if len(P) >= 30 else []
+            # 가구는 4 x 5 m 구역 안이고 로봇도 그 안·둘레를 다닌다 -> 5 m 넘게 떨어진 직사각형은 구역 밖 것(책상·사람 자국 등)으로 버림
+            dets = [d for d in dets if math.hypot(d[1][0] - sensor[0], d[1][1] - sensor[1]) < 5.0]
             if os.environ.get('SEMMAP_FLOC_DUMP'):
                 np.savez(os.path.join(os.environ['SEMMAP_FLOC_DUMP'], 'disc_%d.npz' % attempt), P=P, sensor=sensor, all=self.spin_all,
                          all_sensors=self.spin_all_sensors, models=json.dumps(models))

@@ -376,7 +376,7 @@ def startup(sup, cmd, limo_pose, log, wait):
         ST['abort'] = 'clock mismatch'
         return
     w0 = time.time()
-    log('[물체 지도] 위치 찾기 시작 (제자리 돌며 라이다를 벽 지도에 맞춤)')
+    log('[물체 지도] 위치 찾기 시작 (제자리 돌며 라이다로 %s)' % ('가구(식기함·식탁 치마)를 찾음' if os.environ.get('SEMMAP_BACKEND') == 'furniture' else '벽 지도에 맞춤'))
     ST['pub_start'].publish(String(data=os.environ.get('SEMMAP_LOC_METHOD', 'scan')))
     t_pub = sup.getTime()
     while True:
@@ -386,7 +386,10 @@ def startup(sup, cmd, limo_pose, log, wait):
         if (not s or s.get('state') == 'idle') and sup.getTime() - t_pub > 3.0:   # 위치 찾기 노드가 늦게 켜져 시작 명령을 놓친 경우 다시
             ST['pub_start'].publish(String(data=os.environ.get('SEMMAP_LOC_METHOD', 'scan')))
             t_pub = sup.getTime()
-        if sup.getTime() - t0 > 180 and time.time() - w0 > 180:    # 시뮬·벽시계 둘 다 (계산 중 fast 모드 시뮬 시간이 빨리 흐름)
+        # 안전 시간: 벽 지도(AMCL)는 180 s. 가구 찾기는 한 바퀴(약 25 s) + 계산 + 옮기기를 최대 7 번 하므로 그 횟수에 맞춰 420 s
+        # (위치 노드가 스스로 횟수를 다 쓰면 failed 로 먼저 끝난다. 이것은 노드가 멈췄을 때만 걸리는 안전장치)
+        lim = 420 if os.environ.get('SEMMAP_DISCOVER') == '1' else 180
+        if sup.getTime() - t0 > lim and time.time() - w0 > lim:    # 시뮬·벽시계 둘 다 (계산 중 fast 모드 시뮬 시간이 빨리 흐름)
             s = {'state': 'timeout'}
             break
         yield
