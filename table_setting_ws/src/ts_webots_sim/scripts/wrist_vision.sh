@@ -13,6 +13,7 @@ case "${1:-status}" in
     set +u
     source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash
     export FASTDDS_BUILTIN_TRANSPORTS=UDPv4 RMW_IMPLEMENTATION=${RB_RMW:-rmw_fastrtps_cpp} ROS_DOMAIN_ID=${RB_DOMAIN:-0}
+    export ROS_AUTOMATIC_DISCOVERY_RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}   # 이 컴퓨터 안의 노드만 (limo_boot.sh 머리말, 11/19 Jazzy 이전)
     echo "===== $(date '+%F %T') start" >> "$LOGF"
     setsid nohup ${WV_PYTHON:-/opt/venv/bin/python} -u "$HERE/wrist_vision_node.py" < /dev/null >> "$LOGF" 2>&1 &
     echo $! > "$PIDF"

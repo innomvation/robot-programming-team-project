@@ -40,6 +40,7 @@ import numpy as np  # noqa: E402
 import rclpy  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
+from sensor_msgs.msg import CompressedImage  # noqa: E402
 
 import visual_align as va  # noqa: E402
 
@@ -66,6 +67,9 @@ class Vision(Node):
         self.create_subscription(String, '/ts/arm/vision_req', self.on_req, 10)
         self.create_timer(0.2, self.repub)
         self.traj_pub = self.create_publisher(String, '/ts/arm/traj', 10)       # pick 때만 쓴다 (데몬의 검사를 거치는 입구)
+        # 저장한 손목 사진을 같은 이름으로 토픽에도 낸다 (header.frame_id = 파일 이름). 실행기(ts_apps 컨테이너)는 docker cp 를 못 쓰고,
+        # 이 컨테이너(ROBOTIS physical_ai_server)에 공유 폴더를 붙이려면 컨테이너를 새로 만들어야 해서, Jazzy 한 그래프 위의 토픽으로 넘긴다 (11/19).
+        self.photo_pub = self.create_publisher(CompressedImage, '/ts/arm/wrist_photo', 20)
         self.create_subscription(String, '/ts/arm/status', self.on_arm, 10)
         self.arm = None; self.arm_t = 0.0
         self.create_subscription(String, '/ts/arm/result', self.on_result, 10)
@@ -126,6 +130,19 @@ class Vision(Node):
                     self.results.pop(next(iter(self.results)))
         except ValueError:
             pass
+
+    def save(self, fname, img):
+        """손목 사진을 OUT_DIR/fname 에 쓰고 /ts/arm/wrist_photo 로도 낸다 (실행기가 받아 로그에 저장)."""
+        cv2.imwrite(os.path.join(OUT_DIR, fname), img)
+        try:
+            ok, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            if ok:
+                m = CompressedImage(format='jpeg', data=buf.tobytes())
+                m.header.stamp = self.get_clock().now().to_msg()
+                m.header.frame_id = fname
+                self.photo_pub.publish(m)
+        except Exception as e:      # 사진 내기가 실패해도 집기는 계속
+            self.get_logger().warn('손목 사진 토픽 실패 %s: %r' % (fname, e))
 
     def repub(self):
         self.pub.publish(String(data=json.dumps(self.last, ensure_ascii=False)))
@@ -265,7 +282,7 @@ class Vision(Node):
                 img = None if self.frame is None else self.frame.copy()
             f, boxes = self.feature(obj, img, 'yolo', conf_min=CONF_SEARCH, near=(t['target']['x'], t['target']['y']))
             f = self.refs(f, t)
-            cv2.imwrite(os.path.join(OUT_DIR, '%s_look%d.jpg' % (rid, it)), img)
+            self.save('%s_look%d.jpg' % (rid, it), img)
             if f is None:
                 # 적극 찾기: 이 자세에서 안 보이면 시작 자세 둘레를 훑는다 (11/18 리드: "안 보이면 적극적으로 찾아라"). 그 자리에서 조금 옮기는 것이라 왕복은 없다.
                 looks.append({'u': [round(v, 4) for v in u], 'found': False, 'boxes': boxes[:2]})
@@ -339,7 +356,7 @@ class Vision(Node):
                 img = self.frame.copy()
             f, boxes = self.feature(obj, img, 'yolo', near=(t['target']['x'], t['target']['y']))
             f = self.refs(f, t)
-            cv2.imwrite(os.path.join(OUT_DIR, '%s_see%d.jpg' % (rid, k)), img)
+            self.save('%s_see%d.jpg' % (rid, k), img)
             if f is None:
                 return {'ok': False, 'why': '%s 가 기억한 자리 근처에 안 보임 → 잡지 않음' % obj, 'tries': tries, 'boxes': boxes[:3]}
             e = np.array([t['target']['x'] - f['x'], t['target']['y'] - f['y']])
@@ -370,7 +387,7 @@ class Vision(Node):
                     with self.lock:
                         im2 = None if self.frame is None else self.frame.copy()
                     if im2 is not None:
-                        cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_%s.jpg' % (rid, k, name)), im2)
+                        self.save('%s_%d_%s.jpg' % (rid, k, name), im2)
             except RuntimeError:
                 pass
             self.arm_wait(lambda a: gr['id'] in self.results and not a.get('busy'), 110, '잡기 끝', rid=gr['id'])
@@ -443,7 +460,7 @@ class Vision(Node):
             self.arm_settle()
             with self.lock:
                 img = self.frame.copy()
-            cv2.imwrite(os.path.join(OUT_DIR, '%s_%d.jpg' % (rid, k)), img)
+            self.save('%s_%d.jpg' % (rid, k), img)
             f, boxes = self.feature(obj, img, 'yolo', near=None if not fs else (fs[0]['x'], fs[0]['y']))
             f = self.refs(f, refs)
             if f is None:
@@ -518,7 +535,7 @@ class Vision(Node):
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
             if img is not None:
-                cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_grasp.jpg' % (rid, k)), img)
+                self.save('%s_%d_grasp.jpg' % (rid, k), img)
             held = None if gmin is None or g is None else bool(g > float(gmin))
             rec = {'dr': round(dr, 4), 'dj1': round(dj1, 4), 'grip': None if g is None else round(g, 3), 'held': held, 'seen': use_see}; tries.append(rec); used = [0.0, dj1]
             self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d 판단: %s' % (k, '잡음' if held else '못 잡음'), 'tries': tries, 't': time.time()}
@@ -538,7 +555,7 @@ class Vision(Node):
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
             if img is not None:
-                cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_pre.jpg' % (rid, k)), img)
+                self.save('%s_%d_pre.jpg' % (rid, k), img)
             from_pre = True
         return {'ok': False, 'held': False, 'n_tries': len(tries), 'tries': tries, 'why': '%d 번 다 못 잡음 → pre 에서 멈춘 뒤 스스로 접음' % len(tries)}
 
@@ -579,7 +596,7 @@ class Vision(Node):
             with self.lock:
                 img = self.frame.copy()
             f, boxes = self.feature(obj, img, 'yolo', near=near if it == 0 else (fs[0]['box'][0] / 2 + fs[0]['box'][2] / 2, fs[0]['box'][1] / 2 + fs[0]['box'][3] / 2))
-            cv2.imwrite(os.path.join(OUT_DIR, '%s_look%d.jpg' % (rid, it)), img)
+            self.save('%s_look%d.jpg' % (rid, it), img)
             if f is None:
                 return {'ok': False, 'why': '%s 를 못 찾음 (보기 %d, 상자 %s)' % (obj, it, boxes[:2])}
             fs.append(self.refs(f, t))
@@ -610,7 +627,7 @@ class Vision(Node):
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
             if img is not None:
-                cv2.imwrite(os.path.join(OUT_DIR, '%s_%s.jpg' % (rid, name)), img); shots.append('%s_%s.jpg' % (rid, name))
+                self.save('%s_%s.jpg' % (rid, name), img); shots.append('%s_%s.jpg' % (rid, name))
         self.arm_wait(lambda a: gr['id'] in self.results and not a.get('busy'), 110, '잡기 끝', rid=gr['id'])
         r = self.results[gr['id']]; g = r.get('grip_pos')
         gmin = req.get('grip_held_min', {'plate': -0.04, 'cup': 0.30}.get(obj))
@@ -667,7 +684,7 @@ class Vision(Node):
             cv2.rectangle(im, (int(b[0]), int(b[1])), (int(b[2]), int(b[3])), (0, 255, 255), 2)
         if f:
             cv2.circle(im, (int(f['x']), int(f['y'])), 6, (0, 0, 255), -1)
-        cv2.imwrite(os.path.join(OUT_DIR, 'last.jpg'), im); cv2.imwrite(os.path.join(OUT_DIR, '%s.jpg' % (req.get('id') or 'last')), im)
+        cv2.imwrite(os.path.join(OUT_DIR, 'last.jpg'), im); self.save('%s.jpg' % (req.get('id') or 'last'), im)
         out = {'ok': f is not None, 'feature': f, 'boxes': boxes[:5], 'moved': moved, 'infer_ms': infer_ms, 'src': src}
         if req.get('both'):                     # 같은 사진에서 다른 방법의 특징도 (blob 으로 맞춘 자리에서 YOLO 기준을 기록할 때)
             out['feature_other'] = self.feature(obj, img, 'blob' if src == 'yolo' else 'yolo')[0]

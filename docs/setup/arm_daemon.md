@@ -649,3 +649,19 @@ traj 웨이포인트에 두 가지 표시를 새로 쓸 수 있다 (`arm_traj.pl
 | `cam_still.py` | 찍은 것 중 멈춘 장면만 골라 냄 | 같은 곳 |
 
 데몬 소켓 포트는 `ARMD_PORT` (기본 47800) 이다. `deploy_wrist_vision.sh` 가 `scripts/` 를 통째로 올리므로 이 도구들도 컨테이너 `/root/ts_vision/scripts/limo_tools/` 에 같이 올라간다.
+
+### 9-16. Jazzy 이전에 맞춘 것 (11/19, 메인 세션 요청, 실물 확인 전)
+메인 세션의 절차서는 `feature/limo-jazzy-port` 의 `docs/setup/limo_jazzy_port.md` 9절이다.
+1. **발견 범위 LOCALHOST**: 팔 쪽 ROS 노드(팔 드라이버, 데몬, rb9092, 손목 노드)는 이 컴퓨터 안의 노드만 찾는다. 그래서 같은 와이파이의 다른 ROS(도메인 0)가 `/ts/arm/*` 를 보지 못한다.
+   - `limo_boot.sh` 가 `docker exec -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` 로 켠다. 데몬은 드라이버의 환경을 복사하므로 따라간다.
+   - 손으로 다시 켤 때를 위해 `rb9092.sh`·`wrist_vision.sh` 도 기본값을 LOCALHOST 로 둔다.
+   - 도메인 0, Fast DDS, UDPv4 는 그대로다. 메인 세션 시험에 따르면 같은 컴퓨터 안에서는 범위가 달라도 서로 보인다.
+   - 데스크탑과 ROS MCP 는 rosbridge 9092 (TCP) 로 붙으므로 영향이 없다. 반면 데스크탑에서 DDS 로 팔 토픽을 바로 보던 방식은 이제 안 된다.
+   - 되돌리기: `TS_DISCOVERY=SUBNET bash ~/ts_sim/scripts/limo_boot.sh` (이미 켜진 것은 껐다 켜야 함).
+2. **센서·앱 컨테이너 켜기**: `limo_boot.sh` 끝에서 `~/limo_jazzy/docker/limo_jazzy.sh boot` 를 부른다 (파일이 있을 때만).
+   - 팔이 일부 안 켜져도 이 단계는 한다. 반면 `~/ts_noauto` 가 있으면 둘 다 건너뛴다.
+   - 실행기(바퀴)는 자동으로 켜지 않는다 (`boot` 의 규칙).
+3. **손목 사진 넘기기**: 손목 노드는 사진을 저장할 때마다 같은 이름으로 `/ts/arm/wrist_photo` 토픽(`sensor_msgs/CompressedImage`, jpeg)에도 낸다. `header.frame_id` 가 파일 이름(`<id>_<번호>_grasp.jpg` 등)이다.
+   - 이렇게 한 이유: 실행기 컨테이너(ts_apps)에는 docker 가 없어 `docker cp` 가 안 된다. 그렇다고 공유 폴더를 쓰려면 ROBOTIS 컨테이너(physical_ai_server)를 새로 만들어 폴더를 붙여야 한다. 반면 Jazzy 이전 뒤에는 모두 한 ROS 그래프라, 토픽이면 컨테이너를 건드리지 않아도 된다.
+   - 실행기 쪽 할 일 (demo 브랜치 담당): `wrist_files()` 가 폴더 대신 이 토픽을 구독해 `rid` 로 시작하는 `frame_id` 를 로그 폴더에 쓴다.
+   - 파일 저장(`WV_OUT_DIR`, 기본 `/tmp/ts_vision`)은 그대로 둔다. 그래서 physical_ai_server 에 이미 호스트 폴더가 붙어 있으면(`docker inspect physical_ai_server` 의 Mounts, 확인 필요) `WV_OUT_DIR` 을 그쪽으로 돌리는 방법도 쓸 수 있다.

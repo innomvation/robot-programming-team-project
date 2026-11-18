@@ -21,6 +21,7 @@ case "${1:-status}" in
     set +u
     source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash
     export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
+    export ROS_AUTOMATIC_DISCOVERY_RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}   # 이 컴퓨터 안의 노드만 (limo_boot.sh 머리말, 11/19 Jazzy 이전)
     export RMW_IMPLEMENTATION=${RB_RMW:-${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}} ROS_DOMAIN_ID=${RB_DOMAIN:-${ROS_DOMAIN_ID:-0}}
     echo "===== $(date '+%F %T') start port $PORT RMW=$RMW_IMPLEMENTATION DOMAIN=$ROS_DOMAIN_ID" >> "$LOGF"
     # launch 인자로 주면 topics_glob 이 배열로 바뀌어 rosbridge 가 죽는다 (11/18, STRING 이어야 함) -> 문자열 값으로 params 파일
