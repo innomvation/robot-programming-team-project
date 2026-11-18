@@ -32,8 +32,9 @@ def subdivide(wps, max_step=1.0):
     11/18 실물: carry 의 high → rot 에서 joint2 가 1.44 rad 라 거부됐다 (dx 가 크면 high 자세가 많이 뻗는다)."""
     out = []
     for w in wps:
-        if out:
-            a, b = out[-1]['q'], w['q']
+        prev = next((o for o in reversed(out) if 'q' in o), None)
+        if prev is not None and 'q' in w:
+            a, b = prev['q'], w['q']
             n = int(max(abs(x - y) for x, y in zip(a, b)) / max_step) + 1
             for k in range(1, n):
                 out.append({'q': [round(x + (y - x) * k / n, 4) for x, y in zip(a, b)], 'tag': '%s_sub%d' % (w.get('tag') or 'wp', k)})
@@ -50,8 +51,9 @@ def elbow_first(wps, min_dq2=0.3, eps=0.02, lead=0.3, tail=0.85):
     어깨가 중간 점들을 같은 방향으로 지나가게 하면 궤적(arm_traj.Smooth)이 그 점에서 멈추지 않고 이어 간다 → 순서는 지키면서 연속으로 움직인다."""
     out = []
     for w in wps:
-        if out:
-            a, b = out[-1]['q'], w['q']
+        prev = next((o for o in reversed(out) if 'q' in o), None)
+        if prev is not None and 'q' in w:
+            a, b = prev['q'], w['q']
             if abs(b[1] - a[1]) > min_dq2:
                 up = min(a[2], b[2])
                 mix = lambda f: [x + (y - x) * f for x, y in zip(a, b)]  # noqa: E731
@@ -341,7 +343,10 @@ def shift_pose(q, dr=0.0, dj1=0.0, q4min=-1.80):
 def _taught_req(rid, wps, end='hold', hold_s=3.0, chain=True, speed=0.4, T=None):
     out = []
     for w in wps:
-        o = dict(w); o['q'] = [round(float(v), 4) for v in w['q']]; out.append(o)
+        o = dict(w)
+        if 'q' in w:
+            o['q'] = [round(float(v), 4) for v in w['q']]
+        out.append(o)
     req = {'id': rid, 'waypoints': subdivide(out), 'speed_scale': speed, 'end': end, 'object': (T or {}).get('object', 'cup'),
            'tol': [0.06, 0.06, 0.06, 0.18, 0.08], 'timeout_s': 110, 'body_margin': float((T or {}).get('body_margin', 0.015))}
     if end == 'hold':
@@ -378,10 +383,15 @@ def taught_look(rid, T, look_q, start_q=None, speed=0.4):
 
 
 def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
-    """못 잡았을 때: 그 자리에서 그리퍼를 열고 pre 로 올라가 3 s 기다림 (그 안에 다시 잡기를 이어 보냄, 안 오면 데몬이 스스로 접는다)."""
-    r = _taught_req(rid, [{'q': grasp_q, 'g': float(T.get('open_g', 0.55)), 'grip_t': 0.8}, {'q': shift_pose(T['pre'], 0.0, dj1), 'tag': 'pre', 't': 3.0}], speed=speed, T=T, hold_s=6.0)
-    r['tol'] = [0.12, 0.15, 0.12, 0.2, 0.15]   # 빗나간 손이 컵·판을 누르고 있으면 쥐는 자세에 '도착' 이 안 나 물러나기가 멈췄다 (11/18 21:58: joint2 0.063) → 물러날 때는 넓게
-    return r
+    """못 잡았을 때 두 단계로 물러난다 (임시책 A3 근본 해결, 11/19): ① 팔은 그대로 둔 채 그리퍼만 열어 컵·판과의 접촉을 푼다
+    ② 그다음 pre 로 올라가 6 s 기다림 (그 안에 다시 잡기를 이어 보냄, 안 오면 데몬이 스스로 접는다).
+    예전에는 첫 점이 쥐는 자세(grasp_q)라, 빗나간 손이 컵을 눌러 밀려 있으면 팔이 먼저 그 자리로 되돌아가려 해 더 눌렀고
+    '도착' 이 안 나 멈췄다 (11/18 21:58: joint2 0.063). 그래서 허용 오차를 넓혀 덮었는데, 이제 접촉을 먼저 풀어 기본 허용 오차를 쓴다.
+    grasp_q 는 올라가는 길의 중간 점을 나누는 기준으로만 쓴다 (팔은 그 자리로 되돌아가지 않고, 지금 실제 자세에서 연다)."""
+    up = subdivide([{'q': [float(v) for v in grasp_q]}, {'q': shift_pose(T['pre'], 0.0, dj1), 'tag': 'pre', 't': 3.0}])[1:]
+    if len(up) > 1:                       # 사람이 준 3 s 는 마지막 구간에만 있던 것 → 나눈 길 전체에 고르게 (자동 시간)
+        up[-1] = {k: v for k, v in up[-1].items() if k != 't'}
+    return _taught_req(rid, [{'g': float(T.get('open_g', 0.55)), 'grip_t': 0.8, 'tag': 'release'}] + up, speed=speed, T=T, hold_s=6.0)
 
 
 def taught_lift(rid, T, grasp_q, dj1=0.0, speed=0.4):
