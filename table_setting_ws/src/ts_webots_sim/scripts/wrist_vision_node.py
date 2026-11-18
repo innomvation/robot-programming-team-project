@@ -342,6 +342,48 @@ class Vision(Node):
             f['angle'] = b[5]
         return f, boxes
 
+    @staticmethod
+    def box_line(img, box):
+        """YOLO 상자 안에서 숟가락·젓가락의 긴 축을 선으로 맞춘다 (새 모델 없이 기울기 재기, 11/20 OBB 필요 여부 판단용).
+        상자 안 가장자리(Canny) 점들의 주성분 방향 → 기울기 (도, 화면 세로 기준, 오른쪽으로 기울면 +), 그리고 선의 위쪽 끝 (손잡이 윗부분 px).
+        반환 None (점이 너무 적음) 또는 {'tilt_deg', 'top': [x, y], 'n'}."""
+        x1, y1, x2, y2 = [int(round(v)) for v in box[:4]]
+        x1, y1 = max(0, x1), max(0, y1)
+        roi = img[y1:y2, x1:x2]
+        if roi.size == 0:
+            return None
+        g = cv2.GaussianBlur(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        e = cv2.Canny(g, 40, 120)
+        ys, xs = np.nonzero(e)
+        if len(xs) < 30:
+            return None
+        P = np.c_[xs, ys].astype(float); mu = P.mean(0)
+        _, _, vt = np.linalg.svd(P - mu, full_matrices=False)
+        d = vt[0] if vt[0][1] < 0 else -vt[0]                  # 위쪽(화면 y 작은 쪽)을 향하게
+        t = (P - mu) @ d
+        top = mu + d * t.max()
+        return {'tilt_deg': round(float(np.degrees(np.arctan2(d[0], -d[1]))), 1),
+                'top': [round(float(top[0] + x1), 1), round(float(top[1] + y1), 1)], 'n': int(len(xs))}
+
+    def measure(self, req):
+        """지금 손목 사진 한 장에서 물체 상자 + 상자 안 선 맞추기 → 기울기·손잡이 윗부분을 기록 (팔은 안 움직임).
+        {"cmd": "measure", "object": "spoon", "tag": "re3"} → TEACH_DIR/utensil_log.jsonl 에 한 줄, 사진 <id>.jpg.
+        수저를 수저통에 다시 꽂을 때마다 한 번씩 → 위치 흔들림(px → cm 는 기준 J 나 자로 환산)과 기울기 흔들림."""
+        obj, rid = req.get('object', 'spoon'), req.get('id') or 'm'
+        self.arm_settle(1.0)
+        with self.lock:
+            img = None if self.frame is None else self.frame.copy()
+        if img is None:
+            return {'ok': False, 'why': '사진 없음'}
+        f, boxes = self.feature(obj, img, 'yolo', conf_min=CONF_SEARCH)
+        line = self.box_line(img, f['box']) if f else None
+        out = {'object': obj, 'tag': req.get('tag'), 'feature': f and {k: f[k] for k in ('box', 'conf') if k in f}, 'line': line,
+               'q': (self.arm or {}).get('q'), 't': time.strftime('%F %T'), 'photo': '%s.jpg' % rid}
+        self.save('%s.jpg' % rid, img)
+        with open(os.path.join(TEACH_DIR, 'utensil_log.jsonl'), 'a') as fh:
+            fh.write(json.dumps(out, ensure_ascii=False) + '\n')
+        return dict(out, ok=f is not None and line is not None, why='' if f else '%s 안 보임 (상자 %s)' % (obj, boxes[:2]))
+
     def teach_path(self, key, src):
         """key = preset 이름 (plate_1 만 옛 이름 plate 를 쓴다). 물체가 놓인 자리마다 보는 자세·잡는 값이 달라 preset 마다 따로 기록한다."""
         key = 'plate' if key in ('plate', 'plate_1') else key
@@ -938,6 +980,8 @@ class Vision(Node):
             return self.taught_pick(req)
         if cmd == 'taught_set':
             return self.taught_set(req)
+        if cmd == 'measure':
+            return self.measure(req)
         if cmd == 'taught_calib':
             return self.taught_calib(req)
         if cmd == 'grasp':
