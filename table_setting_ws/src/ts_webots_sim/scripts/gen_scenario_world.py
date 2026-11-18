@@ -171,6 +171,11 @@ DirectionalLight { direction 0.4 -0.6 -1 intensity 0.7 castShadows FALSE }''',
         for sy in (-1, 1):
             p = (cx + sx * (H['size_x'] / 2 - 0.06), cy + sy * (H['size_y'] / 2 - 0.06))
             legs.append('Pose { translation %s %s 0 children [ %s ] }' % (f(p[0]), f(p[1]), frustum(0.035, 0.0265, legh, look('paper', WHITE)) if LOOK else ' '.join(cup_stack(0.035, 0.0265, legh, WHITE))))
+    if SKIRT:   # 11/18 리드 정정: 실물 식기함도 밑에 가림판(치마)을 둘러 라이다엔 다리 대신 직사각형 옆면만 보임 (식탁과 같은 식)
+        sx_, sy_ = H['size_x'], H['size_y']
+        zc, hz, tk = (0.01 + L.TOP - th) / 2, L.TOP - th - 0.01, 0.004
+        for (cx_, cy_, ex_, ey_) in ((sx_ / 2 - tk / 2, 0, tk, sy_), (-sx_ / 2 + tk / 2, 0, tk, sy_), (0, sy_ / 2 - tk / 2, sx_, tk), (0, -sy_ / 2 + tk / 2, sx_, tk)):
+            legs.append(boxa((cx + cx_, cy + cy_, zc), (ex_, ey_, hz), look('board', BLACK, (max(ex_, ey_) / 0.12, hz / 0.12))))
     w.append('''DEF HOLDER Solid {
   name "holder"
   children [

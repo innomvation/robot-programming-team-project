@@ -83,8 +83,11 @@ class SemanticMap(Node):
         if self.p('load_saved') and sf and os.path.exists(sf):
             data = yaml.safe_load(open(sf))
             self.get_logger().info('저장된 물체 지도 불러옴: %s' % sf)
+        base = yaml.safe_load(open(self.p('objects_file')))
         if data is None:
-            data = yaml.safe_load(open(self.p('objects_file')))
+            data = base
+        else:
+            data['models'] = base['models']     # 모양(크기·치마)은 늘 설정 파일 값. 저장된 지도에서는 자세만 (11/18: 식기함도 치마로 바뀜)
         self.om = C.ObjectMap(data, pos_tol=self.p('pos_tol'), yaw_tol=self.p('yaw_tol_deg'), n_confirm=self.p('n_confirm'))
         self.wall_dist = None
         if self.p('map_yaml'):
@@ -258,6 +261,7 @@ class SemanticMap(Node):
         robot = None
         src = []
         scan_pts = np.zeros((0, 2))
+        all_pts = None
         m = self.scan
         stamp_s = lambda msg: msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         # 멈춘 뒤에 찍혔고, 알고 있는 마지막 odom 보다 새것이 아닌 것만 (그 사이 움직였는지 모르므로)
@@ -279,6 +283,11 @@ class SemanticMap(Node):
                     if fit < self.p('min_wall_fit'):
                         self.diag['skip_pose'] = self.diag.get('skip_pose', 0) + 1
                         return
+                # 벽까지 포함한 모든 점 (치마 물체 '판을 뚫고 지나간 빔' 반대 증거용, semmap_core.see_through)
+                rr_ = np.asarray(m.ranges, float)
+                aa_ = m.angle_min + m.angle_increment * np.arange(len(rr_))
+                ok_ = np.isfinite(rr_) & (rr_ > 0.05) & (rr_ < 6.0) & ~((rr_ < 0.25) & (np.abs(aa_) < math.radians(45)))
+                all_pts = C.to_world(np.stack([rr_[ok_] * np.cos(aa_[ok_]), rr_[ok_] * np.sin(aa_[ok_])], axis=1), lp)
                 scan_pts = scan_pts[self._not_wall(scan_pts)] if len(scan_pts) else scan_pts
                 legs_l = legs_l[self._not_wall(legs_l)] if len(legs_l) else legs_l
                 src.append('lidar')
@@ -334,7 +343,7 @@ class SemanticMap(Node):
                 near = np.linalg.norm(scan_pts - np.array(robot[:2]), axis=1) < self.p('max_range') + 0.6
                 P = scan_pts[near]
                 f = C.fit_skirt(model, prior, P, robot[:2], global_search=searching,
-                                exclude=self._exclude_mask(P, name) if searching else None)
+                                exclude=self._exclude_mask(P, name) if searching else None, pts_all=all_pts)
                 good = C.good_skirt(f)
                 if good and self.p('use_color'):
                     dark = self.dark_check(f['pose'], model, M_cam)
@@ -352,7 +361,8 @@ class SemanticMap(Node):
                 obs.update({'pose': [round(float(f['pose'][0]), 4), round(float(f['pose'][1]), 4), round(math.degrees(f['pose'][2]), 2)],
                             'n_legs': f['n_legs'], 'rms': round(f['rms'], 4), 'edge_out': round(f['edge_out'], 3)})
                 if f.get('kind') == 'skirt':
-                    obs.update({'n_near': f['n_near'], 'inside': f['inside'], 'corner': f['corner'], 'full_face': f['full_face']})
+                    obs.update({'n_near': f['n_near'], 'inside': f['inside'], 'corner': f['corner'], 'full_face': f['full_face'],
+                                'thru': f.get('thru'), 'overrun': f.get('overrun'), 'n_len': f.get('n_len'), 'bad_len': f.get('bad_len')})
             self.diag['meas'] += 1
             if good:
                 self.diag['good'] += 1

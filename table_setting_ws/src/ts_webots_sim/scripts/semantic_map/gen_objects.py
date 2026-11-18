@@ -20,7 +20,7 @@ def models():
         return [[round(a * (sx / 2 - 0.06), 4), round(b * (sy / 2 - 0.06), 4)] for a in (-1, 1) for b in (-1, 1)]
     return {
         'holder': {'size': [L.H['size_x'], L.H['size_y']], 'top': L.TOP, 'legs': legs(L.H['size_x'], L.H['size_y']),
-                   'leg_r': 0.031, 'skirt': False},
+                   'leg_r': 0.031, 'skirt': os.environ.get('SCEN_SKIRT', '1') == '1'},   # 11/18 리드 정정: 식기함도 가림판(치마) -> 라이다엔 옆면
         # 식탁: 라이다 높이에서 다리가 아니라 곧은 옆면(치마)으로 보인다 (11/18 실물, SCEN_SKIRT=1 월드). 다리 값은 RViz 표시용으로만 남김
         'table': {'size': [L.T['size_x'], L.T['size_y']], 'top': L.T['top'], 'legs': legs(L.T['size_x'], L.T['size_y']),
                   'leg_r': 0.031, 'skirt': os.environ.get('SCEN_SKIRT', '1') == '1'},

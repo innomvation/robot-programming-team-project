@@ -601,7 +601,8 @@ def _wrap_s2r():
 
         def lidar_align(goal, what):
             n = _nearest_object(goal)
-            if n and _model(n).get('skirt') and EDGE_BACK > 0:
+            # 물러나 모서리 재기는 식탁만 (식기함에서는 손이 비어 라이다 앞이 안 가려지고 모서리가 그대로 보임)
+            if n and n.startswith('table') and _model(n).get('skirt') and EDGE_BACK > 0:
                 yield from edge_pre(goal, n, what)
             r = yield from la0(goal, what)
             ST['edge_ref'] = None
@@ -703,8 +704,19 @@ def fit_edge(P, side, d_range, tol=0.012, rng=None):
 
 
 EDGE_STAT = []
+EDGE_DBG = os.environ.get('SEMMAP_EDGE_DBG') == '1'
 LINE_STAT = []                  # (보인 옆면 길이 m, 직선 잔차 m)
 EDGE_MIN_LEN = 0.35             # 이보다 짧게 보이면 직선 방향을 믿지 않음
+
+
+def _near_wall(P, pose, tol=0.04):
+    """LIMO 기준 점 -> 지도 벽(방 둘레 직선) tol 안이면 True."""
+    L = ST['L']
+    c, s_ = math.cos(math.radians(pose[2])), math.sin(math.radians(pose[2]))
+    X = pose[0] + c * P[:, 0] - s_ * P[:, 1]
+    Y = pose[1] + s_ * P[:, 0] + c * P[:, 1]
+    W = L.ROOM_WALLS
+    return (np.abs(X - L.WALL_X) < tol) | (np.abs(X - W['x0']) < tol) | (np.abs(Y - W['y0']) < tol) | (np.abs(Y - W['y1']) < tol)
 
 
 def edge_measure(task, n=5, t_lim=3.0):
@@ -724,13 +736,17 @@ def edge_measure(task, n=5, t_lim=3.0):
         m = SCAN['msg']
         r = np.asarray(m.ranges, float)
         a = m.angle_min + m.angle_increment * np.arange(len(r))
-        ok = np.isfinite(r) & (r > 0.05) & (r < 1.6) & ~((r < 0.25) & (np.abs(a) < math.radians(45)))   # 앞 0.25 m 안 = 쥔 물건
+        ok = np.isfinite(r) & (r > 0.05) & (r < 1.6)
+        if G['HELD'][0] is not None:     # 앞 0.25 m 안 = 쥔 물건 (빈손일 때도 빼면 식기함 옆면 앞쪽이 지워져 18 cm 만 보였다 -> 앞뒤를 위치 추정 값으로, 숟가락 9 mm 빗나감)
+            ok &= ~((r < 0.25) & (np.abs(a) < math.radians(45)))
         P = np.stack([lx + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+        P = P[~_near_wall(P, G['limo_pose']())]   # 벽 점 빼기: 식기함 옆면 직선이 뒤 벽(10 cm)까지 이어져 앞 모서리가 '가림' 으로 나왔다
         f = fit_edge(P, side, (max(0.05, abs(exp['d']) - 0.12), abs(exp['d']) + 0.12))
         if f is None:
             continue
         th = L.wrap_deg(math.degrees(exp['phi'] - f['phi']))
-        if f['len'] < EDGE_MIN_LEN:
+        # 빈손이면 20 cm 부터 직선 방향을 믿는다 (식기함 옆에서는 라이다 시야 안에 옆면이 25 cm 쯤만 들어와 늘 IMU 값을 써서 숟가락이 1 cm 빗나감)
+        if f['len'] < (EDGE_MIN_LEN if G['HELD'][0] is not None else 0.20):
             # 보이는 옆면이 짧으면(쥔 접시가 앞을 가려 옆 20 cm 정도만 보임) 직선 방향이 2~4도 틀림 -> 방향은 위치 추정(IMU·AMCL) 값
             th = L.wrap_deg(G['limo_pose']()[2] - task.goal[2])
         got.append((f['d'], th, f['len'], f['rms']))
@@ -766,7 +782,7 @@ def edge_measure(task, n=5, t_lim=3.0):
                 if r_line > 0 and rk < r_line - 0.03:
                     verdict = 'occluded'
                     break
-            if task.need_end and len(got) == 1:
+            if (task.need_end or EDGE_DBG) and len(got) == 1:
                 ST['log']('    [끝 확인] %s 끝 (%.3f, %.3f) %.0f도, 판정 %s, 지도 기대와 앞뒤 차 %.1f cm, 보인 길이 %.2f' % (
                     key, e[0], e[1], math.degrees(ae), verdict, 100 * dx_e, f['len']))
             # 진짜 끝(end)이면 12 cm 까지 믿는다 (접시 운반 중엔 AMCL 없이 바퀴·IMU 로 와서 앞뒤 7 cm 까지 틀렸음, 시험 1번)

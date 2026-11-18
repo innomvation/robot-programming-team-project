@@ -15,7 +15,7 @@ models:
     - - 0.24
       - 0.14
     leg_r: 0.031
-    skirt: false
+    skirt: true
   table:
     size:
     - 0.65

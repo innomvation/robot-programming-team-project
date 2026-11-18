@@ -661,7 +661,107 @@ def skirt_faces(pts, pose, hx, hy, tol=0.02):
     return out
 
 
-def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, exclude=None):
+def face_overrun(P, pose, hx, hy, faces, tol=0.03, beyond=(0.03, 0.15)):
+    """보인 변의 직선이 모델 모서리 너머로 이어지는 점 수 (변마다 최대). 크면 실제 물체가 이 모양보다 길다
+    (예: 식탁 61 cm 변에 식기함 40 cm 짧은 변을 맞춤) -> 이 모양이 아님. 식기함 60 과 식탁 61 처럼 비슷한 변은 못 가르므로
+    짧은 변(40)·직각 모서리·판 안쪽 점과 같이 본다."""
+    loc = to_local(P, pose)
+    worst = 0
+    for k in faces:
+        ax, sg = (0, 1) if k == '+x' else (0, -1) if k == '-x' else (1, 1) if k == '+y' else (1, -1)
+        h, half = (hx, hy) if ax == 0 else (hy, hx)
+        on = np.abs(loc[:, ax] * sg - h) < tol
+        t = np.abs(loc[on, 1 - ax]) - half
+        worst = max(worst, int(np.sum((t > beyond[0]) & (t < beyond[1]))))
+    return worst
+
+
+def see_through(pts_all, sensor, pose, hx, hy, shrink=0.025, end_margin=0.03):
+    """반대 증거: 센서에서 점까지 빔이 (2.5 cm 줄인) 판을 뚫고 지나간 수. 치마로 둘러싸인 물체는 뒤가 안 보이므로
+    판 자리를 지나 뒤(벽 등)에 닿은 빔이 있으면 그 자리에 그 크기의 물체가 없다는 뜻 (예: 식기함 40 cm 변 너머를 61 cm 식탁으로 맞춤)."""
+    if pts_all is None or len(pts_all) == 0:
+        return 0
+    S = to_local(np.asarray(sensor, float).reshape(1, 2), pose)[0]
+    Q = to_local(np.asarray(pts_all, float).reshape(-1, 2), pose)
+    D = Q - S
+    L = np.linalg.norm(D, axis=1)
+    ok = L > end_margin + 0.05
+    D, L = D[ok], L[ok]
+    tmax = (L - end_margin) / L
+    t0 = np.zeros(len(D))
+    t1 = tmax.copy()
+    for ax, h in ((0, hx - shrink), (1, hy - shrink)):
+        d = D[:, ax]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ta = (-h - S[ax]) / d
+            tb = (h - S[ax]) / d
+        lo, hi = np.minimum(ta, tb), np.maximum(ta, tb)
+        par = np.abs(d) < 1e-9
+        inside_slab = abs(S[ax]) < h
+        lo = np.where(par, -np.inf if inside_slab else np.inf, lo)
+        hi = np.where(par, np.inf if inside_slab else -np.inf, hi)
+        t0 = np.maximum(t0, lo)
+        t1 = np.minimum(t1, hi)
+    return int(np.sum(t0 < t1))
+
+
+def face_lengths(pts_all, sensor, pose, hx, hy, faces, beyond_deg=2.5, gap=0.03, tol=0.06):
+    """변 길이 확인: 보인 변의 두 끝이 모두 '진짜 끝'(끝 바로 바깥 빔이 변 직선 연장보다 3 cm 넘게 멀리 닿음)이면 보인 길이를 잰 것으로 친다.
+    반환 (잰 변 수, 모델 길이와 tol 넘게 다른 변 수). 식기함 짧은 변 40 cm vs 식탁 61/65 cm 가르기 (긴 변 60 vs 61 은 못 가름)."""
+    if pts_all is None or len(pts_all) == 0:
+        return 0, 0
+    S = to_local(np.asarray(sensor, float).reshape(1, 2), pose)[0]
+    Q = to_local(np.asarray(pts_all, float).reshape(-1, 2), pose) - S
+    bq = np.arctan2(Q[:, 1], Q[:, 0])
+    rq = np.linalg.norm(Q, axis=1)
+    n_meas = n_bad = 0
+    # 변 끝점 (로컬): 직각인 다른 변의 끝과 4 cm 안이면 그 끝은 모서리 = 진짜 끝
+    E = {}
+    for k, (n, t0, t1) in faces.items():
+        ax = 0 if k[1] == 'x' else 1
+        sg = 1 if k[0] == '+' else -1
+        h = hx if ax == 0 else hy
+        pts_ = []
+        for t in (t0, t1):
+            e = np.zeros(2)
+            e[ax], e[1 - ax] = sg * h, t
+            pts_.append(e)
+        E[k] = pts_
+    for k, (n, t0, t1) in faces.items():
+        if n < 6:
+            continue
+        ax = 0 if k[1] == 'x' else 1
+        sg = 1 if k[0] == '+' else -1
+        h, half = (hx, hy) if ax == 0 else (hy, hx)
+        ends = [e - S for e in E[k]]
+        both = True
+        for i, e in enumerate(ends):
+            if any(k2[1] != k[1] and min(np.linalg.norm(E[k][i] - q) for q in E[k2]) < 0.04 for k2 in E):
+                continue
+            o = ends[1 - i]
+            be, bo = math.atan2(e[1], e[0]), math.atan2(o[1], o[0])
+            away = math.copysign(1.0, wrap(be - bo))
+            db = np.array([wrap(b - be) for b in bq]) * away
+            sel = (db > 0.002) & (db < math.radians(beyond_deg))
+            if not sel.any():
+                both = False
+                break
+            j = np.where(sel)[0][np.argmin(db[sel])]
+            d = np.array([math.cos(bq[j]), math.sin(bq[j])])
+            # 이 빔이 변 직선(로컬 축 ax = sg*h)에 닿는 거리
+            den = d[ax]
+            r_line = (sg * h - S[ax]) / den if abs(den) > 1e-6 else 99.0
+            if not (r_line < 0 or rq[j] > r_line + gap):
+                both = False
+                break
+        if both:
+            n_meas += 1
+            if abs((t1 - t0) - 2 * half) > tol:
+                n_bad += 1
+    return n_meas, n_bad
+
+
+def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, exclude=None, pts_all=None):
     """치마 식탁 자세 측정. pts_w = 지도 좌표 라이다 점 (벽 근처 뺀 것). prior = (x, y, th rad).
     global_search: 사전 위치 제한 없이 (방 어디든, 다른 물체에 속한 점 exclude 마스크 뺀 것). 반환 dict 또는 None."""
     hx, hy = model['size'][0] / 2, model['size'][1] / 2
@@ -687,7 +787,7 @@ def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, ex
         r = refine_skirt(h, P, hx, hy)
         if not global_search and np.linalg.norm(r[:2] - prior[:2]) > gate + 0.05:
             continue
-        sc = rect_score(P, r, hx, hy)
+        sc = rect_score(P, r, hx, hy) - 2.0 * see_through(pts_all, sensor_xy, r, hx, hy)
         if best is None or sc > best[0]:
             best = (sc, r)
     if best is None:
@@ -703,14 +803,19 @@ def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, ex
     big = {k: v for k, v in faces.items() if v[0] >= 6 and v[2] - v[1] >= 0.06}     # 변 하나로 치려면 점 6개 + 6 cm 이상 퍼짐
     perp = any(k[1] == 'x' for k in big) and any(k[1] == 'y' for k in big)
     full = any((v[2] - v[1]) >= 2 * (hy if k[1] == 'x' else hx) - 0.07 for k, v in big.items())
-    return {'pose': r, 'score': sc, 'n_near': int(near.sum()), 'rms': rms, 'faces': faces, 'inside': inside,
+    over = face_overrun(P, r, hx, hy, big)
+    thru = see_through(pts_all, sensor_xy, r, hx, hy)
+    n_len, n_badlen = face_lengths(pts_all, sensor_xy, r, hx, hy, big)
+    return {'pose': r, 'score': sc, 'n_near': int(near.sum()), 'rms': rms, 'faces': faces, 'inside': inside, 'overrun': over, 'thru': thru, 'n_len': n_len, 'bad_len': n_badlen, 'global': bool(global_search),
             'corner': bool(perp), 'full_face': bool(full), 'n_legs': 0, 'edge_out': 0.0, 'n_edge': 0,
             'n_skirt': int(near.sum()), 'skirt_med': float(np.median(d[near])) if near.any() else None, 'kind': 'skirt'}
 
 
 def good_skirt(f, min_pts=15):
     """믿을 만한 치마 측정: 둘레 점 15개 이상, 잔차 1.2 cm 안, 판 안쪽 점 3개 이하, 모서리 또는 한 변 전체."""
-    return (f is not None and f['n_near'] >= min_pts and f['rms'] < 0.012 and f['inside'] <= 3 and (f['corner'] or f['full_face']))
+    return (f is not None and f['n_near'] >= min_pts and f['rms'] < 0.012 and f['inside'] <= 3 and f.get('overrun', 0) <= 1 and f.get('thru', 0) <= 3 and f.get('bad_len', 0) == 0
+
+            and (f['corner'] or f['full_face']))
 
 
 def skirt_cue_score(pts_map, objects, models, gate=0.45):
