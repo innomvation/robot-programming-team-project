@@ -516,7 +516,7 @@ def seat_sides(t, holder_c):
     return {1: sides[i1], 2: sides[(i1 + 2) % 4]}
 
 
-def lane_free(sp, look_m, others, extra=None):
+def lane_free(sp, look_m, others, extra=None, target=None):
     """자리 sp 로 곧게 들어가는 줄 (자리 뒤 look_m + 0.35 ~ 자리 앞 0.9 = 빠지는 길까지, 몸 폭) 이 다른 가구(others: [(가운데, 방향, 크기)])와 안 겹치나.
     extra(x, y) -> bool 이 있으면 지도에서 막힌 칸도 본다."""
     for y in (-0.1, 0.0, 0.1):                      # 몸 폭 (반폭 0.11). 판 쪽 선이 판 안으로 들어가지 않게
@@ -528,6 +528,8 @@ def lane_free(sp, look_m, others, extra=None):
         if extra is not None:
             for t in np.linspace(0, 1, 30):
                 q = np.asarray(a) + (np.asarray(b) - np.asarray(a)) * t
+                if target is not None and seg_hits_rect(q, q + np.array([1e-6, 0.0]), np.asarray(target[0], float), target[1], target[2], 0.12):
+                    continue          # 대려는 가구 자체 (판 옆 줄은 판에 붙어 감)
                 if extra(q):
                     return False
     return True
@@ -594,7 +596,7 @@ def geo_station_poses(cfg, reg, extra=None):
                 s_ = -1.0 if g.get('side', 'right') == 'right' else 1.0     # 판이 LIMO 오른쪽이면 LIMO 는 판의 왼쪽(left)에
                 p = c + f * float(g.get('along_m', 0.0)) - s_ * left * (W / 2 + 0.11 + float(g['gap_m']))
                 cand[name] = (float(p[0]), float(p[1]), float(fy))
-            lk = next((L for L in look_list(looks.get('holder', 1.15)) if all(lane_free(sp, L, others, extra) for sp in cand.values())), None)
+            lk = next((L for L in look_list(looks.get('holder', 1.15)) if all(lane_free(sp, L, others, extra, rects['holder']) for sp in cand.values())), None)
             if lk is not None:
                 choice = cand
                 for nm in cand:
@@ -631,7 +633,7 @@ def geo_station_poses(cfg, reg, extra=None):
                 u = np.array([n_out[1], -n_out[0]]) * (1.0 if side == 'right' else -1.0)   # 식탁이 LIMO 오른쪽이면 LIMO 왼쪽 = 바깥
                 p = mid - u * arm_x + n_out * (0.11 + float(g.get('gap_m', 0.03)))
                 sp = (float(p[0]), float(p[1]), math.atan2(u[1], u[0]))
-                lk = next((L for L in look_list(looks.get('table', 1.35)) if lane_free(sp, L, others, extra)), None)
+                lk = next((L for L in look_list(looks.get('table', 1.35)) if lane_free(sp, L, others, extra, rects[key])), None)
                 if lk is not None:
                     got = (sp, side)
                     look_of[tb] = lk
@@ -679,6 +681,8 @@ class OccGrid:
             ts = np.arange(0.0, noreturn_free, self.res)
             Fn = (s[None, None, :] + dn[:, None, :] * ts[None, :, None]).reshape(-1, 2)
             cn = self.cells(Fn)
+            weak = self.v[cn[:, 0], cn[:, 1]] < 4      # 여러 번 본 칸(가구)은 안 지움: 검은 면을 비스듬히 본 빔도 '반사 없음' 이라 그 면 칸을 지우게 됨
+            cn = cn[weak]
             np.subtract.at(self.v, (cn[:, 0], cn[:, 1]), 1)
             np.clip(self.v, 0, 8, out=self.v)
         if not ok.any():
@@ -2126,7 +2130,19 @@ class Runner:
             c = np.asarray(ent['center'], float)
             inner = [(k, v) for k, v in self.reg.items() if v.get('kind') == 'table' and not v.get('merged') and
                      seg_hits_rect(np.asarray(v['center'], float), np.asarray(v['center'], float) + np.array([1e-6, 0.0]), c, ent['yaw'], ent['dims'], 0.15)]
+            if len(inner) <= 1:
+                # 붙은 큰 판 = 식탁 두 개. 안에 있는 맵 식탁이 하나뿐이면, 이번에 아직 확인 못 한 다른 식탁 (맵 위치가 비었을 것) 이 붙으러 온 것
+                others = [(k, v) for k, v in self.reg.items() if v.get('kind') == 'table' and not v.get('merged') and not v.get('verified')
+                          and (k, v) not in inner]
+                if len(others) == 1:
+                    inner = inner + others
             nums = sorted(v.get('number') for k, v in inner if v.get('number'))
+            if not nums:          # 맵 식탁이 이미 '안 보임' 으로 빠졌으면 이어받을 번호, 그것도 없으면 지금 없는 가장 작은 번호
+                if getattr(self, '_carry_num', None):
+                    nums = [self._carry_num]
+                else:
+                    have = {v.get('number') for v in self.reg.values() if v.get('kind') == 'table'}
+                    nums = [next(n_ for n_ in range(1, 10) if n_ not in have)]
             for k, v in inner:
                 self.reg.pop(k)
             if nums:
@@ -2222,6 +2238,8 @@ class Runner:
 
     def geo_apply(self, quiet=False):
         """등록 위치로 자리 자세를 계산해 넣는다 (기록한 자세보다 우선). 등록 안 된 물체의 자리는 그대로."""
+        # 줄 고르기는 등록 가구로만 (지도 칸까지 넣으면 사람·의자 자국 때문에 식기함 줄이 '막힘'으로 나와 11/19 가짜 세상 14번 실패 -> 뺌.
+        # 줄 위 의자 등은 가는 길에 장애물 정지·지도 길 고르기가 맡음)
         P, notes, sides, bad, looks = geo_station_poses(self.c, self.reg, None)
         self.seat_side.update(sides)
         self.st_look.update(looks)
@@ -2828,7 +2846,13 @@ class Runner:
             if k:
                 self.log('== %s 다시 주차 (%d/%d): 빠졌다가 같은 줄로 다시 들어감' % (name, k + 1, n))
                 self.back_out(name)
-            r = self.park_geo(name) if self.geo_on() and self.kind_of(name) in self.reg else self.park(name)
+            if self.geo_on():
+                if self.reg.get(self.reg_key_of(name)) is None:
+                    r = self._fail_park(name, '%s 가 등록 안 됨 (찾기 실패 또는 합쳐짐)' % self.reg_key_of(name), time.time())
+                else:
+                    r = self.park_geo(name)
+            else:
+                r = self.park(name)
             if r is True:
                 return True
             if r == 'abort':
