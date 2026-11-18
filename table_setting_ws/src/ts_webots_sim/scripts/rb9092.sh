@@ -23,8 +23,10 @@ case "${1:-status}" in
     export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
     export RMW_IMPLEMENTATION=${RB_RMW:-${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}} ROS_DOMAIN_ID=${RB_DOMAIN:-${ROS_DOMAIN_ID:-0}}
     echo "===== $(date '+%F %T') start port $PORT RMW=$RMW_IMPLEMENTATION DOMAIN=$ROS_DOMAIN_ID" >> "$LOGF"
-    setsid nohup ros2 launch rosbridge_server rosbridge_websocket_launch.xml port:=$PORT \
-      topics_glob:="$TOPICS" services_glob:="$SERVICES" params_glob:="[]" < /dev/null >> "$LOGF" 2>&1 &
+    # launch 인자로 주면 topics_glob 이 배열로 바뀌어 rosbridge 가 죽는다 (11/18, STRING 이어야 함) -> 문자열 값으로 params 파일
+    PRM=/tmp/rb${PORT}_params.yaml
+    printf '/**:\n  ros__parameters:\n    port: %s\n    topics_glob: "%s"\n    services_glob: "%s"\n    params_glob: "[]"\n' "$PORT" "$TOPICS" "$SERVICES" > "$PRM"
+    setsid nohup bash -c "ros2 run rosapi rosapi_node --ros-args -r __node:=rosapi_$PORT --params-file $PRM & exec ros2 run rosbridge_server rosbridge_websocket --ros-args -r __node:=rosbridge_websocket_$PORT --params-file $PRM" < /dev/null >> "$LOGF" 2>&1 &
     echo $! > "$PIDF"
     sleep 3
     if running; then echo "켜짐 PID $(cat "$PIDF") 포트 $PORT, topics_glob $TOPICS, 로그 $LOGF"
