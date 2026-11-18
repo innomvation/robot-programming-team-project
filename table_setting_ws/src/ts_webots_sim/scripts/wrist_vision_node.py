@@ -371,6 +371,26 @@ class Vision(Node):
                 break
         return {'ok': True, 'held': tries[-1].get('held'), 'mode': mode, 'n_tries': len(tries), 'tries': tries}
 
+    def send_chained(self, tr, tries=20):
+        """앞 traj 의 hold 창으로 이어 보낸다. 그 창은 앞 traj 가 마지막 단계(쥐기·판단)를 다 끝내야 열려서, 그 전에 보내면 'busy' 로 거부된다
+        (11/18 21:55: 쥐자마자 판단해 바로 보냈더니 거부됨) → 거부되면 0.3 s 뒤 다시 보낸다 (최대 tries 번)."""
+        for _ in range(tries):
+            self.results.pop(tr['id'], None)
+            self.traj_pub.publish(String(data=json.dumps(tr)))
+            t0 = time.time()
+            while time.time() - t0 < 1.0:
+                r = self.results.get(tr['id'])
+                if r is not None and not r.get('ok') and 'busy' in str(r.get('why', '')):
+                    break
+                if (self.arm or {}).get('ros_run_id') == tr['id'] or (r is not None and r.get('ok')):
+                    return True
+                time.sleep(0.05)
+            else:
+                if (self.arm or {}).get('ros_run_id') == tr['id']:
+                    return True
+            time.sleep(0.3)
+        raise RuntimeError('%s 를 앞 동작에 이어 보내지 못함 (계속 busy)' % tr['id'])
+
     def taught_pick(self, req):
         """사람이 손으로 잡아 준 자세로 잡기 — LIMO 혼자 판단하고 다시 잡는다 (11/18 리드: "못 잡았으면 바로 리플랜").
         {"cmd": "taught_pick", "preset": "cup_2", "tries": 3}. 자세 파일: config/visual_teach/<preset>_taught.json (carry, pre, down, grasp, open_g, grip_held_min, retry).
@@ -392,7 +412,10 @@ class Vision(Node):
             ap = vr.taught_approach('%s_a%d' % (rid, k), T, dr, dj1, start_q=None if from_pre else list(self.arm['q']), from_pre=from_pre,
                                     speed=float(req.get('speed', 0.4)))
             gq = ap['waypoints'][-1]['q']
-            self.traj_pub.publish(String(data=json.dumps(ap)))
+            if from_pre:
+                self.send_chained(ap)
+            else:
+                self.traj_pub.publish(String(data=json.dumps(ap)))
             self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d (dr %.3f dj1 %.3f)' % (k, dr, dj1), 'tries': tries, 't': time.time()}
             # 쥐기가 시작되면 (그리퍼 목표가 닫힘) 그리퍼가 멎을 때까지 보고 판단한다
             # 앞 동작에서 그리퍼가 닫힌 채로 끝났으면 grip_goal 이 처음부터 음수라 바로 '쥐기 시작' 으로 착각했다 (11/18 21:51) → pre 에서 연 것을 먼저 본 뒤 닫히기를 기다린다
@@ -411,16 +434,17 @@ class Vision(Node):
                 cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_grasp.jpg' % (rid, k)), img)
             held = None if gmin is None or g is None else bool(g > float(gmin))
             rec = {'dr': dr, 'dj1': dj1, 'grip': None if g is None else round(g, 3), 'held': held}; tries.append(rec)
+            self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d 판단: %s' % (k, '잡음' if held else '못 잡음'), 'tries': tries, 't': time.time()}
             if held or held is None:
                 lf = vr.taught_lift('%s_lift' % rid, T, gq, dj1, speed=float(req.get('speed', 0.4)))
-                self.traj_pub.publish(String(data=json.dumps(lf)))           # 쥔 자리의 hold 창으로 이어진다
+                self.send_chained(lf)                                         # 쥔 자리의 hold 창으로 이어진다
                 self.arm_wait(lambda a: lf['id'] in self.results and not a.get('busy'), 90, '들기 끝', rid=lf['id'])
                 r = self.results[lf['id']]
                 return {'ok': bool(r.get('ok')), 'held': held, 'grip_after_lift': r.get('grip_pos'), 'n_tries': len(tries), 'tries': tries,
                         'why': '' if held else '그리퍼 값으로 판단 못 하는 물체 → 손목 사진으로 확인 필요'}
             # 못 잡음 → 열고 pre 로 올라가 다시
             rt = vr.taught_retreat('%s_r%d' % (rid, k), T, gq, dj1, speed=float(req.get('speed', 0.4)))
-            self.traj_pub.publish(String(data=json.dumps(rt)))
+            self.send_chained(rt)
             pq = rt['waypoints'][-1]['q']
             self.arm_wait(lambda a: a.get('ros_run_id') == rt['id'] and max(abs(x - y) for x, y in zip(a['q'], pq)) < 0.08, 40, 'pre 로 올라감', rid=rt['id'])
             self.arm_settle()
