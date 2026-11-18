@@ -333,7 +333,9 @@ class Vision(Node):
             if f is None:
                 return {'ok': False, 'why': '%s 가 기억한 자리 근처에 안 보임 → 잡지 않음' % obj, 'tries': tries, 'boxes': boxes[:3]}
             e = np.array([t['target']['x'] - f['x'], t['target']['y'] - f['y']])
-            du = np.linalg.solve(J, -e)      # 물체가 화면에서 -e 만큼 옮겨 보인다 = 팔 기준으로 du 만큼 옮겨 있다 (카메라를 du 옮기면 J du 만큼 화면이 움직인다)
+            # 카메라를 du 옮기면 가만있는 물체가 화면에서 J du 만큼 움직인다 → 물체가 팔 기준으로 D 만큼 옮겨 있으면 화면에서 -J D 만큼 옮겨 보인다.
+            # 보이는 어긋남 (지금 - 기준) = -e = -J D → D = J⁻¹ e. (처음에 부호를 반대로 써서 어긋남의 두 배로 빗나갔다, 11/18 20:25)
+            du = np.linalg.solve(J, e)
             ok_fix = abs(du[0]) <= float(req.get('max_fix_dx', 0.03)) and abs(du[1]) <= float(req.get('max_fix_j1', 0.12))
             rec = {'err_px': [round(float(v), 1) for v in -e], 'fix': [round(float(du[0]), 4), round(float(du[1]), 4)], 'conf': f.get('conf')}
             tries.append(rec)
