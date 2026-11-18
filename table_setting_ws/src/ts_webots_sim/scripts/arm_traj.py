@@ -100,6 +100,18 @@ def check_limits(q):
     return None
 
 
+def check_limits_from(q, q0):
+    """경로 위의 자세 q 의 한계 검사. 단 출발 자세 q0 가 이미 한계 밖인 관절은 q0 값까지는 봐준다 → 한계 밖에서 안쪽으로 되돌아오는 움직임만 허용.
+    (11/18: 리드가 힘을 빼고 손으로 어깨를 -1.99 까지 젖혀 가르친 뒤, 거기서 안쪽으로 굽히는 명령조차 '한계 밖' 으로 거부됐다.
+     12번은 뒤로 젖혀 버티면 과부하가 나는 모터라 빨리 빼야 했다.) 목표 웨이포인트 자체는 여전히 한계 안이어야 한다."""
+    L = _omx().LIMITS
+    for j, (name, (lo, hi)) in enumerate(L.items()):
+        lo2, hi2 = min(lo, q0[j]), max(hi, q0[j])
+        if not lo2 - 1e-6 <= q[j] <= hi2 + 1e-6:
+            return 'joint limit: %s=%.4f outside [%.4f, %.4f]%s' % (name, q[j], lo, hi, ' (출발 자세가 한계 밖이라 %.4f 까지만 봐줌)' % q0[j] if (lo2, hi2) != (lo, hi) else '')
+    return None
+
+
 # ------------------------------------------------------------------ 계획
 def seg_time_auto(qa, qb, c, frac=None):
     frac = float(c['traj_auto_speed'] if frac is None else frac)
@@ -247,7 +259,7 @@ def smooth_path_bad(sm, c, label):
         for k in range(1, n + 1):
             t = sm.t[i] + (sm.t[i + 1] - sm.t[i]) * k / float(n + 1)
             q, _, _ = sm.eval(t)
-            bad = check_limits(q) or pose_bad(q, c)
+            bad = check_limits_from(q, sm.pts[0]) or pose_bad(q, c)
             if bad:
                 lab = label[i] if isinstance(label, list) else label
                 return '%s 보간 경로 (%.2f s): %s' % (lab, t, bad)

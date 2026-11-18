@@ -343,7 +343,11 @@ class Vision(Node):
             if not ok_fix:
                 return {'ok': False, 'why': '%s 가 기억한 자리에서 너무 벗어남 (dx %.3f m, joint1 %.3f rad) → 잡지 않음, 다시 놓아 주세요' % (obj, du[0], du[1]), 'tries': tries}
             gdx, gj1 = float(t['dx_ok'] + du[0]), float(t.get('dj1_ok', 0.0) + du[1])
-            gr = vr.grasp('%s_grasp%d' % (rid, k), preset, gdx, gj1, mode, from_high=True, open_g=og)
+            if t.get('grasp') == 'side':      # 옆에서 잡기 (리드 11/18): 위에서 잡을 때의 손끝 = 컵 축, 거기에 보정을 더한 축을 옆에서 쥔다
+                cx, cy = vr.cup_axis(preset, gdx, gj1)
+                gr = vr.side('%s_grasp%d' % (rid, k), cx, cy, mode, h=float(t.get('side_h', 0.07)), open_g=og, name=preset, from_see=qh)
+            else:
+                gr = vr.grasp('%s_grasp%d' % (rid, k), preset, gdx, gj1, mode, from_high=True, open_g=og)
             gr['speed_scale'] = float(req.get('speed', 0.6)); gr['timeout_s'] = 110
             self.traj_pub.publish(String(data=json.dumps(gr)))       # 보는 자세의 hold 창으로 이어진다 (왕복 없음)
             try:
@@ -439,6 +443,7 @@ class Vision(Node):
         t = {'target': {'x': tg['x'], 'y': tg['y']}, 'dx_ok': float(req['dx_ok']), 'dj1_ok': float(req.get('dj1_ok', 0.0)),
              'u_at_teach': req.get('u', [0, 0]), 'J': DEFAULT_J, 'src': src, 'xref': req.get('xref', 'x1'), 'yref': req.get('yref', 'yc'),
              'look_dq3': float(req.get('look_dq3', 0.0)), 'open_g': float(req.get('open_g', 0.55)), 'fixed': bool(req.get('fixed', False)),
+             'grasp': req.get('grasp', 'top'), 'side_h': float(req.get('side_h', 0.07)),
              'note': '기준 = 이 화면일 때 잡기 dx 는 dx_ok, joint1 보정은 dj1_ok (그 사진을 찍은 high 자세가 u_at_teach). %s' % time.strftime('%F %T')}
         if os.path.exists(tp):
             t['J'] = json.load(open(tp)).get('J', DEFAULT_J)

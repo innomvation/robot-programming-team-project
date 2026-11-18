@@ -194,6 +194,43 @@ def place(rid, side, x, y, z_top=0.162, name='plate_1', radius=0.07, at='center'
             'place': {'tip_xy': [round(x, 4), round(y, 4)], 'tip_z': round(z, 4), 'side': side}}
 
 
+
+def cup_axis(name, dx, dj1):
+    """위에서 잡는 preset 의 grasp 자세에 (dx, dj1) 을 준 손끝 = 물체의 축 (x, y) — 위에서 잡을 때 손끝이 물체 가운데에 온다."""
+    import omx_ik
+    _, _, _, gr, _, _ = parts(name)
+    q = _shift([copy.deepcopy(gr)], dx, dj1, ('grasp',))[0]['q']
+    x, y, _ = omx_ik.fk([float(v) for v in q])
+    return x, y
+
+
+def side(rid, x, y, mode='put', h=0.07, pitch=0.15, back=0.07, z_board=0.16, open_g=0.70, speed=0.5, name='cup_2', from_see=None):
+    """옆에서 잡기 (11/18 리드: 위에서 아래가 아니라 옆 부분을 잡자). 그리퍼를 거의 수평(숙임 pitch rad)으로 눕혀
+    LIMO 쪽에서 물체 축 (x, y) 을 향해 back 만큼 뒤에서 수평으로 밀고 들어가 판 위 h 높이의 몸통을 쥔다. 손목 굴림 0 (손가락이 좌우로 닫힘).
+    위에서 잡을 때는 손가락 사이에 물체 가운데가 와야 했지만, 옆에서는 몸통 지름 전체가 손가락 사이에 들어가 오차에 덜 민감하다.
+    순서: 든 기본 자세 → 회전 모양(TURN)으로 그쪽까지 돌림 → 뒤·위 → 뒤 → 앞으로 밀어 넣기 → 쥠 → 들기 →
+      put: 내려놓고 열고 뒤로 빼기 / carry: 쥔 채로 → 위로 → 회전 모양 → 든 기본 자세. from_see: 보는 자세에서 이어 갈 때 그 자세 (앞부분 생략)."""
+    import omx_ik
+    jx, jy = omx_ik.J1[0], omx_ik.J1_Y
+    r, a = math.hypot(x - jx, y - jy), math.atan2(y - jy, x - jx)
+    z = z_board + h - 0.145
+    at = lambda rr, zz: [round(float(v), 4) for v in omx_ik.ik_q5(jx + rr * math.cos(a), jy + rr * math.sin(a), zz, 0.0, pitch)]  # noqa: E731
+    q_up, q_back, q_in, q_lift = at(r - back, z + 0.05), at(r - back, z), at(r, z), at(r, z + 0.05)
+    turn = [q_up[0]] + TURN + [0.0]
+    # from_see: 보는 자세에서 이어 갈 때는 그 자리에서 회전 모양으로 올렸다가 내려간다 (보는 자세에서 바로 눕히면 한 번에 너무 크게 움직여 거부됨)
+    approach = [{'q': turn, 'tag': 'turn'}] if from_see else [{'q': [0.0] + TURN + [0.0], 'tag': 'raise'}, {'q': [q_up[0] / 2] + TURN + [0.0], 'tag': 'turn_mid'}, {'q': turn, 'tag': 'turn'}]
+    seq = approach + [{'q': q_up, 'tag': 'side_up', 'g': open_g}, {'q': q_back, 'tag': 'pre'},
+                      {'q': q_in, 'tag': 'grasp', 't': 2.0, 'g': -0.14, 'grip_t': 1.0},
+                      {'q': q_lift, 'tag': 'lift', 't': 1.0, 'check': True, 'wait': 3.0 if mode == 'put' else 1.0}]
+    if mode == 'put':
+        seq += [{'q': q_in, 'tag': 'putback', 't': 1.0, 'g': open_g, 'grip_t': 0.8}, {'q': q_back, 'tag': 'side_out', 't': 1.5}, {'q': q_up, 'tag': 'side_up'}]
+    else:
+        seq += [{'q': at(r - 0.02, z + 0.08), 'tag': 'side_up'}]
+    seq += [{'q': turn, 'tag': 'turn'}, {'q': [q_up[0] / 2] + TURN + [0.0], 'tag': 'turn_mid'}, {'q': [0.0] + TURN + [0.0], 'tag': 'raise'}]
+    return {'id': rid, 'waypoints': _clean(seq), 'speed_scale': speed, 'end': 'fold', 'object': 'cup', 'tol': TOL, 'timeout_s': 110,
+            'side': {'axis': [round(x, 4), round(y, 4)], 'r': round(r, 4), 'z_board': z_board, 'h': h}}
+
+
 if __name__ == '__main__':
     a = sys.argv[1:]
     if len(a) >= 4 and a[0] == 'look':
