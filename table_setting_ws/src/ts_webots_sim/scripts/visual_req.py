@@ -114,14 +114,25 @@ def _clean(wps):
     return subdivide(elbow_first(out))
 
 
-def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None, name='plate_1', dq3=0.0, open_g=0.55):
+def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None, name='plate_1', dq3=0.0, open_g=0.55, ref_u=None):
     """chain: None = 가서 wait 초 보고 든 자세로 돌아옴. 'first' = 든 자세에서 가서 3 s 안에 다음 traj 를 기다림 (데몬의 chain).
     'next' = 이미 high 근처에 있음 → 그 자리에서 조금만 옮김 (앞 traj 의 hold 창에 보낸다).
     dq3: 보는 자세에서 팔꿈치(joint3)를 더 올리는 양 (음수 = 올림). 컵은 high 에서 너무 가까워 화면 절반을 채워서 -0.5 로 올려 컵 전체를 본다 (11/18).
-    open_g: 내려가기 전에 벌려 둘 그리퍼 값."""
+    open_g: 내려가기 전에 벌려 둘 그리퍼 값.
+    ref_u: dq3 를 쓸 때의 기준 (dx, dj1). 보는 자세 = 기준에서 dq3 만큼 올린 자세를 손끝 높이·숙임·손목 굴림은 그대로 둔 채 수평으로만 옮긴 것.
+      처음에는 dx 를 준 high 에 dq3 를 더했더니 dx 마다 카메라 높이·기울기가 달라져, 화면에서 맞춘 자리가 실제로는 다른 자리였다
+      (11/18 컵: 화면 오차 2 px 까지 맞췄는데 컵이 20 % 작게 보였고 빈손). 수평으로만 옮기면 화면에서 맞으면 실제로도 맞는다."""
     p, approach, _, _, _, _ = parts(name)
     hi = _shift([_bare(approach[-1], 'high')], dx, dj1, ('high',))[0]
     q = list(hi['q']); q[2] += dq3
+    if dq3 and ref_u is not None:
+        import omx_ik
+        r0 = _shift([_bare(approach[-1], 'high')], float(ref_u[0]), float(ref_u[1]), ('high',))[0]['q']
+        qr = list(r0); qr[2] += dq3
+        x, y, z = omx_ik.fk(qr); pitch = qr[1] + qr[2] + qr[3]
+        jx, jy = omx_ik.J1[0], omx_ik.J1_Y
+        rr, aa = math.hypot(x - jx, y - jy) + (dx - float(ref_u[0])), math.atan2(y - jy, x - jx) + (dj1 - float(ref_u[1]))
+        q = list(omx_ik.ik_q5(jx + rr * math.cos(aa), jy + rr * math.sin(aa), z, qr[4], pitch))
     hi = {'q': q, 'tag': 'high_c', 'g': open_g}
     pre = [_bare(w) for w in approach[:-1]]
     base = {'id': rid, 'speed_scale': speed, 'object': p.get('object', 'plate'), 'tol': TOL, 'timeout_s': 60}

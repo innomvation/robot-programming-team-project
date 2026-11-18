@@ -12,6 +12,7 @@ look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick �
         place  = 쥔 물건을 놓는다: {"side": "left"|"right", "x", "y" (LIMO base_link 기준 물건 가운데 m), "z_top": 0.162 (놓을 면 높이 m)}. pick 에 "mode": "carry" 를 주면
                  되놓지 않고 쥔 채 든 기본 자세에서 끝나므로, 그다음에 place 를 보낸다.
         (pick 은 시작 자세에서 물체가 안 보이면 둘레를 훑고, 신뢰도 0.25 이상인 상자가 보이면 그쪽으로 다가가 다시 본다. 잡기 직전에는 0.5 이상이어야 한다)
+        (기준 파일에 "fixed": true 가 있으면 pick 은 보지 않고 기록한 dx_ok·dj1_ok·open_g 로 바로 잡는다: 자리가 늘 같은 물체용. "look": true 로 강제로 보기)
         pick   = LIMO 혼자 끝까지: high 에서 보기 → 보정 (최대 max_looks 번) → 잡기 → 3 s 들기 → 정해진 자리에 되놓기 → 든 자세.
                  {"object": "plate", "preset": "plate_1", "tol_px": 25, "speed": 0.8, "fresh": false}. fresh = 지난번 잡힌 자세를 안 쓰고 처음부터. 이때만 노드가 /ts/arm/traj 로 팔 명령을 보낸다 (팔 데몬의 검사를 그대로 거친다).
                  결과: held (그리퍼 값으로 판단), looks (걸음마다 화면 오차), n_looks, grasp_s. 멈추려면 /ts/arm/stop.
@@ -240,6 +241,10 @@ class Vision(Node):
             J = mem['J']; t = dict(t, J={'dx': [J[0][0], J[1][0]], 'j1': [J[0][1], J[1][1]]})
         u = [float(v) for v in (req.get('u') or mem.get('u') or [0, 0])]
         rid = req.get('id') or 'pick'; st = None; looks = []
+        if t.get('fixed') and not req.get('look'):
+            # 자리가 늘 같은 물체 (컵·수저통): 화면으로 맞추지 않고 기록한 값으로 바로 잡는다. 컵은 카메라가 비스듬히 보고 팔이 닿는 끝자락이라
+            # 화면 맞추기가 오히려 어긋났다 (11/18). 사람이 같은 자리에 놓는다는 전제 → 자리가 바뀌면 다시 teach.
+            return self.pick_fixed(req, t, obj, preset, rid)
         self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')      # 모델을 먼저 올려 둔다 (처음 7 s 걸려 hold 창 3 s 를 넘김)
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
         # 왕복 없이: high 로 가서 본다 → 어긋났으면 그 자리에서 조금 옮겨 다시 본다 → 맞으면 그 자리에서 바로 내려가 잡는다.
@@ -247,7 +252,7 @@ class Vision(Node):
         u_start = list(u); scan = list(SCAN)
         for it in range(int(req.get('max_looks', 10))):
             tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next', name=preset,
-                         dq3=float(t.get('look_dq3', 0.0)), open_g=float(t.get('open_g', 0.55)))
+                         dq3=float(t.get('look_dq3', 0.0)), open_g=float(t.get('open_g', 0.55)), ref_u=t.get('u_at_teach'))
             qh = tr['waypoints'][-1]['q']
             self.traj_pub.publish(String(data=json.dumps(tr)))
             # 도착은 느슨하게(0.2 rad) 보고 멈춘 것은 arm_settle 로 확인한다: 팔을 멀리 뻗으면 처져서 목표와 0.08 rad 넘게 차이 나 '도착' 이 안 났다 (11/18 18:46)
@@ -300,6 +305,65 @@ class Vision(Node):
         return {'ok': True, 'held': held, 'mode': mode, 'grip_pos': g, 'grasp_dx': gdx, 'grasp_dj1': gj1, 'looks': looks, 'n_looks': len(looks),
                 'grasp_s': r.get('total_s')}
 
+    def pick_fixed(self, req, t, obj, preset, rid):
+        """자리가 거의 정해진 물체 (컵): LIMO 가 스스로 판단해 잡는다.
+        ① 기준을 찍은 보는 자세(u_at_teach)로 가서 한 장 → 물체가 기준 화면 위치에서 몇 px 벗어났는지 → J 로 dx·joint1 보정량
+           (보는 자세를 옮기지 않고 늘 같은 자세에서 한 번만 본다: 옮겨 가며 맞추면 카메라 높이·기울기가 같이 바뀌어 빗나갔다, 11/18)
+        ② 보정이 max_fix (3 cm / 0.12 rad) 안이면 그 자리에서 바로 내려가 잡는다. 넘거나 안 보이면 잡지 않고 이유를 낸다
+        ③ 그리퍼 값으로 잡았는지 판단 → 못 잡았으면 다시 보고 한 번 더 (tries 기본 2). 결과에 시도마다 화면 오차·보정·그리퍼 값."""
+        import visual_req as vr
+        u0 = [float(v) for v in t.get('u_at_teach', [0, 0])]; dq3 = float(t.get('look_dq3', 0.0)); og = float(t.get('open_g', 0.55))
+        J = np.array([t['J']['dx'], t['J']['j1']]).T
+        mode = 'carry' if req.get('mode') == 'carry' else 'put'
+        gmin = req.get('grip_held_min', {'plate': -0.04, 'cup': 0.30}.get(obj))
+        tries = []
+        self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
+        for k in range(int(req.get('tries', 2))):
+            self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 10, '팔이 바쁨/잠김')
+            tr = vr.look('%s_see%d' % (rid, k), u0[0], u0[1], speed=1.0, chain='first', name=preset, dq3=dq3, open_g=og)
+            qh = tr['waypoints'][-1]['q']
+            self.traj_pub.publish(String(data=json.dumps(tr)))
+            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.2 and a.get('ros_run_id') == tr['id'], 25, '보는 자세 도착', rid=tr['id'])
+            self.arm_settle()
+            with self.lock:
+                img = self.frame.copy()
+            f, boxes = self.feature(obj, img, 'yolo', near=(t['target']['x'], t['target']['y']))
+            f = self.refs(f, t)
+            cv2.imwrite(os.path.join(OUT_DIR, '%s_see%d.jpg' % (rid, k)), img)
+            if f is None:
+                return {'ok': False, 'why': '%s 가 기억한 자리 근처에 안 보임 → 잡지 않음' % obj, 'tries': tries, 'boxes': boxes[:3]}
+            e = np.array([t['target']['x'] - f['x'], t['target']['y'] - f['y']])
+            du = np.linalg.solve(J, -e)      # 물체가 화면에서 -e 만큼 옮겨 보인다 = 팔 기준으로 du 만큼 옮겨 있다 (카메라를 du 옮기면 J du 만큼 화면이 움직인다)
+            ok_fix = abs(du[0]) <= float(req.get('max_fix_dx', 0.03)) and abs(du[1]) <= float(req.get('max_fix_j1', 0.12))
+            rec = {'err_px': [round(float(v), 1) for v in -e], 'fix': [round(float(du[0]), 4), round(float(du[1]), 4)], 'conf': f.get('conf')}
+            tries.append(rec)
+            self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'see %d' % k, 'tries': tries, 't': time.time()}
+            if not ok_fix:
+                return {'ok': False, 'why': '%s 가 기억한 자리에서 너무 벗어남 (dx %.3f m, joint1 %.3f rad) → 잡지 않음, 다시 놓아 주세요' % (obj, du[0], du[1]), 'tries': tries}
+            gdx, gj1 = float(t['dx_ok'] + du[0]), float(t.get('dj1_ok', 0.0) + du[1])
+            gr = vr.grasp('%s_grasp%d' % (rid, k), preset, gdx, gj1, mode, from_high=True, open_g=og)
+            gr['speed_scale'] = float(req.get('speed', 0.6)); gr['timeout_s'] = 110
+            self.traj_pub.publish(String(data=json.dumps(gr)))       # 보는 자세의 hold 창으로 이어진다 (왕복 없음)
+            try:
+                self.arm_wait(lambda a: a.get('ros_run_id') == gr['id'] and (a.get('grip_goal') or 1.0) < 0.0, 60, '쥐기 시작', rid=gr['id'])
+                for name, wait in (('at_grasp', 0.0), ('lift', 2.5)):
+                    time.sleep(wait)
+                    with self.lock:
+                        im2 = None if self.frame is None else self.frame.copy()
+                    if im2 is not None:
+                        cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_%s.jpg' % (rid, k, name)), im2)
+            except RuntimeError:
+                pass
+            self.arm_wait(lambda a: gr['id'] in self.results and not a.get('busy'), 110, '잡기 끝', rid=gr['id'])
+            r = self.results[gr['id']]
+            if not r.get('ok'):
+                return {'ok': False, 'why': '팔이 잡기를 못 함: code %s %s' % (r.get('code'), r.get('why')), 'tries': tries}
+            g = r.get('grip_pos'); held = None if g is None or gmin is None else bool(g > float(gmin))
+            rec.update(grip_pos=g, held=held, grasp=[round(gdx, 4), round(gj1, 4)], grasp_s=r.get('total_s'))
+            if held or held is None or mode == 'carry' and held:
+                break
+        return {'ok': True, 'held': tries[-1].get('held'), 'mode': mode, 'n_tries': len(tries), 'tries': tries}
+
     def calib(self, req):
         """물체가 제자리에 놓인 상태에서 기준을 기록한다: high 에서 한 장 (기준 화면) → dx 를 probe_dx 만큼 → joint1 을 probe_j1 만큼 옮겨 한 장씩.
         화면이 얼마나 움직였는지로 J (px/m, px/rad) 를 재서 기준 파일에 같이 쓴다 — 물체마다 손목 굴림이 달라 화면의 가로·세로가 팔의 어느 쪽인지가 다르다.
@@ -315,7 +379,7 @@ class Vision(Node):
         fs = []
         for it, du in enumerate(([0.0, 0.0], [pdx, 0.0], [0.0, pj1])):
             u = [us[0] + du[0], us[1] + du[1]]
-            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next', name=preset, dq3=dq3, open_g=og)
+            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next', name=preset, dq3=dq3, open_g=og, ref_u=us)
             qh = tr['waypoints'][-1]['q']
             self.traj_pub.publish(String(data=json.dumps(tr)))
             self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.2 and a.get('ros_run_id') == tr['id'], 20, 'high 도착', rid=tr['id'])
@@ -372,7 +436,7 @@ class Vision(Node):
         tp = self.teach_path(req.get('preset', obj), src)
         t = {'target': {'x': tg['x'], 'y': tg['y']}, 'dx_ok': float(req['dx_ok']), 'dj1_ok': float(req.get('dj1_ok', 0.0)),
              'u_at_teach': req.get('u', [0, 0]), 'J': DEFAULT_J, 'src': src, 'xref': req.get('xref', 'x1'), 'yref': req.get('yref', 'yc'),
-             'look_dq3': float(req.get('look_dq3', 0.0)), 'open_g': float(req.get('open_g', 0.55)),
+             'look_dq3': float(req.get('look_dq3', 0.0)), 'open_g': float(req.get('open_g', 0.55)), 'fixed': bool(req.get('fixed', False)),
              'note': '기준 = 이 화면일 때 잡기 dx 는 dx_ok, joint1 보정은 dj1_ok (그 사진을 찍은 high 자세가 u_at_teach). %s' % time.strftime('%F %T')}
         if os.path.exists(tp):
             t['J'] = json.load(open(tp)).get('J', DEFAULT_J)
