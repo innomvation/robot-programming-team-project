@@ -719,7 +719,11 @@ class ArmDaemon:
                 res.update(ok=False, code=4, fail={'step': 'hold', 'op': 'hold', 'why': '멈춤 (%s)' % self.cancel_why})
                 failed = True
             elif chain_ok and self.chain_data is not None:
-                res['chained'] = True
+                # 이어 받기 전에 같은 검사(plan)를 먼저 돌린다: 거부될 traj 를 믿고 접기를 건너뛰면 팔이 뻗은 채 남는다 (11/18 실물 17:59)
+                if self._chain_bad(self.chain_data) is None:
+                    res['chained'] = True
+                else:
+                    self.chain_data = None
         if res.get('chained'):
             res['fold'] = {'done': False, 'chained': True, 'why': '다음 traj 로 이어 감'}
         else:
@@ -730,6 +734,22 @@ class ArmDaemon:
         q, g, src, _ = self.state()
         res.update(q=None if q is None else [round(v, 4) for v in q], g=None if g is None else round(g, 4), src=src)
         return res
+
+    def _chain_bad(self, data):
+        """이어 받은 traj 가 지금 자세에서 검사를 통과하나. 통과면 None, 아니면 이유 (그 id 로 거부 결과도 낸다 → 앞 traj 는 평소처럼 접는다)."""
+        rid = None
+        try:
+            r2 = json.loads(data)
+            rid = r2.get('id')
+            q, g, _, _ = self.state()
+            g0 = self.grip_goal if self.grip_goal is not None else g
+            arm_traj.plan(r2, q, g0, [float(v) for v in self.d['fold_q']], self.tc, float(self.s['gripper_open_max']))
+            return None
+        except Exception as e:
+            why = 'traj 검사: %s' % e
+            self.log('이어 받은 traj id=%s 거부 (%s) → 평소처럼 접는다' % (rid, why))
+            self._pub_json(self.res_pub, {'ok': False, 'code': 2, 'refused': why, 'why': why, 'id': rid, 'warnings': [], 'chain_refused': True})
+            return why
 
     def _traj_fold(self, p, q_start, passed, failed):
         """끝 접기. 정상 끝: 검사한 '마지막 → 접은 자세' 구간. 멈춤·경보·실패: 지나온 웨이포인트를 거꾸로 → 시작 자세 → 접은 자세.
@@ -1123,8 +1143,11 @@ class ArmDaemon:
             self._ros_run(data2, 'traj', after_chain=True)
         elif after_chain and res.get('code') == 2:
             self.log('이어 받은 traj id=%s 가 거부됨 (%s) → 든 자세로' % (rid, res.get('why')))
-            self._ros_run(json.dumps({'id': '%s_fold' % rid, 'waypoints': [{'q': [float(v) for v in self.d['fold_q']], 'tag': 'fold'}],
-                                      'speed_scale': 0.7}), 'traj')
+            q, _, _, _ = self.state()
+            fq = [float(v) for v in self.d['fold_q']]
+            n = 1 if q is None else max(1, int(max(abs(a - b) for a, b in zip(q, fq)) / 0.9) + 1)     # 한 번에 0.9 rad 넘지 않게 나눠 간다
+            wps = [{'q': fq if q is None else [q[j] + (fq[j] - q[j]) * k / n for j in range(5)], 'tag': 'fold%d' % k} for k in range(1, n + 1)]
+            self._ros_run(json.dumps({'id': '%s_fold' % rid, 'waypoints': wps, 'speed_scale': 0.7}), 'traj')
 
     def _fold_warning(self, res):
         """ROS 입구 run 이 접은 자세로 끝나지 않았으면 경고 글 (강제하지 않음). 끝 실제 자세 기준."""

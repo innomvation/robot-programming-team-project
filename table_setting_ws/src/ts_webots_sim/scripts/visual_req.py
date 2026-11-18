@@ -20,6 +20,20 @@ PRE = [{"q": [0.0, -0.798, 0.983, 0.939, 0.0], "tag": "raise"}, {"q": [-0.6113, 
 TOL = [0.12, 0.15, 0.12, 0.2, 0.15]
 
 
+def subdivide(wps, max_step=1.0):
+    """이웃한 웨이포인트 사이에서 어느 관절이든 max_step rad 넘게 움직이면 가운데 점을 넣는다 (데몬의 '최대 점프' 1.30 rad 검사에 안 걸리게).
+    11/18 실물: carry 의 high → rot 에서 joint2 가 1.44 rad 라 거부됐다 (dx 가 크면 high 자세가 많이 뻗는다)."""
+    out = []
+    for w in wps:
+        if out:
+            a, b = out[-1]['q'], w['q']
+            n = int(max(abs(x - y) for x, y in zip(a, b)) / max_step) + 1
+            for k in range(1, n):
+                out.append({'q': [round(x + (y - x) * k / n, 4) for x, y in zip(a, b)], 'tag': '%s_sub%d' % (w.get('tag') or 'wp', k)})
+        out.append(w)
+    return out
+
+
 def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None):
     """chain: None = 가서 wait 초 보고 든 자세로 돌아옴. 'first' = 든 자세에서 가서 3 s 안에 다음 traj 를 기다림 (데몬의 chain).
     'next' = 이미 high 근처에 있음 → 그 자리에서 조금만 옮김 (앞 traj 의 hold 창에 보낸다)."""
@@ -61,7 +75,7 @@ def grasp(rid, name, dx, dj1, mode='lift', put_dx=0.03, put_dj1=0.0, from_high=F
     if from_high:        # 이미 high 근처 (보기 뒤 hold 창에 이어 보냄) → 든 자세에서 가는 앞부분을 뺀다
         k = next(i for i, o in enumerate(out) if o['tag'] == 'pre')
         out = out[k:]
-    req = {'id': rid, 'waypoints': out, 'speed_scale': 0.5, 'object': 'plate', 'tol': TOL, 'timeout_s': 70}
+    req = {'id': rid, 'waypoints': subdivide(out), 'speed_scale': 0.5, 'object': 'plate', 'tol': TOL, 'timeout_s': 70}
     req.update({'end': 'hold', 'hold_s': 6} if mode == 'lift' else {'end': 'fold'})
     return req
 
@@ -93,7 +107,7 @@ def place(rid, side, x, y, z_top=0.162, name='plate_1', radius=0.07, at='center'
     wps = [{'q': T['raise']['q'], 'tag': 'raise'}, {'q': mid_q, 'tag': 'turn_mid'}, {'q': side_q, 'tag': 'turn'}, {'q': qh, 'tag': 'place_high'},
            {'q': qp, 'tag': 'place', 't': 2.0, 'g': 0.55, 'grip_t': 0.8}, {'q': qh, 'tag': 'place_high'}, {'q': side_q, 'tag': 'turn'},
            {'q': mid_q, 'tag': 'turn_mid'}, {'q': T['raise']['q'], 'tag': 'raise'}]
-    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'fold', 'object': 'plate', 'tol': TOL, 'timeout_s': 70,
+    return {'id': rid, 'waypoints': subdivide(wps), 'speed_scale': speed, 'end': 'fold', 'object': 'plate', 'tol': TOL, 'timeout_s': 70,
             'place': {'tip_xy': [round(x, 4), round(y, 4)], 'tip_z': round(z, 4), 'side': side}}
 
 

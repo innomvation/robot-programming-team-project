@@ -59,6 +59,8 @@ class Vision(Node):
         self.traj_pub = self.create_publisher(String, '/ts/arm/traj', 10)       # pick 때만 쓴다 (데몬의 검사를 거치는 입구)
         self.create_subscription(String, '/ts/arm/status', self.on_arm, 10)
         self.arm = None; self.arm_t = 0.0
+        self.create_subscription(String, '/ts/arm/result', self.on_result, 10)
+        self.results = {}           # traj id → 결과 (거부 포함). status 의 last_result 는 마지막 것만 남아 이어 보낸 traj 의 거부를 놓친다
         self.last = {'id': None, 'ok': True, 'note': 'ready', 't': time.time()}
         self.model = None; self.model_name = None
         self.state = {}                      # 물체 → servo state
@@ -104,6 +106,16 @@ class Vision(Node):
             self.last = {'id': None, 'ok': False, 'why': '모델 미리 올리기 실패: %r' % e, 't': time.time()}
         finally:
             self.busy = False
+
+    def on_result(self, msg):
+        try:
+            r = json.loads(msg.data)
+            if r.get('id') is not None:
+                self.results[r['id']] = r
+                if len(self.results) > 50:
+                    self.results.pop(next(iter(self.results)))
+        except ValueError:
+            pass
 
     def repub(self):
         self.pub.publish(String(data=json.dumps(self.last, ensure_ascii=False)))
@@ -163,9 +175,13 @@ class Vision(Node):
         return os.path.join(TEACH_DIR, '%s%s.json' % (obj if obj != 'plate' or src == 'yolo' else 'plate_1', '_yolo' if src == 'yolo' else ''))
 
     # ---- pick: LIMO 혼자 보고 → 고치고 → 잡고 → 정해진 자리에 되놓기 (리드 결정 11/18: 시험이 아닐 때는 노드가 팔 명령을 보내도 된다)
-    def arm_wait(self, cond, timeout, what):
+    def arm_wait(self, cond, timeout, what, rid=None):
+        """rid 를 주면 그 traj 가 거부·실패로 끝난 순간 바로 멈춘다 (기다리다 시간 초과 나지 않게)."""
         t0 = time.time()
         while time.time() - t0 < timeout:
+            r = self.results.get(rid) if rid else None
+            if r is not None and not r.get('ok'):
+                raise RuntimeError('팔이 %s 를 못 함: code %s %s' % (rid, r.get('code'), r.get('why')))
             a = self.arm
             if a is not None and time.time() - self.arm_t < 1.5 and cond(a):
                 return a
@@ -212,7 +228,7 @@ class Vision(Node):
             tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next')
             qh = tr['waypoints'][-1]['q']
             self.traj_pub.publish(String(data=json.dumps(tr)))
-            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.08 and a.get('ros_run_id') == tr['id'], 20, 'high 도착')
+            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.08 and a.get('ros_run_id') == tr['id'], 20, 'high 도착', rid=tr['id'])
             self.arm_settle()                                # 팔이 실제로 멈춘 뒤에 찍는다 (작은 옮김은 '도착' 이 먼저 참이 돼 움직이는 중에 찍혔다, 11/18)
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
@@ -237,10 +253,8 @@ class Vision(Node):
         mode = 'carry' if req.get('mode') == 'carry' else 'put'      # carry = 되놓지 않고 쥔 채 든 기본 자세에서 끝 (그다음 place)
         gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, mode, from_high=True); gr['speed_scale'] = float(req.get('speed', 0.8))
         self.traj_pub.publish(String(data=json.dumps(gr)))       # 앞 look 의 hold 창으로 들어가 그 자리에서 이어진다
-        a = self.arm_wait(lambda a: (a.get('last_result') or {}).get('id') == gr['id'] and not a.get('busy'), 80, '잡기 끝')
-        r = a['last_result']
-        if not r.get('ok'):
-            return {'ok': False, 'why': '팔이 잡기를 못 함: code %s %s' % (r.get('code'), r.get('why')), 'looks': looks}
+        self.arm_wait(lambda a: gr['id'] in self.results and not a.get('busy'), 80, '잡기 끝', rid=gr['id'])
+        r = self.results[gr['id']]
         g = r.get('grip_pos')
         held = None if g is None else bool(g > float(req.get('grip_held_min', -0.04)))   # 접시 11/18: 잡음 -0.022 ~ +0.015, 빈손 -0.058 ~ -0.075
         if held:
