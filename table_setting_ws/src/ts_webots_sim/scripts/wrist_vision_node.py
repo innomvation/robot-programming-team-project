@@ -212,7 +212,11 @@ class Vision(Node):
 
     def grip_close_ev(self, tid, phase, timeout=90):
         """그 traj 의 쥐기(닫기) 단계 시작 또는 끝 이벤트."""
-        return self.ev_wait(tid, lambda e: e.get('phase') == phase and e.get('op') == 'G' and e.get('closing'), timeout, '쥐기 ' + phase)
+        e = self.ev_wait(tid, lambda e: e.get('phase') == phase and e.get('op') == 'G' and e.get('closing'), timeout, '쥐기 ' + phase)
+        if e is not None and phase == 'step_end' and not e.get('ok'):
+            # 멈춤·실패로 끝난 쥐기: 열린 그리퍼 값이 '잡음' 으로 보여 들기를 보내면 안 된다 (11/19 2차 검토 #1)
+            raise RuntimeError('쥐기 단계가 실패/멈춤으로 끝남 (%s): %s' % (tid, e.get('why')))
+        return e
 
     def grip_log(self, obj, preset, rid, g, held, gmin, photo=None, **kw):
         """잡기 판단 표본 하나를 TEACH_DIR/grip_log.jsonl 에 덧붙인다 (임시책 D1: 기준 −0.04·0.30 은 표본 4~6개로 정했다).
@@ -549,28 +553,21 @@ class Vision(Node):
         return {'ok': True, 'held': tries[-1].get('held'), 'mode': mode, 'n_tries': len(tries), 'tries': tries}
 
     def send_chained(self, tr, tries=20):
-        """앞 traj 의 hold 창으로 이어 보낸다. 그 창은 앞 traj 가 마지막 단계(쥐기·판단)를 다 끝내야 열려서, 그 전에 보내면 'busy' 로 거부된다
-        (11/18 21:55: 쥐자마자 판단해 바로 보냈더니 거부됨) → 거부되면 0.3 s 뒤 다시 보낸다 (최대 tries 번)."""
-        for _ in range(tries):
-            self.results.pop(tr['id'], None)
-            self.traj_pub.publish(String(data=json.dumps(tr)))
-            t0 = time.time()
-            while time.time() - t0 < 1.0:
-                r = self.results.get(tr['id'])
-                if r is not None and not r.get('ok') and 'busy' in str(r.get('why', '')):
-                    break
-                if r is not None and not r.get('ok'):
-                    # busy 가 아닌 거부 (검사 실패·이어 받기 취소 등) 는 다시 보내지 않는다: 앞 traj 가 접힌 뒤 다시 보내면
-                    # 접은 자세에서 가르친 길을 건너뛰고 바로 갈 수 있다 (11/19 검토 #6)
-                    raise RuntimeError('%s 거부됨: %s' % (tr['id'], r.get('why')))
-                if (self.arm or {}).get('ros_run_id') == tr['id'] or (r is not None and r.get('ok')):
-                    return True
-                time.sleep(0.05)
-            else:
-                if (self.arm or {}).get('ros_run_id') == tr['id']:
-                    return True
-            time.sleep(0.3)
-        raise RuntimeError('%s 를 앞 동작에 이어 보내지 못함 (계속 busy)' % tr['id'])
+        """앞 traj 에 이어 보낸다. 데몬이 chain traj 를 시작부터 대기열로 받으므로 (9-18) 한 번만 보낸다 (11/19 2차 검토 #1·#3).
+        예전처럼 busy 면 다시 보내면, 멈춤·실패로 앞 traj 가 끝난 뒤 새 traj 로 받아들여져 멈춘 팔이 다시 움직이거나 같은 traj 가 두 번 돌았다.
+        거부되면 (busy 포함) 바로 예외. tries 는 옛 호출과 맞추려고 남긴 인자 (안 씀)."""
+        self.results.pop(tr['id'], None)
+        self.traj_pub.publish(String(data=json.dumps(tr)))
+        t0 = time.time()
+        while time.time() - t0 < 3.0:
+            r = self.results.get(tr['id'])
+            if r is not None and not r.get('ok'):
+                raise RuntimeError('%s 이어 보내기 거부: %s' % (tr['id'], r.get('why')))
+            a = self.arm or {}
+            if a.get('ros_run_id') == tr['id'] or a.get('chain_queued') == tr['id'] or (r is not None and r.get('ok')):
+                return True
+            time.sleep(0.05)
+        raise RuntimeError('%s 를 3 s 안에 데몬이 받지 않음 (chain_queued·ros_run_id 에 안 보임)' % tr['id'])
 
     def taught_see(self, T, obj, used=(0.0, 0.0)):
         """보기 자세 look (리드가 손으로 잡아 준 ⑤, 쓴 보정 used 만큼 옮긴)에서 한 장 → 기준 화면(T['see'])과 비교해 물체가 팔 기준으로 얼마나 옮겨 있는지 (dr m, dj1 rad).

@@ -1245,6 +1245,8 @@ class ArmDaemon:
             except (ValueError, TypeError):
                 pass
             self._ros_run(data2, 'traj', after_chain=True)
+        elif after_chain and res.get('code') == 2 and '이어 받기 전에 stop' in (res.get('why') or ''):
+            self.log('이어 받은 traj id=%s 를 stop 때문에 실행 안 함 → 접지 않고 그 자리 (stop 을 따름)' % rid)   # 11/19 2차 검토 #2
         elif after_chain and res.get('code') == 2:
             self.log('이어 받은 traj id=%s 가 거부됨 (%s) → 든 자세로' % (rid, res.get('why')))
             q, _, _, _ = self.state()
