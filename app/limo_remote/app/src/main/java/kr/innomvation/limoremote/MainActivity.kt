@@ -274,7 +274,7 @@ fun OrderCard(enabled: Boolean, onSend: (Int, Int) -> Unit) {
     SectionCard("새 주문") {
         Label("테이블")
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            (1..3).forEach { t ->
+            (1..Topics.MAX_TABLE).forEach { t ->
                 SelectTile(selected = t == table, modifier = Modifier.weight(1f), onClick = { table = t }) { sel ->
                     Text("$t", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = tileText(sel))
                     Text("번 테이블", fontSize = 12.sp, color = tileText(sel).copy(alpha = 0.8f))

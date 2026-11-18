@@ -9,7 +9,11 @@ export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-88} ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOS
 source /opt/ros/jazzy/setup.bash
 [ -f $HOME/limo_jazzy_ws/deps_env.sh ] && source $HOME/limo_jazzy_ws/deps_env.sh   # 데스크탑에 풀어 둔 rosbridge_server
 PORT=${PORT:-9093}
-setsid ros2 launch $D/rosbridge_app.launch.py port:=$PORT > /tmp/limo_remote_bridge.log 2>&1 & BP=$!   # 새 프로세스 묶음: 끝낼 때 안의 rosbridge 까지 한 번에
+# 앱 전용 rosbridge 설정은 LIMO 배포와 같은 파일 하나만 쓴다 (Jazzy 포팅 브랜치 limo_jazzy/apps/, dev 에 합쳐지면 저장소 안에 있음)
+ROOT=$(cd "$D/../../.." && pwd)
+LAUNCH=${APP_BRIDGE_LAUNCH:-$ROOT/limo_jazzy/apps/rosbridge_app.launch.py}
+[ -f "$LAUNCH" ] || { echo "앱 rosbridge 설정 $LAUNCH 없음 -> APP_BRIDGE_LAUNCH=<feature/limo-jazzy-port 의 limo_jazzy/apps/rosbridge_app.launch.py> 로 지정"; exit 2; }
+setsid ros2 launch "$LAUNCH" port:=$PORT > /tmp/limo_remote_bridge.log 2>&1 & BP=$!   # 새 프로세스 묶음: 끝낼 때 안의 rosbridge 까지 한 번에
 python3 $D/fake_limo.py > /tmp/limo_remote_fake.log 2>&1 & FP=$!
 cleanup() {   # rosbridge 는 끝나는 데 몇 초 걸린다: 다 꺼질 때까지 기다리고, 10 초가 지나면 강제로 끈다
   kill -TERM -- -$BP $FP 2>/dev/null

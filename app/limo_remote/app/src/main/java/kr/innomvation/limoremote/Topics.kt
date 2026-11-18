@@ -20,10 +20,11 @@ object Topics {
     const val EMPTY = "std_msgs/Empty"
 
     const val DEFAULT_PORT = 9093
+    const val MAX_TABLE = 2                     // 시연은 식탁 2개 (리드 11/19)
 
     /** 시뮬·BT 와 같은 주문 문장 형식 (scenario_runner.py 가 "1번 테이블 2명" 을 읽는다). */
     fun orderText(table: Int, people: Int): String {
-        require(table in 1..3) { "테이블은 1~3" }
+        require(table in 1..MAX_TABLE) { "테이블은 1~$MAX_TABLE" }
         require(people in 1..2) { "인원은 1~2" }
         return "${table}번 테이블 ${people}명"
     }

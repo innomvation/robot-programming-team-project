@@ -24,7 +24,7 @@ data class SceneObject(val kind: String, val name: String, val x: Double, val y:
 data class Scene(val objects: List<SceneObject> = emptyList(), val goal: Pose2? = null, val path: List<Pair<Double, Double>> = emptyList(),
                  val robot: Pose2? = null) {
     companion object {
-        private val NAME = mapOf("holder" to "식기함", "table1" to "1번 식탁", "table2" to "2번 식탁", "table3" to "3번 식탁")
+        private val NAME = mapOf("holder" to "식기함", "table1" to "1번 식탁", "table2" to "2번 식탁")
 
         fun parse(text: String): Scene? = try {
             val o = JSONObject(text)
