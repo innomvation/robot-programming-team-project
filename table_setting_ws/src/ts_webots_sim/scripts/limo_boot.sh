@@ -33,8 +33,9 @@ done
 docker exec open_manipulator true 2>/dev/null || { say "open_manipulator 컨테이너가 안 켜짐 → 팔은 그만둠"; return 1; }
 
 # 재부팅 뒤에는 컨테이너 /tmp 의 PID 파일이 옛 번호를 가리킨다 (다른 프로세스가 그 번호를 쓰면 '이미 켜져 있음' 으로 착각) → 프로세스가 없으면 비운다
-docker exec open_manipulator bash -c 'pgrep -f arm_daemon.py >/dev/null || : > /tmp/arm_daemon.pid'
-docker exec physical_ai_server bash -c 'pgrep -f rosbridge_websocket_9092 >/dev/null || : > /tmp/rb9092.pid; pgrep -f wrist_vision_node.py >/dev/null || : > /tmp/wrist_vision.pid'
+# [a] 꼴: bash -c 자기 명령줄에 이름이 들어 있어 pgrep 이 자기를 찾는 것을 막음 (11/19 검토 #5)
+docker exec open_manipulator bash -c 'pgrep -f "[a]rm_daemon.py" >/dev/null || : > /tmp/arm_daemon.pid'
+docker exec physical_ai_server bash -c 'pgrep -f "[r]osbridge_websocket_9092" >/dev/null || : > /tmp/rb9092.pid; pgrep -f "[w]rist_vision_node.py" >/dev/null || : > /tmp/wrist_vision.pid'
 
 if docker exec open_manipulator pgrep -f rmw_zenohd >/dev/null; then say "zenoh 라우터: 이미 켜져 있음"; else
   docker exec -d open_manipulator bash -c 'source /opt/ros/jazzy/setup.bash && ros2 run rmw_zenoh_cpp rmw_zenohd > /tmp/zenohd.log 2>&1'

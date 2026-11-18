@@ -247,7 +247,7 @@ class Vision(Node):
                 return
             if role in ('grasp', 'lift') and w['carry']:
                 self.emit(rid, 'grasped', held=w.get('held'), traj=e['id'])    # 쥔 채 운반 자세에 들어감
-            if e.get('fold_done') or role in ('grasp', 'lift', 'place'):
+            if e.get('fold_done'):                    # 접기를 실제로 끝냈을 때만 '주행해도 됨' (11/19 검토 #3)
                 self.emit(rid, 'clear', traj=e['id'])                           # 팔이 가구에서 빠짐 → 주행해도 됨
 
     def _serve(self, req):
@@ -262,6 +262,10 @@ class Vision(Node):
         self.last = out
         with self.qlock:
             nxt, self.queued = self.queued, None
+            if nxt is not None and not out.get('ok'):
+                # 앞 요청이 실패·멈춤으로 끝났으면 받아 둔 요청은 실행하지 않는다 (멈춤 직후 팔이 다시 움직이지 않게, 11/19 검토 #1)
+                self.emit(nxt.get('id'), 'refused', why='앞 요청 %s 가 실패/멈춤으로 끝나 받아 둔 요청을 버림' % out.get('id'))
+                nxt = None
             if nxt is None:
                 self.busy = False
         if nxt is not None:

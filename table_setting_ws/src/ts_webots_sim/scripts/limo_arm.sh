@@ -43,7 +43,9 @@ case "${1:-}" in
     case "${2:-}" in
       off) read -r -p "모터 힘을 뺍니다. 팔이 떨어지니 리드가 팔을 잡고 있나요? [y/N] " a; [ "$a" = y ] || { echo 취소; exit 1; }
            r "docker exec open_manipulator bash -c '$ROSENV; ros2 service call /dynamixel_hardware_interface/set_dxl_torque std_srvs/srv/SetBool \"{data: false}\"' | tail -2" ;;
-      on)  r 'docker exec open_manipulator python3 /root/ts_sim/scripts/arm_cli.py stop' | tail -2   # 목표를 지금 자세로 (튀지 않게)
+      on)  out=$(r 'docker exec open_manipulator python3 /root/ts_sim/scripts/arm_cli.py stop' 2>&1); rc=$?   # 목표를 지금 자세로 (튀지 않게)
+           echo "$out" | tail -2
+           if [ $rc -ne 0 ]; then echo "!! 목표를 지금 자세로 맞추지 못함 (데몬 꺼짐?) → 힘을 넣지 않음 (넣으면 옛 목표로 튄다)"; exit 1; fi
            sleep 0.5
            r "docker exec open_manipulator bash -c '$ROSENV; ros2 service call /dynamixel_hardware_interface/set_dxl_torque std_srvs/srv/SetBool \"{data: true}\"' | tail -2"
            echo "확인: 컨테이너 /tmp/follower.log 에 'Torque ON' (dxl_state 의 torque 값은 믿지 않는다, 11/18)" ;;
