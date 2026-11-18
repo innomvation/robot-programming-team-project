@@ -21,12 +21,12 @@ PR #45가 아직 로컬에 없으면 `--bt-config`를 생략할 수 있다. 이 
 
 ## 2. LIMO에 복사하고 실행하기
 
-LIMO의 ROS 2 Humble 호스트에 USB 오디오 카드·스피커를 연결한다. `espeak-ng`는 **가변 도움 요청을 정확히 읽기 위해 필요**하다. 고정 WAV만 재생할 때는 없어도 노드가 켜지지만, 그 경우 목록 밖 문장은 기본 안내로 대체된다.
+LIMO의 ROS 2 Humble 호스트에 USB 오디오 카드·스피커를 연결한다. `espeak-ng`는 **가변 도움 요청을 정확히 읽기 위해 필요**하다. 현재 LIMO에는 설치되어 있지 않으므로 목록 밖 문장은 기본 안내로 대체된다. 시스템 패키지 상태가 불안정하므로 LIMO에서 `apt`·`dpkg`를 실행하지 않는다. 팔 드라이버·텔레오퍼레이션·기존 프로세스와 컨테이너도 재시작하지 않는다.
 
-데스크탑에서 먼저 **이 패키지 코드와 음성 파일 전체**를 복사한다. 아래 주소는 이전에 사용한 Tailscale 주소이므로 현장에서 다시 확인한다. 비밀번호나 토큰을 명령에 적지 않는다. `ts_voice`가 LIMO에 이미 있다면 덮어쓰기 전에 파일과 작업 상태를 확인한다.
+데스크탑에서 먼저 **이 패키지 코드와 음성 파일 전체**를 복사한다. 아래 주소는 11/18에 SSH로 확인한 와이파이 주소이므로 연결이 바뀌면 다시 확인한다. 비밀번호나 토큰을 명령에 적지 않는다. `ts_voice`가 LIMO에 이미 있다면 덮어쓰기 전에 파일과 작업 상태를 확인한다.
 
 ```bash
-LIMO_HOST=100.74.196.60
+LIMO_HOST=172.20.10.2  # 현재 와이파이에서 확인된 주소; 연결이 바뀌면 다시 확인
 ssh "wego@$LIMO_HOST" 'mkdir -p /home/wego/table_setting_ws/src /home/wego/.local/share'
 scp -r /home/songwoojoo/robot-project-review-20261104/table_setting_ws/src/ts_voice "wego@$LIMO_HOST:/home/wego/table_setting_ws/src/"
 scp -r /home/songwoojoo/ts_voice_wav "wego@$LIMO_HOST:/home/wego/.local/share/ts_voice"
@@ -35,9 +35,8 @@ scp -r /home/songwoojoo/ts_voice_wav "wego@$LIMO_HOST:/home/wego/.local/share/ts
 LIMO에서 `ls /home/wego/table_setting_ws/src/ts_voice/package.xml`과 `ls /home/wego/.local/share/ts_voice/manifest.json`으로 두 종류의 파일이 도착했는지 확인한다. USB 카드·스피커를 연결하고 다음을 실행한다.
 
 ```bash
-sudo apt install alsa-utils espeak-ng
 aplay -l
-AUDIO_CARD=1  # aplay -l에 나온 USB 카드 번호로 바꾸기
+AUDIO_CARD=0  # 11/18 확인한 USB 카드 번호; 재연결 뒤 aplay -l로 다시 확인
 amixer -c "$AUDIO_CARD" scontrols
 aplay -D "plughw:$AUDIO_CARD,0" /home/wego/.local/share/ts_voice/434abf0cd9e09606cd03.wav  # "안내 내용을 확인해 주세요"
 cd ~/table_setting_ws
