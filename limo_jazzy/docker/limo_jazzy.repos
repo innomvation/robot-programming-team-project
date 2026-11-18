@@ -1,0 +1,22 @@
+# limo-jazzy-port: 컨테이너 작업 공간 소스 (vcs import 형식). 커밋을 고정해서 LIMO 와 데스크탑이 같은 소스를 빌드한다.
+# LIMO 호스트 wego_ws 와 비교할 점 (2026-10-28 버전 확인 기록): limo_base 0.0.1, ydlidar_ros2_driver 1.0.1, orbbec_camera 1.5.8
+#  - limo_ros2: wego 가 고친 판일 수 있다 (URDF 가 공개판과 다름 -> limo_jazzy_bringup/urdf). LIMO 에서 diff 필요
+#  - ydlidar_ros2_driver: humble 끝(1.0.2)이지만 src/ 는 마지막 1.0.1 커밋(85a0f03)과 같다
+#  - OrbbecSDK_ROS2: v1.5.8 = LIMO 와 같은 판 (v1.5.22 = main 끝도 Jazzy 에서 빌드됨, 데스크탑 확인)
+repositories:
+  limo_ros2:
+    type: git
+    url: https://github.com/agilexrobotics/limo_ros2.git
+    version: dcc5a8637f83236ed6778af86ad826e46a20cd92   # humble, 2023-06-19 "add humble driver"
+  ydlidar_ros2_driver:
+    type: git
+    url: https://github.com/YDLIDAR/ydlidar_ros2_driver.git
+    version: 4ef70d3f32a85704ade0be54b214f3763b1ab3e8   # humble, 2025-06-20
+  YDLidar-SDK:
+    type: git
+    url: https://github.com/YDLIDAR/YDLidar-SDK.git
+    version: e008f32ed7477c6351b49e2215f8fc5a797b8959   # master, 2026-10-26 (SDK 1.2.20)
+  OrbbecSDK_ROS2:
+    type: git
+    url: https://github.com/orbbec/OrbbecSDK_ROS2.git
+    version: 8371993f2debe5138acb1ed07342565c36d9f2e7   # tag v1.5.8 (SDK 1.10.8, arm64 바이너리 포함)

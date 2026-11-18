@@ -1,0 +1,28 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index af4e2b2..892ec08 100755
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -32,6 +32,11 @@ include_directories(
+   ${YDLIDAR_SDK_INCLUDE_DIRS})
+ 
+ #link library directories
++# limo-jazzy-port: SDK 를 /usr/local 이 아니라 같은 colcon 작업 공간(install/ydlidar_sdk)에 설치하면
++# ydlidar_sdkConfig.cmake 의 YDLIDAR_SDK_LIBRARY_DIRS 가 비어 있어 -lydlidar_sdk 를 못 찾는다 -> 설정 파일 위치에서 lib 를 계산
++if(NOT YDLIDAR_SDK_LIBRARY_DIRS)
++  get_filename_component(YDLIDAR_SDK_LIBRARY_DIRS "${ydlidar_sdk_DIR}/../.." ABSOLUTE)
++endif()
+ link_directories(${YDLIDAR_SDK_LIBRARY_DIRS})
+ 
+ #---------------------------------------------------------------------------------------
+diff --git a/package.xml b/package.xml
+index b153d87..6b95bd9 100755
+--- a/package.xml
++++ b/package.xml
+@@ -11,6 +11,7 @@
+ 
+   <buildtool_depend>ament_cmake</buildtool_depend>
+ 
++  <build_depend>ydlidar_sdk</build_depend> <!-- limo-jazzy-port: 같은 작업 공간의 YDLidar-SDK 를 먼저 빌드 -->
+   <build_depend>rclcpp</build_depend>
+   <build_depend>sensor_msgs</build_depend>
+   <build_depend>visualization_msgs</build_depend>

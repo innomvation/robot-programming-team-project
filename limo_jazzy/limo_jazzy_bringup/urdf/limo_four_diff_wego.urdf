@@ -1,0 +1,203 @@
+<?xml version="1.0" ?>
+<!-- limo-jazzy-port: LIMO 호스트 robot_state_publisher 가 내던 URDF 그대로 (wego_ws limo_description/urdf/limo_four_diff.xacro 를 xacro 로 푼 것, 2026-11-18 데스크탑 ~/limo_viz/limo.urdf 로 저장).
+     공개 agilexrobotics/limo_ros2 humble 의 같은 파일과 다르다: base_footprint·depth_camera_link·gazebo 플러그인이 없다 (wego 가 고친 판으로 보임).
+     바뀐 것은 메시 경로만: file:///home/wego/... -> package://limo_description/meshes/... -->
+<robot name="limo_four_diff">
+  <!-- Base link -->
+  <link name="base_link">
+    <visual>
+      <origin rpy="0 0 1.57" xyz="0 0 -0.15"/>
+      <geometry>
+        <mesh filename="package://limo_description/meshes/limo_base.dae" scale="1 1 1"/>
+      </geometry>
+    </visual>
+    <collision>
+      <!--origin xyz="0 0 -0.15" rpy="0 0 1.57" /-->
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <box size="0.13 0.12 0.1"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="inertial_link">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0"/>
+      <mass value="2.1557"/>
+      <inertia ixx="0.24" ixy="0" ixz="0" iyy="0.96" iyz="0" izz="0.96"/>
+    </inertial>
+  </link>
+  <joint name="inertial_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="inertial_link"/>
+  </joint>
+  <link name="laser_link">
+    <pose>0 0 0 0 0 0</pose>
+    <inertial>
+      <mass value="0.1"/>
+      <origin rpy="0 0 0" xyz="0.0 0 0"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+    <visual name="laser_visual">
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <cylinder length="0.01" radius="0.02"/>
+      </geometry>
+      <material name="laser_material">
+        <ambient>0.1 0.1 0.1 1</ambient>
+        <diffuse>0.1 0.1 0.2 1</diffuse>
+        <specular>0 0 0 0</specular>
+        <emissive>0 0 0 1</emissive>
+      </material>
+    </visual>
+    <collision name="laser_collision">
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <cylinder length="0.016" radius="0.032"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="laser_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0.103 0 -0.034"/>
+    <child link="laser_link"/>
+    <parent link="base_link"/>
+  </joint>
+  <gazebo reference="laser_link">
+    <material>Gazebo/Yellow</material>
+  </gazebo>
+  <link name="imu_link">
+    <pose>0 0 0 0 0 0</pose>
+    <inertial>
+      <mass value="0.01"/>
+      <origin rpy="0 0 0" xyz="0.0 0 0"/>
+      <inertia ixx="1e-7" ixy="0" ixz="0" iyy="1e-7" iyz="0" izz="1e-7"/>
+    </inertial>
+    <visual name="imu_visual">
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <box size="0.001 0.001 0.001"/>
+      </geometry>
+      <material name="imu_material">
+        <ambient>0.1 0.1 0.1 1</ambient>
+        <diffuse>0.1 0.1 0.2 1</diffuse>
+        <specular>0 0 0 0</specular>
+        <emissive>0 0 0 1</emissive>
+      </material>
+    </visual>
+    <collision name="imu_collision">
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <box size="0.001 0.001 0.001"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="imu_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0.0 0 -0.1"/>
+    <child link="imu_link"/>
+    <parent link="base_link"/>
+  </joint>
+  <gazebo reference="imu_link">
+    <material>Gazebo/Yellow</material>
+  </gazebo>
+  <link name="front_left_wheel_link">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.5"/>
+      <inertia ixx="0.01055" ixy="0" ixz="0" iyy="0.00075" iyz="0" izz="0.01055"/>
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <mesh filename="package://limo_description/meshes/limo_wheel.dae"/>
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="1.57 0 0" xyz="0 0.0225 0"/>
+      <geometry>
+        <cylinder length="0.045" radius="0.045"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="front_left_wheel" type="continuous">
+    <parent link="base_link"/>
+    <child link="front_left_wheel_link"/>
+    <origin rpy="0 0  0" xyz="0.1 0.065 -0.1"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+  <link name="front_right_wheel_link">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.5"/>
+      <inertia ixx="0.01055" ixy="0" ixz="0" iyy="0.00075" iyz="0" izz="0.01055"/>
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <mesh filename="package://limo_description/meshes/limo_wheel.dae"/>
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="1.57 0 0" xyz="0 0.0225 0"/>
+      <geometry>
+        <cylinder length="0.045" radius="0.045"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="front_right_wheel" type="continuous">
+    <parent link="base_link"/>
+    <child link="front_right_wheel_link"/>
+    <origin rpy="3.14159 0 0" xyz="0.1 -0.065 -0.1"/>
+    <axis xyz="0 -1 0"/>
+  </joint>
+  <link name="rear_left_wheel_link">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.5"/>
+      <inertia ixx="0.01055" ixy="0" ixz="0" iyy="0.00075" iyz="0" izz="0.01055"/>
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <mesh filename="package://limo_description/meshes/limo_wheel.dae"/>
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="1.57 0 0" xyz="0 0.0225 0"/>
+      <geometry>
+        <cylinder length="0.045" radius="0.045"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="rear_left_wheel" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_left_wheel_link"/>
+    <origin rpy="0 0 0" xyz="-0.1 0.065 -0.1"/>
+    <axis xyz="0 1 0"/>
+  </joint>
+  <link name="rear_right_wheel_link">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.5"/>
+      <inertia ixx="0.01055" ixy="0" ixz="0" iyy="0.00075" iyz="0" izz="0.01055"/>
+    </inertial>
+    <visual>
+      <origin rpy="0 0 0" xyz="0 0 0"/>
+      <geometry>
+        <mesh filename="package://limo_description/meshes/limo_wheel.dae"/>
+      </geometry>
+    </visual>
+    <collision>
+      <origin rpy="1.57 0 0" xyz="0 0.0225 0"/>
+      <geometry>
+        <cylinder length="0.045" radius="0.045"/>
+      </geometry>
+    </collision>
+  </link>
+  <joint name="rear_right_wheel" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_right_wheel_link"/>
+    <origin rpy="3.14159 0 0" xyz="-0.1 -0.065 -0.1"/>
+    <axis xyz="0 -1 0"/>
+  </joint>
+</robot>
+

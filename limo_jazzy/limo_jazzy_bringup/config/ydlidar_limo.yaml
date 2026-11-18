@@ -1,0 +1,29 @@
+# limo-jazzy-port: YDLIDAR 설정. 실측(호스트 wego teleop_launch.py, 2026-10-06): /scan 10 Hz, frame laser_link,
+# ±110°, 248 빔(한 바퀴 405 빔), range 0.01~64, 빈 빔 = 0.0, intensities 채워짐.
+# ⚠️ LIMO 에서 복사 필요: wego_ws 의 ydlidar.yaml (port·baudrate·sample_rate·lidar_type·reversion·inverted·intensity).
+#    아래는 ydlidar_ros2_driver humble 기본 params/ydlidar.yaml 에 실측값(frame·각도)만 넣은 것 — range·주기가 실측과 같아 wego 도 이 파일에서 시작한 것으로 보인다.
+ydlidar_ros2_driver_node:
+  ros__parameters:
+    port: /dev/ydlidar            # 컨테이너 안 이름 (run_container.sh 가 호스트 장치를 이 이름으로 넘김)
+    frame_id: laser_link
+    ignore_array: ""
+    baudrate: 230400              # 확인 필요
+    lidar_type: 1                 # 확인 필요
+    device_type: 0
+    isSingleChannel: false        # 확인 필요
+    intensity: false              # 확인 필요 (실측 intensities 30~50)
+    intensity_bit: 0
+    sample_rate: 9                # 확인 필요 (405 빔/바퀴 × 10 Hz ≈ 4 kHz)
+    abnormal_check_count: 4
+    fixed_resolution: true
+    reversion: false              # 확인 필요 (앞뒤가 뒤집혀 나오면 true)
+    inverted: false               # 확인 필요 (좌우가 뒤집혀 나오면 true)
+    auto_reconnect: true
+    support_motor_dtr: false
+    angle_max: 110.0
+    angle_min: -110.0
+    range_max: 64.0
+    range_min: 0.01
+    frequency: 10.0
+    invalid_range_is_inf: false
+    debug: false

@@ -1,0 +1,42 @@
+diff --git a/limo_base/src/limo_base_node.cpp b/limo_base/src/limo_base_node.cpp
+index d42a237..a091b63 100644
+--- a/limo_base/src/limo_base_node.cpp
++++ b/limo_base/src/limo_base_node.cpp
+@@ -28,6 +28,8 @@
+  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ #include "limo_base/limo_driver.h"
++#include <chrono>
++#include <thread>
+ using namespace AgileX;
+ std::shared_ptr<LimoDriver> robot;
+ 
+@@ -38,8 +40,9 @@ int main(int argc, char **argv) {
+ 
+   // robot = std::make_shared<LimoDriver>("limo_base");
+   rclcpp::spin(std::make_shared<LimoDriver>("limo_base"));
+-  rclcpp::Rate rate(20);
+-  rate.sleep();
++  // limo-jazzy-port: Jazzy 의 rclcpp::Rate 는 ROS 시계(context)로 잔다. spin 이 Ctrl+C 로 끝난 뒤에는 context 가 이미
++  // 꺼져 있어 "context cannot be slept with because it's invalid" 예외 -> SIGABRT(-6). Humble Rate 는 std 시계라 괜찮았다.
++  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+   rclcpp::shutdown();
+ 
+   return 0;
+diff --git a/limo_base/src/limo_driver.cpp b/limo_base/src/limo_driver.cpp
+index bd8eb8d..65c963f 100644
+--- a/limo_base/src/limo_driver.cpp
++++ b/limo_base/src/limo_driver.cpp
+@@ -90,7 +90,11 @@ LimoDriver::LimoDriver(std::string node_name):rclcpp::Node(node_name),keep_runni
+ }
+ 
+ LimoDriver::~LimoDriver() {
+-
++    // limo-jazzy-port: 읽기 스레드를 join 하지 않으면 종료(Ctrl+C) 때 std::terminate -> SIGABRT(-6) 로 죽는다.
++    // readData() 는 rclcpp::ok() 가 false 가 되면 끝나므로 여기서 기다리기만 하면 된다.
++    if (read_data_thread_ && read_data_thread_->joinable()) {
++        read_data_thread_->join();
++    }
+ }
+ 
+ void LimoDriver::run(){
