@@ -8,6 +8,7 @@ look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick �
                              "src": "yolo"|"blob", "wait_motion": true, "timeout_s": 25}
         look   = (wait_motion 이면 팔이 움직였다 멈출 때까지 기다린 뒤) 한 장 찍어 특징을 찾고 servo 한 걸음 계산. reset = 새 자리에서 처음 볼 때
         detect = 지금 한 장에서 특징만
+        get    = 모든 물건 공통 입구 {"object": ...}: 그 물건에 있는 자료(손으로 가르친 자세 > 카메라 기준)로 같은 규칙(닿는지 검사·need_move·쥐자마자 판단·다시 잡기)으로 잡는다
         taught_pick = 사람이 손으로 잡아 준 자세(config/visual_teach/<preset>_taught.json)로 잡기. 쥐자마자 그리퍼 값으로 판단, 못 잡았으면 옮겨서 다시 (LIMO 혼자).
         calib  = 물체가 제자리에 있을 때 그 물체(preset)의 기준 화면과 화면→팔 관계를 한 번에 잰다 (보기 3번, 그 뒤 스스로 든 자세로). 새 물체는 이것부터.
         place  = 쥔 물건을 놓는다: {"side": "left"|"right", "x", "y" (LIMO base_link 기준 물건 가운데 m), "z_top": 0.162 (놓을 면 높이 m)}. pick 에 "mode": "carry" 를 주면
@@ -344,12 +345,15 @@ class Vision(Node):
             # 카메라를 du 옮기면 가만있는 물체가 화면에서 J du 만큼 움직인다 → 물체가 팔 기준으로 D 만큼 옮겨 있으면 화면에서 -J D 만큼 옮겨 보인다.
             # 보이는 어긋남 (지금 - 기준) = -e = -J D → D = J⁻¹ e. (처음에 부호를 반대로 써서 어긋남의 두 배로 빗나갔다, 11/18 20:25)
             du = np.linalg.solve(J, e)
-            ok_fix = abs(du[0]) <= float(req.get('max_fix_dx', 0.03)) and abs(du[1]) <= float(req.get('max_fix_j1', 0.12))
+            # 숫자 한계 대신 팔이 실제로 닿는지 (모든 물건 공통 규칙, 11/18 리드)
+            why_nf = vr.grasp_feasible(preset, float(t['dx_ok'] + du[0]), float(t.get('dj1_ok', 0.0) + du[1]), mode, open_g=og) if t.get('grasp') != 'side' else None
+            ok_fix = why_nf is None
             rec = {'err_px': [round(float(v), 1) for v in -e], 'fix': [round(float(du[0]), 4), round(float(du[1]), 4)], 'conf': f.get('conf')}
             tries.append(rec)
             self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'see %d' % k, 'tries': tries, 't': time.time()}
             if not ok_fix:
-                return {'ok': False, 'why': '%s 가 기억한 자리에서 너무 벗어남 (dx %.3f m, joint1 %.3f rad) → 잡지 않음, 다시 놓아 주세요' % (obj, du[0], du[1]), 'tries': tries}
+                return {'ok': False, 'why': '팔이 닿지 않음: %s' % why_nf, 'tries': tries,
+                        'need_move': vr.need_move(preset, float(t['dx_ok'] + du[0]), float(t.get('dj1_ok', 0.0) + du[1]), float(t['dx_ok']), float(t.get('dj1_ok', 0.0)))}
             gdx, gj1 = float(t['dx_ok'] + du[0]), float(t.get('dj1_ok', 0.0) + du[1])
             if t.get('grasp') == 'side':      # 옆에서 잡기 (리드 11/18): 위에서 잡을 때의 손끝 = 컵 축, 거기에 보정을 더한 축을 옆에서 쥔다
                 cx, cy = vr.cup_axis(preset, gdx, gj1)
@@ -483,9 +487,14 @@ class Vision(Node):
                 D, f, why = self.taught_see(T, T.get('object', 'cup'), used)
                 if D is None:
                     return {'ok': False, 'held': False, 'why': why, 'tries': tries}
-                if abs(D[0]) > float(req.get('max_dr', 0.03)) or abs(D[1]) > float(req.get('max_dj1', 0.15)):
-                    return {'ok': False, 'held': False, 'why': '물체가 너무 벗어남 (dr %.3f m, dj1 %.3f rad) → 잡지 않음' % (D[0], D[1]), 'tries': tries}
+                why_nf = vr.taught_feasible(T, D[0], D[1])           # 숫자 한계 대신 팔이 실제로 닿는지 (모든 물건 공통 규칙)
+                if why_nf:
+                    return {'ok': False, 'held': False, 'why': '팔이 닿지 않음: %s' % why_nf, 'tries': tries, 'need_move': vr.need_move_q(T['grasp'], D[0], D[1])}
                 dr, dj1 = D[0] + (0.0 if k == 0 else dr * 0), D[1]
+            if not use_see:
+                why_nf = vr.taught_feasible(T, dr, dj1)
+                if why_nf:
+                    tries.append({'dr': dr, 'dj1': dj1, 'skipped': why_nf[:80]}); continue
             ap = vr.taught_approach('%s_a%d' % (rid, k), T, dr, dj1, start_q=None if from_pre else list(self.arm['q']), from_pre=from_pre,
                                     speed=float(req.get('speed', 0.4)))
             gq = ap['waypoints'][-1]['q']
@@ -531,6 +540,20 @@ class Vision(Node):
                 cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_pre.jpg' % (rid, k)), img)
             from_pre = True
         return {'ok': False, 'held': False, 'n_tries': len(tries), 'tries': tries, 'why': '%d 번 다 못 잡음 → pre 에서 멈춘 뒤 스스로 접음' % len(tries)}
+
+    def get(self, req):
+        """모든 물건 공통 입구: {"cmd": "get", "object": "plate"|"cup"|"spoon"|"chopsticks", "preset": 선택, "mode": "put"|"carry"}.
+        그 물건에 있는 자료로 고른다 — 손으로 가르친 자세 (<preset>_taught.json) > 카메라 기준 (<preset>_yolo.json, fixed 면 한 번 보고 고쳐 잡기, 아니면 화면 맞추기).
+        어느 경로든 같은 규칙: 팔 데몬과 같은 검사로 닿는지 보고, 안 닿으면 need_move (LIMO 이동량), 쥐자마자 판단, 못 잡으면 다시 보고 다시.
+        자료가 없는 물건은 무엇을 가르쳐야 하는지 이유로 낸다."""
+        obj = req.get('object', 'plate')
+        preset = req.get('preset') or {'plate': 'plate_1', 'cup': 'cup_2', 'spoon': 'spoon_1', 'chopsticks': 'chopsticks_1'}.get(obj, obj)
+        r = dict(req, object=obj, preset=preset)
+        if os.path.exists(os.path.join(TEACH_DIR, '%s_taught.json' % preset)):
+            return dict(self.taught_pick(r), path='taught')
+        if os.path.exists(self.teach_path(preset, 'yolo')):
+            return dict(self.pick(r, time.time()), path='yolo')
+        return {'ok': False, 'why': '%s (%s) 를 잡을 자료가 없음 → 손으로 자세 가르치기 (taught) 또는 카메라 기준 기록 (calib/teach) 이 먼저' % (obj, preset)}
 
     def calib(self, req):
         """물체가 제자리에 놓인 상태에서 기준을 기록한다: high 에서 한 장 (기준 화면) → dx 를 probe_dx 만큼 → joint1 을 probe_j1 만큼 옮겨 한 장씩.
@@ -618,6 +641,8 @@ class Vision(Node):
         cmd, obj, src = req.get('cmd', 'look'), req.get('object', 'plate'), req.get('src', 'yolo')
         if obj not in MODELS:
             return {'ok': False, 'why': '모르는 물체 %r (%s)' % (obj, ', '.join(MODELS))}
+        if cmd == 'get':
+            return self.get(req)
         if cmd == 'pick':
             return self.pick(req, t0)
         if cmd == 'place':

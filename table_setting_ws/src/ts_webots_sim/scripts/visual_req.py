@@ -263,17 +263,45 @@ def grasp_feasible(name, gdx, gj1, mode='put', q_from=None, open_g=None):
     return None
 
 
+def need_move_q(q_ref, dr, dj1):
+    """물건 공통: 기준 쥐는 자세 q_ref 의 손끝에서 (팔 축에서 바깥 dr m, joint1 dj1 rad) 만큼 옮겨 있는 물체를 기준 자리로 오게 하는 LIMO 이동량 (m, 앞 +, 왼쪽 +).
+    LIMO 가 (dx, dy) 움직이면 물체는 LIMO 기준으로 (-dx, -dy) 옮겨 보이므로, 필요한 이동 = 지금 물체 자리 - 기준 자리."""
+    import omx_ik
+    x0, y0, _ = omx_ik.fk([float(v) for v in q_ref]); jx, jy = omx_ik.J1[0], omx_ik.J1_Y
+    r, a = math.hypot(x0 - jx, y0 - jy) + dr, math.atan2(y0 - jy, x0 - jx) + dj1
+    return {'dx': round(jx + r * math.cos(a) - x0, 3), 'dy': round(jy + r * math.sin(a) - y0, 3)}
+
+
+def plan_chain(reqs, q_from, g_from=0.55):
+    """traj 요청들을 차례로 (앞 요청의 끝 자세에서 다음 요청) 팔 데몬과 같은 검사로 미리 본다. 통과면 None, 아니면 이유. 모든 물건 공통."""
+    c, fq, gmax = _cfg()
+    q = [float(v) for v in q_from]; g = g_from
+    try:
+        for r in reqs:
+            arm_traj.plan(dict(r), q, g, fq, c, gmax)
+            last = r['waypoints'][-1]; q = [float(v) for v in last['q']]
+            g = next((w['g'] for w in reversed(r['waypoints']) if 'g' in w), g)
+    except Exception as e:
+        return str(e)[:160]
+    return None
+
+
+def taught_feasible(T, dr, dj1, mode='put'):
+    """손으로 가르친 자세 물건 (taught): pre 에서 (dr, dj1) 로 내려가 쥐고 → 들기 (또는 물러나기) 가 검사를 통과하나. 통과면 None."""
+    try:
+        pre = shift_pose(T['pre'], 0.0, dj1)
+        ap = taught_approach('chk', T, dr, dj1, from_pre=True); gq = ap['waypoints'][-1]['q']
+    except Exception as e:
+        return str(e)[:160]
+    return plan_chain([ap, taught_lift('chk2', T, gq, dj1)], pre, float(T.get('open_g', 0.55))) or plan_chain([taught_retreat('chk3', T, gq, dj1)], gq, -0.06)
+
+
 def need_move(name, gdx, gj1, dx_ok, dj1_ok):
     """물체가 기준 자리 (dx_ok, dj1_ok 로 잡히던 곳) 에서 (gdx, gj1) 자리로 옮겨 있을 때, LIMO 가 얼마나 움직이면 기준 자리로 돌아오나 (LIMO base 기준 m, dx 앞 +, dy 왼쪽 +).
     LIMO 가 (dx, dy) 움직이면 물체는 LIMO 기준으로 (-dx, -dy) 옮겨 보이므로, 필요한 이동 = 지금 물체 자리 - 기준 자리."""
-    import omx_ik
     _, _, _, gr, _, _ = parts(name)
     q0 = _shift([copy.deepcopy(gr)], dx_ok, dj1_ok, ('grasp',))[0]['q']
-    x0, y0, _ = omx_ik.fk([float(v) for v in q0]); jx, jy = omx_ik.J1[0], omx_ik.J1_Y
-    r0, a0 = math.hypot(x0 - jx, y0 - jy), math.atan2(y0 - jy, x0 - jx)
-    r, a = r0 + (gdx - dx_ok), a0 + (gj1 - dj1_ok)
-    x, y = jx + r * math.cos(a), jy + r * math.sin(a)
-    return {'dx': round(x - x0, 3), 'dy': round(y - y0, 3)}
+    return need_move_q(q0, gdx - dx_ok, gj1 - dj1_ok)
 
 
 # ---------------------------------------------------------------- 사람이 손으로 잡아 준 자세로 잡기 (config/visual_teach/<preset>_taught.json)
