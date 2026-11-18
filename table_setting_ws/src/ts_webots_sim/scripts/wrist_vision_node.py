@@ -64,6 +64,7 @@ class Vision(Node):
         self.lock = threading.Lock(); self.busy = False
         os.makedirs(OUT_DIR, exist_ok=True)
         threading.Thread(target=self.cam_loop, daemon=True).start()
+        threading.Thread(target=self.preload, daemon=True).start()
 
     # ---- 카메라: 계속 읽으며 마지막 사진과 '멈춘 지 얼마나 됐나' 를 갖고 있다
     def cam_loop(self):
@@ -89,6 +90,18 @@ class Vision(Node):
             self.arm = json.loads(msg.data); self.arm_t = time.time()
         except ValueError:
             pass
+
+    def preload(self):
+        """켜질 때 모델을 미리 올린다: 안 하면 첫 집기에서 팔이 든 자세로 약 7 s 기다린다 (11/18 리드: "왜 가만히 있냐")."""
+        obj = os.environ.get('WV_PRELOAD', 'plate')
+        try:
+            self.busy = True
+            self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
+            self.last = {'id': None, 'ok': True, 'note': 'ready (%s 모델 올림)' % obj, 't': time.time()}
+        except Exception as e:
+            self.last = {'id': None, 'ok': False, 'why': '모델 미리 올리기 실패: %r' % e, 't': time.time()}
+        finally:
+            self.busy = False
 
     def repub(self):
         self.pub.publish(String(data=json.dumps(self.last, ensure_ascii=False)))
@@ -159,12 +172,12 @@ class Vision(Node):
 
     def arm_settle(self, timeout=2.0):
         """상태(5 Hz)의 관절값이 연달아 두 번 거의 안 변할 때까지 + 카메라에 새 사진이 들어올 0.3 s."""
-        t0 = time.time(); time.sleep(0.25); prev = None; calm = 0
+        t0 = time.time(); time.sleep(0.2); prev = None; calm = 0
         while time.time() - t0 < timeout and calm < 2:
             q = list(self.arm['q'])
             calm = calm + 1 if prev is not None and max(abs(x - y) for x, y in zip(q, prev)) < 0.003 else 0
             prev = q; time.sleep(0.21)
-        time.sleep(0.3)
+        time.sleep(0.2)
 
     def arm_send(self, req, timeout):
         """traj 를 보내고 끝날 때까지. 반환 last_result. 팔이 바쁘거나 잠겨 있으면 보내지 않는다."""
