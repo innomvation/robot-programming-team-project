@@ -9,6 +9,16 @@ PROTO OmxFArm [
   field  SFRotation  rotation        0 0 1 0
   field  SFFloat     cameraBracketExtension 0.05   # 손목 카메라 브래킷 연장 (m) = environment.yaml robot.camera_bracket_extension (실측 확인 필요)
   field  SFBool      cameraBracketCollision TRUE   # 브래킷(지지대·카메라 머리) 충돌 모양. FALSE = 예전처럼 그리퍼 몸통 상자만 (SCEN_BRACKET_COLLIDE=0)
+  # 11/18 실물 겉모습 (SCEN_LOOK=real, scripts/real_look/). 기본값 = 예전 그대로
+  field  SFFloat     cameraFieldOfView 1.22        # 손목 카메라 가로 화각 (rad)
+  field  SFFloat     cameraPitch     0.6435        # 카메라 아래로 숙인 각 (rad, 메시 렌즈 축 36.9도)
+  field  SFVec3f     cameraOffset    0 0 0         # 렌즈 위치 보정 (m, link5 축: x 손끝 쪽, y 왼쪽, z 위)
+  field  SFFloat     cameraRoll      0             # 카메라 자기 축 돌림 (rad)
+  field  SFFloat     cameraYaw       0             # 카메라 좌우 돌림 (rad, + = 왼쪽)
+  field  MFFloat     cameraRadial    []            # 렌즈 방사 왜곡 계수 [k1 k2] (비우면 왜곡 없음)
+  field  SFFloat     cameraNoise     0             # 영상 잡음 (Webots Camera.noise)
+  field  SFFloat     cameraExposure  1             # 노출 (Webots Camera.exposure)
+  field  SFColor     armColor        0.2 0.2 0.2   # 팔·그리퍼 색
 ]
 {
   Pose {
@@ -23,7 +33,7 @@ PROTO OmxFArm [
               Shape {
                 castShadows FALSE  # mesh has >21845 triangles (Webots cannot cast its shadow)
                 appearance DEF grey PBRAppearance {
-                  baseColor 0.200000 0.200000 0.200000
+                  baseColor IS armColor
                   roughness 1.000000
                   metalness 0
                 }
@@ -224,16 +234,34 @@ PROTO OmxFArm [
                                             # USB camera (no depth) on the lens cylinder of the head: lens front centre (49.1, -0.3, 36.1) mm
                                             # before the extension, axis (0.8, 0, -0.6) = pitched 36.9 deg down, radius 6.5 mm (fitted from the mesh).
                                             # Webots cameras look along +x (FLU). Resolution/FOV: 확인 필요 (placeholder 640x480, ~70 deg).
+                                            %< const O = fields.cameraOffset.value; const P = fields.cameraPitch.value;
+                                               const Y = fields.cameraYaw.value; const RL = fields.cameraRoll.value;
+                                               const K = fields.cameraRadial.value; >%
                                             Pose {
-                                              translation 0.0491 -0.0003 0.0361
-                                              rotation 0 1 0 0.6435
+                                              translation %<= 0.0491 + O.x >% %<= -0.0003 + O.y >% %<= 0.0361 + O.z >%
+                                              rotation 0 0 1 %<= Y >%
                                               children [
-                                                Camera {
-                                                  name "wrist_camera"
-                                                  fieldOfView 1.22
-                                                  width 640
-                                                  height 480
-                                                  near 0.01
+                                                Pose {
+                                                  rotation 0 1 0 %<= P >%
+                                                  children [
+                                                    Pose {
+                                                      rotation 1 0 0 %<= RL >%
+                                                      children [
+                                                        Camera {
+                                                          name "wrist_camera"
+                                                          fieldOfView IS cameraFieldOfView
+                                                          width 640
+                                                          height 480
+                                                          near 0.01
+                                                          noise IS cameraNoise
+                                                          exposure IS cameraExposure
+                                                          %< if (K.length > 0) { >%
+                                                          lens Lens { radialCoefficients %<= K[0] >% %<= K.length > 1 ? K[1] : 0 >% }
+                                                          %< } >%
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
                                                 }
                                               ]
                                             }
