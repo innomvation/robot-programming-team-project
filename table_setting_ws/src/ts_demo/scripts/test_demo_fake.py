@@ -175,6 +175,13 @@ def make_world(rng, mode=None):
             continue
         W['ok'], W['why'] = ok, why
         W['type'] = layout_type(W)
+        clutter = os.environ.get('FAKE_CLUTTER', 'stress')
+        if clutter == 'real':
+            R = real_clutter(rng, W)
+            if R is None:
+                continue
+            W.update(R)
+            return W
         legs = []
         for key in ('table', 'table2'):              # 의자: 자리 아닌 두 변 앞 0.28 m
             t = {'center': W[key][0], 'yaw': W[key][1], 'dims': list(TABLE_TRUE)}
@@ -221,6 +228,54 @@ def make_world(rng, mode=None):
         W.update(legs=legs, people=people, start=start, desks=[np.array(dc)])
         return W
     raise RuntimeError('배치를 못 만듦')
+
+
+def real_clutter(rng, W):
+    """현실 배치 (강의실 시연, 11/19 스스로 정함 - 근거는 limo_demo_runner.md '시험 배치'):
+    - 식탁은 윗면 16 cm 낮은 식탁이라 식탁에 붙인 의자는 없다. 강의실 의자 2개·책상 1개는 시연 바닥(4 x 5 m) 가장자리 밖 0.3~1.0 m.
+    - 관객 3명은 바닥 가장자리 밖 0.2~0.6 m 에 서서 보며 0.5 m 안에서 천천히 (0.05~0.15 m/s) 움직인다.
+    - 발표자 1명이 바닥 가장자리 안쪽 0.3~0.6 m 띠를 따라 가끔 지나간다 (0.5 m/s, 가구에서 0.35 m 넘게).
+    최소 조건 (가구 사이 0.8 m, 집기·놓기 면 앞 0.6 m) 은 make_world 의 layout_ok 그대로."""
+    legs = []
+
+    def outside(d0, d1):
+        side = int(rng.integers(4))
+        d = rng.uniform(d0, d1)
+        return np.array({0: (rng.uniform(0, AREA[0]), -d), 1: (rng.uniform(0, AREA[0]), AREA[1] + d), 2: (-d, rng.uniform(0, AREA[1])),
+                         3: (AREA[0] + d, rng.uniform(0, AREA[1]))}[side]), side
+    dc, _ = outside(0.5, 1.0)
+    legs += [(p, 0.02) for p in dr.rect_corners(dc, rng.uniform(0, math.pi), (1.15, 0.55))]
+    for _ in range(2):
+        cc, _ = outside(0.3, 1.0)
+        legs += [(p, CHAIR_R) for p in dr.rect_corners(cc, rng.uniform(0, math.pi), (CHAIR_S - 0.04, CHAIR_S - 0.04))]
+    keys = ('holder', 'table', 'table2')
+    start = None
+    for _t in range(300):
+        q = np.array([rng.uniform(0.3, AREA[0] - 0.3), rng.uniform(0.3, AREA[1] - 0.3)])
+        if all(not dr.seg_hits_rect(q, q + np.array([1e-6, 0.0]), W[k][0], W[k][1], HOLDER_TRUE if k == 'holder' else TABLE_TRUE, 0.45) for k in keys):
+            start = (float(q[0]), float(q[1]), float(rng.uniform(-math.pi, math.pi)))
+            break
+    if start is None:
+        return None
+    people = []
+    for _ in range(3):                        # 관객: 가장자리 밖에 서서 조금씩
+        p0, side = outside(0.2, 0.6)
+        along = np.array([1.0, 0.0]) if side in (0, 1) else np.array([0.0, 1.0])
+        people.append((p0, p0 + along * rng.uniform(0.2, 0.5), rng.uniform(0.05, 0.15), rng.uniform(0, 100)))
+    for _t in range(300):                     # 발표자: 가장자리 안쪽 띠를 지나감
+        side = int(rng.integers(4))
+        e = rng.uniform(0.3, 0.6)
+        if side in (0, 1):
+            y = e if side == 0 else AREA[1] - e
+            p0, p1 = np.array([rng.uniform(0, 1.5), y]), np.array([rng.uniform(2.5, AREA[0]), y])
+        else:
+            x = e if side == 2 else AREA[0] - e
+            p0, p1 = np.array([x, rng.uniform(0, 2.0)]), np.array([x, rng.uniform(3.0, AREA[1])])
+        if any(dr.seg_hits_rect(p0, p1, W[k][0], W[k][1], HOLDER_TRUE if k == 'holder' else TABLE_TRUE, 0.35) for k in keys):
+            continue
+        people.append((p0, p1, 0.5, rng.uniform(0, 100)))
+        break
+    return {'legs': legs, 'people': people, 'start': start, 'desks': [dc], 'clutter': 'real'}
 
 
 def merged_rect(W):
@@ -841,7 +896,7 @@ class FakeIO:
                                      'table': [list(map(float, self.W['table'][0])), self.W['table'][1]],
                                      'table2': [list(map(float, self.W['table2'][0])), self.W['table2'][1]], 'start': list(self.W['start'])},
                            'reg': reg, 'obj_off': self.obj_off, 'need_move': self.n_need, 'map_mode': self.map_mode,
-                           'moved': self.W.get('moved'), 'merged_reg': any(v.get('merged') for v in rn.reg.values())}, f, ensure_ascii=False, default=float)
+                           'moved': self.W.get('moved'), 'clutter': self.W.get('clutter', 'stress'), 'merged_reg': any(v.get('merged') for v in rn.reg.values())}, f, ensure_ascii=False, default=float)
 
     def close(self):
         self.running = False
