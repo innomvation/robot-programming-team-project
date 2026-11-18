@@ -157,6 +157,15 @@ class Vision(Node):
             time.sleep(0.05)
         raise RuntimeError('팔 기다리다 시간 초과: %s' % what)
 
+    def arm_settle(self, timeout=2.0):
+        """상태(5 Hz)의 관절값이 연달아 두 번 거의 안 변할 때까지 + 카메라에 새 사진이 들어올 0.3 s."""
+        t0 = time.time(); time.sleep(0.25); prev = None; calm = 0
+        while time.time() - t0 < timeout and calm < 2:
+            q = list(self.arm['q'])
+            calm = calm + 1 if prev is not None and max(abs(x - y) for x, y in zip(q, prev)) < 0.003 else 0
+            prev = q; time.sleep(0.21)
+        time.sleep(0.3)
+
     def arm_send(self, req, timeout):
         """traj 를 보내고 끝날 때까지. 반환 last_result. 팔이 바쁘거나 잠겨 있으면 보내지 않는다."""
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
@@ -180,23 +189,25 @@ class Vision(Node):
             J = mem['J']; t = dict(t, J={'dx': [J[0][0], J[1][0]], 'j1': [J[0][1], J[1][1]]})
         u = [float(v) for v in (req.get('u') or mem.get('u') or [0, 0])]
         rid = req.get('id') or 'pick'; st = None; looks = []
-        for it in range(int(req.get('max_looks', 4))):
-            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], wait=1.3, speed=1.0)
+        self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')      # 모델을 먼저 올려 둔다 (처음 7 s 걸려 hold 창 3 s 를 넘김)
+        self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
+        # 왕복 없이: high 로 가서 본다 → 어긋났으면 그 자리에서 조금 옮겨 다시 본다 → 맞으면 그 자리에서 바로 내려가 잡는다.
+        # 각 traj 는 hold 3 s (chain) 로 끝나고, 그 안에 다음 traj 를 보낸다. 못 보내면 데몬이 스스로 든 자세로 돌아간다.
+        for it in range(int(req.get('max_looks', 5))):
+            tr = vr.look('%s_look%d' % (rid, it), u[0], u[1], speed=1.0, chain='first' if it == 0 else 'next')
             qh = tr['waypoints'][-1]['q']
-            self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 5, '팔이 바쁨/잠김')
             self.traj_pub.publish(String(data=json.dumps(tr)))
-            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.06, 20, 'high 도착')    # 사진은 팔이 high 에 도착한 뒤에
-            time.sleep(0.8)
+            self.arm_wait(lambda a: max(abs(x - y) for x, y in zip(a['q'], qh)) < 0.08 and a.get('ros_run_id') == tr['id'], 20, 'high 도착')
+            self.arm_settle()                                # 팔이 실제로 멈춘 뒤에 찍는다 (작은 옮김은 '도착' 이 먼저 참이 돼 움직이는 중에 찍혔다, 11/18)
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
             f, boxes = self.feature(obj, img, 'yolo')
             if f is not None and t.get('yref') in ('y1', 'y2'):
                 f = dict(f, y=f['box'][1 if t['yref'] == 'y1' else 3])
             cv2.imwrite(os.path.join(OUT_DIR, '%s_look%d.jpg' % (rid, it)), img)
-            self.arm_wait(lambda a: (a.get('last_result') or {}).get('id') == tr['id'] and not a.get('busy'), 30, 'look 끝')
             if f is None:
                 return {'ok': False, 'why': '%s 를 못 찾음' % obj, 'looks': looks, 'boxes': boxes[:5]}
-            step, st = va.servo(t, st, img, [u[0] - u0[0], u[1] - u0[1]], feature=f, tol_px=float(req.get('tol_px', 15)))
+            step, st = va.servo(t, st, img, [u[0] - u0[0], u[1] - u0[1]], feature=f, tol_px=float(req.get('tol_px', 25)), adapt=False)
             looks.append({'u': [round(v, 4) for v in u], 'err_px': step.get('err_px'), 'conf': f.get('conf')})
             self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'look %d' % it, 'looks': looks, 't': time.time()}
             if step.get('done'):
@@ -208,12 +219,16 @@ class Vision(Node):
             return {'ok': False, 'why': '보기 %d 번 안에 화면이 안 맞음' % len(looks), 'looks': looks}
         gdx = round(t['dx_ok'] + u[0] - u0[0], 4); gj1 = round(t.get('dj1_ok', 0.0) + u[1] - u0[1], 4)
         self.last = {'id': rid, 'cmd': 'pick', 'ok': None, 'note': 'grasp dx %.4f dj1 %.4f' % (gdx, gj1), 'looks': looks, 't': time.time()}
-        gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, 'put'); gr['speed_scale'] = float(req.get('speed', 0.8))
-        r = self.arm_send(gr, 80)
+        gr = vr.grasp(rid + '_grasp', preset, gdx, gj1, 'put', from_high=True); gr['speed_scale'] = float(req.get('speed', 0.8))
+        self.traj_pub.publish(String(data=json.dumps(gr)))       # 앞 look 의 hold 창으로 들어가 그 자리에서 이어진다
+        a = self.arm_wait(lambda a: (a.get('last_result') or {}).get('id') == gr['id'] and not a.get('busy'), 80, '잡기 끝')
+        r = a['last_result']
+        if not r.get('ok'):
+            return {'ok': False, 'why': '팔이 잡기를 못 함: code %s %s' % (r.get('code'), r.get('why')), 'looks': looks}
         g = r.get('grip_pos')
         held = None if g is None else bool(g > float(req.get('grip_held_min', -0.04)))   # 접시 11/18: 잡음 -0.022 ~ +0.015, 빈손 -0.058 ~ -0.075
         if held:
-            json.dump({'u': u, 'J': st['J'] if st else mem.get('J'), 't': time.strftime('%F %T')}, open(mp, 'w'))
+            json.dump({'u': u, 't': time.strftime('%F %T')}, open(mp, 'w'))
         return {'ok': True, 'held': held, 'grip_pos': g, 'grasp_dx': gdx, 'grasp_dj1': gj1, 'looks': looks, 'n_looks': len(looks),
                 'grasp_s': r.get('total_s')}
 

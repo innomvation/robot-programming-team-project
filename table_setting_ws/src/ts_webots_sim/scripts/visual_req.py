@@ -19,14 +19,19 @@ PRE = [{"q": [0.0, -0.798, 0.983, 0.939, 0.0], "tag": "raise"}, {"q": [-0.6113, 
 TOL = [0.12, 0.15, 0.12, 0.2, 0.15]
 
 
-def look(rid, dx, dj1, wait=5.0, speed=0.7):
+def look(rid, dx, dj1, wait=5.0, speed=0.7, chain=None):
+    """chain: None = 가서 wait 초 보고 든 자세로 돌아옴. 'first' = 든 자세에서 가서 3 s 안에 다음 traj 를 기다림 (데몬의 chain).
+    'next' = 이미 high 근처에 있음 → 그 자리에서 조금만 옮김 (앞 traj 의 hold 창에 보낸다)."""
     q = [round(float(x), 4) for x in arm_traj.apply_offsets([dict(HIGH)], dx, 0.0, tags=('high',))[0]['q']]
     q[0] = round(q[0] + dj1, 4)
-    return {"id": rid, "waypoints": PRE + [{"q": q, "tag": "high_c", "g": 0.55, "wait": wait}], "speed_scale": speed, "end": "fold",
+    hi = {"q": q, "tag": "high_c", "g": 0.55}
+    if chain is None:
+        return {"id": rid, "waypoints": PRE + [dict(hi, wait=wait)], "speed_scale": speed, "end": "fold", "object": "plate", "tol": TOL, "timeout_s": 60}
+    return {"id": rid, "waypoints": (PRE if chain == 'first' else []) + [hi], "speed_scale": speed, "end": "hold", "hold_s": 3.0, "chain": True,
             "object": "plate", "tol": TOL, "timeout_s": 60}
 
 
-def grasp(rid, name, dx, dj1, mode='lift', put_dx=0.03, put_dj1=0.0):
+def grasp(rid, name, dx, dj1, mode='lift', put_dx=0.03, put_dj1=0.0, from_high=False):
     W = arm_traj.load_preset(name)['waypoints']
     k = next(i for i, w in enumerate(W) if w.get('tag') == 'lift')
     seq = copy.deepcopy(W[:k + 1])
@@ -46,6 +51,9 @@ def grasp(rid, name, dx, dj1, mode='lift', put_dx=0.03, put_dj1=0.0):
         o = {'q': [round(float(v), 4) for v in w['q']], 'tag': w.get('tag')}
         o.update({key: w[key] for key in ('g', 't', 'grip_t', 'wait', 'check') if key in w})
         out.append(o)
+    if from_high:        # 이미 high 근처 (보기 뒤 hold 창에 이어 보냄) → 든 자세에서 가는 앞부분을 뺀다
+        k = next(i for i, o in enumerate(out) if o['tag'] == 'pre')
+        out = out[k:]
     req = {'id': rid, 'waypoints': out, 'speed_scale': 0.5, 'object': 'plate', 'tol': TOL, 'timeout_s': 70}
     req.update({'end': 'hold', 'hold_s': 6} if mode == 'lift' else {'end': 'fold'})
     return req

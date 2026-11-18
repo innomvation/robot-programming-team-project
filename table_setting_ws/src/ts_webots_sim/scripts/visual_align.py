@@ -87,10 +87,12 @@ def correct(t, img, max_dx=0.05, max_j1=0.25):
             'err_px': [round(float(v), 1) for v in e], 'dx': round(dx, 4), 'dj1': round(j1, 4)}
 
 
-def servo(t, state, img, u_now, tol_px=15.0, max_dx=0.06, max_j1=0.3, feature=None):
+def servo(t, state, img, u_now, tol_px=15.0, max_dx=0.06, max_j1=0.3, feature=None, adapt=True):
     """보고 → 고치고 → 다시 보기 한 걸음. u_now = 이 사진을 찍은 high 자세의 [기준 high 에서 dx 를 얼마나 옮겼나 (m), joint1 을 얼마나 돌렸나 (rad)].
     state = 앞 걸음의 {'J', 'u', 's'} (없으면 teach 의 J 로 시작). 앞 걸음이 있으면 실제로 움직인 양과 화면 변화로 J 를 고친다 (Broyden).
     처음 잰 J 는 팔 자세가 달라지면 안 맞는다 (11/18 실물: dx 열이 절반 가까이 줄어듦) → 한 번에 맞추지 않고 되풀이한다.
+    adapt=False 면 J 를 고치지 않는다: 이 팔은 몇 mm 짜리 걸음을 덜 움직여서 (7.5 mm 에 17 px, 12 mm 에 86 px, 11/18) 걸음마다 고치면
+    다음 걸음이 지나친다. 고정 J 는 덜 가기만 하고 지나치지 않으므로 되풀이하면 다가간다.
     반환: done 이면 그 자세 그대로 잡는다 (잡기 dx = dx_ok + u[0], joint1 보정 = u[1]), 아니면 next_u 로 다시 high 에 가서 찍는다."""
     f = feature or plate_feature(img)       # feature = 다른 방법(YOLO 상자)으로 찾은 {'x', 'y'}
     if f is None:
@@ -99,7 +101,7 @@ def servo(t, state, img, u_now, tol_px=15.0, max_dx=0.06, max_j1=0.3, feature=No
     J = np.array(state['J']) if state else np.array([t['J']['dx'], t['J']['j1']]).T
     if state:
         du, ds = u - np.array(state['u']), s - np.array(state['s'])
-        if float(du @ du) > 1e-8:
+        if adapt and float(np.hypot(*(J @ du))) >= 30.0:      # 작은 걸음은 상자 가장자리 흔들림(±10 px)이 더 커서 J 를 망친다 (11/18: 6 mm 걸음 뒤 78 px 지나침) → 큰 걸음에서만 고친다
             J = J + np.outer(ds - J @ du, du) / float(du @ du)
     e = np.array([t['target']['x'], t['target']['y']]) - s
     state = {'J': J.tolist(), 'u': u.tolist(), 's': s.tolist()}

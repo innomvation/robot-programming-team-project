@@ -18,6 +18,7 @@
 응답 (JSON 한 줄): ok, code (0 성공 / 2 거부 / 3 단계 실패 / 4 멈춤), 단계별 결과 ...
 ROS 입구 (ros_entry, std_msgs 만 — ROS MCP/rosbridge 용): /ts/arm/run (String JSON {"id", "seq", "timeout_s"?, "scale"?, "tol"?})
   → 소켓 run 과 같은 경로, 결과는 /ts/arm/result (String JSON, 소켓 응답 + id, why, timeout_s, warnings).
+  traj 에 "end": "hold", "hold_s": 3, "chain": true 를 주면 hold 동안 온 다음 traj 를 접지 않고 이어서 한다 (안 오면 hold_s 뒤 접기).
   /ts/arm/stop (Empty) = stop. /ts/arm/status (String JSON, 5 Hz) = status 응답.
   rosbridge 클라이언트가 끊겨도 데몬은 모르므로 ROS run 은 timeout_s (기본 = 단계별 시간 제한 합 + 여유, 상한 ros_timeout_max_s) 가 지나면 stop.
 설정: config/arm_daemon.yaml (ARMD_*) + config/robot_io.yaml (ROBOT_MODE, RIO_*, DRY_RUN)
@@ -230,6 +231,8 @@ class ArmDaemon:
             from control_msgs.msg import DynamicJointState
             self.node.create_subscription(DynamicJointState, self.d['alarm_topic'], self._on_djs, 10)
         self.ros_run_id = None
+        self.chain_open = False     # traj 의 hold 동안 다음 traj 를 이어 받는 창이 열렸나 (요청에 "chain": true)
+        self.chain_data = None      # 그 창에 들어온 다음 traj (JSON 문자열)
         self.res_pub = self.stat_pub = None
         if self.d['ros_entry']:   # ROS 입구 (ROS MCP/rosbridge). 팔 명령 토픽은 열지 않고, 이 토픽들로 데몬에 부탁만 한다
             from std_msgs.msg import Empty, String
@@ -696,13 +699,31 @@ class ArmDaemon:
             last = res['judgements'][-1]
             res['holding_object'], res['grip_pos'] = last['holding_object'], last['grip_pos']
         if not failed and p['end'] == 'hold' and p['hold_s'] > 0:
-            self.log('  hold %.1f s 뒤 접기' % p['hold_s'])
-            if not self.dry:
-                self._wait(p['hold_s'], conn)
+            # chain: hold 동안 ROS 로 다음 traj 가 오면 접지 않고 그 자리에서 이어 간다 (보고 → 바로 고쳐 잡기. 든 자세로 왕복하지 않게, 11/18 리드).
+            # 안 오면 지금처럼 hold_s 뒤 접는다 → 팔을 뻗은 채 hold_s (최대 traj_hold_s_max) 넘게 두지 않는 규칙은 그대로.
+            chain_ok = bool(req.get('chain')) and isinstance(conn, RosClient)
+            self.log('  hold %.1f s 뒤 접기%s' % (p['hold_s'], ' (그 안에 다음 traj 가 오면 이어 감)' if chain_ok else ''))
+            if chain_ok:
+                self.chain_data = None
+                self.chain_open = True
+            if not self.dry or chain_ok:
+                t_end = time.monotonic() + p['hold_s']
+                while time.monotonic() < t_end and not self.cancel.is_set() and not (chain_ok and self.chain_data is not None):
+                    why = self._disconnected(conn)
+                    if why:
+                        self.hold(why)
+                        break
+                    time.sleep(0.02)
+            self.chain_open = False
             if self.cancel.is_set():
                 res.update(ok=False, code=4, fail={'step': 'hold', 'op': 'hold', 'why': '멈춤 (%s)' % self.cancel_why})
                 failed = True
-        res['fold'] = self._traj_fold(p, q_start, passed, failed)
+            elif chain_ok and self.chain_data is not None:
+                res['chained'] = True
+        if res.get('chained'):
+            res['fold'] = {'done': False, 'chained': True, 'why': '다음 traj 로 이어 감'}
+        else:
+            res['fold'] = self._traj_fold(p, q_start, passed, failed)
         if rec:
             res['record'] = self._rec_stop(rec)
         res['total_s'] = round(time.monotonic() - t0, 3)
@@ -1064,9 +1085,12 @@ class ArmDaemon:
         threading.Thread(target=self._ros_run, args=(msg.data,), daemon=True).start()
 
     def _on_ros_traj(self, msg):
+        if self.chain_open and self.chain_data is None:     # 앞 traj 가 hold 중이고 이어 받기로 했다 → 그 traj 가 끝나며 실행한다
+            self.chain_data = msg.data
+            return
         threading.Thread(target=self._ros_run, args=(msg.data, 'traj'), daemon=True).start()
 
-    def _ros_run(self, data, cmd='run'):
+    def _ros_run(self, data, cmd='run', after_chain=False):
         rid = None
         try:
             req = json.loads(data)
@@ -1078,7 +1102,7 @@ class ArmDaemon:
             res = self.handle(dict(req, cmd=cmd), client)
             res['timeout_s'], res['est_s'] = client.timeout_s, client.est_s
             warns = list(client.warnings)
-            if res.get('code') != 2 and cmd == 'traj' and not (res.get('fold') or {}).get('done'):
+            if res.get('code') != 2 and cmd == 'traj' and not (res.get('fold') or {}).get('done') and not res.get('chained'):
                 warns.append('접기 못 함: %s' % (res.get('fold') or {}).get('why', ''))
             if res.get('code') != 2:
                 w = self._fold_warning(res)
@@ -1094,6 +1118,13 @@ class ArmDaemon:
             self.log('ROS run id=%s 경고: %s' % (rid, w))
         self.last_result = res   # 거부도 남긴다 (status.last_result 로 id·why 확인)
         self._pub_json(self.res_pub, res)
+        if res.get('chained'):          # 이어 받은 traj 를 바로 실행. 그것이 거부되면 팔이 뻗은 채 남으므로 든 자세로 보낸다
+            data2, self.chain_data = self.chain_data, None
+            self._ros_run(data2, 'traj', after_chain=True)
+        elif after_chain and res.get('code') == 2:
+            self.log('이어 받은 traj id=%s 가 거부됨 (%s) → 든 자세로' % (rid, res.get('why')))
+            self._ros_run(json.dumps({'id': '%s_fold' % rid, 'waypoints': [{'q': [float(v) for v in self.d['fold_q']], 'tag': 'fold'}],
+                                      'speed_scale': 0.7}), 'traj')
 
     def _fold_warning(self, res):
         """ROS 입구 run 이 접은 자세로 끝나지 않았으면 경고 글 (강제하지 않음). 끝 실제 자세 기준."""
