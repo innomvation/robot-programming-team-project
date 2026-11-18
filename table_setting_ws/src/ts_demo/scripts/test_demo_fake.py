@@ -510,6 +510,9 @@ class FakeIO:
         self.holding = None
         self.parks, self.placed_true = [], {}
         self.J = Judge()
+        self.events = []
+        if os.environ.get('FAKE_OVERLAP') == '0':
+            cfg.setdefault('overlap', {})['enabled'] = False
         self.t_start = time.time()
         self.assign_sent = False
         self.num_map = {1: 'table', 2: 'table2'}      # 실행기 식탁 번호 -> 참 식탁 (FAKE_ASSIGN=swap 이면 바뀜)
@@ -639,8 +642,25 @@ class FakeIO:
             p = dr.compose(self.true, (req['x'] + RNG.normal(0, 0.003), req['y'] + RNG.normal(0, 0.003), 0.0))[:2]
             self.placed_true['_last'] = np.array(p)
 
+        T = float(os.environ.get('FAKE_PICK_S' if req['cmd'] == 'pick' else 'FAKE_PLACE_S', '17' if req['cmd'] == 'pick' else '18.6'))
+        ev = self.events
+
+        def emit(ph, at, **kw):
+            def f():
+                time.sleep(at)
+                ev.append(dict({'id': req['id'], 'phase': ph, 't': time.time()}, **kw))
+            threading.Thread(target=f, daemon=True).start()
+        if not fail:            # 팔 9-19 순간 알림 흉내: 집기 held -> grasped -> clear (결과 전), 놓기 released -> clear
+            if req['cmd'] == 'pick':
+                emit('held', 0.6 * T, held=True)
+                emit('grasped', 0.75 * T, held=True)
+                emit('clear', 0.8 * T)
+            elif req['cmd'] == 'place':
+                emit('released', 0.55 * T)
+                emit('clear', 0.75 * T)
+
         def done():
-            time.sleep(float(os.environ.get('FAKE_PICK_S' if req['cmd'] == 'pick' else 'FAKE_PLACE_S', '17' if req['cmd'] == 'pick' else '18.6')))
+            time.sleep(T)
             # 팔 시간 = 설정 (기본 실물 11/18: 집기 17 s, 놓기 18.6 s. 팔 세션이 줄이는 중)
             if req['cmd'] == 'pick':
                 self.holding = None if fail else req.get('object')
@@ -649,6 +669,9 @@ class FakeIO:
             if need:
                 self.vis['need_move'] = need
         threading.Thread(target=done, daemon=True).start()
+
+    def arm_events(self, rid):
+        return [e for e in list(self.events) if e.get('id') == rid]
 
     def arm_stop(self):
         print('[fake] /ts/arm/stop')

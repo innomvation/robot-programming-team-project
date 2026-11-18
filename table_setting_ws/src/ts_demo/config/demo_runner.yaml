@@ -50,12 +50,12 @@ speed:                         # 속도 계획 (리드 11/19): 등록 가구에�
   fast_linear: 0.25
   fast_angular: 0.6
   near_furniture_m: 1.0
-overlap: {enabled: false}      # 팔 동작 겹치기 (집은 뒤 빠지는 동안 운반 자세, 놓은 뒤 빠지는 동안 접기). 팔 데몬이 '쥠 완료' 를 먼저 알리거나
-                               #   놓기 끝 자세를 남겨 두는 명령이 있어야 함 -> 팔 세션 확인 전에는 끔 (팔이 움직이는 동안 바퀴 안 움직임 규칙 유지)
+overlap: {enabled: true}       # 동작 겹치기 (팔 feature/arm-daemon d5b2d3f, arm_daemon.md 9-19): /ts/arm/vision_events 'clear' (팔이 가구에서 빠짐) 받는 즉시
+                               #   다음 이동, 결과(쥠 판단·사진)는 다음 팔 요청 전에 받음. 집기는 'grasped' (held 가 false 아님) 도 있어야. 쥔 물체 라이다 가림 정지 규칙은 그대로
 max_linear: 0.15
 max_angular: 0.4
 near_m: 0.5
-near_linear: 0.05
+near_linear: 0.08             # 11/19: 0.05 -> 0.08 (주차 41 s 중 들어가기 0.55~1.35 m 를 0.05 m/s 로 가는 것이 가장 김. 판 옆 3 cm 곧게 가기는 0.08 에서도 각도 0.3° 안)
 near_angular: 0.2
 min_angular: 0.12              # 실물은 느린 회전에 반응이 늦음 (메인 세션 safe_move.py 0.12~0.35 rad/s 로 27° -> 25.6°, 11/18)
 k_lin: 1.0
