@@ -32,6 +32,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val trail: StateFlow<List<Pose2>> = _trail
     private val _scan = MutableStateFlow<List<Pair<Float, Float>>>(emptyList())   // LIMO 기준 라이다 점
     val scan: StateFlow<List<Pair<Float, Float>>> = _scan
+    private val _frame = MutableStateFlow(Frame2())   // odom → home (scene.robot 이 오면 맞춤)
+    val frame: StateFlow<Frame2> = _frame
     private val _scene = MutableStateFlow(Scene())
     val scene: StateFlow<Scene> = _scene
 
@@ -49,8 +51,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         bridge.advertise(Topics.ORDER, Topics.STRING)
         bridge.advertise(Topics.STOP, Topics.EMPTY)
         bridge.subscribe(Topics.STATUS, Topics.STRING) { m ->
-            _status.value = DemoStatus.parse(m.optString("data"))
-            _statusAt.value = System.currentTimeMillis()
+            val st = DemoStatus.parse(m.optString("data"))
+            val prev = _status.value
+            // 살아 있음 = seq 가 늘었을 때 (같은 내용 반복과 끊김을 가림). seq 가 없으면 받을 때마다
+            if (st.seq < 0 || prev == null || st.seq != prev.seq) _statusAt.value = System.currentTimeMillis()
+            _status.value = st
         }
         bridge.subscribe(Topics.SAY, Topics.STRING) { m ->
             _say.value = (listOf("${now()}  ${m.optString("data")}") + _say.value).take(30)
@@ -64,7 +69,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (last == null || Math.hypot(p.x - last.x, p.y - last.y) > 0.03) _trail.value = (_trail.value + p).takeLast(400)
         }
         bridge.subscribe(Topics.SCAN, Topics.LASER, throttleMs = 500) { m -> _scan.value = RosMsg.scanPoints(m) }
-        bridge.subscribe(Topics.SCENE, Topics.STRING, throttleMs = 500) { m -> Scene.parse(m.optString("data"))?.let { _scene.value = it } }
+        bridge.subscribe(Topics.SCENE, Topics.STRING, throttleMs = 500) { m ->
+            val sc = Scene.parse(m.optString("data")) ?: return@subscribe
+            _scene.value = sc
+            val o = _pose.value
+            if (sc.robot != null && o != null) _frame.value = Frame2.between(o, sc.robot)
+        }
         if (host.isNotBlank()) bridge.connect(host, port)
     }
 

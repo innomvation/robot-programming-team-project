@@ -108,7 +108,11 @@ fun RemoteScreen(vm: RemoteViewModel) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); nowMs = System.currentTimeMillis() } }
     val connected = conn == RosBridge.Conn.CONNECTED
-    val map: @Composable () -> Unit = { MapCard(pose, trail, scan, scene, live = connected && nowMs - poseAt < 2000) }
+    val frame by vm.frame.collectAsState()
+    val map: @Composable () -> Unit = {
+        // 자세·지나온 길은 odom 기준 → 실행기 지도(home 기준)에 맞춰 바꿔 그림
+        MapCard(pose?.let(frame::apply), trail.map(frame::apply), scan, scene, live = connected && nowMs - poseAt < 2000)
+    }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Header(conn, err, vm.bridge.currentUrl) { showSettings = true }
@@ -117,14 +121,14 @@ fun RemoteScreen(vm: RemoteViewModel) {
             if (wide) {
                 Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Pane(Modifier.weight(1f)) {
-                        StatusHero(status, statusAt, nowMs, connected)
+                        StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
                         OrderCard(connected) { t, p -> vm.sendOrder(t, p) }
                     }
                     Pane(Modifier.weight(1f)) { map(); SayCard(say) }
                 }
             } else {
                 Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                    StatusHero(status, statusAt, nowMs, connected)
+                    StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
                     map()
                     OrderCard(connected) { t, p -> vm.sendOrder(t, p) }
                     SayCard(say)
@@ -183,7 +187,7 @@ fun Header(conn: RosBridge.Conn, err: String?, url: String?, onSettings: () -> U
 
 // ───────────────────────── 진행 상태 (작은 카드) ─────────────────────────
 @Composable
-fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
+fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay: String?) {
     val state = s?.state ?: ""
     val base = when (state) {
         "running" -> Palette.Running
@@ -199,7 +203,7 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
     }
     val itemIdx = ITEMS.indexOfFirst { it.first == s?.item }
     val stepIdx = STEPS.indexOfFirst { it.first == s?.step }
-    val progress = when {
+    val progress = s?.fraction ?: when {
         state == "done" || s?.step == "home" -> 1f      // 복귀 = 물건은 다 놓음
         itemIdx < 0 -> 0f
         else -> (itemIdx * STEPS.size + (stepIdx.coerceAtLeast(0) + 1)).toFloat() / (ITEMS.size * STEPS.size)
@@ -214,6 +218,16 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
     ) {
         // 작게: 한 줄(상태 + 물건·단계) + 진행 막대 + 물건 칩. 지도가 한 화면에 같이 보이게
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // LIMO 가 방금 한 말 (스피커로 나온 문장). 맨 위에 크게
+            if (!lastSay.isNullOrEmpty()) Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("💬", fontSize = 16.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(lastSay, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                 val sub = listOfNotNull(
@@ -232,13 +246,6 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
                 trackColor = Color.White.copy(alpha = 0.22f),
                 drawStopIndicator = {},
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ITEMS.forEachIndexed { i, (_, ko) ->
-                    val done = state == "done" || s?.step == "home" || (itemIdx >= 0 && i < itemIdx)
-                    val cur = i == itemIdx && state == "running"
-                    ItemChip(ko, done, cur, Modifier.weight(1f))
-                }
-            }
             val ago = (now - at) / 1000
             if (connected && state == "running" && ago > 5)
                 Row(
@@ -258,31 +265,11 @@ private fun Color.compositeOver(bg: Color): Color {
     return Color(red * a + bg.red * (1 - a), green * a + bg.green * (1 - a), blue * a + bg.blue * (1 - a), 1f)
 }
 
-@Composable
-private fun ItemChip(label: String, done: Boolean, current: Boolean, modifier: Modifier) {
-    val bg = when {
-        done -> Color.White
-        current -> Color.White.copy(alpha = 0.30f)
-        else -> Color.White.copy(alpha = 0.12f)
-    }
-    Row(
-        modifier.clip(RoundedCornerShape(10.dp)).background(bg).padding(vertical = 5.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (done) {
-            Icon(Icons.Filled.Check, null, tint = Palette.Ok, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(3.dp))
-        }
-        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (done) Palette.Navy else Color.White, maxLines = 1)
-    }
-}
-
 // ───────────────────────── 주문 ─────────────────────────
 @Composable
 fun OrderCard(enabled: Boolean, onSend: (Int, Int) -> Unit) {
     var table by remember { mutableIntStateOf(1) }
-    var people by remember { mutableIntStateOf(2) }
+    var people by remember { mutableIntStateOf(1) }   // 실행기는 지금 1번 식탁 1명만 (다른 주문은 거절하고 이유를 상태로 알림)
     var confirm by remember { mutableStateOf(false) }
     SectionCard("새 주문") {
         Label("테이블")
@@ -432,7 +419,8 @@ fun StopArea(notice: String?, connected: Boolean, onStop: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column {
                 Text("비상 정지", fontSize = 30.sp, fontWeight = FontWeight.Black)
-                if (!connected) Text("연결 끊김 — 보내지지 않을 수 있음", fontSize = 12.sp, color = Color.White.copy(alpha = 0.9f))
+                Text(if (!connected) "연결 끊김 — LIMO 본체 정지 버튼을 쓰세요" else "LIMO 본체 정지 버튼도 있어요",
+                    fontSize = 12.sp, color = Color.White.copy(alpha = 0.9f))
             }
         }
     }

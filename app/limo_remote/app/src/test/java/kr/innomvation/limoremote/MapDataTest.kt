@@ -1,0 +1,36 @@
+package kr.innomvation.limoremote
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+
+class MapDataTest {
+    @Test fun frameMatchesRobot() {
+        // odom 원점이 home 의 (0.4, -0.25), 0.35 rad 에 있을 때: 같은 순간의 두 자세로 구한 변환이 다른 점도 맞게 옮겨야 함
+        val f0 = Frame2(0.4, -0.25, 0.35)
+        val odom = Pose2(1.0, 0.5, 0.2)
+        val home = f0.apply(odom)
+        val f = Frame2.between(odom, home)
+        val other = Pose2(-0.7, 2.0, 1.0)
+        val a = f.apply(other); val b = f0.apply(other)
+        assertEquals(b.x, a.x, 1e-9); assertEquals(b.y, a.y, 1e-9); assertEquals(b.yaw, a.yaw, 1e-9)
+    }
+
+    @Test fun sceneRunnerFormat() {
+        val sc = Scene.parse("""{"frame":"home","robot":{"x":1,"y":2,"yaw":0.5},
+            "furniture":[{"id":"holder","kind":"holder","x":1.6,"y":1.35,"yaw":0,"w":0.6,"h":0.4,"confirmed":true},
+                         {"id":"table2","x":2.9,"y":0.3,"yaw":0,"w":0.65,"h":0.61,"confirmed":false}],
+            "goal":null,"path":[],"seq":3}""")!!
+        assertEquals(2, sc.objects.size)
+        assertEquals("식기함", sc.objects[0].name)
+        assertEquals("table", sc.objects[1].kind); assertEquals("2번 식탁", sc.objects[1].name); assertFalse(sc.objects[1].confirmed)
+        assertEquals(null, sc.goal)
+        assertEquals(1.0, sc.robot!!.x, 1e-9)
+    }
+
+    @Test fun statusProgressFromLists() {
+        val st = DemoStatus.parse("""{"state":"running","done":["plate"],"failed":[],"left":["cup","spoon","chopsticks"],"seq":57}""")
+        assertEquals(0.25f, st.fraction!!, 1e-6f)
+        assertEquals(57L, st.seq)
+    }
+}

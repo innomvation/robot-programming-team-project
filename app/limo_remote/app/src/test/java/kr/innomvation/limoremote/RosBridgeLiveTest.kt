@@ -37,8 +37,8 @@ class RosBridgeLiveTest {
         assertTrue("연결 안 됨: ${b.error.value}", waitFor(5000) { b.conn.value == RosBridge.Conn.CONNECTED })
         Thread.sleep(1000)   // advertise·subscribe 가 ROS 쪽에 퍼질 시간
 
-        assertTrue(b.publish(Topics.ORDER, JSONObject().put("data", Topics.orderText(2, 1))))
-        assertTrue("주문 안 닿음: $said", waitFor(5000) { said.any { it.contains("2번 테이블 1명") } })
+        assertTrue(b.publish(Topics.ORDER, JSONObject().put("data", Topics.orderText(1, 1))))
+        assertTrue("주문 안 닿음: $said", waitFor(5000) { said.any { it.contains("1번 테이블 1명") } })
         assertTrue("진행 중 상태 안 옴: $status", waitFor(5000) { status.any { DemoStatus.parse(it).state == "running" } })
 
         assertTrue(b.publish(Topics.STOP, JSONObject()))

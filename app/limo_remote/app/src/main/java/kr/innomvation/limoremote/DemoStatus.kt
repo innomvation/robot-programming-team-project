@@ -12,9 +12,22 @@ data class DemoStatus(
     val state: String = "",
     val step: String = "",
     val item: String = "",
-    val result: String = "",
+    val result: String = "",        // 물건 하나의 결과 (전체 결과는 state)
     val message: String = "",
+    val done: List<String> = emptyList(),     // 실행기 덧붙인 칸: 끝난·실패·남은 물건
+    val failed: List<String> = emptyList(),
+    val left: List<String> = emptyList(),
+    val rejected: String = "",      // 거절한 주문 문장
+    val error: String = "",         // 중단 이유
+    val seq: Long = -1,             // 보낸 번호 (늘어나야 살아 있음)
 ) {
+    /** 진행 비율. 실행기가 done·failed·left 를 주면 그것으로, 아니면 null (화면이 단계로 대신 계산). */
+    val fraction: Float?
+        get() {
+            val total = done.size + failed.size + left.size
+            return if (total == 0) null else (done.size + failed.size).toFloat() / total
+        }
+
     companion object {
         fun parse(text: String): DemoStatus = try {
             val o = JSONObject(text)
@@ -24,6 +37,9 @@ data class DemoStatus(
                 item = o.optString("item"),
                 result = o.optString("result"),
                 message = o.optString("message"),
+                done = list(o, "done"), failed = list(o, "failed"), left = list(o, "left"),
+                rejected = o.optString("rejected"), error = o.optString("error"),
+                seq = o.optLong("seq", -1),
             )
         } catch (e: Exception) {
             DemoStatus(message = text)
@@ -36,6 +52,9 @@ data class DemoStatus(
         private val ITEM_KO = mapOf("plate" to "접시", "cup" to "컵", "spoon" to "숟가락", "chopsticks" to "젓가락")
 
         fun ko(map: Map<String, String>, v: String) = map[v] ?: v
+
+        private fun list(o: JSONObject, k: String): List<String> =
+            o.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
     }
 
     val stateKo get() = ko(STATE_KO, state)

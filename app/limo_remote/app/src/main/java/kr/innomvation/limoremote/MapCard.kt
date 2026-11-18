@@ -43,6 +43,8 @@ import kotlin.math.sin
  * 위에서 본 지도 (출발 자리 home 기준 odom 좌표, 위쪽 = +x 앞, 왼쪽 = +y). LIMO·지나온 길·라이다 점·식기함/식탁·갈 곳을 그린다.
  * 보이는 범위는 LIMO·물체·지나온 길이 다 들어가게 저절로 맞춘다 (최소 3 m).
  */
+private val GOAL = Color(0xFFB98CFF)   // 지금 가는 곳 (점선 끝). 식기함 색과 헷갈리지 않게 따로
+
 @Composable
 fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, scene: Scene, live: Boolean) {
     val cs = MaterialTheme.colorScheme
@@ -98,8 +100,10 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                         P(o.x + c * dx - s * dy, o.y + s * dx + c * dy)
                     }
                     val path = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
-                    drawPath(path, col.copy(alpha = 0.22f))
-                    drawPath(path, col, style = Stroke(2.dp.toPx()))
+                    drawPath(path, col.copy(alpha = if (o.confirmed) 0.22f else 0.08f))
+                    // 아직 가까이서 모서리까지 안 맞춘 가구는 점선
+                    drawPath(path, col, style = Stroke(2.dp.toPx(),
+                        pathEffect = if (o.confirmed) null else PathEffect.dashPathEffect(floatArrayOf(8f, 8f))))
                     label(measurer, o.name.ifEmpty { o.kind }, P(o.x, o.y) - Offset(14.dp.toPx(), 7.dp.toPx()), col, bold = true)
                 }
 
@@ -115,9 +119,9 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 // 6) 갈 곳 (점선)
                 if (pose != null && scene.goal != null) {
                     val gp = P(scene.goal.x, scene.goal.y)
-                    drawLine(Palette.Accent, P(pose.x, pose.y), gp, 2.dp.toPx(),
+                    drawLine(GOAL, P(pose.x, pose.y), gp, 2.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)))
-                    drawCircle(Palette.Accent, 6.dp.toPx(), gp)
+                    drawCircle(GOAL, 6.dp.toPx(), gp)
                     drawCircle(Color.White, 2.5.dp.toPx(), gp)
                 }
 
@@ -149,8 +153,9 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 Text("LIMO 자세(/odometry/filtered)가 아직 안 옵니다", Modifier.align(Alignment.Center).padding(16.dp),
                     color = cs.onSurfaceVariant, fontSize = 13.sp)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Legend(Palette.Running, "LIMO"); Legend(Palette.Accent, "식기함·갈 곳"); Legend(Palette.Ok, "식탁"); Legend(scanC, "라이다")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Legend(Palette.Running, "LIMO"); Legend(Palette.Accent, "식기함"); Legend(Palette.Ok, "식탁")
+            Legend(GOAL, "목적지"); Legend(scanC, "라이다")
         }
     }
 }

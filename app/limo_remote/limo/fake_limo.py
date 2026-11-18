@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """가짜 LIMO (데스크탑 시험 전용). 앱이 보낸 주문·정지를 받아, 진짜 실행기처럼 움직이는 척하며 상태·자세·라이다를 보낸다.
+상태·지도 JSON 은 실행기(feature/limo-demo-runner, docs/setup/limo_demo_runner.md "리모컨 앱과 붙기") 형식과 같게 보낸다.
+- "1번·2번 테이블 1명" 을 받는다 (2명·3번 테이블·실행 중 주문은 거절하고 이유를 상태로 알린다).
+  진짜 실행기는 지금 1번 테이블 1명만 받고, 2번 테이블·2명은 실행기 쪽에서 작업 중이다.
+- /odometry/filtered 는 일부러 출발 자리(home)와 다른 원점(odom)으로 보낸다 → 앱이 scene.robot 으로 두 좌표를 맞추는지 시험.
 - 방(5 x 4 m) 안에 식기함 1개·식탁 1개. LIMO 는 출발 자리 home(0,0) 에서 시작.
 - /ts/order 를 받으면 물건 4개마다 식기함 → 집기 → 식탁 → 놓기, 끝나면 home 으로 0.35 m/s 로 실제로 이동한다.
 - 보내는 것: /ts/demo/status(1 Hz) · /ts/say · /odometry/filtered(20 Hz) · /scan(10 Hz, 방 벽·물체를 광선으로 계산) · /ts/demo/scene(1 Hz)
@@ -23,10 +27,13 @@ if os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or os.environ.
 
 ROOM = (-1.0, -2.0, 4.0, 2.0)        # 방 (x0, y0, x1, y1), home 기준
 OBJECTS = [
-    {'kind': 'holder', 'name': '식기함', 'x': 1.6, 'y': 1.35, 'yaw': 0.0, 'w': 0.60, 'h': 0.40},
-    {'kind': 'table', 'name': '1번 식탁', 'x': 2.9, 'y': -1.1, 'yaw': 0.0, 'w': 0.65, 'h': 0.61},
+    {'id': 'holder', 'kind': 'holder', 'x': 1.6, 'y': 1.35, 'yaw': 0.0, 'w': 0.60, 'h': 0.40, 'confirmed': True},
+    {'id': 'table1', 'kind': 'table', 'x': 2.9, 'y': -1.1, 'yaw': 0.0, 'w': 0.65, 'h': 0.61, 'confirmed': True},
+    {'id': 'table2', 'kind': 'table', 'x': 2.9, 'y': 0.55, 'yaw': 0.0, 'w': 0.65, 'h': 0.61, 'confirmed': True},
 ]
-SPOTS = {'holder': (1.6, 0.85, 0.0), 'table': (2.9, -0.5, 0.0), 'home': (0.0, 0.0, 0.0)}   # 서는 자리
+ODOM_IN_HOME = (0.4, -0.25, 0.35)     # odom 원점이 home 에서 본 자리 (x, y, yaw). 진짜 LIMO 도 둘이 다를 수 있다
+SPOTS = {'holder': (1.6, 0.85, 0.0), 'home': (0.0, 0.0, 0.0)}   # 서는 자리
+TABLE_SPOTS = {1: (2.9, -0.5, 0.0), 2: (2.9, 1.15, 0.0)}           # 식탁마다 서는 자리 (식탁 옆, 식기함 쪽 변)
 ITEMS = ['plate', 'cup', 'spoon', 'chopsticks']
 PLAN = [(it, st) for it in ITEMS for st in ['holder', 'pick', 'table', 'place']] + [('', 'home')]
 SPEED, TURN = 0.35, 1.2               # m/s, rad/s
@@ -69,8 +76,9 @@ class FakeLimo(Node):
         self.p_scan = self.create_publisher(LaserScan, '/scan', 10)
         self.create_subscription(String, '/ts/order', self.on_order, 10)
         self.create_subscription(Empty, '/ts/demo/stop', self.on_stop, 10)
-        self.x = self.y = self.yaw = 0.0
+        self.x = self.y = self.yaw = 0.0           # home 기준
         self.state, self.i, self.wait = 'idle', 0, 0.0
+        self.order, self.rejected, self.message, self.seq, self.table = '', '', '주문을 기다립니다', 0, 1
         self.create_timer(0.05, self.tick_move)
         self.create_timer(0.1, self.tick_scan)
         self.create_timer(1.0, self.tick_status)
@@ -80,8 +88,20 @@ class FakeLimo(Node):
         self.get_logger().info('say: ' + text)
 
     def on_order(self, m):
-        self.speak('주문 받음: ' + m.data)
-        self.state, self.i, self.wait = 'running', 0, 1.5
+        text = m.data.strip()
+        if self.state == 'running':
+            self.rejected, self.message = text, '실행 중이라 새 주문을 받지 않았습니다'
+        elif text.replace(' ', '') not in ('1번테이블1명', '2번테이블1명'):
+            self.rejected, self.message = text, '지금은 1·2번 테이블 1명만 차릴 수 있습니다'
+        else:
+            self.order, self.rejected, self.message = text, '', ''
+            self.table = int(text.replace(' ', '')[0])
+            self.speak(text + ' 세팅을 시작합니다')
+            self.state, self.i, self.wait = 'running', 0, 1.5
+            self.x = self.y = self.yaw = 0.0
+            return
+        self.speak('주문을 받을 수 없습니다')
+        self.tick_status()
 
     def on_stop(self, _):
         if self.state != 'stopped':
@@ -92,13 +112,13 @@ class FakeLimo(Node):
         if self.state != 'running':
             return None
         st = PLAN[self.i][1]
-        return SPOTS.get(st)
+        return TABLE_SPOTS[self.table] if st == 'table' else SPOTS.get(st)
 
     def tick_move(self):
         dt = 0.05
         if self.state == 'running':
             it, st = PLAN[self.i]
-            g = SPOTS.get(st)
+            g = self.goal()
             done = False
             if g is None:                       # 집기·놓기: 제자리에서 잠깐
                 self.wait -= dt
@@ -118,7 +138,7 @@ class FakeLimo(Node):
                     done = True
             if done:
                 if st == 'place':
-                    self.speak({'plate': '접시', 'cup': '컵', 'spoon': '숟가락', 'chopsticks': '젓가락'}[it] + '를 놓았습니다')
+                    self.speak({'plate': '접시를', 'cup': '컵을', 'spoon': '숟가락을', 'chopsticks': '젓가락을'}[it] + ' 놓았습니다')
                 self.i += 1
                 self.wait = 1.5
                 if self.i >= len(PLAN):
@@ -127,8 +147,11 @@ class FakeLimo(Node):
         o = Odometry()
         o.header.stamp = self.get_clock().now().to_msg()
         o.header.frame_id, o.child_frame_id = 'odom', 'base_link'
-        o.pose.pose.position.x, o.pose.pose.position.y = self.x, self.y
-        o.pose.pose.orientation.z, o.pose.pose.orientation.w = math.sin(self.yaw / 2), math.cos(self.yaw / 2)
+        ox, oy, oyaw = ODOM_IN_HOME            # home 자세 → odom 자세
+        dx, dy, c, s_ = self.x - ox, self.y - oy, math.cos(-oyaw), math.sin(-oyaw)
+        o.pose.pose.position.x, o.pose.pose.position.y = c * dx - s_ * dy, s_ * dx + c * dy
+        yo = self.yaw - oyaw
+        o.pose.pose.orientation.z, o.pose.pose.orientation.w = math.sin(yo / 2), math.cos(yo / 2)
         self.p_odom.publish(o)
 
     def tick_scan(self):
@@ -143,15 +166,24 @@ class FakeLimo(Node):
         self.p_scan.publish(s)
 
     def tick_status(self):
-        d = {'state': self.state, 'step': '', 'item': '', 'result': '', 'message': ''}
+        import time
+        self.seq += 1
+        n_done = sum(1 for k in range(min(self.i, len(PLAN))) if PLAN[k][1] == 'place') if self.state != 'idle' else 0
+        if self.state == 'done':
+            n_done = len(ITEMS)
+        d = {'state': self.state, 'step': '', 'item': '', 'result': '', 'message': self.message,
+             'order': self.order, 'table': self.table, 'people': 1,
+             'done': ITEMS[:n_done], 'failed': [], 'left': ITEMS[n_done:] if self.state != 'idle' else [],
+             'error': '', 'rejected': self.rejected, 'seq': self.seq, 't': time.time()}
         if self.state == 'running':
             it, st = PLAN[self.i]
             d.update(step=st, item=it)
         self.p_status.publish(String(data=json.dumps(d, ensure_ascii=False)))
         g = self.goal()
-        scene = {'objects': OBJECTS}
+        scene = {'frame': 'home', 'home': {'x': 0, 'y': 0, 'yaw': 0}, 'robot': {'x': self.x, 'y': self.y, 'yaw': self.yaw},
+                 'furniture': OBJECTS, 'goal': None, 'path': [], 'seq': self.seq, 't': time.time()}
         if g:
-            scene['goal'] = {'x': g[0], 'y': g[1], 'yaw': g[2]}
+            scene['goal'] = {'name': PLAN[self.i][1], 'x': g[0], 'y': g[1], 'yaw': g[2]}
             scene['path'] = [[self.x, self.y], [g[0], g[1]]]
         self.p_scene.publish(String(data=json.dumps(scene, ensure_ascii=False)))
 
