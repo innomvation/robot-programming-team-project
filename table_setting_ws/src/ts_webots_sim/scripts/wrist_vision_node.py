@@ -25,6 +25,7 @@ look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick �
 특징: YOLO 상자의 왼쪽 변 x 와 세로 가운데 y (화면 가로 = 팔 앞뒤, 세로 = 좌우. arm_daemon.md 9-10). src "blob" = 흰 덩어리 (접시만).
 """
 import json
+import math
 import os
 import sys
 import threading
@@ -603,6 +604,39 @@ class Vision(Node):
                 'seen': None if f is None else {k: f[k] for k in ('x', 'y', 'conf') if k in f},
                 'next': 'taught_calib (물체를 잡히는 자리에 두고)' if key == 'look' else ''}
 
+    def taught_verify(self, T, D, rid, k):
+        """내려가기 전 확인 (리드 원칙, 임시책 B1·B2 근본 해결, 11/19). 보기 자세에서 잰 보정 D 가 허용 오차(mm)보다 크면,
+        보기 자세를 D 만큼 수평으로만 옮겨 (높이·숙임 그대로 → 같은 J) 다시 찍는다. 다시 잰 값과의 차이가 허용 오차 안이면 확인된 것.
+        허용 오차는 화면 px 가 아니라 손끝이 물체에서 벗어나도 쥐어지는 거리 (자세 파일 tol_mm, 기본 8 mm — 손가락 사이 여유로 정할 것, 확인 필요).
+        verify_max 번 안에 안 맞으면 내려가지 않는다 (빗나가 컵을 치느니 멈춘다). 반환 (확인된 D 또는 None, 기록, 이유)."""
+        import visual_req as vr
+        tol, nmax, obj = float(T.get('tol_mm', 8.0)), int(T.get('verify_max', 2)), T.get('object', 'cup')
+        mm = lambda d: 1000.0 * math.hypot(*vr.need_move_q(T['grasp'], d[0], d[1]).values())  # noqa: E731
+        checks = [{'D': [round(D[0], 4), round(D[1], 4)], 'mm': round(mm(D), 1)}]
+        if checks[0]['mm'] <= tol:
+            return D, checks, None                       # 기준 자리 그대로 → 옮겨 볼 것 없음
+        for v in range(nmax):
+            try:
+                lq = vr.shift_pose(T['look'], D[0], D[1])
+            except ValueError as e:
+                return None, checks, '보기 자세를 %s 만큼 옮길 수 없음: %s' % (D, e)
+            tr = vr._taught_req('%s_v%d_%d' % (rid, k, v), [{'q': lq, 'tag': 'look_fix'}], T=T, hold_s=6.0)
+            self.send_chained(tr)
+            self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 30, '옮긴 보기 자세 도착', rid=tr['id'])
+            D2, _, why = self.taught_see(T, obj, D)
+            with self.lock:
+                img = None if self.frame is None else self.frame.copy()
+            if img is not None:
+                self.save('%s_%d_verify%d.jpg' % (rid, k, v), img)
+            if D2 is None:
+                return None, checks, '확인 사진에서 %s' % why
+            resid = mm([D2[0] - D[0], D2[1] - D[1]])
+            checks.append({'D': [round(D2[0], 4), round(D2[1], 4)], 'resid_mm': round(resid, 1)})
+            D = D2
+            if resid <= tol:
+                return D, checks, None
+        return None, checks, '%d 번 옮겨 봐도 %.0f mm 안으로 안 맞음 → 내려가지 않음' % (nmax, tol)
+
     def taught_pick(self, req):
         """사람이 손으로 잡아 준 자세로 잡기 — LIMO 혼자 판단하고 다시 잡는다 (11/18 리드: "못 잡았으면 바로 리플랜").
         {"cmd": "taught_pick", "preset": "cup_2", "tries": 3}. 자세 파일: config/visual_teach/<preset>_taught.json (carry, pre, down, grasp, open_g, grip_held_min, retry).
@@ -636,6 +670,9 @@ class Vision(Node):
                     self.save('%s_%d_look.jpg' % (rid, k), img)
                 if D is None:
                     return {'ok': False, 'held': False, 'why': why, 'tries': tries}
+                D, checks, why = self.taught_verify(T, D, rid, k)
+                if D is None:
+                    return {'ok': False, 'held': False, 'why': why, 'tries': tries, 'checks': checks}
                 why_nf = vr.taught_feasible(T, D[0], D[1])           # 숫자 한계 대신 팔이 실제로 닿는지 (모든 물건 공통 규칙)
                 if why_nf:
                     return {'ok': False, 'held': False, 'why': '팔이 닿지 않음: %s' % why_nf, 'tries': tries, 'need_move': vr.need_move_q(T['grasp'], D[0], D[1])}
