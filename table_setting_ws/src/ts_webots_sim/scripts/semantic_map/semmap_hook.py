@@ -23,6 +23,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import semmap_core as C  # noqa: E402
 import sim_setup as SS  # noqa: E402
+import s2r as S2R  # noqa: E402
+import numpy as np  # noqa: E402
 
 NOMINAL = SS.NOMINAL
 ST = {'objects': None, 'loc': None, 'obs_holder': 0, 't_loc': None, 'T': {}, 'log': None, 'ver': 0, 'conf': {}, 'pend': {}}
@@ -33,6 +35,9 @@ _DEPTH = [0]
 def setup_world(sup):
     """시험용: 출발 자세·물체 옮기기 (실행기 OBJ 가 처음 위치를 읽기 전에)."""
     moves = SS.parse_moves(os.environ.get('SEMMAP_MOVES', ''))
+    if os.environ.get('SEMMAP_RANDOM'):     # 무작위 시험 (11/18 (3)): 식탁 1·2, 식기함을 ±0.3 m·±20도 (지나갈 틈·벽 확인)
+        import numpy as np
+        moves = SS.random_moves(np.random.default_rng(int(os.environ['SEMMAP_RANDOM'])))
     if moves:
         SS.Mover(sup).move(moves)
     st = os.environ.get('SEMMAP_START', '')
@@ -88,6 +93,8 @@ def attach(node, L, log=print, G=None):
     ST['log'] = log
     ST['node'] = node
     ST['pub_start'] = node.create_publisher(String, '/localize/start', 10)
+    ST['pub_held'] = node.create_publisher(String, '/ts/sim/held', 10)          # 시뮬 라이다 가림 (limo_sensors_ekf)
+    ST['pub_search'] = node.create_publisher(String, '/semantic_map/search', 10)
 
     def on_obj(m):
         ST['objects'] = json.loads(m.data)
@@ -134,10 +141,31 @@ def _nearest_object(goal):
     return bn if best < 1.0 else None
 
 
+def _snap_placed(what):
+    """놓은 물건이 그 뒤에 밀렸는지 보려고 (정답 위치, 기록용): 주행을 시작할 때마다 놓은 물건 위치를 적어 둔다."""
+    G = ST.get('G') or {}
+    # 집기 전에 밀린 물건 (식기함 위에서 처음 자리 기준 2 cm 넘게): 처음 한 번만 기록
+    for key, o in (G.get('OBJ') or {}).items():
+        if key in ST.setdefault('moved_before', {}) or key in ST.get('picked', set()):
+            continue
+        p = o['node'].getPosition()
+        dd = math.hypot(p[0] - o['p0'][0], p[1] - o['p0'][1])
+        if dd > 0.02:
+            ST['moved_before'][key] = (what[:40], round(100 * dd, 1))
+    for key in ST.get('placed', []):
+        try:
+            p = G['OBJ'][key]['node'].getPosition()
+        except Exception:  # noqa: BLE001
+            continue
+        tr = ST.setdefault('trace', {}).setdefault(key[0], [])
+        tr.append((what[:40], round(p[0], 3), round(p[1], 3)))
+
+
 def _drive_to_wrapper(orig, L, log):
     """가는 동안 목표 옆 물체(식기함·식탁)의 자세가 바뀌면 (물체 지도 갱신) 그 변화만큼 목표를 옮겨 한 번 더 간다.
     라이다 다리 맞추기는 지금 물체 지도의 다리로 하므로, 목표도 같은 지도 기준이어야 한다."""
     def drive_to(goals, what, tol=None):
+        _snap_placed(what)
         n0 = _nearest_object(goals[0]) if goals else None
         if n0 and ST['conf'].get(n0, 0) == 0:
             # 이번 실행에서 아직 확인 못 한 물체면 먼저 보러 간다 (옮겨졌을 수 있음) -> 그 사이 바뀐 만큼 목표도 옮김
@@ -180,7 +208,14 @@ def _drive_to_wrapper(orig, L, log):
     return drive_to
 
 
+# 실물 자리 배치 (rpt-demo demo_runner.yaml items.uv, 11/18): 팔이 LIMO 중심에서 약 0.25 m 까지 닿고 간격 3 cm 라 접시 가운데가 가장자리 안 0.11
+REAL_UV = {'plate': [0.0, 0.11], 'cup': [-0.115, 0.11], 'spoon': [0.09, 0.10], 'chopsticks': [0.125, 0.115]}
+
+
 def _patch(L):
+    if S2R.ON and os.environ.get('SEMMAP_REAL_UV', '1') == '1':
+        for k_, v_ in REAL_UV.items():
+            L.S[k_] = list(v_)
     orig = {n: getattr(L, n) for n in ('seat_frame', 'leg_points', 'plan_pick', 'plan_place', 'seat_goals', 'blocked', 'clearance')}
     L.STATIONS = _Stations(L.STATIONS)
 
@@ -221,7 +256,11 @@ def _patch(L):
         T = _T('table%d' % t)
         with _Nominal():
             r = orig['plan_place'](item, k, t, seat, C.apply_delta(C.invert_delta(T), tuple(pose)), pk)
-        return _tool_back(r, T)
+        r = _tool_back(r, T)
+        if isinstance(r, dict) and r.get('tool') is not None:     # 팔 닿는 거리 (LIMO 중심 -> 놓는 손끝, 실물 약 0.25 m)
+            b = L.to_base(r['tool'][:2], pose)
+            ST.setdefault('reach', []).append((item, round(math.hypot(b[0], b[1]), 3), round(abs(b[1]), 3)))
+        return r
 
     def seat_goals(item, k, t, seat):
         if _DEPTH[0] > 0:
@@ -287,6 +326,7 @@ def startup(sup, cmd, limo_pose, log, wait):
     """생성기 (실행기 main 이 한 스텝마다 next). 위치 찾기 -> 식기함 찾기."""
     from std_msgs.msg import String
     _wrap_drive_to()
+    _wrap_s2r()
     t0 = sup.getTime()
     t_w = sup.getTime()
     while ST['node'].get_clock().now().nanoseconds == 0 and sup.getTime() - t_w < 30.0:   # /clock 이 아직 안 왔으면 기다림
@@ -300,10 +340,14 @@ def startup(sup, cmd, limo_pose, log, wait):
     w0 = time.time()
     log('[물체 지도] 위치 찾기 시작 (제자리 돌며 라이다를 벽 지도에 맞춤)')
     ST['pub_start'].publish(String(data=os.environ.get('SEMMAP_LOC_METHOD', 'scan')))
+    t_pub = sup.getTime()
     while True:
         s = ST['loc']
         if s and s.get('t_start', -1) >= t0 - 0.5 and s.get('state') in ('converged', 'failed'):
             break
+        if (not s or s.get('state') == 'idle') and sup.getTime() - t_pub > 3.0:   # 위치 찾기 노드가 늦게 켜져 시작 명령을 놓친 경우 다시
+            ST['pub_start'].publish(String(data=os.environ.get('SEMMAP_LOC_METHOD', 'scan')))
+            t_pub = sup.getTime()
         if sup.getTime() - t0 > 180 and time.time() - w0 > 180:    # 시뮬·벽시계 둘 다 (계산 중 fast 모드 시뮬 시간이 빨리 흐름)
             s = {'state': 'timeout'}
             break
@@ -320,6 +364,12 @@ def startup(sup, cmd, limo_pose, log, wait):
     ST['t_find'] = sup.getTime() - t1
     hp = ST['objects']['objects']['holder']['pose'] if ST['objects'] else None
     log('[물체 지도] 식기함 찾기 %.1f s, 확인 %d번, 지도 자세 %s' % (ST['t_find'], ST['conf'].get('holder', 0), hp))
+    # 차릴 식탁도 물건을 들기 전에 확인한다 (든 접시가 라이다 앞을 가리기 전에, 11/18 (3))
+    t1 = sup.getTime()
+    table = ST['G']['order_from_env']()[0]
+    yield from ensure_seen('table%d' % table)
+    ST['t_find_table'] = sup.getTime() - t1
+    log('[물체 지도] 식탁 %d 찾기 %.1f s, 확인 %d번' % (table, ST['t_find_table'], ST['conf'].get('table%d' % table, 0)))
 
 
 def ensure_seen(name):
@@ -353,6 +403,9 @@ def ensure_seen(name):
     d = math.hypot(p[0] - x, p[1] - y)
     if d < VIEW_FAR:
         want = math.degrees(math.atan2(p[1] - y, p[0] - x))
+        h = G['HELD'][0]
+        if h is not None and h[0] == 'plate':      # 쥔 접시가 앞을 가림 -> 옆으로 보기
+            want = want + 60.0 if abs(C.wrap_deg(want + 60.0 - yaw)) < abs(C.wrap_deg(want - 60.0 - yaw)) else want - 60.0
         if L.sweep_free((x, y, yaw), want):
             log('[물체 지도] %s 확인 전 -> 그쪽으로 돌아보기' % name)
             t_end = sup.getTime() + 15
@@ -367,10 +420,14 @@ def ensure_seen(name):
             if ok():
                 return
     base = math.atan2(y - p[1], x - p[0])
-    for da in (0, 40, -40, 80, -80):
+    for da in (0, 50, -50):
         a = base + math.radians(da)
         vx, vy = p[0] + VIEW_DIST * math.cos(a), p[1] + VIEW_DIST * math.sin(a)
         vp = (vx, vy, math.degrees(math.atan2(p[1] - vy, p[0] - vx)))
+        h = G['HELD'][0]
+        if h is not None and h[0] == 'plate':
+            # 쥔 접시가 라이다 앞 ±35도를 가린다 -> 물체가 옆(60도)에 오게 비스듬히 선다
+            vp = (vx, vy, vp[2] + 60.0)
         if L.blocked(vp, 0.08):
             continue
         log('[물체 지도] %s 확인 전 -> 보는 자리 (%.2f, %.2f, %.0f) 로' % (name, *vp))
@@ -381,7 +438,11 @@ def ensure_seen(name):
         if ok():
             log('[물체 지도] %s 확인 (%.1f s)' % (name, sup.getTime() - t0))
             return
-    log('[물체 지도] %s 를 끝내 확인 못 함 (%.1f s) -> 저장된 자세로 계속' % (name, sup.getTime() - t0))
+    found = yield from search(name)
+    if not found:
+        log('[물체 지도] %s 를 끝내 확인 못 함 (%.1f s) -> 저장된 자세로 계속' % (name, sup.getTime() - t0))
+    else:
+        yield from settle(1.0)
 
 
 def summary_lines():
@@ -391,7 +452,25 @@ def summary_lines():
         out.append('SEMMAP object %s pose %s conf %s updated %s' % (n, o['pose'], o.get('confidence'), o.get('updated_at')))
     for e in (ST['objects'] or {}).get('events', []):
         out.append('SEMMAP event %s' % (e,))
-    out.append('SEMMAP localize %.1f s, holder find %s s' % (ST.get('t_loc') or -1, ST.get('t_find')))
+    out.append('SEMMAP localize %.1f s, holder find %s s, table find %s s' % (ST.get('t_loc') or -1, ST.get('t_find'), ST.get('t_find_table')))
+    for n, o in objs.items():                       # 지도 오차 = 물체 지도 마지막 자세 ↔ 실제(옮긴) 자세
+        if n in NOMINAL:
+            tr = SS.actual_pose(n, ST.get('moves', {}).get(n, (0, 0, 0)))
+            out.append('SEMMAP maperr %s %.1f cm %.1f deg moved %.1f cm %.1f deg seen %d' % (
+                n, 100 * math.hypot(o['pose'][0] - tr[0], o['pose'][1] - tr[1]), abs(C.wrap_deg(o['pose'][2] - tr[2])),
+                100 * math.hypot(tr[0] - NOMINAL[n][0], tr[1] - NOMINAL[n][1]), abs(C.wrap_deg(tr[2] - NOMINAL[n][2])), ST['conf'].get(n, 0)))
+    for pk in PARKS:
+        out.append('SEMMAP park %s | %s | %.1f cm %.1f deg lat %.1f cm' % pk)
+    out.append('SEMMAP edge src %s' % ','.join(EDGE_STAT))
+    out.append('SEMMAP edge line %s' % LINE_STAT)
+    out.append('SEMMAP reach %s' % ST.get('reach', []))
+    _snap_placed('끝')
+    out.append('SEMMAP moved_before_pick %s' % ST.get('moved_before', {}))
+    for it, tr in ST.get('trace', {}).items():
+        mv = max((math.hypot(b[1] - a[1], b[2] - a[2]), b[0]) for a, b in zip(tr, tr[1:])) if len(tr) > 1 else (0.0, '')
+        out.append('SEMMAP placed %s first %s moved_after_place %.1f cm (%s)' % (it, tr[0][1:], 100 * mv[0], mv[1]))
+    out.append('SEMMAP searched %s %s' % (ST.get('searched', []), ST.get('search_t', {})))
+    out.append('SEMMAP s2r w_scale %.3f sag_true %.3f comp %s' % (S2R.W_SCALE, S2R.SAG_TRUE, S2R.SAG_COMP))
     # 정답 기준 판정 (위 PASS/FAIL 은 물체 지도 자세로 계산한 자리 기준 -> 지도가 틀리면 판정도 틀림). 정답 = 실제로 옮긴 자세
     G, L = ST.get('G'), ST.get('L')
     try:
@@ -430,3 +509,432 @@ def then(first, make_second, log):
         log('중단: %s' % ST['abort'])
         return
     yield from make_second()
+
+
+# ---------------------------------------------------------------- 11/18 (3): 실물과의 차이 + 치마 식탁 옆면 주차 + 찾기
+def _wrap_s2r():
+    """실행기 함수 감싸기 (실행기 파일은 거의 그대로): 바퀴 명령 모델, 접시 쥔 동안 어깨 처짐, 쥔 물건 알림, 식탁 옆면 맞추기, 정답 기준 주차 오차."""
+    G, L = ST['G'], ST['L']
+    if G is None or ST.get('s2r_wrapped'):
+        return
+    ST['s2r_wrapped'] = True
+    from std_msgs.msg import String
+    cmd0 = G['cmd']
+    G['cmd'] = lambda v, w: cmd0(*S2R.cmd_model(v, w))
+    send0 = G['arm_send']
+
+    def arm_send(T, qs):
+        h = G['HELD'][0]
+        off = S2R.joint2_offset(h is not None and h[0] == 'plate')
+        if off:
+            qs = [list(q[:1]) + [q[1] + off] + list(q[2:]) for q in qs]
+        return send0(T, qs)
+    G['arm_send'] = arm_send
+    att0, det0 = G['attach'], G['detach']
+
+    def attach(key):
+        ST.setdefault('picked', set()).add(key)
+        att0(key)
+        ST['pub_held'].publish(String(data=key[0] if G['HELD'][0] else ''))
+
+    def detach():
+        h = G['HELD'][0]
+        det0()
+        ST['pub_held'].publish(String(data=''))
+        if h is not None:
+            ST.setdefault('placed', []).append(h)
+    G['attach'], G['detach'] = attach, detach
+    if 'taught_legs' in G:
+        tl0, lm0, la0 = G['taught_legs'], G['lidar_measure'], G['lidar_align']
+
+        def taught_legs(goal):
+            n = _nearest_object(goal)
+            if n and _model(n).get('skirt'):
+                return _EdgeTask(goal, n)
+            return tl0(goal)
+
+        def lidar_measure(taught, n=5, t_lim=3.0):
+            if isinstance(taught, _EdgeTask):
+                return (yield from edge_measure(taught, n, t_lim))
+            return (yield from lm0(taught, n, t_lim))
+
+        def lidar_align(goal, what):
+            n = _nearest_object(goal)
+            if n and _model(n).get('skirt') and EDGE_BACK > 0:
+                yield from edge_pre(goal, n, what)
+            r = yield from la0(goal, what)
+            ST['edge_ref'] = None
+            _record_park(goal, what)
+            return r
+        G['taught_legs'], G['lidar_measure'], G['lidar_align'] = taught_legs, lidar_measure, lidar_align
+
+
+def _model(name):
+    o = ((ST['objects'] or {}).get('objects') or {}).get(name)
+    return ((ST['objects'] or {}).get('models') or {}).get(o['model'], {}) if o else {}
+
+
+class _EdgeTask(list):
+    """lidar_align 이 '가르친 다리 2개 이상' 으로 보도록 길이 2 인 목록 + 식탁 옆면 정보."""
+    def __init__(self, goal, name, need_end=False):
+        super().__init__([None, None])
+        self.goal, self.name, self.need_end = tuple(goal), name, need_end
+
+
+def _expected_face(goal, name):
+    """goal 자세(지도)에서 본 식탁 옆면 (goal 기준 좌표): 가장 가까운 나란한 변의 두 끝 (x 작은 것, 큰 것)."""
+    o = ST['objects']['objects'][name]
+    m = _model(name)
+    pose = (o['pose'][0], o['pose'][1], math.radians(o['pose'][2]))
+    hx, hy = m['size'][0] / 2, m['size'][1] / 2
+    cs = C.to_world(np.array([[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]]), pose)
+    best = None
+    L = ST['L']
+    for i in range(4):
+        a, b = L.to_base(cs[i], goal), L.to_base(cs[(i + 1) % 4], goal)
+        if abs(b[0] - a[0]) < 1e-6:
+            continue
+        ang = math.atan2(b[1] - a[1], b[0] - a[0])
+        if abs(math.cos(ang)) < 0.8:
+            continue
+        dmin = min(abs(a[1]), abs(b[1]))
+        if best is None or dmin < best[0]:
+            best = (dmin, a, b) if a[0] < b[0] else (dmin, b, a)
+    _, a, b = best
+    u = np.array(b) - np.array(a)
+    u /= np.linalg.norm(u)
+    phi = math.atan2(u[1], u[0])
+    d = float(-u[1] * a[0] + u[0] * a[1])          # 원점에서 선까지 (왼쪽 +)
+    return {'phi': phi, 'd': d, 'back': np.array(a), 'front': np.array(b)}
+
+
+def fit_edge(P, side, d_range, tol=0.012, rng=None):
+    """rpt-demo demo_runner.fit_edge 와 같은 계산 (RANSAC 직선 + 끊긴 곳 나누기), LIMO 옆(side -1 = 오른쪽)의 곧은 면 하나."""
+    P = P[(P[:, 1] * side > 0.05) & (np.abs(P[:, 1]) < 0.6) & (P[:, 0] > -0.3) & (P[:, 0] < 1.5)]
+    if len(P) < 8:
+        return None
+    rng = rng or np.random.default_rng(0)
+    best = None
+    for _ in range(150):
+        i, j = rng.choice(len(P), 2, replace=False)
+        v = P[j] - P[i]
+        Ln = np.linalg.norm(v)
+        if Ln < 0.05:
+            continue
+        u = v / Ln
+        if abs(u[1]) > math.sin(math.radians(40)):
+            continue
+        if u[0] < 0:
+            u = -u
+        nrm = np.array([-u[1], u[0]])
+        if not (d_range[0] <= abs(float(P[i] @ nrm)) <= d_range[1]):
+            continue
+        inl = np.abs((P - P[i]) @ nrm) < tol
+        if best is None or inl.sum() > best.sum():
+            best = inl
+    if best is None or best.sum() < 8:
+        return None
+    Q = P[best]
+    c = Q.mean(axis=0)
+    w, V = np.linalg.eigh(np.cov((Q - c).T))
+    u = V[:, 1]
+    if u[0] < 0:
+        u = -u
+    t = (Q - c) @ u
+    o = np.argsort(t)
+    t, Q = t[o], Q[o]
+    segs = np.split(np.arange(len(t)), np.where(np.diff(t) > 0.15)[0] + 1)
+    seg = max(segs, key=len)
+    if len(seg) < 8:
+        return None
+    Qs = Q[seg]
+    c = Qs.mean(axis=0)
+    w, V = np.linalg.eigh(np.cov((Qs - c).T))
+    u = V[:, 1]
+    if u[0] < 0:
+        u = -u
+    nrm = np.array([-u[1], u[0]])
+    proj = np.sort((Qs - c) @ u)
+    hf = 0.5 * float(proj[-1] - proj[-2])
+    res = (Qs - c) @ nrm
+    return {'phi': math.atan2(u[1], u[0]), 'd': float(c @ nrm), 'front': c + u * (proj[-1] + hf), 'back': c + u * proj[0], 'n': len(Qs),
+            'len': float(proj[-1] - proj[0]), 'rms': float(np.sqrt(np.mean(res ** 2)))}
+
+
+EDGE_STAT = []
+LINE_STAT = []                  # (보인 옆면 길이 m, 직선 잔차 m)
+EDGE_MIN_LEN = 0.35             # 이보다 짧게 보이면 직선 방향을 믿지 않음
+
+
+def edge_measure(task, n=5, t_lim=3.0):
+    """식탁 옆면(치마) 직선으로 goal 기준 지금 자세 (앞 m, 왼쪽 m, 회전 도). 방향·옆은 직선, 앞뒤는 앞 모서리가 실제 끝으로 보일 때만
+    (쥔 접시가 라이다 앞을 가리면 앞 모서리가 안 보임 -> 앞뒤는 위치 추정(AMCL) 값)."""
+    G, L = ST['G'], ST['L']
+    SCAN = G['SCAN']
+    exp = _expected_face(task.goal, task.name)
+    side = 1.0 if exp['d'] > 0 else -1.0
+    lx = 0.103
+    got, fx, seq0, t_end = [], [], SCAN['seq'], G['sup'].getTime() + t_lim
+    while len(got) < n and G['sup'].getTime() < t_end:
+        yield
+        if SCAN['seq'] == seq0 or SCAN['msg'] is None:
+            continue
+        seq0 = SCAN['seq']
+        m = SCAN['msg']
+        r = np.asarray(m.ranges, float)
+        a = m.angle_min + m.angle_increment * np.arange(len(r))
+        ok = np.isfinite(r) & (r > 0.05) & (r < 1.6) & ~((r < 0.25) & (np.abs(a) < math.radians(45)))   # 앞 0.25 m 안 = 쥔 물건
+        P = np.stack([lx + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+        f = fit_edge(P, side, (max(0.05, abs(exp['d']) - 0.12), abs(exp['d']) + 0.12))
+        if f is None:
+            continue
+        th = L.wrap_deg(math.degrees(exp['phi'] - f['phi']))
+        if f['len'] < EDGE_MIN_LEN:
+            # 보이는 옆면이 짧으면(쥔 접시가 앞을 가려 옆 20 cm 정도만 보임) 직선 방향이 2~4도 틀림 -> 방향은 위치 추정(IMU·AMCL) 값
+            th = L.wrap_deg(G['limo_pose']()[2] - task.goal[2])
+        got.append((f['d'], th, f['len'], f['rms']))
+        # 모서리(끝)가 진짜 끝인가: 끝 바깥 빔 3개를 직선 연장과 비교. 직선보다 3 cm 넘게 멀거나 비면 진짜 끝,
+        # 3 cm 넘게 가까우면 무엇이 가린 것 (쥔 물건 등) -> 안 씀. 직선 위면(모서리가 빔 사이) 지도 기대 끝과 3 cm 안일 때만.
+        # 그리고 지도 기대 끝과 6 cm 넘게 다르면 안 씀 (지도 오차 2 cm + 위치 추정 오차 몇 cm 안).
+        c, s_ = math.cos(math.radians(th)), math.sin(math.radians(th))
+        u_ = np.array([math.cos(f['phi']), math.sin(f['phi'])])
+        n_ = np.array([-u_[1], u_[0]])
+        for key in ('front', 'back'):
+            e = np.asarray(f[key], float)
+            ae = math.atan2(e[1], e[0] - lx)
+            other = f['back' if key == 'front' else 'front']
+            ao = math.atan2(other[1], other[0] - lx)
+            if abs(ae) > math.radians(106):
+                continue
+            dx_e = exp[key][0] - (c * e[0] - s_ * e[1])
+            k = int(round((ae - m.angle_min) / m.angle_increment))
+            step = 1 if ae > ao else -1
+            verdict = 'line'
+            for j in range(1, 4):
+                kk = k + step * j
+                if not (0 <= kk < len(r)):
+                    verdict = 'fov'
+                    break
+                ray = np.array([math.cos(a[kk]), math.sin(a[kk])])
+                den = float(ray @ n_)
+                r_line = (f['d'] - lx * n_[0]) / den if abs(den) > 1e-3 else 9.0
+                rk = r[kk]
+                if not (np.isfinite(rk) and rk > 0.05) or (r_line > 0 and rk > r_line + 0.03):
+                    verdict = 'end'
+                    break
+                if r_line > 0 and rk < r_line - 0.03:
+                    verdict = 'occluded'
+                    break
+            if task.need_end and len(got) == 1:
+                ST['log']('    [끝 확인] %s 끝 (%.3f, %.3f) %.0f도, 판정 %s, 지도 기대와 앞뒤 차 %.1f cm, 보인 길이 %.2f' % (
+                    key, e[0], e[1], math.degrees(ae), verdict, 100 * dx_e, f['len']))
+            if abs(dx_e) > 0.06 or verdict in ('occluded', 'fov') or (verdict == 'line' and abs(dx_e) > 0.03):
+                continue
+            fx.append(dx_e)
+    if len(got) < max(2, n // 2):
+        return None
+    d = float(np.median([g[0] for g in got]))
+    th = float(np.median([g[1] for g in got]))
+    LINE_STAT.append((round(float(np.median([g[2] for g in got])), 3), round(float(np.median([g[3] for g in got])), 4)))
+    y = exp['d'] - d            # goal 기준 선 거리 - 지금 선 거리 = 옆으로 벗어난 양 (왼쪽 +)
+    ref = ST.get('edge_ref')
+    if task.need_end:
+        if len(fx) >= max(2, n // 2):
+            return (float(np.median(fx)), y, th, 'corner')
+        return None
+    if ref and ref[0] == task.goal:
+        # 앞뒤는 들어가기 전에 잰 모서리 + 그 뒤 오도메트리 (0.5 m 에 1~2 cm)
+        o = G['odom_pose']()
+        rel = _compose(_inv(ref[1]), o)
+        now = _compose(ref[2], rel)
+        x, src = now[0], 'corner+odom'
+        if got[0][2] < EDGE_MIN_LEN:
+            th = now[2]
+    elif len(fx) >= max(2, n // 2) and abs(float(np.median(fx))) < 0.08:
+        x, src = float(np.median(fx)), 'corner'
+    else:
+        x, src = L.to_base(G['limo_pose']()[:2], task.goal)[0], 'amcl'
+    EDGE_STAT.append(src)
+    return (x, y, th)
+
+
+def _compose(a, b):
+    c, s_ = math.cos(math.radians(a[2])), math.sin(math.radians(a[2]))
+    return (a[0] + c * b[0] - s_ * b[1], a[1] + s_ * b[0] + c * b[1], C.wrap_deg(a[2] + b[2]))
+
+
+def _inv(a):
+    c, s_ = math.cos(math.radians(a[2])), math.sin(math.radians(a[2]))
+    return (-c * a[0] - s_ * a[1], s_ * a[0] - c * a[1], -a[2])
+
+
+EDGE_BACK = float(os.environ.get('SEMMAP_EDGE_BACK', '0.5'))    # 0 이면 물러나 재기를 끔
+EDGE_BACK_AT = 0.15
+
+
+def edge_pre(goal, name, what):
+    """식탁 자리: 0.5 m 곧게 물러나 옆면 직선 + 가까운 모서리로 자세를 재고 (든 접시가 앞을 가려도 옆·뒤쪽 모서리는 보임),
+    그 값으로 비스듬히 곧게 다시 들어간다 (rpt-demo 의 '자리 뒤 같은 줄에서 맞추고 곧게 들어가기' 와 같은 생각)."""
+    G, L, log = ST['G'], ST['L'], ST['log']
+    ST['edge_ref'] = None
+    # 가까운 모서리(뒤 끝)가 라이다에 잘 보이는 자리(LIMO 앞 0.15 m, 쥔 접시가 가리는 앞 ±35도 밖·시야 -110도 안)에 오게 물러날 거리
+    xb = float(_expected_face(goal, name)['back'][0])
+    back_want = min(0.8, max(0.25, EDGE_BACK_AT - xb))
+    o0 = G['odom_pose']()
+    yield from _straight(-back_want)
+    o1 = G['odom_pose']()
+    if o0 is None or o1 is None:
+        return
+    back = math.hypot(o1[0] - o0[0], o1[1] - o0[1])
+    gy = math.radians(goal[2])
+    pre = (goal[0] - back * math.cos(gy), goal[1] - back * math.sin(gy), goal[2])
+    m = yield from edge_measure(_EdgeTask(pre, name, need_end=True), 7, 4.0)
+    if m is None:
+        log('%s 옆면 모서리 못 봄 (%.2f m 뒤) -> 그대로 다시 들어감 (앞뒤는 위치 추정 값)' % (what, back))
+        EDGE_STAT.append('noend')
+        yield from _straight(back)
+        return
+    x, y, th, _ = m
+    log('  옆면 모서리: 들어갈 줄 기준 앞 %+.1f cm 왼쪽 %+.1f cm 회전 %+.1f도' % (100 * x, 100 * y, th))
+    # 지금 LIMO 기준 goal 위치 = R(-th) ((back, 0) - (x, y))
+    gx, gy_ = back - x, -y
+    c, s_ = math.cos(math.radians(-th)), math.sin(math.radians(-th))
+    dx, dy = c * gx - s_ * gy_, s_ * gx + c * gy_
+    beta = math.degrees(math.atan2(dy, dx))
+    ST['edge_ref'] = (tuple(goal), G['odom_pose'](), (x - back, y, th))
+    if abs(beta) > 0.3:
+        yield from G['odom_turn'](beta)
+    yield from _straight(math.hypot(dx, dy))
+    yield from G['odom_turn'](-th - beta)
+
+
+def _straight(dist, vmax=0.12, t_lim=15.0):
+    """오도메트리 닫힌 고리 곧게 가기 (방향 유지, 끝에서 느리게). 움직이면 식탁·식기함·벽에 닿는 자리면 멈춤."""
+    G, L = ST['G'], ST['L']
+    sup = G['sup']
+    o0 = G['odom_pose']()
+    if o0 is None:
+        return
+    t_end = sup.getTime() + t_lim
+    h = math.radians(o0[2])
+    while sup.getTime() < t_end:
+        o = G['odom_pose']()
+        done = (o[0] - o0[0]) * math.cos(h) + (o[1] - o0[1]) * math.sin(h)
+        rem = dist - done
+        if abs(rem) < 0.003:
+            break
+        x, y, yaw = G['limo_pose']()
+        hv = math.radians(yaw) + (0 if rem > 0 else math.pi)
+        if L.blocked((x + 0.01 * math.cos(hv), y + 0.01 * math.sin(hv), yaw), 0.0) and not L.blocked((x, y, yaw), 0.0):
+            ST['log']('  곧게 가기: 움직이면 닿음 -> 멈춤 (남은 %.1f cm)' % (100 * rem))
+            break
+        v = max(0.02, min(vmax, 1.2 * abs(rem)))
+        G['cmd'](math.copysign(v, rem), 2.0 * math.radians(L.wrap_deg(o0[2] - o[2])))
+        yield
+    G['cmd'](0.0, 0.0)
+    yield from G['wait'](0.3)
+
+
+PARKS = []
+
+
+def _record_park(goal, what):
+    """정답 기준 주차 오차: 지금 물체 지도로 계산한 goal 을 실제 물체 자세로 옮긴 '정답 목표' 와 정답 LIMO 자세 비교."""
+    G = ST['G']
+    n = _nearest_object(goal)
+    if not n:
+        return
+    truth = SS.actual_pose(n, ST.get('moves', {}).get(n, (0, 0, 0)))
+    mp = ST['objects']['objects'][n]['pose']
+    tg = C.apply_delta(C.delta(mp, truth), tuple(goal))
+    g = G['gt_pose']()
+    e = math.hypot(g[0] - tg[0], g[1] - tg[1])
+    ey = abs(C.wrap_deg(g[2] - tg[2]))
+    lat = -(g[0] - tg[0]) * math.sin(math.radians(tg[2])) + (g[1] - tg[1]) * math.cos(math.radians(tg[2]))
+    PARKS.append((what, n, round(100 * e, 1), round(ey, 1), round(100 * lat, 1)))
+    ST['log']('[정답 주차] %s (%s): 위치 %.1f cm (옆 %.1f cm), 방향 %.1f 도' % (what, n, 100 * e, 100 * lat, ey))
+
+
+# ---------------------------------------------------------------- 찾기: 기대 자리에 없을 때
+def _spin_scan(name, steps=6, step_deg=60.0):
+    """제자리에서 step_deg 씩 돌고 멈춰 (물체 지도는 멈췄을 때만 잼) 찾기. 찾으면 True."""
+    G, L = ST['G'], ST['L']
+    sup = G['sup']
+    for k in range(steps):
+        if ST['conf'].get(name, 0) > 0:
+            return True
+        x, y, yaw = G['limo_pose']()
+        want = yaw + step_deg
+        if not L.sweep_free((x, y, yaw), want):
+            want = yaw - step_deg
+            if not L.sweep_free((x, y, yaw), want):
+                ST['log']('[찾기] 돌면 닿음 -> 이 자리 훑기 그만')
+                return False
+        t_end = sup.getTime() + 12
+        while sup.getTime() < t_end:
+            e = C.wrap_deg(want - G['limo_pose']()[2])
+            if abs(e) < 2:
+                break
+            G['cmd'](0.0, math.copysign(max(S2R.W_MIN, min(0.5, abs(math.radians(e)) * 1.5)), e))
+            yield
+        G['cmd'](0.0, 0.0)
+        t_end = sup.getTime() + 2.5
+        while sup.getTime() < t_end and ST['conf'].get(name, 0) == 0:
+            yield
+        t_end = sup.getTime() + 3.0
+        while sup.getTime() < t_end and ST['pend'].get(name) and ST['conf'].get(name, 0) == 0:
+            yield
+    return ST['conf'].get(name, 0) > 0
+
+
+def _explore_targets(seen):
+    """방 안 0.4 m 격자 중 갈 수 있는 자리, '아직 훑지 않은 칸'(훑은 자리에서 2 m 밖) 이 많은 순."""
+    L = ST['L']
+    xs = np.arange(L.ROOM[0] + 0.35, L.ROOM[1] - 0.3, 0.4)
+    ys = np.arange(L.ROOM[2] + 0.35, L.ROOM[3] - 0.3, 0.4)
+    cells = np.array([(x, y) for x in xs for y in ys])
+    unseen = np.ones(len(cells), bool)
+    for p in seen:
+        unseen &= np.linalg.norm(cells - np.array(p), axis=1) > 2.0
+    out = []
+    for c in cells:
+        if L.blocked((c[0], c[1], 0.0), 0.08) or any(L.blocked((c[0], c[1], a), 0.05) for a in (90.0, 45.0, 135.0)):
+            continue
+        gain = int(np.sum(unseen & (np.linalg.norm(cells - c, axis=1) < 2.0)))
+        if gain > 0:
+            out.append((gain, c))
+    out.sort(key=lambda t: -t[0])
+    return out
+
+
+def search(name):
+    """기대 자리 근처에서 못 봤을 때: 찾기 모드(방 전체에서 모양 맞추기) 켜고 제자리 훑기 -> 안 보이면 안 훑은 빈 곳 쪽으로 가며 훑기 (최대 4곳)."""
+    from std_msgs.msg import String
+    G = ST['G']
+    sup = G['sup']
+    t0 = sup.getTime()
+    ST['pub_search'].publish(String(data=name))
+    ST.setdefault('searched', []).append(name)
+    ST['log']('[찾기] %s 가 기대 자리에 없음 -> 찾기 모드 + 제자리 훑기' % name)
+    seen = [G['limo_pose']()[:2]]
+    found = yield from _spin_scan(name)
+    tries = 0
+    while not found and tries < 4:
+        cands = _explore_targets(seen)
+        if not cands:
+            break
+        tries += 1
+        gain, c = cands[0]
+        x, y, _ = G['limo_pose']()
+        goal = (float(c[0]), float(c[1]), math.degrees(math.atan2(c[1] - y, c[0] - x)))
+        ST['log']('[찾기] 안 훑은 곳 쪽으로 (%.2f, %.2f), 새 칸 %d (%d/4)' % (goal[0], goal[1], gain, tries))
+        r = yield from ST['drive_to_orig']([goal], '%s 찾으러' % name, tol=(0.15, 15.0))
+        seen.append(G['limo_pose']()[:2])
+        seen.append(tuple(goal[:2]))         # 못 간 자리도 다시 고르지 않게
+        if r.get('status') not in ('ok', 'tolerance'):
+            continue
+        found = yield from _spin_scan(name)
+    ST['pub_search'].publish(String(data=''))
+    ST.setdefault('search_t', {})[name] = sup.getTime() - t0
+    ST['log']('[찾기] %s %s (%.1f s)' % (name, '찾음' if found else '못 찾음', sup.getTime() - t0))
+    return found

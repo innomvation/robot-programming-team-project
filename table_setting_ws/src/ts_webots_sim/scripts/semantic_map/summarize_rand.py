@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""run_rand_batch.sh 결과 -> 표와 실패 분류 (11/18 (3) 무작위 시험). usage: summarize_rand.py OUTROOT [OUTROOT ...]
+
+찾기 성공 = 물체 지도가 이번 실행에서 그 물체를 확인/갱신했고 지도 오차 5 cm·5도 안.
+주차 오차 = 정답 물체 자세로 옮긴 목표 ↔ 정답 LIMO 자세 (SEMMAP park 줄). 세팅 성공 = 정답 식탁 기준 4개 모두 3 cm 안 + 식탁 위.
+"""
+import glob
+import os
+import re
+import sys
+
+import numpy as np
+
+
+def parse(d):
+    f = os.path.join(d, 'result.txt')
+    if not os.path.exists(f):
+        return None
+    t = open(f).read()
+    rl = open(os.path.join(d, 'runner.log')).read() if os.path.exists(os.path.join(d, 'runner.log')) else ''
+    r = {'id': int(os.path.basename(d)), 'text': t}
+    m = re.search(r'SEMMAP localize ([\d.-]+) s, holder find ([\w.]+) s, table find ([\w.]+) s', t)
+    r['t_loc'] = float(m.group(1)) if m else None
+    r['t_hfind'] = float(m.group(2)) if m and m.group(2) != 'None' else None
+    r['t_tfind'] = float(m.group(3)) if m and m.group(3) != 'None' else None
+    r['loc_ok'] = '위치 찾기 converged' in rl
+    r['map'] = {n: (float(a), float(b), float(c), float(e), int(s)) for n, a, b, c, e, s in
+                re.findall(r'SEMMAP maperr (\w+) ([\d.]+) cm ([\d.]+) deg moved ([\d.]+) cm ([\d.]+) deg seen (\d+)', t)}
+    r['parks'] = [(w, n, float(a), float(b), float(c)) for w, n, a, b, c in
+                  re.findall(r'SEMMAP park (.*?) \| (\w+) \| ([\d.]+) cm ([\d.]+) deg lat ([-\d.]+) cm', t)]
+    r['truth'] = re.findall(r'SEMMAP truth (\w+)\s+error ([\d.]+) cm on table (\w+) -> (\w+)', t)
+    m = re.search(r'SEMMAP truth SUMMARY (\d+)/(\d+)', t)
+    r['n_ok'] = int(m.group(1)) if m else 0
+    m = re.search(r'setting total \(start -> last place\) ([\d.]+)', t)
+    r['t_set'] = float(m.group(1)) if m else None
+    ends = re.findall(r'\[\s*([\d.]+) sim\] SCENARIO END', rl)
+    r['t_end'] = float(ends[-1]) if ends else None
+    m = re.search(r'STOPPED: (.*)', t)
+    r['stop'] = m.group(1) if m else None
+    r['picks'] = re.findall(r'PICK (\w+)\s+집기 (\d+)번: 그리퍼 판정 잡음 (\d+), 실제로 들림 (\d+)', t)
+    r['searched'] = re.search(r'SEMMAP searched (\[.*?\])', t).group(1) if 'SEMMAP searched' in t else '[]'
+    r['edge'] = re.search(r'SEMMAP edge src (.*)', t).group(1).strip() if 'SEMMAP edge src' in t else ''
+    return r
+
+
+def found(r, n):
+    m = r['map'].get(n)
+    return bool(m and m[4] > 0 and m[0] <= 5.0 and m[1] <= 5.0)
+
+
+def classify(r):
+    """실패 원인 (첫 원인 하나)."""
+    if not r['loc_ok']:
+        return '위치 찾기 실패'
+    if not found(r, 'holder'):
+        return '식기함 지도 틀림/못 찾음'
+    if not found(r, 'table1'):
+        return '식탁 지도 틀림/못 찾음'
+    if r['stop']:
+        return '주행 멈춤: ' + re.sub(r'^.*?: \w+: ', '', r['stop'])
+    bad = [it for it, e, on, ok in r['truth'] if ok != 'PASS']
+    notheld = [it for it, n, h, l in r['picks'] if int(l) < int(n)]
+    for it in bad:
+        if it in notheld or it not in [p[0] for p in r['picks']]:
+            return '집기 실패 (%s)' % it
+    if bad:
+        return '놓기 위치 3 cm 넘음 (%s)' % ','.join(bad)
+    return None
+
+
+def main():
+    runs = []
+    for root in sys.argv[1:]:
+        for d in sorted(glob.glob(os.path.join(root, '[0-9]*')), key=lambda x: int(os.path.basename(x))):
+            r = parse(d)
+            if r:
+                runs.append(r)
+    N = len(runs)
+    if not N:
+        print('결과 없음')
+        return
+    pct = lambda k: '%d/%d (%.0f %%)' % (k, N, 100.0 * k / N)
+    print('시험 %d 번 (빠른 실물형, 식탁 1·2·식기함 ±0.3 m·±20도, 출발 무작위, 센서·바퀴 잡음)\n' % N)
+    print('| 항목 | 값 |')
+    print('|---|---|')
+    print('| 위치 찾기 성공 | %s |' % pct(sum(r['loc_ok'] for r in runs)))
+    print('| 식기함 찾기 성공 (확인 + 지도 오차 5 cm·5도 안) | %s |' % pct(sum(found(r, 'holder') for r in runs)))
+    print('| 식탁 1 찾기 성공 | %s |' % pct(sum(found(r, 'table1') for r in runs)))
+    for n in ('holder', 'table1'):
+        e = np.array([r['map'][n][:2] for r in runs if n in r['map'] and r['map'][n][4] > 0])
+        if len(e):
+            print('| %s 지도 오차 중앙 / 최대 | %.1f / %.1f cm, %.1f / %.1f 도 |' % (n, np.median(e[:, 0]), e[:, 0].max(), np.median(e[:, 1]), e[:, 1].max()))
+    for kind, key in (('식기함 주차', 'holder'), ('식탁 자리 주차', 'table1')):
+        p = np.array([(a, b, abs(c)) for r in runs for (w, n, a, b, c) in r['parks'] if n == key])
+        if len(p):
+            print('| %s 오차 중앙 / 최대 (정답 기준) | %.1f / %.1f cm (옆 %.1f / %.1f cm), %.1f / %.1f 도, %d 번 |' % (
+                kind, np.median(p[:, 0]), p[:, 0].max(), np.median(p[:, 2]), p[:, 2].max(), np.median(p[:, 1]), p[:, 1].max(), len(p)))
+            print('| %s 3 cm·2도 안 비율 | %d/%d |' % (kind, int(np.sum((p[:, 0] <= 3) & (p[:, 1] <= 2))), len(p)))
+    print('| 1명 세팅 성공 (4개 모두 정답 3 cm 안) | %s |' % pct(sum(r['n_ok'] == 4 for r in runs)))
+    items = {}
+    for r in runs:
+        for it, e, on, ok in r['truth']:
+            items.setdefault(it, []).append(ok == 'PASS')
+    print('| 물건별 놓기 성공 | %s |' % ', '.join('%s %d/%d' % (k, sum(v), len(v)) for k, v in items.items()))
+    for k, lab in (('t_loc', '위치 찾기'), ('t_hfind', '식기함 찾기'), ('t_tfind', '식탁 찾기'), ('t_set', '세팅 (주문 -> 마지막 놓기)'), ('t_end', '전체 (시작 -> 끝)')):
+        v = [r[k] for r in runs if r[k] is not None]
+        if v:
+            print('| 시간 %s 중앙 / 최대 (시뮬 s) | %.1f / %.1f |' % (lab, np.median(v), max(v)))
+    ed = [s for r in runs for s in r['edge'].split(',') if s]
+    if ed:
+        print('| 식탁 옆면 맞추기 앞뒤 기준 | %s |' % ', '.join('%s %d' % (k, ed.count(k)) for k in sorted(set(ed))))
+    srch = [r['id'] for r in runs if r['searched'] != '[]']
+    print('| 찾기 모드(기대 자리에 없음)까지 간 시험 | %s |' % (srch or '없음'))
+    print('\n실패 분류 (첫 원인):\n')
+    cls = {}
+    for r in runs:
+        c = classify(r)
+        if c:
+            cls.setdefault(c, []).append(r['id'])
+    print('| 원인 | 수 | 시험 번호 |')
+    print('|---|---|---|')
+    for c, ids in sorted(cls.items(), key=lambda kv: -len(kv[1])):
+        print('| %s | %d | %s |' % (c, len(ids), ' '.join(map(str, ids))))
+
+
+if __name__ == '__main__':
+    main()

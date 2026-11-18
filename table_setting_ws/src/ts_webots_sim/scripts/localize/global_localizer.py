@@ -34,7 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'semantic_map'))
 import global_match as G  # noqa: E402
-import semmap_core as C  # noqa: E402
+import semmap_core as C
+import s2r as S2R  # noqa: E402
 
 LATCH = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
 
@@ -152,6 +153,7 @@ class GlobalLocalizer(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def cmd(self, v, w):
+        v, w = S2R.cmd_model(v, w)     # 실물 느린 회전 반응 (semantic_map/s2r.py)
         if self.p('cmd_vel_stamped'):
             m = TwistStamped()
             m.header.stamp = self.get_clock().now().to_msg()
@@ -182,7 +184,7 @@ class GlobalLocalizer(Node):
     def scan_points_base(self, m):
         r = np.asarray(m.ranges, float)
         a = m.angle_min + m.angle_increment * np.arange(len(r))
-        ok = np.isfinite(r) & (r > 0.12) & (r < 8.0)
+        ok = np.isfinite(r) & (r > 0.12) & (r < 8.0) & ~((r < 0.25) & (np.abs(a) < math.radians(45)))    # 앞 0.25 m 안 = 쥔 물건 (접시가 라이다 앞을 가림, 11/18 실물)
         return np.stack([self.p('lidar_x') + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
 
     def leg_centers_base(self, m):
@@ -306,7 +308,7 @@ class GlobalLocalizer(Node):
         cands = self.matcher.search(P)
         objs = (self.objects or {}).get('objects')
         models = (self.objects or {}).get('models')
-        ch, info = G.choose(cands, Lm, objs, models)
+        ch, info = G.choose(cands, Lm, objs, models, pts_local=P)
         if ch is None:
             self._set(info='후보 없음')
             return False
@@ -373,7 +375,7 @@ class GlobalLocalizer(Node):
         if pose is not None and self.scan is not None:
             P = self.scan_points_base(self.scan)
             far = np.linalg.norm(P, axis=1) < 6.0
-            inl = self.matcher.inlier_ratio(P[far], pose) if np.any(far) else 0.0
+            inl = self.matcher.inlier_ratio(P[far], pose, objects=(self.objects or {}).get('objects'), models=(self.objects or {}).get('models')) if np.any(far) else 0.0
         return sp, round(inl, 3), (None if pose is None else [round(pose[0], 4), round(pose[1], 4), round(math.degrees(pose[2]), 2)])
 
     # ---------------------------------------------------------------- 방법 2 (비교용): AMCL 전역 초기화
@@ -428,7 +430,7 @@ class GlobalLocalizer(Node):
         P = P[np.linalg.norm(P, axis=1) < 6.0]
         if len(P) < 30:
             return
-        inl = self.matcher.inlier_ratio(P, pose)
+        inl = self.matcher.inlier_ratio(P, pose, objects=(self.objects or {}).get('objects'), models=(self.objects or {}).get('models'))
         self.watch_low = self.watch_low + 1 if inl < self.p('watch_inlier') else 0
         if self.watch_low < 3:
             return
@@ -472,7 +474,8 @@ class GlobalLocalizer(Node):
 def main():
     rclpy.init()
     n = GlobalLocalizer()
-    ex = rclpy.executors.MultiThreadedExecutor(num_threads=3)
+    # 11/18 (3): 다중 스레드 실행기는 /tf·/clock 처리에 CPU 한 개를 다 썼다 (시험 2개 동시 실행 때 100 %). 위치 찾기는 따로 스레드라 단일로 충분
+    ex = rclpy.executors.SingleThreadedExecutor()
     ex.add_node(n)
     try:
         ex.spin()

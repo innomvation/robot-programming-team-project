@@ -143,3 +143,63 @@ def free_start(rng, moves=None, margin=0.05, room_margin=0.05):
                 break
         if ok:
             return (x, y, rng.uniform(-180.0, 180.0))
+
+
+def _rect_corners(pose, size):
+    import semmap_core as C
+    hx, hy = size[0] / 2, size[1] / 2
+    return C.to_world([[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]], (pose[0], pose[1], math.radians(pose[2])))
+
+
+def _rect_dist(a, b):
+    """두 볼록 사각형(꼭짓점 4개) 사이 거리 (겹치면 0)."""
+    import numpy as np
+
+    def inside(p, q):
+        s = None
+        for i in range(4):
+            e = q[(i + 1) % 4] - q[i]
+            c = e[0] * (p[1] - q[i][1]) - e[1] * (p[0] - q[i][0])
+            if s is None:
+                s = c > 0
+            elif (c > 0) != s:
+                return False
+        return True
+
+    if any(inside(p, b) for p in a) or any(inside(p, a) for p in b):
+        return 0.0
+    best = 9.0
+    for P, Q in ((a, b), (b, a)):
+        for p in P:
+            for i in range(4):
+                u, v = Q[i], Q[(i + 1) % 4]
+                t = max(0.0, min(1.0, float(np.dot(p - u, v - u) / np.dot(v - u, v - u))))
+                best = min(best, float(np.linalg.norm(p - (u + t * (v - u)))))
+    return best
+
+
+def random_moves(rng, dpos=0.3, dyaw=20.0, gap=0.55, wall_gap=0.03, room_gap=0.45):
+    """무작위 시험 배치 (11/18 (3) 리드: 식탁·식기함 ±0.3 m, ±20도). 식탁 1·2 와 식기함을 함께 옮긴다.
+    조건: 물체 사이 gap(LIMO 가 지나갈 틈) 이상, 식기함은 벽(앞)과 wall_gap 이상, 나머지 방 벽과 room_gap 이상.
+    식기함의 LIMO 서는 자리(두 긴 변 옆)가 벽 안에 있어야 함."""
+    names = list(NOMINAL)
+    for _ in range(2000):
+        mv = {n: (float(rng.uniform(-dpos, dpos)), float(rng.uniform(-dpos, dpos)), float(rng.uniform(-dyaw, dyaw))) for n in names}
+        rects = {}
+        for n in names:
+            size = (L.H['size_x'], L.H['size_y']) if n == 'holder' else (L.T['size_x'], L.T['size_y'])
+            rects[n] = _rect_corners(actual_pose(n, mv[n]), size)
+        ok = True
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                if _rect_dist(rects[a], rects[b]) < gap:
+                    ok = False
+        for n, r in rects.items():
+            x0, x1 = r[:, 0].min(), r[:, 0].max()
+            y0, y1 = r[:, 1].min(), r[:, 1].max()
+            if x1 > L.WALL_X - (wall_gap if n == 'holder' else room_gap) or x0 < L.ROOM_WALLS['x0'] + room_gap or \
+                    y0 < L.ROOM_WALLS['y0'] + room_gap or y1 > L.ROOM_WALLS['y1'] - room_gap:
+                ok = False
+        if ok:
+            return mv
+    raise RuntimeError('배치 못 찾음')

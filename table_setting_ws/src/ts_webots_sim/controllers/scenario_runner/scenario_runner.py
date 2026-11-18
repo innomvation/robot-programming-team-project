@@ -165,7 +165,20 @@ def pose_err_text():
     return ' | 위치 추정 오차 %.1f cm %.1f도 (정답 대비)' % (100 * math.hypot(g[0] - e[0], g[1] - e[1]), abs(L.wrap_deg(g[2] - e[2])))
 
 
+# 11/18 (3) 물체 지도 모드: ROS 받기를 따로 스레드(단일 실행기)로. 매 스텝 spin_once 60 번이 실행기 CPU 를 다 써서
+# Webots 가 실시간의 0.35 배로 느려졌다 (시험 2개 동시). 콜백은 dict 갱신·TF 버퍼뿐이라 스레드로 돌려도 된다.
+SPIN_THREAD = REAL and SEMMAP and os.environ.get('SCEN_SPIN_THREAD', '1') == '1'
+if SPIN_THREAD:
+    import threading  # noqa: E402
+    from rclpy.executors import SingleThreadedExecutor  # noqa: E402
+    _EXEC = SingleThreadedExecutor()
+    _EXEC.add_node(node)
+    threading.Thread(target=_EXEC.spin, daemon=True).start()
+
+
 def spin_some():
+    if SPIN_THREAD:
+        return
     for _ in range(60):
         rclpy.spin_once(node, timeout_sec=0)
         if not REAL:
@@ -430,6 +443,9 @@ def follow(seg, t_limit, dock_s=None):
 A_ACC, A_DEC = L.A_MAX, L.A_MAX
 
 
+W_MIN_TURN = 0.12   # 제자리 회전 최소 명령 (rad/s). 11/18 실물: 0.12 rad/s 아래는 반응이 늦어 27도 명령에 25.6도 (rpt-demo min_angular)
+
+
 def turn_small(yaw_deg, t_lim=6.0):
     """제자리에서 몇 도만 (주차 끝 방향 맞추기). 돌린 몸 자리가 장애물에 닿으면 하지 않는다."""
     x, y, _ = limo_pose()
@@ -442,8 +458,8 @@ def turn_small(yaw_deg, t_lim=6.0):
         if abs(err) < math.radians(0.3):
             break
         w = max(-0.5, min(0.5, 2.0 * err))
-        if abs(w) < 0.06:
-            w = math.copysign(0.06, err)
+        if abs(w) < W_MIN_TURN:      # 실물: 느린 제자리 회전은 반응이 없음 (11/18, 0.12 rad/s 미만) -> 최소 속도로 명령하고 IMU 방향으로 닫음
+            w = math.copysign(W_MIN_TURN, err)
         cmd(0, w)
         yield
     cmd(0, 0)
@@ -631,9 +647,9 @@ def odom_turn(dyaw_deg, t_lim=12.0):
     while o0 is not None and sup.getTime() < t_end:
         o = odom_pose()
         err = math.radians(dyaw_deg - L.wrap_deg(o[2] - o0[2]))
-        if abs(err) < math.radians(0.2):
+        if abs(err) < math.radians(0.3):
             break
-        w = max(0.03, min(LCFG['max_angular'], 1.5 * abs(err)))
+        w = max(W_MIN_TURN, min(LCFG['max_angular'], 1.5 * abs(err)))
         cmd(0, math.copysign(w, err))
         yield
     cmd(0, 0)

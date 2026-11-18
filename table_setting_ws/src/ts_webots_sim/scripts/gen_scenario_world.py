@@ -119,6 +119,9 @@ def cam_fields():
         f(c['render_fov']), f(c['pitch']), f(c['yaw']), f(c['roll']), *(f(v) for v in RL['arm_rgb'])))
 
 
+SKIRT = os.environ.get('SCEN_SKIRT') == '1'   # 식탁 옆면 가림(치마). 물체 지도 모드(run_semmap.sh)는 기본 켬
+
+
 def world():
     I, T, S = L.I, L.T, L.S
     w = []
@@ -313,6 +316,10 @@ DirectionalLight { direction 0.4 -0.6 -1 intensity 0.7 castShadows FALSE }''',
     sx, sy = T['size_x'], T['size_y']
     for t, tc in L.TABLES.items():
         kids = [boxa((0, 0, T['top'] - th / 2), (sx, sy, th), look('table', BLACK, (sx / 0.12, sy / 0.12)))]
+        if SKIRT:   # 11/18 실물: 라이다 높이(0.111 m)에서 다리가 아니라 곧은 옆면으로 보임 -> 판 둘레를 바닥 1 cm 위까지 검은 판으로 가림
+            zc, hz, tk = (0.01 + T['top'] - th) / 2, T['top'] - th - 0.01, 0.004
+            for (cx_, cy_, ex_, ey_) in ((sx / 2 - tk / 2, 0, tk, sy), (-sx / 2 + tk / 2, 0, tk, sy), (0, sy / 2 - tk / 2, sx, tk), (0, -sy / 2 + tk / 2, sx, tk)):
+                kids.append(boxa((cx_, cy_, zc), (ex_, ey_, hz), look('table', BLACK, (max(ex_, ey_) / 0.12, hz / 0.12))))
         for p in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
             kids.append('Pose { translation %s %s 0 children [ %s ] }' % (f(p[0] * (sx / 2 - 0.06)), f(p[1] * (sy / 2 - 0.06)),
                                                                          frustum(0.035, 0.0265, T['top'] - th, look('paper', WHITE)) if LOOK else

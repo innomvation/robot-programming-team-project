@@ -80,11 +80,23 @@ class GlobalMatcher:
             out[n] = v.mean()
         return out
 
-    def inlier_ratio(self, pts, pose, tol=0.05):
+    def inlier_ratio(self, pts, pose, tol=0.05, objects=None, models=None, grow=0.45):
+        """벽 tol 안에 떨어지는 점 비율. objects 를 주면 식탁·식기함 자리(grow 만큼 넓힌 판) 안 점은 세지 않는다
+        (11/18 (3): 치마 식탁 옆면이 라이다에 길게 보여 벽 비율이 떨어지는 것을 '위치 틀림' 으로 보지 않게)."""
         x, y, th = pose
         c, s = math.cos(th), math.sin(th)
         wx = x + c * pts[:, 0] - s * pts[:, 1]
         wy = y + s * pts[:, 0] + c * pts[:, 1]
+        if objects and models and len(pts):
+            keep = np.ones(len(pts), bool)
+            for o in objects.values():
+                m = models[o['model']]
+                oc, os_ = math.cos(math.radians(o['pose'][2])), math.sin(math.radians(o['pose'][2]))
+                dx, dy = wx - o['pose'][0], wy - o['pose'][1]
+                lx, ly = oc * dx + os_ * dy, -os_ * dx + oc * dy
+                keep &= ~((np.abs(lx) < m['size'][0] / 2 + grow) & (np.abs(ly) < m['size'][1] / 2 + grow))
+            if keep.sum() >= 20:
+                wx, wy, pts = wx[keep], wy[keep], pts[keep]
         H, W = self.dist.shape
         i = np.floor((wx - self.ox) / self.res).astype(int)
         j = np.floor((wy - self.oy) / self.res).astype(int)
@@ -171,14 +183,32 @@ def semantic_score(pose, legs_local, objects, models, gate=0.45):
     return float(np.sum(np.exp(-d[hit] ** 2 / (2 * 0.2 ** 2)))), int(np.sum(hit))
 
 
-def choose(cands, legs_local, objects, models, wall_keep=0.9):
-    """벽 점수가 최선의 wall_keep 이상인 후보 중 물체 단서 점수가 가장 큰 것. 반환 (후보, 설명 dict)."""
+def skirt_cue(pose, pts_local, objects, models):
+    """치마 식탁 단서 (11/18 (3)): 후보 자세로 본 점 중 치마 물체 자리(30 cm 옮김까지) 근처 비율 x 4 (다리 점수와 비슷한 크기)."""
+    if pts_local is None or len(pts_local) == 0 or not any(models[o['model']].get('skirt') for o in objects.values()):
+        return 0.0
+    import sys
+    import os
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'semantic_map'))
+    import semmap_core as C
+    x, y, th = pose
+    c, s = math.cos(th), math.sin(th)
+    P = pts_local[::max(1, len(pts_local) // 600)]
+    W = np.stack([x + c * P[:, 0] - s * P[:, 1], y + s * P[:, 0] + c * P[:, 1]], axis=1)
+    return 4.0 * C.skirt_cue_score(W, objects, models) / len(W)
+
+
+def choose(cands, legs_local, objects, models, wall_keep=0.9, pts_local=None):
+    """벽 점수가 최선의 wall_keep 이상인 후보 중 물체 단서 점수가 가장 큰 것. 반환 (후보, 설명 dict).
+    물체 단서 = 다리(식기함 종이컵) + 치마 식탁 자리 근처 점 비율 (pts_local 을 줄 때)."""
     if not cands:
         return None, {'reason': 'no candidate'}
     best = cands[0]['score']
     pool = [c for c in cands if c['score'] >= wall_keep * best]
     for c in pool:
         c['sem'], c['sem_hits'] = semantic_score(c['pose'], legs_local, objects, models) if objects else (0.0, 0)
+        if objects:
+            c['sem'] += skirt_cue(c['pose'], pts_local, objects, models)
     pool.sort(key=lambda c: (-c['sem'], -c['score']))
     ch = pool[0]
     amb = len(pool) > 1 and pool[1]['sem'] >= 0.8 * ch['sem'] and \

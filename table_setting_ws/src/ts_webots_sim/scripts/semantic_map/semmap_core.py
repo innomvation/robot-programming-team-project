@@ -98,7 +98,7 @@ def lidar_leg_centers(scan_ranges, angle_min, angle_inc, laser_pose, leg_r, max_
     legs, info = LL.detect_legs(scan_ranges, angle_min, angle_inc, cfg)
     r = np.asarray(scan_ranges, float)
     a = angle_min + angle_inc * np.arange(len(r))
-    ok = np.isfinite(r) & (r > 0.05) & (r < 12.0)
+    ok = np.isfinite(r) & (r > 0.05) & (r < 12.0) & ~((r < 0.25) & (np.abs(a) < math.radians(45)))      # 앞 0.25 m 안 = 쥔 물건 (접시가 라이다 앞을 가림)
     pts = np.stack([r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
     return to_world(legs, laser_pose) if len(legs) else np.zeros((0, 2)), to_world(pts, laser_pose), info
 
@@ -491,3 +491,238 @@ def places_from_objects(places, nominal, objmap):
             for d in seat.get('place', {}).values():
                 xf(d, T)
     return out
+
+
+# ---------------------------------------------------------------- 치마(옆면) 식탁: 곧은 옆면 직선·모서리로 자세 재기 (11/18 (3))
+# 실물 식탁은 라이다 높이(0.111 m)에서 다리가 아니라 곧은 옆면으로 보인다 (rpt-demo demo_runner.yaml edge_geom 주석, 11/18 실물).
+# 그래서 라이다 점에서 곧은 조각(RANSAC 직선 + 끊긴 곳 나누기)을 찾고, 조각 하나(끝 두 개)나 모서리(서로 수직인 두 조각)로
+# 판 가운데 후보를 만든 뒤 "둘레 가까이 떨어지는 점 - 판 안쪽에 떨어지는 점(치마 때문에 안쪽은 안 보여야 함)" 점수로 고르고 다듬는다.
+def line_segments(P, tol=0.012, min_pts=8, min_len=0.10, gap=0.06, max_segs=10, iters=120, rng=None):
+    """점 (N,2) -> 곧은 조각 목록 [{'a', 'b' (끝점), 'u' (방향), 'n' (점 수), 'idx' (점 번호)}]. 긴 것부터."""
+    P = np.asarray(P, float).reshape(-1, 2)
+    rng = rng or np.random.default_rng(0)
+    left = np.arange(len(P))
+    segs = []
+    while len(left) >= min_pts and len(segs) < max_segs:
+        Q = P[left]
+        best = None
+        for _ in range(iters):
+            i, j = rng.choice(len(Q), 2, replace=False)
+            v = Q[j] - Q[i]
+            Ln = np.linalg.norm(v)
+            if Ln < 0.03 or Ln > 0.8:
+                continue
+            nrm = np.array([-v[1], v[0]]) / Ln
+            inl = np.abs((Q - Q[i]) @ nrm) < tol
+            if best is None or inl.sum() > best.sum():
+                best = inl
+        if best is None or best.sum() < min_pts:
+            break
+        I = left[best]
+        R = P[I]
+        c = R.mean(axis=0)
+        w, V = np.linalg.eigh(np.cov((R - c).T))
+        u = V[:, 1]
+        t = (R - c) @ u
+        o = np.argsort(t)
+        t, I = t[o], I[o]
+        cuts = np.where(np.diff(t) > gap)[0]
+        used = np.zeros(len(P), bool)
+        found = False
+        for part in np.split(np.arange(len(t)), cuts + 1):
+            if len(part) < min_pts or t[part[-1]] - t[part[0]] < min_len:
+                continue
+            Ip = I[part]
+            Rp = P[Ip]
+            cp = Rp.mean(axis=0)
+            w2, V2 = np.linalg.eigh(np.cov((Rp - cp).T))
+            up = V2[:, 1]
+            tp = (Rp - cp) @ up
+            segs.append({'a': cp + up * tp.min(), 'b': cp + up * tp.max(), 'u': up, 'n': len(Ip), 'idx': Ip,
+                         'rms': float(np.sqrt(np.mean(((Rp - cp) @ np.array([-up[1], up[0]])) ** 2)))})
+            found = True
+        used[I] = True                 # 이 직선 위 점은 (짧은 조각이라도) 빼고 다음 직선
+        left = np.array([k for k in left if not used[k]])
+        if not found and best.sum() < 2 * min_pts:
+            break
+    segs.sort(key=lambda s: -np.linalg.norm(s['b'] - s['a']))
+    return segs
+
+
+def _yaw_from_dir(u, prior_th):
+    """조각 방향 u 가 판의 x 축(긴 변) 이거나 y 축일 때의 판 방향 중 사전 방향에 가장 가까운 것 (0/90/180/270 중)."""
+    base = math.atan2(u[1], u[0])
+    best = None
+    for k in range(4):
+        th = wrap(base + k * math.pi / 2)
+        if best is None or abs(wrap(th - prior_th)) < abs(wrap(best - prior_th)):
+            best = th
+    return best
+
+
+def rect_score(pts, pose, hx, hy, sig=0.012, inside_pen=1.0, inside_m=0.03):
+    """둘레 가까운 점 수(가우스) - 판 안쪽 깊이 inside_m 넘게 들어간 점 수 x inside_pen."""
+    loc = to_local(pts, pose)
+    d = rect_boundary_dist(loc, hx, hy)
+    near = np.exp(-d ** 2 / (2 * sig ** 2))
+    inside = (np.abs(loc[:, 0]) < hx - inside_m) & (np.abs(loc[:, 1]) < hy - inside_m)
+    return float(near.sum() - inside_pen * inside.sum())
+
+
+def skirt_hypotheses(segs, model, prior_th, sensor_xy, corner_tol=0.06, perp_tol_deg=12.0):
+    """조각들 -> 판 가운데 후보 [(x, y, th)]. 조각 끝 두 개(어느 끝이 모서리인지 모름) + 모서리(수직인 두 조각 끝이 만남)."""
+    hx, hy = model['size'][0] / 2, model['size'][1] / 2
+    out = []
+    S = np.asarray(sensor_xy, float)
+    for s in segs:
+        th = _yaw_from_dir(s['u'], prior_th)
+        ex = np.array([math.cos(th), math.sin(th)])          # 판 x 축
+        ey = np.array([-ex[1], ex[0]])
+        along_x = abs(float(s['u'] @ ex)) > 0.7               # 이 조각이 x 축과 나란한 변(길이 2 hx) 인가
+        half_len, half_off = (hx, hy) if along_x else (hy, hx)
+        ua = ex if along_x else ey
+        nv = ey if along_x else ex                           # 변에 수직
+        mid = (s['a'] + s['b']) / 2
+        if float((mid - S) @ nv) < 0:                         # 판 가운데는 센서에서 먼 쪽
+            nv = -nv
+        a, b = s['a'], s['b']
+        if float((b - a) @ ua) < 0:
+            a, b = b, a
+        for c0 in (a + ua * half_len, b - ua * half_len, mid):   # a 가 모서리 / b 가 모서리 / 조각 가운데 = 변 가운데
+            out.append((c0 + nv * half_off, th))
+    for i in range(len(segs)):                                # 모서리
+        for j in range(i + 1, len(segs)):
+            si, sj = segs[i], segs[j]
+            if abs(float(si['u'] @ sj['u'])) > math.sin(math.radians(perp_tol_deg)):
+                continue
+            for pi_ in (si['a'], si['b']):
+                for pj in (sj['a'], sj['b']):
+                    if np.linalg.norm(pi_ - pj) > corner_tol:
+                        continue
+                    corner = (pi_ + pj) / 2
+                    oi = si['b'] if pi_ is si['a'] else si['a']
+                    oj = sj['b'] if pj is sj['a'] else sj['a']
+                    di = (oi - corner) / max(1e-6, np.linalg.norm(oi - corner))
+                    dj = (oj - corner) / max(1e-6, np.linalg.norm(oj - corner))
+                    th = _yaw_from_dir(si['u'], prior_th)
+                    ex = np.array([math.cos(th), math.sin(th)])
+                    if abs(float(di @ ex)) > 0.7:
+                        c0 = corner + di * hx + dj * hy
+                    else:
+                        c0 = corner + di * hy + dj * hx
+                    out.append((c0, th))
+    return [np.array([c[0][0], c[0][1], c[1]]) for c in out]
+
+
+def refine_skirt(pose, pts, hx, hy, band=0.04, iters=25):
+    """둘레 근처(band 안) 점의 둘레까지 거리 제곱합을 가우스-뉴턴으로 (점 고르기를 매번 다시)."""
+    p = np.array(pose, float)
+    for _ in range(iters):
+        loc = to_local(pts, p)
+        d = rect_boundary_dist(loc, hx, hy)
+        sel = d < band
+        if sel.sum() < 6:
+            break
+        Ps = pts[sel]
+        d0 = d[sel]
+        sgn = np.where(rect_outside(loc[sel], hx, hy) > 0, 1.0, -1.0)
+        J = []
+        for a, e in enumerate((1e-3, 1e-3, 1e-3)):
+            q = p.copy()
+            q[a] += e
+            lq = to_local(Ps, q)
+            dq = rect_boundary_dist(lq, hx, hy) * np.where(rect_outside(lq, hx, hy) > 0, 1.0, -1.0)
+            J.append((dq - d0 * sgn) / e)
+        J = np.array(J).T
+        step, *_ = np.linalg.lstsq(J, -(d0 * sgn), rcond=None)
+        step[:2] = np.clip(step[:2], -0.03, 0.03)
+        step[2] = float(np.clip(step[2], -0.03, 0.03))
+        p = p + step
+        band = max(0.02, band * 0.85)
+        if np.linalg.norm(step[:2]) < 2e-4 and abs(step[2]) < 2e-4:
+            break
+    p[2] = wrap(p[2])
+    return p
+
+
+def skirt_faces(pts, pose, hx, hy, tol=0.02):
+    """둘레 tol 안 점을 변(+x, -x, +y, -y)별로 나눈 것: {변: (점 수, 변 방향 위치 최소, 최대)}."""
+    loc = to_local(pts, pose)
+    d = rect_boundary_dist(loc, hx, hy)
+    # 점마다 가장 가까운 변 하나에만 (모서리 근처 점이 두 변에 다 세어져 '모서리가 보임' 으로 잘못 판정되던 것 고침, 11/18 (3))
+    dist4 = np.stack([np.abs(loc[:, 0] - hx), np.abs(loc[:, 0] + hx), np.abs(loc[:, 1] - hy), np.abs(loc[:, 1] + hy)], axis=1)
+    near_face = np.argmin(dist4, axis=1)
+    out = {}
+    for fi, (k, (ax, sg, h)) in enumerate({'+x': (0, 1, hx), '-x': (0, -1, hx), '+y': (1, 1, hy), '-y': (1, -1, hy)}.items()):
+        m = (d < tol) & (np.abs(loc[:, ax] * sg - h) < tol) & (near_face == fi)
+        if m.sum():
+            t = loc[m, 1 - ax]
+            out[k] = (int(m.sum()), float(t.min()), float(t.max()))
+    return out
+
+
+def fit_skirt(model, prior, pts_w, sensor_xy, gate=0.55, global_search=False, exclude=None):
+    """치마 식탁 자세 측정. pts_w = 지도 좌표 라이다 점 (벽 근처 뺀 것). prior = (x, y, th rad).
+    global_search: 사전 위치 제한 없이 (방 어디든, 다른 물체에 속한 점 exclude 마스크 뺀 것). 반환 dict 또는 None."""
+    hx, hy = model['size'][0] / 2, model['size'][1] / 2
+    prior = np.array(prior, float)
+    P = np.asarray(pts_w, float).reshape(-1, 2)
+    if exclude is not None and len(P):
+        P = P[~exclude]
+    if not global_search and len(P):
+        P = P[np.linalg.norm(P - prior[:2], axis=1) < max(hx, hy) * 1.45 + gate]
+    if len(P) < 10:
+        return None
+    segs = line_segments(P)
+    segs = [s for s in segs if np.linalg.norm(s['b'] - s['a']) < 2 * max(hx, hy) + 0.06]
+    if not segs:
+        return None
+    hyps = skirt_hypotheses(segs, model, prior[2], sensor_xy)
+    best = None
+    for h in hyps:
+        if not global_search and (np.linalg.norm(h[:2] - prior[:2]) > gate + 0.05 or abs(wrap(h[2] - prior[2])) > math.radians(40)):
+            continue
+        if global_search and abs(wrap(h[2] - prior[2])) > math.radians(50):
+            continue
+        r = refine_skirt(h, P, hx, hy)
+        if not global_search and np.linalg.norm(r[:2] - prior[:2]) > gate + 0.05:
+            continue
+        sc = rect_score(P, r, hx, hy)
+        if best is None or sc > best[0]:
+            best = (sc, r)
+    if best is None:
+        return None
+    sc, r = best
+    loc = to_local(P, r)
+    d = rect_boundary_dist(loc, hx, hy)
+    near = d < 0.02
+    faces = skirt_faces(P, r, hx, hy)
+    inside = int(np.sum((np.abs(loc[:, 0]) < hx - 0.03) & (np.abs(loc[:, 1]) < hy - 0.03)))
+    rms = float(np.sqrt(np.mean(d[near] ** 2))) if near.any() else 1.0
+    # 변을 따라 위치가 정해지려면: 서로 수직인 두 변이 보이거나 (모서리), 한 변이 거의 다(끝 두 개) 보여야 한다
+    big = {k: v for k, v in faces.items() if v[0] >= 6 and v[2] - v[1] >= 0.06}     # 변 하나로 치려면 점 6개 + 6 cm 이상 퍼짐
+    perp = any(k[1] == 'x' for k in big) and any(k[1] == 'y' for k in big)
+    full = any((v[2] - v[1]) >= 2 * (hy if k[1] == 'x' else hx) - 0.07 for k, v in big.items())
+    return {'pose': r, 'score': sc, 'n_near': int(near.sum()), 'rms': rms, 'faces': faces, 'inside': inside,
+            'corner': bool(perp), 'full_face': bool(full), 'n_legs': 0, 'edge_out': 0.0, 'n_edge': 0,
+            'n_skirt': int(near.sum()), 'skirt_med': float(np.median(d[near])) if near.any() else None, 'kind': 'skirt'}
+
+
+def good_skirt(f, min_pts=15):
+    """믿을 만한 치마 측정: 둘레 점 15개 이상, 잔차 1.2 cm 안, 판 안쪽 점 3개 이하, 모서리 또는 한 변 전체."""
+    return (f is not None and f['n_near'] >= min_pts and f['rms'] < 0.012 and f['inside'] <= 3 and (f['corner'] or f['full_face']))
+
+
+def skirt_cue_score(pts_map, objects, models, gate=0.45):
+    """위치 찾기 대칭 깨기용: 지도 좌표 점 중 치마 물체 둘레(30 cm 옮김까지 허용 = gate 만큼 넓힌 판 안) 근처 점 비율 점수."""
+    if pts_map is None or len(pts_map) == 0:
+        return 0.0
+    hit = np.zeros(len(pts_map), bool)
+    for o in objects.values():
+        m = models[o['model']]
+        if not m.get('skirt'):
+            continue
+        pose = (o['pose'][0], o['pose'][1], math.radians(o['pose'][2]))
+        loc = to_local(pts_map, pose)
+        hit |= (np.abs(loc[:, 0]) < m['size'][0] / 2 + gate) & (np.abs(loc[:, 1]) < m['size'][1] / 2 + gate)
+    return float(hit.sum())

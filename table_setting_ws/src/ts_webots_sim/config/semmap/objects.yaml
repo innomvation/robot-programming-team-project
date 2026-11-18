@@ -31,7 +31,7 @@ models:
     - - 0.265
       - 0.245
     leg_r: 0.031
-    skirt: false
+    skirt: true
 objects:
   holder:
     model: holder

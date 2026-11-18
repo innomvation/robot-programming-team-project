@@ -18,6 +18,10 @@ export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-171} WEBOTS_PORT=${WEBOTS_PORT:-1371} DISP
 DEFMODE=realtime
 export WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots} WEBOTS_GUI=1 WEBOTS_MODE=${WEBOTS_MODE:-$DEFMODE}
 export SCEN_SEMMAP=1 SCEN_REAL=1 SCEN_MINIMIZE=${SCEN_MINIMIZE:-1}
+# 11/18 (3): 식탁 옆면 가림(치마, 실물처럼 라이다에 곧은 면) + 실물과의 차이 (SEMMAP_S2R: 바퀴·IMU·깊이·접시 가림·어깨 처짐) 기본 켬
+export SCEN_SKIRT=${SCEN_SKIRT:-1} SEMMAP_S2R=${SEMMAP_S2R:-1}
+# SEMMAP_PERSIST=1: 물체 지도를 ~/.ros/ts_semmap/objects.yaml 에 저장하고 다음 실행의 기본 지도로 (없으면 config/semmap/objects.yaml)
+if [ "$SEMMAP_PERSIST" = 1 ]; then export SEMMAP_SAVE=${SEMMAP_SAVE:-$HOME/.ros/ts_semmap/objects.yaml} SEMMAP_KEEP_SAVE=1; mkdir -p "$(dirname "$SEMMAP_SAVE")"; fi
 # 이 ROS_DOMAIN_ID 로 내가 띄운 프로세스만 정리 (launch 프로세스 그룹을 닫아도 남는 것이 있었음 -> 다음 실행과 TF·/clock 이 섞임).
 # 이 스크립트와 그 부모(배치 스크립트 등)는 빼고, 환경 변수 ROS_DOMAIN_ID 가 같은 내 프로세스만.
 cleanup_domain() {

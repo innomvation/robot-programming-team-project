@@ -741,6 +741,7 @@ if os.environ.get('SCEN_REAL') == '1':
 FAST = os.environ.get('SCEN_FAST') == '1'
 if FAST:
     V_FAST, W_MAX, A_MAX, V_SLOW, V_DOCK, W_PLAN, A_LAT = float(os.environ.get('SCEN_FAST_V', '0.8')), 1.2, 0.8, 0.25, 0.2, 0.7, 0.35
+    CURVE_MARGIN = 0.07     # 빠르면 곡선에서 5~8 cm 벗어나 식탁 앞 '충돌 위험' 정지가 났다 -> 곡선을 식탁에서 더 띄운다
 REV_FREE, REV_PENALTY = 0.30, 2.0   # 후진은 30 cm 까지는 그대로, 넘는 부분은 시간 x2 로 쳐서 전진 경로가 고르게 (라이다·깊이 카메라가 앞을 봄)
 W_ROT = W_MAX                       # 넓은 곳 제자리 돌기 (rad/s)
 

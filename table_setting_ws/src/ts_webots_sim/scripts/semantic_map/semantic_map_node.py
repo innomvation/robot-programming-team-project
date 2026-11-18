@@ -73,6 +73,10 @@ class SemanticMap(Node):
         P('base_height', 0.145)         # base_link 이 바닥에서 몇 m 위인가 (map 은 base_link 높이 평면). 시뮬 LIMO 몸 기준점 0.145, 실물 확인 필요
         P('laser_frame', 'laser_link')
         P('camera_frame', 'camera_color_optical_frame')
+        P('use_color', True)            # 치마 식탁 확인: 라이다로 맞춘 옆면을 본체 컬러 화면에 비춰 어두운지(검은 판) 본다 (rpt-demo 직선 자리 확인과 같은 생각)
+        P('dark_max', 90)               # 검은 판 밝기 (회색 0~255). 실물 데모 설정과 같음 (확인 필요)
+        P('dark_check_h', 0.08)         # 옆면을 비출 높이 (바닥 위 m)
+        P('dark_min_frac', 0.6)         # 화면 안 비춘 점 중 이 비율 이상 어두워야 식탁
         self.p = lambda n: self.get_parameter(n).value
         data = None
         sf = self.p('save_file')
@@ -107,6 +111,12 @@ class SemanticMap(Node):
         self.create_subscription(String, '/localize/state', self._on_loc, LATCH)
         self.create_subscription(Odometry, '/odom', self._on_odom, 10)
         self.create_subscription(String, '/semantic_map/reset', self._on_reset, 10)
+        # 찾기 모드 (11/18 (3)): 기대 자리에 없을 때 실행기가 이름을 보낸다 -> 그 물체는 사전 위치 제한 없이(방 전체) 잰다. 빈 문자열 = 끔
+        self.search = set()
+        self.create_subscription(String, '/semantic_map/search', self._on_search, 10)
+        self.color = None
+        if self.p('use_color'):
+            self.create_subscription(Image, '/camera/color/image_raw', lambda m: setattr(self, 'color', m), 2)
         self.last_scan_stamp = None
         self.last_depth_stamp = None
         self.create_timer(1.0 / self.p('rate'), self.step)
@@ -139,6 +149,55 @@ class SemanticMap(Node):
         self.t_odom = max(self.t_odom, ts)
         if abs(self.v) > 0.02 or abs(self.w) > 0.05:
             self.t_moving = max(self.t_moving, ts)
+
+    def _on_search(self, m):
+        self.search = set(n for n in m.data.split(',') if n) if m.data else set()
+        self.get_logger().info('찾기 모드: %s' % (sorted(self.search) or '끔'))
+
+    def _exclude_mask(self, P, name):
+        """찾기 모드: 다른 물체(저장 자세)에 속한 점 = 치마 둘레 6 cm 안 또는 다리 8 cm 안 -> True."""
+        ex = np.zeros(len(P), bool)
+        for n, o in self.om.objects.items():
+            if n == name or len(P) == 0:
+                continue
+            m = self.om.models[o['model']]
+            pr = self.om.prior(n)
+            if m.get('skirt'):
+                ex |= C.rect_boundary_dist(C.to_local(P, pr), m['size'][0] / 2, m['size'][1] / 2) < 0.06
+            legs = C.to_world(C.model_legs(m), pr)
+            ex |= np.min(np.linalg.norm(P[:, None, :] - legs[None], axis=2), axis=1) < 0.08
+        return ex
+
+    def dark_check(self, pose, model, M_cam):
+        """맞춘 식탁 옆면(보이는 쪽)을 컬러 화면에 비춰 어두운 점 비율. 반환 (화면 안 점 수, 어두운 수) 또는 None (영상 없음)."""
+        c = self.color
+        if c is None or self.K is None or M_cam is None:
+            return None
+        ch = len(c.data) // (c.width * c.height)
+        img = np.frombuffer(bytes(c.data), np.uint8).reshape(c.height, c.width, ch)[..., :3]
+        gray = img.astype(np.float32).mean(axis=2)
+        hx, hy = model['size'][0] / 2, model['size'][1] / 2
+        loc = []
+        for t in np.linspace(-0.8, 0.8, 9):
+            loc += [(hx, t * hy), (-hx, t * hy), (t * hx, hy), (t * hx, -hy)]
+        W = C.to_world(np.array(loc), pose)
+        z = self.p('dark_check_h') - self.p('base_height')
+        Pw = np.c_[W, np.full(len(W), z), np.ones(len(W))]
+        Pc = (np.linalg.inv(M_cam) @ Pw.T).T[:, :3]
+        cam = M_cam[:2, 3]
+        n_in = n_dark = 0
+        for k, q in enumerate(Pc):
+            if q[2] < 0.3 or q[2] > 3.0:
+                continue
+            # 보이는 쪽 변만 (판 가운데보다 카메라에 가까운 점)
+            if np.linalg.norm(W[k] - cam) > np.linalg.norm(np.array(pose[:2]) - cam):
+                continue
+            u = self.K[0, 0] * q[0] / q[2] + self.K[0, 2]
+            v = self.K[1, 1] * q[1] / q[2] + self.K[1, 2]
+            if 3 <= u < c.width - 3 and 3 <= v < c.height - 3:
+                n_in += 1
+                n_dark += float(np.median(gray[int(v) - 2:int(v) + 3, int(u) - 2:int(u) + 3])) < self.p('dark_max')
+        return n_in, n_dark
 
     def _on_reset(self, m):
         """시험용: 물체 지도를 objects_file 처음 값으로 되돌림 (또는 JSON 으로 받은 objects)."""
@@ -215,13 +274,15 @@ class SemanticMap(Node):
                 # 위치 추정 확인: 벽에 맞는 점 비율 (11/18 시나리오에서 AMCL 이 잠깐 9 cm 틀린 사이에 식탁 2 를 9 cm 틀리게 갱신함)
                 if hasattr(self, 'gm') and len(scan_pts):
                     near = np.linalg.norm(scan_pts - np.array(lp[:2]), axis=1) < 6.0
-                    fit = self.gm.inlier_ratio(C.to_local(scan_pts[near], (lp[0], lp[1], 0.0)), (lp[0], lp[1], 0.0)) if np.any(near) else 0.0
+                    fit = self.gm.inlier_ratio(C.to_local(scan_pts[near], (lp[0], lp[1], 0.0)), (lp[0], lp[1], 0.0),
+                                              objects=self.om.objects, models=self.om.models) if np.any(near) else 0.0
                     if fit < self.p('min_wall_fit'):
                         self.diag['skip_pose'] = self.diag.get('skip_pose', 0) + 1
                         return
                 scan_pts = scan_pts[self._not_wall(scan_pts)] if len(scan_pts) else scan_pts
                 legs_l = legs_l[self._not_wall(legs_l)] if len(legs_l) else legs_l
                 src.append('lidar')
+        M_cam = None
         d = self.depth
         # 깊이는 더 엄격히: 1 s 넘게 멈춰 있고, 멈춘 뒤 0.5 s 지나 찍힌 영상만 (11/18 시험: 늦게 온 영상으로 방 밖 '다리' 가 생겨 잘못 갱신)
         fresh_d = lambda msg: not self.p('still_only') or (self.t_moving + 0.5 < stamp_s(msg) <= self.t_odom + 0.05 and self.t_odom - self.t_moving > 1.0)
@@ -231,6 +292,7 @@ class SemanticMap(Node):
             if M is None:
                 self.diag['depth_tf'] += 1
             if M is not None:
+                M_cam = M
                 img = np.frombuffer(bytes(d.data), np.uint16).reshape(d.height, d.width).astype(np.float32) / 1000.0
                 Q = C.depth_points(img, self.K, M, step=2)
                 if len(Q):
@@ -255,19 +317,42 @@ class SemanticMap(Node):
                 legs = np.vstack([legs_l, np.array(keep)]) if len(legs_l) else np.array(keep)
         t = self.now()
         changed = False
+        if M_cam is None and self.color is not None and self.K is not None and self.p('use_color'):
+            M_cam = self.lookup_map(self.p('camera_frame'), rclpy.time.Time.from_msg(self.color.header.stamp)) \
+                if self.t_moving + 0.5 < stamp_s(self.color) <= self.t_odom + 0.05 else None
         for name, o in list(self.om.objects.items()):
             model = self.om.models[o['model']]
             prior = self.om.prior(name)
-            if math.hypot(prior[0] - robot[0], prior[1] - robot[1]) > self.p('max_range'):
+            searching = name in self.search
+            if not searching and math.hypot(prior[0] - robot[0], prior[1] - robot[1]) > self.p('max_range'):
                 continue
-            skirt = scan_pts if model.get('skirt') and len(scan_pts) else None    # 치마: 라이다 점이 판 둘레 직선 (시뮬 시험 안 함)
-            f = C.fit_object(model, prior, legs, edge if len(edge) else None, skirt)
-            good = C.good_fit(f, model)
+            dark = None
+            if model.get('skirt'):
+                # 치마 식탁: 라이다 곧은 옆면·모서리 (다리는 안 보임, 검은 판이라 깊이도 안 나옴) + 컬러 화면 어두움 확인
+                if not len(scan_pts) or 'lidar' not in src:
+                    continue
+                near = np.linalg.norm(scan_pts - np.array(robot[:2]), axis=1) < self.p('max_range') + 0.6
+                P = scan_pts[near]
+                f = C.fit_skirt(model, prior, P, robot[:2], global_search=searching,
+                                exclude=self._exclude_mask(P, name) if searching else None)
+                good = C.good_skirt(f)
+                if good and self.p('use_color'):
+                    dark = self.dark_check(f['pose'], model, M_cam)
+                    if dark is not None and dark[0] >= 3 and dark[1] < self.p('dark_min_frac') * dark[0]:
+                        good = False       # 화면에 비춘 옆면이 어둡지 않음 -> 식탁 아님 (벽·다른 물건 직선)
+                    if searching and (dark is None or dark[0] < 3):
+                        good = False       # 찾기 모드(방 전체)는 컬러 화면으로도 확인될 때만 믿는다 (라이다 직선만으로는 엉뚱한 것이 맞을 수 있음)
+            else:
+                f = C.fit_object(model, prior, legs, edge if len(edge) else None, None, gate=6.0 if searching else 0.55)
+                good = C.good_fit(f, model)
             obs = {'t': round(t, 3), 'name': name, 'src': src, 'good': bool(good), 'n_legs_l': int(len(legs_l)),
-                   'n_legs_d': int(len(legs_d)), 'n_edge': int(len(edge)), 'robot': [round(v, 3) for v in robot]}
+                   'n_legs_d': int(len(legs_d)), 'n_edge': int(len(edge)), 'robot': [round(v, 3) for v in robot],
+                   'search': searching, 'dark': dark}
             if f is not None:
                 obs.update({'pose': [round(float(f['pose'][0]), 4), round(float(f['pose'][1]), 4), round(math.degrees(f['pose'][2]), 2)],
                             'n_legs': f['n_legs'], 'rms': round(f['rms'], 4), 'edge_out': round(f['edge_out'], 3)})
+                if f.get('kind') == 'skirt':
+                    obs.update({'n_near': f['n_near'], 'inside': f['inside'], 'corner': f['corner'], 'full_face': f['full_face']})
             self.diag['meas'] += 1
             if good:
                 self.diag['good'] += 1
