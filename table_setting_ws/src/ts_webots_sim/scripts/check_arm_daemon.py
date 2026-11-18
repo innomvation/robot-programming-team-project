@@ -827,6 +827,16 @@ def traj_tests():
           ro_tol.get('code') == 3 and ro_set.get('ok') and s0.get('settled') and abs(abs((s0.get('steady_err') or {}).get('joint4', 0)) - 0.12) < 0.03,
           'tol: code %s / settled: ok %s, steady_err %s, %.1f s' % (ro_tol.get('code'), ro_set.get('ok'), s0.get('steady_err'), s0.get('elapsed_s') or 0))
 
+    # 14p 앞 요청에서 쥔 채 끝났으면 다음 요청의 g_move (움직이며 열기) 를 받지 않고 서서 연다 (11/19 검토 #8)
+    QA2, QB2 = [0.0, -1.0, 1.2, 1.0, 0.0], [0.3, -1.0, 1.2, 1.0, 0.0]
+    rk = treq({'waypoints': [{'q': QA2, 'g': 0.6}, {'q': QA2, 'g': -0.14, 'grip_t': 1.0}], 'object': 'cup', 'end': 'fold'})   # 가짜 물건 0.42 에서 막힘 → 쥠
+    rm1 = treq({'waypoints': [{'q': QA2}, {'q': QB2, 'g': 0.6, 'g_move': True}], 'end': 'fold'})
+    rm2 = treq({'waypoints': [{'q': QA2}, {'q': QB2, 'g': 0.6, 'g_move': True}], 'end': 'fold'})
+    ops = lambda r_: [x['op'] for x in (r_.get('steps') or [])]  # noqa: E731
+    check('14p 쥔 채 끝난 뒤의 요청: 움직이며 열기를 안 받고 서서 엶 (G 단계 따로) → 연 뒤 요청은 다시 움직이며 엶',
+          rk.get('holding_object') is True and 'G' in ops(rm1) and 'G' not in ops(rm2) and rm1.get('ok') and rm2.get('ok'),
+          '쥠 %s, 다음 %s, 그다음 %s' % (rk.get('holding_object'), ops(rm1), ops(rm2)))
+
     # 14n 이어 받기 대기열 (임시책 C1) + 단계 이벤트 (C2) + 움직이며 그리퍼 열기 (g_move, E1), 11/19
     QA, QB = [0.0, -1.0, 1.2, 1.0, 0.0], [0.3, -1.0, 1.2, 1.0, 0.0]
     def tsend(d):

@@ -197,6 +197,9 @@ class ArmDaemon:
         self.cmd_ref = None        # (t, {관절: controller_state reference}) = 컨트롤러가 지금 모터에 보내는 명령 (녹화 action)
         self.tc = arm_traj.settings(self.d)
         self.folding = False       # traj 가 멈춘 뒤 접는 중 (경보로 다시 멈추지 않음, stop 은 멈춤)
+        self.chain_seq = 0         # 이어 가기로 정한 순간의 stop_seq
+        self.maybe_holding = False  # 쥐고 있을 수 있나: 닫은 뒤 빈손 판단이 아니면 True, 그리퍼를 열면 False. g_move(움직이며 열기)를 막는 데 쓴다
+        self.chain_lock = threading.Lock()   # chain_open·chain_data 를 함께 바꾸는 잠금
         self.stop_seq = 0          # hold() 횟수. 멈춘 뒤 잠깐 기다리는 사이 stop 이 또 오면 접지 않는다
         self.recorder = None
 
@@ -622,7 +625,7 @@ class ArmDaemon:
                 warn.append('관절 상태 없음 → 접은 자세에서 시작한다고 보고 검사 (DRY)')
             g0 = self.grip_goal if self.grip_goal is not None else g
             try:
-                p = arm_traj.plan(req, q, g0, fold_q, self.tc, float(self.s['gripper_open_max']))
+                p = arm_traj.plan(req, q, g0, fold_q, self.tc, float(self.s['gripper_open_max']), holding=self.maybe_holding)
             except arm_traj.TrajRefused as e:
                 raise Refused('traj 검사: %s' % e)
             if isinstance(conn, RosClient):
@@ -630,8 +633,13 @@ class ArmDaemon:
                 worst = p['est_s'] * (1 + float(self.d['timeout_ratio'])) + n * float(self.d['timeout_extra_s'])
                 conn.set_times(p['est_s'], worst, float(self.d['traj_timeout_max_s']), float(self.d['ros_timeout_extra_s']))
                 conn.warnings.extend(warn)
-            self.cancel.clear()
-            self.cancel_why = ''
+            with self.pub_lock:
+                # 이어 받은 traj: 이어 가기로 정한 뒤 stop 이 왔으면 실행하지 않는다. 확인과 cancel 풀기를 같은 잠금 안에서 해
+                # 그 사이에 온 stop 이 지워지지 않게 한다 (11/19 검토 #2)
+                if req.get('_chain_seq') is not None and self.stop_seq != req['_chain_seq']:
+                    raise Refused('이어 받기 전에 stop 이 와서 실행하지 않음')
+                self.cancel.clear()
+                self.cancel_why = ''
             self.running = True
             return self._run_traj(p, q, conn, req)
         finally:
@@ -683,7 +691,10 @@ class ArmDaemon:
             if self.cancel.is_set():
                 r.update(ok=False, why='멈춤 (%s)' % self.cancel_why)
             elif st['kind'] == 'arm':
-                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol, 'smooth': st.get('smooth'), 'arrive': req.get('arrive'),
+                # settled 는 물체 쪽으로 내려가는 구간 (grasp·down·place 로 끝나는) 에는 쓰지 않는다: 손이 물체에 막혀 멈춘 것을 도착으로 볼 수 있다 (11/19 검토 #11)
+                to_obj = any(k in (st['labels'][-1] or '') for k in ('(grasp', '(down', '(place', '(putback'))
+                a = {'op': 'A', 't': st['times'][-1], 'times': st['times'], 'qs': st['qs'], 'tol': tol, 'smooth': st.get('smooth'),
+                     'arrive': None if to_obj else req.get('arrive'),
                      'gs': st.get('gs') if any(g is not None for g in st.get('gs') or []) else None}
                 if st.get('blend_off'):
                     r['blend_off'] = st['blend_off'][:120]
@@ -701,6 +712,9 @@ class ArmDaemon:
                     j = self._judge(st['label'] + ' 닫은 뒤', p['object'], override)
                     res['judgements'].append(j)
                     r['judge'] = j
+                    self.maybe_holding = j.get('holding_object') is not False   # 빈손으로 판단한 때만 빈손 (모름 = 쥐고 있을 수 있음)
+                elif r['ok'] and not st['closing']:
+                    self.maybe_holding = False                                    # 열었다 = 놓았다
             elif st['kind'] == 'check':
                 j = self._judge(st['label'], p['object'], override)
                 res['judgements'].append(j)
@@ -741,7 +755,8 @@ class ArmDaemon:
                         self.hold(why)
                         break
                     time.sleep(0.02)
-            self.chain_open = False
+            with self.chain_lock:            # 받는 쪽(_on_ros_traj)과 같은 잠금: 닫는 순간 들어온 traj 가 주인 없이 남지 않게 (11/19 검토 #13)
+                self.chain_open = False
             if self.cancel.is_set():
                 res.update(ok=False, code=4, fail={'step': 'hold', 'op': 'hold', 'why': '멈춤 (%s)' % self.cancel_why})
                 failed = True
@@ -749,17 +764,20 @@ class ArmDaemon:
                 # 이어 받기 전에 같은 검사(plan)를 먼저 돌린다: 거부될 traj 를 믿고 접기를 건너뛰면 팔이 뻗은 채 남는다 (11/18 실물 17:59)
                 if self._chain_bad(self.chain_data) is None:
                     res['chained'] = True
+                    self.chain_seq = self.stop_seq      # 이어 가기로 정한 순간의 stop 횟수 → 이어 받은 traj 가 시작 전에 비교 (11/19 검토 #2)
                 else:
                     self.chain_data = None
-        if self.chain_open or (chain_req and self.chain_data is not None and not res.get('chained')):
-            # 실패·멈춤으로 hold 까지 못 갔으면 받아 둔 다음 traj 는 버리고, 기다리는 쪽이 알게 그 id 로 거부 결과를 낸다
+        # 실패·멈춤으로 hold 까지 못 갔으면 받아 둔 다음 traj 는 버리고, 기다리는 쪽이 알게 그 id 로 거부 결과를 낸다
+        with self.chain_lock:
             self.chain_open = False
-            if self.chain_data is not None and not res.get('chained'):
-                qid = self._chain_id()
+            dropped = self.chain_data is not None and not res.get('chained')
+            qid = self._chain_id() if dropped else None
+            if dropped:
                 self.chain_data = None
-                why = '앞 traj (id=%s) 가 끝까지 못 가서 (%s) 이어 받기 취소' % (rid, (res.get('fail') or {}).get('why', '실패'))
-                self.log('  ' + why)
-                self._pub_json(self.res_pub, {'ok': False, 'code': 2, 'refused': why, 'why': why, 'id': qid, 'warnings': [], 'chain_refused': True})
+        if dropped:
+            why = '앞 traj (id=%s) 가 끝까지 못 가서 (%s) 이어 받기 취소' % (rid, (res.get('fail') or {}).get('why', '실패'))
+            self.log('  ' + why)
+            self._pub_json(self.res_pub, {'ok': False, 'code': 2, 'refused': why, 'why': why, 'id': qid, 'warnings': [], 'chain_refused': True})
         if res.get('chained'):
             res['fold'] = {'done': False, 'chained': True, 'why': '다음 traj 로 이어 감'}
         else:
@@ -791,7 +809,7 @@ class ArmDaemon:
             rid = r2.get('id')
             q, g, _, _ = self.state()
             g0 = self.grip_goal if self.grip_goal is not None else g
-            arm_traj.plan(r2, q, g0, [float(v) for v in self.d['fold_q']], self.tc, float(self.s['gripper_open_max']))
+            arm_traj.plan(r2, q, g0, [float(v) for v in self.d['fold_q']], self.tc, float(self.s['gripper_open_max']), holding=self.maybe_holding)
             return None
         except Exception as e:
             why = 'traj 검사: %s' % e
@@ -1186,9 +1204,10 @@ class ArmDaemon:
         threading.Thread(target=self._ros_run, args=(msg.data,), daemon=True).start()
 
     def _on_ros_traj(self, msg):
-        if self.chain_open and self.chain_data is None:     # 앞 traj 가 hold 중이고 이어 받기로 했다 → 그 traj 가 끝나며 실행한다
-            self.chain_data = msg.data
-            return
+        with self.chain_lock:
+            if self.chain_open and self.chain_data is None:     # 앞 traj 가 실행·hold 중이고 이어 받기로 했다 → 그 traj 가 끝나며 실행한다
+                self.chain_data = msg.data
+                return
         threading.Thread(target=self._ros_run, args=(msg.data, 'traj'), daemon=True).start()
 
     def _ros_run(self, data, cmd='run', after_chain=False):
@@ -1221,6 +1240,10 @@ class ArmDaemon:
         self._pub_json(self.res_pub, res)
         if res.get('chained'):          # 이어 받은 traj 를 바로 실행. 그것이 거부되면 팔이 뻗은 채 남으므로 든 자세로 보낸다
             data2, self.chain_data = self.chain_data, None
+            try:
+                data2 = json.dumps(dict(json.loads(data2), _chain_seq=self.chain_seq))
+            except (ValueError, TypeError):
+                pass
             self._ros_run(data2, 'traj', after_chain=True)
         elif after_chain and res.get('code') == 2:
             self.log('이어 받은 traj id=%s 가 거부됨 (%s) → 든 자세로' % (rid, res.get('why')))

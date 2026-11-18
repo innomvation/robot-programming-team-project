@@ -123,14 +123,22 @@ class Vision(Node):
     def preload(self):
         """켜질 때 모델을 미리 올린다: 안 하면 첫 집기에서 팔이 든 자세로 약 7 s 기다린다 (11/18 리드: "왜 가만히 있냐")."""
         obj = os.environ.get('WV_PRELOAD', 'plate')
-        try:
+        with self.qlock:                     # 요청 처리와 같은 잠금 (11/19 검토 #7: 미리 올리는 중 받아 둔 요청이 버려지지 않게)
+            if self.busy:
+                return
             self.busy = True
+        try:
             self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
             self.last = {'id': None, 'ok': True, 'note': 'ready (%s 모델 올림)' % obj, 't': time.time()}
         except Exception as e:
             self.last = {'id': None, 'ok': False, 'why': '모델 미리 올리기 실패: %r' % e, 't': time.time()}
         finally:
-            self.busy = False
+            with self.qlock:
+                nxt, self.queued = self.queued, None
+                if nxt is None:
+                    self.busy = False
+            if nxt is not None:
+                self._serve(nxt)
 
     def on_result(self, msg):
         try:
@@ -310,6 +318,8 @@ class Vision(Node):
     def pick_box(self, r, obj, conf_min=None, near=None):
         """YOLO 결과 하나에서 물체 특징을 고른다. 방향 상자(OBB) 모델이면 긴 축 각도 'angle' (rad, 화면 기준) 도 넣는다 (숟가락·젓가락 준비, 11/19)."""
         obb = getattr(r, 'obb', None)
+        if obb is not None and not len(obb):     # 방향 상자 모델인데 아무것도 못 찾음 (이때 r.boxes 는 없다, 11/19 검토 #9)
+            return None, []
         if obb is not None and len(obb):
             xyxy, conf, xywhr = obb.xyxy.cpu().numpy(), obb.conf.cpu().numpy(), obb.xywhr.cpu().numpy()
             boxes = [[round(float(v), 1) for v in b] + [round(float(c), 2), round(self.obb_angle(float(x[2]), float(x[3]), float(x[4])), 4)]
@@ -549,6 +559,10 @@ class Vision(Node):
                 r = self.results.get(tr['id'])
                 if r is not None and not r.get('ok') and 'busy' in str(r.get('why', '')):
                     break
+                if r is not None and not r.get('ok'):
+                    # busy 가 아닌 거부 (검사 실패·이어 받기 취소 등) 는 다시 보내지 않는다: 앞 traj 가 접힌 뒤 다시 보내면
+                    # 접은 자세에서 가르친 길을 건너뛰고 바로 갈 수 있다 (11/19 검토 #6)
+                    raise RuntimeError('%s 거부됨: %s' % (tr['id'], r.get('why')))
                 if (self.arm or {}).get('ros_run_id') == tr['id'] or (r is not None and r.get('ok')):
                     return True
                 time.sleep(0.05)
@@ -581,7 +595,8 @@ class Vision(Node):
             # 방향 (OBB): 기준 때와 지금의 화면 각도 차이 × 손목 비율 (기준 잴 때 손목을 돌려 잰 값) = 손목을 돌릴 양.
             # 앞뒤가 같은 물체라 차이는 (-π/2, π/2] 로 접는다
             da = self.obb_angle(1.0, 0.0, f['angle'] - see['angle'])
-            out.append(float(see['q5_gain']) * da)
+            lim = float(T.get('dq5_max', 0.8))
+            out.append(max(-lim, min(lim, float(see['q5_gain']) * da)))   # 비율이 크게 잡혀도 손목을 크게 돌리지 않게 (11/19 검토 #12)
         return out, f, None
 
     def taught_calib(self, req):
@@ -727,6 +742,8 @@ class Vision(Node):
             return {'ok': False, 'why': '손으로 잡아 준 자세 파일 없음: %s' % tp}
         T = json.load(open(tp)); gmin = T.get('grip_held_min'); retry = T.get('retry') or [[0.0, 0.0]]
         tries = []; from_pre = False; use_see = bool(T.get('see')) and bool(T.get('look')) and not req.get('no_see'); used = [0.0, 0.0]
+        if use_see:   # 팔을 움직이기 전에 모델을 올린다: 보기 자세에서 올리면 약 7 s 라 6 s 기다림을 넘겨 팔이 접혔다 (11/19 검토 #6)
+            self.feature(T.get('object', 'cup'), np.zeros((480, 640, 3), np.uint8), 'yolo')
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 10, '팔이 바쁨/잠김')
         for k in range(min(int(req.get('tries', 3)), len(retry))):
             dr, dj1 = float(retry[k][0]), float(retry[k][1])

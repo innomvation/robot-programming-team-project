@@ -337,7 +337,7 @@ def load_preset(name):
         return json.load(f)
 
 
-def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
+def plan(req, q_now, g_now, fold_q, c, gripper_open_max, holding=False):
     """요청 → 실행 계획. 어기면 TrajRefused. q_now = 지금 관절 (None 이면 첫 구간 검사 생략, 시퀀스 파일 검증용).
     반환: {'segs': [...], 'end', 'hold_s', 'speed_scale', 'object', 'est_s', 'fold': {...}, 'waypoints': [...]}"""
     if not isinstance(req, dict):
@@ -392,7 +392,7 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max):
     q_prev = [float(v) for v in q_now] if q_now is not None else None
     steps = []     # [{'kind': 'arm', 'qs', 'times', 'labels'} | {'kind': 'grip', 'g', 'T', 'closing'} | {'kind': 'wait', 's'}]
     run = None     # 진행 중인 팔 묶음 (그리퍼·wait 이 없는 연속 웨이포인트 = 궤적 하나)
-    gripped = False  # 이 요청 안에서 쥐기(닫기)를 했나 → 그 뒤의 열기는 '놓기' 라 움직이며 하지 않는다
+    gripped = bool(holding)  # 쥐고 있을 수 있나 (앞 요청에서 쥔 뒤 아직 안 열었으면 데몬이 holding=True 로 줌, 11/19 검토 #8) → 그 뒤의 열기는 '놓기' 라 움직이며 하지 않는다
     out_wps = []
     for i, w in enumerate(wps):
         label = '웨이포인트 %d%s' % (i + 1, (' (%s)' % w['tag']) if w.get('tag') else '')

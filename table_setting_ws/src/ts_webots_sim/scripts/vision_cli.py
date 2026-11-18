@@ -35,15 +35,27 @@ def parse(argv):
     return req
 
 
+def send_stop(n, pub):
+    """팔 멈춤. 새로 만든 발행자는 데몬과 이어지기 전(DDS 발견)에 보내면 버려지므로, 구독자가 보일 때까지 최대 2 s 기다린 뒤 보낸다
+    (11/19 검토 #10). 반환: 받는 쪽 수 (0 이면 아마 안 갔음)."""
+    t0 = time.time()
+    while pub.get_subscription_count() == 0 and time.time() - t0 < 2.0:
+        rclpy.spin_once(n, timeout_sec=0.05)
+    for _ in range(5):
+        pub.publish(Empty()); rclpy.spin_once(n, timeout_sec=0.05)
+    return pub.get_subscription_count()
+
+
 def main():
     req = parse(sys.argv[1:])
     rclpy.init()
     n = Node('vision_cli_%d' % os.getpid())
     stop = n.create_publisher(Empty, '/ts/arm/stop', 10)
     if req['cmd'] == 'stop':
-        for _ in range(5):
-            stop.publish(Empty()); rclpy.spin_once(n, timeout_sec=0.1)
-        print('팔 멈춤 보냄'); return 0
+        k = send_stop(n, stop)
+        if k == 0:
+            print('!! 팔 멈춤을 받을 데몬이 안 보임 (데몬 꺼짐? 도메인·RMW 확인) — 팔이 움직이면 손으로 전원/토크를 끄세요'); return 1
+        print('팔 멈춤 보냄 (받는 쪽 %d)' % k); return 0
     req.setdefault('id', '%s_%s' % (req['cmd'][:6], time.strftime('%H%M%S')))
     got = {}
     n.create_subscription(String, '/ts/arm/vision', lambda m: got.__setitem__('v', m.data), 10)
@@ -72,9 +84,8 @@ def main():
             print(json.dumps(v, ensure_ascii=False)); return 0 if v.get('ok') else 1
         print(json.dumps({'ok': False, 'why': '%.0f s 안에 끝나지 않음 (노드는 계속 하고 있을 수 있음)' % timeout}, ensure_ascii=False)); return 1
     except KeyboardInterrupt:
-        for _ in range(5):
-            stop.publish(Empty()); rclpy.spin_once(n, timeout_sec=0.1)
-        print('Ctrl+C → 팔 멈춤 보냄'); return 130
+        k = send_stop(n, stop)
+        print('Ctrl+C → 팔 멈춤 보냄 (받는 쪽 %d)' % k); return 130
     finally:
         n.destroy_node(); rclpy.try_shutdown()
 
