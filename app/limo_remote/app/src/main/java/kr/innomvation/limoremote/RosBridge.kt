@@ -1,0 +1,163 @@
+package kr.innomvation.limoremote
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * rosbridge(웹소켓, JSON) 연결 하나.
+ * - 끊기면 1·2·4·5·5… 초 간격으로 계속 다시 붙는다 (disconnect() 를 부를 때까지).
+ * - 다시 붙으면 advertise·subscribe 를 저절로 다시 보낸다.
+ * - 3 초마다 ping 을 보내, 와이파이가 조용히 끊긴 것도 몇 초 안에 알아챈다.
+ * 안드로이드에 기대지 않는 순수 Kotlin 이라 데스크탑 단위 시험에서도 그대로 돈다.
+ */
+class RosBridge(
+    private val scope: CoroutineScope,
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .pingInterval(3, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .build(),
+) {
+    enum class Conn { DISCONNECTED, CONNECTING, CONNECTED }
+
+    private val _conn = MutableStateFlow(Conn.DISCONNECTED)
+    val conn: StateFlow<Conn> = _conn
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error
+
+    private val lock = Any()
+    private val advertised = linkedMapOf<String, String>()                       // 토픽 -> 타입
+    private val subs = linkedMapOf<String, Pair<String, (JSONObject) -> Unit>>()  // 토픽 -> (타입, 받는 함수)
+    private var ws: WebSocket? = null
+    private var url: String? = null
+    private var gen = 0                // 연결 세대: 옛 연결에서 늦게 온 콜백은 무시
+    private var attempt = 0
+    private var retryJob: Job? = null
+
+    val currentUrl: String? get() = synchronized(lock) { url }
+
+    fun connect(host: String, port: Int) {
+        synchronized(lock) {
+            url = "ws://${host.trim()}:$port"
+            retryJob?.cancel()
+            ws?.cancel()
+            attempt = 0
+            openLocked()
+        }
+    }
+
+    fun disconnect() {
+        synchronized(lock) {
+            url = null
+            gen++
+            retryJob?.cancel()
+            ws?.close(1000, "bye")
+            ws = null
+        }
+        _conn.value = Conn.DISCONNECTED
+    }
+
+    fun advertise(topic: String, type: String) {
+        synchronized(lock) {
+            advertised[topic] = type
+            if (_conn.value == Conn.CONNECTED) ws?.send(advertiseJson(topic, type))
+        }
+    }
+
+    fun subscribe(topic: String, type: String, onMsg: (JSONObject) -> Unit) {
+        synchronized(lock) {
+            subs[topic] = type to onMsg
+            if (_conn.value == Conn.CONNECTED) ws?.send(subscribeJson(topic, type))
+        }
+    }
+
+    /** 연결돼 있어 보낼 큐에 넣었으면 true. 끊겨 있으면 false (호출한 쪽이 사용자에게 알려야 함). */
+    fun publish(topic: String, msg: JSONObject): Boolean = synchronized(lock) {
+        val w = ws
+        if (_conn.value != Conn.CONNECTED || w == null) return false
+        w.send(JSONObject().put("op", "publish").put("topic", topic).put("msg", msg).toString())
+    }
+
+    private fun openLocked() {
+        val u = url ?: return
+        val myGen = ++gen
+        _conn.value = Conn.CONNECTING
+        ws = try {
+            client.newWebSocket(Request.Builder().url(u).build(), Listener(myGen))
+        } catch (e: IllegalArgumentException) {      // 주소 형식이 틀림: 다시 시도해도 소용없음
+            _error.value = "주소가 이상합니다: $u"
+            _conn.value = Conn.DISCONNECTED
+            null
+        }
+    }
+
+    private fun scheduleRetryLocked() {
+        if (url == null) return
+        val wait = minOf(1000L shl minOf(attempt, 3), 5000L)
+        attempt++
+        retryJob?.cancel()
+        retryJob = scope.launch {
+            delay(wait)
+            synchronized(lock) { if (url != null) openLocked() }
+        }
+    }
+
+    private inner class Listener(private val myGen: Int) : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            synchronized(lock) {
+                if (myGen != gen) return
+                attempt = 0
+                _error.value = null
+                _conn.value = Conn.CONNECTED
+                advertised.forEach { (t, ty) -> webSocket.send(advertiseJson(t, ty)) }
+                subs.forEach { (t, p) -> webSocket.send(subscribeJson(t, p.first)) }
+            }
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            val o = try { JSONObject(text) } catch (e: Exception) { return }
+            when (o.optString("op")) {
+                "publish" -> {
+                    val cb = synchronized(lock) { if (myGen != gen) null else subs[o.optString("topic")]?.second }
+                    cb?.invoke(o.optJSONObject("msg") ?: JSONObject())
+                }
+                "status" -> if (o.optString("level") == "error") _error.value = o.optString("msg")   // 허용 목록 밖 토픽 등
+            }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost("연결 실패: ${t.message ?: t.javaClass.simpleName}")
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = lost("연결 닫힘 ($code)")
+
+        private fun lost(why: String) {
+            synchronized(lock) {
+                if (myGen != gen) return
+                ws = null
+                _error.value = why
+                _conn.value = Conn.DISCONNECTED
+                scheduleRetryLocked()
+            }
+        }
+    }
+
+    companion object {
+        fun advertiseJson(topic: String, type: String): String =
+            JSONObject().put("op", "advertise").put("topic", topic).put("type", type).toString()
+
+        fun subscribeJson(topic: String, type: String): String =
+            JSONObject().put("op", "subscribe").put("topic", topic).put("type", type).toString()
+    }
+}

@@ -1,0 +1,82 @@
+package kr.innomvation.limoremote
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class RemoteViewModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("limo_remote", Context.MODE_PRIVATE)
+    val bridge = RosBridge(viewModelScope)
+
+    private val _status = MutableStateFlow<DemoStatus?>(null)
+    val status: StateFlow<DemoStatus?> = _status
+    private val _statusAt = MutableStateFlow(0L)           // 마지막 상태를 받은 시각 (ms)
+    val statusAt: StateFlow<Long> = _statusAt
+    private val _say = MutableStateFlow<List<String>>(emptyList())
+    val say: StateFlow<List<String>> = _say
+    private val _notice = MutableStateFlow<String?>(null)   // 화면 아래 한 줄 알림 (보냄·실패)
+    val notice: StateFlow<String?> = _notice
+
+    var host: String
+        get() = prefs.getString("host", "") ?: ""
+        private set(v) { prefs.edit().putString("host", v).apply() }
+    var port: Int
+        get() = prefs.getInt("port", Topics.DEFAULT_PORT)
+        private set(v) { prefs.edit().putInt("port", v).apply() }
+
+    init {
+        bridge.advertise(Topics.ORDER, Topics.STRING)
+        bridge.advertise(Topics.STOP, Topics.EMPTY)
+        bridge.subscribe(Topics.STATUS, Topics.STRING) { m ->
+            _status.value = DemoStatus.parse(m.optString("data"))
+            _statusAt.value = System.currentTimeMillis()
+        }
+        bridge.subscribe(Topics.SAY, Topics.STRING) { m ->
+            _say.value = (listOf("${now()}  ${m.optString("data")}") + _say.value).take(30)
+        }
+        if (host.isNotBlank()) bridge.connect(host, port)
+    }
+
+    fun saveAndConnect(h: String, p: Int) {
+        host = h.trim(); port = p
+        bridge.connect(host, port)
+    }
+
+    fun sendOrder(table: Int, people: Int) {
+        val text = Topics.orderText(table, people)
+        val ok = bridge.publish(Topics.ORDER, JSONObject().put("data", text))
+        _notice.value = if (ok) "${now()} 주문 보냄: $text" else "주문 못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    /**
+     * 비상 정지: 0.1 초 간격으로 3 번 보낸다 (한 번이 와이파이에서 빠져도 멈추게).
+     * 끊겨 있으면 보낼 수 없으므로 화면에 크게 알린다 — LIMO 쪽 스위치로 직접 멈춰야 함.
+     */
+    fun emergencyStop() {
+        viewModelScope.launch(Dispatchers.IO) {
+            var sent = 0
+            repeat(3) {
+                if (bridge.publish(Topics.STOP, JSONObject())) sent++
+                delay(100)
+            }
+            _notice.value = if (sent > 0) "${now()} 비상 정지 보냄 (${sent}번)"
+            else "비상 정지 못 보냄! 연결 끊김 — LIMO 를 직접 멈추세요"
+        }
+    }
+
+    override fun onCleared() {
+        bridge.disconnect()
+    }
+
+    private fun now() = SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date())
+}

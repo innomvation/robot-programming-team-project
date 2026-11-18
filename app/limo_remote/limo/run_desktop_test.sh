@@ -1,0 +1,27 @@
+#!/bin/bash
+# 데스크탑에서 LIMO 없이 앱 시험: 앱 전용 rosbridge(9093) + 가짜 LIMO 를 이 컴퓨터 안에서만 띄운다.
+#   bash run_desktop_test.sh          # 띄워 두기 (Ctrl+C 로 끝). 휴대폰 앱에 이 컴퓨터 IP·9093 을 넣어 시험
+#   bash run_desktop_test.sh test     # 띄운 뒤 Kotlin 연결 시험(RosBridgeLiveTest)까지 돌리고 끝
+# 휴대폰에서 붙으려면 LOCALHOST 제한이 ROS 쪽에만 걸린다는 점을 이용한다: rosbridge 웹소켓은 모든 주소에서 받지만,
+# ROS 메시지는 이 컴퓨터 밖(진짜 LIMO)으로 나가지 않는다.
+D=$(cd "$(dirname "$0")" && pwd)
+export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-88} ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+source /opt/ros/jazzy/setup.bash
+[ -f $HOME/limo_jazzy_ws/deps_env.sh ] && source $HOME/limo_jazzy_ws/deps_env.sh   # 데스크탑에 풀어 둔 rosbridge_server
+PORT=${PORT:-9093}
+setsid ros2 launch $D/rosbridge_app.launch.py port:=$PORT > /tmp/limo_remote_bridge.log 2>&1 & BP=$!   # 새 프로세스 묶음: 끝낼 때 안의 rosbridge 까지 한 번에
+python3 $D/fake_limo.py > /tmp/limo_remote_fake.log 2>&1 & FP=$!
+cleanup() {   # rosbridge 는 끝나는 데 몇 초 걸린다: 다 꺼질 때까지 기다리고, 10 초가 지나면 강제로 끈다
+  kill -TERM -- -$BP $FP 2>/dev/null
+  for i in $(seq 20); do kill -0 -- -$BP 2>/dev/null || break; sleep 0.5; done
+  kill -KILL -- -$BP 2>/dev/null; wait 2>/dev/null
+}
+trap cleanup EXIT
+for i in $(seq 30); do grep -q "Rosbridge WebSocket server started" /tmp/limo_remote_bridge.log && break; sleep 0.5; done
+echo "rosbridge :$PORT 준비, 가짜 LIMO 실행 중 (ROS_DOMAIN_ID=$ROS_DOMAIN_ID)"
+if [ "$1" = test ]; then
+  cd $D/.. && LIMO_WS=127.0.0.1:$PORT ./gradlew -q testDebugUnitTest --tests '*RosBridgeLiveTest*' --rerun-tasks
+  r=$?; grep -h -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' app/build/test-results/testDebugUnitTest/TEST-*Live*.xml
+  exit $r
+fi
+wait

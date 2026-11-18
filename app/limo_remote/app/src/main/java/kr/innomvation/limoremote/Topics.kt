@@ -1,0 +1,24 @@
+package kr.innomvation.limoremote
+
+/**
+ * 앱이 쓰는 ROS 토픽 약속. LIMO 쪽 앱 전용 rosbridge(limo/rosbridge_app.launch.xml)의 허용 목록과 같아야 한다.
+ * 보내기: 주문·비상 정지 / 받기: 진행 상태·음성 안내 문장
+ */
+object Topics {
+    const val ORDER = "/ts/order"               // std_msgs/String  "1번 테이블 2명"
+    const val STOP = "/ts/demo/stop"            // std_msgs/Empty   (실행기 demo_runner.py 가 이미 받음)
+    const val STATUS = "/ts/demo/status"        // std_msgs/String  JSON (제안, 아래 DemoStatus)
+    const val SAY = "/ts/say"                   // std_msgs/String  음성으로 말한 문장
+
+    const val STRING = "std_msgs/String"
+    const val EMPTY = "std_msgs/Empty"
+
+    const val DEFAULT_PORT = 9093
+
+    /** 시뮬·BT 와 같은 주문 문장 형식 (scenario_runner.py 가 "1번 테이블 2명" 을 읽는다). */
+    fun orderText(table: Int, people: Int): String {
+        require(table in 1..3) { "테이블은 1~3" }
+        require(people in 1..2) { "인원은 1~2" }
+        return "${table}번 테이블 ${people}명"
+    }
+}
