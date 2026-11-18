@@ -391,6 +391,61 @@ class Vision(Node):
             time.sleep(0.3)
         raise RuntimeError('%s 를 앞 동작에 이어 보내지 못함 (계속 busy)' % tr['id'])
 
+    def taught_see(self, T, obj, used=(0.0, 0.0)):
+        """pre 자세(쓴 보정 used 만큼 옮긴)에서 한 장 → 기준 화면(T['see'])과 비교해 물체가 팔 기준으로 얼마나 옮겨 있는지 (dr m, dj1 rad).
+        같은 자세에서 본 화면 차이만 쓰므로 카메라 각도 문제가 없다. 물체가 D 만큼 옮겨 있으면 화면에서 -J D 만큼 보인다 → D = J⁻¹ (기준 - 지금).
+        보정해서 옮긴 pre (used) 에서 봤으면 카메라도 used 만큼 옮겨 있으므로 D = used + J⁻¹ (기준 - 지금). 반환 (D, 특징, 이유)."""
+        see = T.get('see')
+        self.arm_settle()
+        with self.lock:
+            img = None if self.frame is None else self.frame.copy()
+        if img is None or not see:
+            return None, None, '사진 없음' if img is None else '기준 화면 없음 (taught_calib 먼저)'
+        f, boxes = self.feature(obj, img, 'yolo', conf_min=CONF_SEARCH, near=(see['target']['x'], see['target']['y']))
+        f = self.refs(f, see)
+        if f is None:
+            return None, None, '%s 가 안 보임 (상자 %s)' % (obj, boxes[:2])
+        J = np.array([see['J']['dr'], see['J']['dj1']]).T
+        e = np.array([see['target']['x'] - f['x'], see['target']['y'] - f['y']])
+        J_used = J @ np.array(used, float)          # 카메라를 used 만큼 옮겨서 보이는 차이를 빼고 계산
+        D = np.linalg.solve(J, e + J_used)
+        return [float(D[0]), float(D[1])], f, None
+
+    def taught_calib(self, req):
+        """물체가 잡히는 자리에 있을 때: pre 에서 한 장 (기준 화면) → dj1 을 probe_j1 만큼, dr 을 probe_dr 만큼 옮긴 pre 에서 한 장씩 → J. 자세 파일의 'see' 에 쓴다.
+        {"cmd": "taught_calib", "preset": "cup_2", "xref": "xc", "yref": "yc"}"""
+        import visual_req as vr
+        preset = req.get('preset', 'cup_2'); rid = req.get('id') or 'tc'
+        tp = os.path.join(TEACH_DIR, '%s_taught.json' % preset); T = json.load(open(tp)); obj = T.get('object', 'cup')
+        refs = {'xref': req.get('xref', 'xc'), 'yref': req.get('yref', 'yc')}
+        pj1, pdr = float(req.get('probe_j1', 0.06)), float(req.get('probe_dr', 0.015))
+        self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
+        self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 10, '팔이 바쁨/잠김')
+        fs = []
+        for k, (dr, dj1) in enumerate(((0.0, 0.0), (0.0, pj1), (pdr, 0.0))):
+            pre = vr.shift_pose(T['pre'], dr, dj1)
+            wps = ([{'q': list(self.arm['q'])}, {'q': T['carry']}, {'q': [pre[0]] + list(T['carry'][1:4]) + [pre[4]]}] if k == 0 else []) + [{'q': pre, 'tag': 'see', 'g': float(T.get('open_g', 0.55))}]
+            tr = vr._taught_req('%s_%d' % (rid, k), wps, T=T, hold_s=6.0)
+            (self.traj_pub.publish(String(data=json.dumps(tr))) if k == 0 else self.send_chained(tr))
+            self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], pre)) < 0.08, 40, 'pre 도착', rid=tr['id'])
+            self.arm_settle()
+            with self.lock:
+                img = self.frame.copy()
+            cv2.imwrite(os.path.join(OUT_DIR, '%s_%d.jpg' % (rid, k)), img)
+            f, boxes = self.feature(obj, img, 'yolo', near=None if not fs else (fs[0]['x'], fs[0]['y']))
+            f = self.refs(f, refs)
+            if f is None:
+                return {'ok': False, 'why': '%s 가 안 보임 (보기 %d, 상자 %s)' % (obj, k, boxes[:2])}
+            fs.append(f)
+        J = {'dj1': [round((fs[1]['x'] - fs[0]['x']) / pj1, 1), round((fs[1]['y'] - fs[0]['y']) / pj1, 1)],
+             'dr': [round((fs[2]['x'] - fs[0]['x']) / pdr, 1), round((fs[2]['y'] - fs[0]['y']) / pdr, 1)]}
+        det = J['dr'][0] * J['dj1'][1] - J['dr'][1] * J['dj1'][0]
+        if abs(det) < 1e5:
+            return {'ok': False, 'why': 'J 가 이상함 (det %.0f): %s' % (det, J)}
+        T['see'] = dict(refs, target={'x': fs[0]['x'], 'y': fs[0]['y']}, J=J, t=time.strftime('%F %T'))
+        json.dump(T, open(tp, 'w'), indent=1, ensure_ascii=False)
+        return {'ok': True, 'see': T['see'], 'features': [{k: f[k] for k in ('x', 'y', 'conf')} for f in fs]}
+
     def taught_pick(self, req):
         """사람이 손으로 잡아 준 자세로 잡기 — LIMO 혼자 판단하고 다시 잡는다 (11/18 리드: "못 잡았으면 바로 리플랜").
         {"cmd": "taught_pick", "preset": "cup_2", "tries": 3}. 자세 파일: config/visual_teach/<preset>_taught.json (carry, pre, down, grasp, open_g, grip_held_min, retry).
@@ -405,10 +460,25 @@ class Vision(Node):
         if not os.path.exists(tp):
             return {'ok': False, 'why': '손으로 잡아 준 자세 파일 없음: %s' % tp}
         T = json.load(open(tp)); gmin = T.get('grip_held_min'); retry = T.get('retry') or [[0.0, 0.0]]
-        tries = []; from_pre = False
+        tries = []; from_pre = False; use_see = bool(T.get('see')) and not req.get('no_see'); used = [0.0, 0.0]
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 10, '팔이 바쁨/잠김')
         for k in range(min(int(req.get('tries', 3)), len(retry))):
             dr, dj1 = float(retry[k][0]), float(retry[k][1])
+            if use_see:
+                # 카메라로 보고 고치기 (11/18 리드: 다시 잡기가 컵 쪽으로 못 간다): pre 로 가서 (처음이면 거기까지 먼저 가서) 보고, 옮겨 있는 만큼 고쳐 내려간다
+                if not from_pre:
+                    pre0 = vr.shift_pose(T['pre'], 0.0, 0.0)
+                    go = vr._taught_req('%s_go' % rid, [{'q': list(self.arm['q'])}, {'q': T['carry']}, {'q': [pre0[0]] + list(T['carry'][1:4]) + [pre0[4]]},
+                                                         {'q': pre0, 'tag': 'pre', 'g': float(T.get('open_g', 0.55))}], T=T, hold_s=6.0)
+                    self.traj_pub.publish(String(data=json.dumps(go)))
+                    self.arm_wait(lambda a: a.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(a['q'], pre0)) < 0.08, 60, 'pre 도착', rid=go['id'])
+                    from_pre = True
+                D, f, why = self.taught_see(T, T.get('object', 'cup'), used)
+                if D is None:
+                    return {'ok': False, 'held': False, 'why': why, 'tries': tries}
+                if abs(D[0]) > float(req.get('max_dr', 0.03)) or abs(D[1]) > float(req.get('max_dj1', 0.15)):
+                    return {'ok': False, 'held': False, 'why': '물체가 너무 벗어남 (dr %.3f m, dj1 %.3f rad) → 잡지 않음' % (D[0], D[1]), 'tries': tries}
+                dr, dj1 = D[0] + (0.0 if k == 0 else dr * 0), D[1]
             ap = vr.taught_approach('%s_a%d' % (rid, k), T, dr, dj1, start_q=None if from_pre else list(self.arm['q']), from_pre=from_pre,
                                     speed=float(req.get('speed', 0.4)))
             gq = ap['waypoints'][-1]['q']
@@ -433,7 +503,7 @@ class Vision(Node):
             if img is not None:
                 cv2.imwrite(os.path.join(OUT_DIR, '%s_%d_grasp.jpg' % (rid, k)), img)
             held = None if gmin is None or g is None else bool(g > float(gmin))
-            rec = {'dr': dr, 'dj1': dj1, 'grip': None if g is None else round(g, 3), 'held': held}; tries.append(rec)
+            rec = {'dr': round(dr, 4), 'dj1': round(dj1, 4), 'grip': None if g is None else round(g, 3), 'held': held, 'seen': use_see}; tries.append(rec); used = [0.0, dj1]
             self.last = {'id': rid, 'cmd': 'taught_pick', 'ok': None, 'note': 'try %d 판단: %s' % (k, '잡음' if held else '못 잡음'), 'tries': tries, 't': time.time()}
             if held or held is None:
                 lf = vr.taught_lift('%s_lift' % rid, T, gq, dj1, speed=float(req.get('speed', 0.4)))
@@ -549,6 +619,8 @@ class Vision(Node):
             return self.calib(req)
         if cmd == 'taught_pick':
             return self.taught_pick(req)
+        if cmd == 'taught_calib':
+            return self.taught_calib(req)
         if cmd == 'grasp':
             return self.grasp(req)
         if cmd == 'teach' and req.get('target'):      # 앞서 찍은 사진의 특징으로 기준을 기록 (지금 사진은 안 본다)
