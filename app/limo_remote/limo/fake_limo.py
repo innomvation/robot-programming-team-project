@@ -39,8 +39,15 @@ if os.environ.get('FAKE_MERGED') == '1':
     OBJECTS[1:] = [{'id': 'tAB', 'kind': 'table', 'x': 2.9, 'y': -0.6, 'yaw': 0.0, 'w': 1.30, 'h': 0.61, 'confirmed': True,
                     'number': 1, 'number_by': 'default', 'merged': True}]
 ODOM_IN_HOME = (0.4, -0.25, 0.35)     # odom 원점이 home 에서 본 자리 (x, y, yaw). 진짜 LIMO 도 둘이 다를 수 있다
+# FAKE_SCENARIO=merge: 실제로는 두 식탁이 붙어 있는데(라이다는 붙은 모양을 봄), 처음 지도는 따로 떨어진 두 식탁(기본 지도).
+#   LIMO 가 식탁에 1.3 m 안으로 다가가면 "붙어 있다"고 알아채 scene 을 합친 식탁 하나(1번, merged)로 바꾸고 그쪽 자리로 길을 바꾼다.
+MERGE = os.environ.get('FAKE_SCENARIO') == 'merge'
+MERGED_TABLE = {'id': 'tAB', 'kind': 'table', 'x': 2.9, 'y': -0.795, 'yaw': 0.0, 'w': 0.65, 'h': 1.22, 'confirmed': True,
+                'number': 1, 'number_by': '', 'merged': True}
+if MERGE:
+    OBJECTS[1:] = [dict(OBJECTS[1], number=1, number_by=''), dict(OBJECTS[2], y=-0.49, number=2, number_by='')]
 SPOTS = {'holder': (1.6, 0.85, 0.0), 'home': (0.0, 0.0, 0.0)}   # 서는 자리
-TABLE_SPOTS = {'tA': (2.9, -0.5, 0.0), 'tB': (2.9, 1.15, 0.0), 'tAB': (2.9, 0.0, 0.0)}   # 식탁마다 서는 자리 (식탁 옆, 식기함 쪽 변)
+TABLE_SPOTS = {'tA': (2.9, -0.5, 0.0), 'tB': (2.9, 1.15, 0.0), 'tAB': (2.9, 0.12, 0.0)}   # 식탁마다 서는 자리 (식탁 옆, 식기함 쪽 변)
 ITEMS = ['plate', 'cup', 'spoon', 'chopsticks']
 PLAN = [(it, st) for it in ITEMS for st in ['holder', 'pick', 'table', 'place']] + [('', 'home')]
 SPEED, TURN = 0.35, 1.2               # m/s, rad/s
@@ -55,7 +62,7 @@ def rect_segments(o):
 
 x0, y0, x1, y1 = ROOM
 SEGS = [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
-for o in OBJECTS:
+for o in ([OBJECTS[0], MERGED_TABLE] if MERGE else OBJECTS):
     SEGS += rect_segments(o)
 
 
@@ -85,12 +92,19 @@ class FakeLimo(Node):
         self.create_subscription(Empty, '/ts/demo/stop', self.on_stop, 10)
         self.create_subscription(String, '/ts/demo/assign', self.on_assign, 10)
         self.assign = os.environ.get('FAKE_ASSIGN', 'default')
-        if self.assign == 'default' and os.environ.get('FAKE_MERGED') != '1':
+        if self.assign == 'fixed':          # 미리 정해진 지도 (리드 확정 기본): tA=1번, tB=2번, 안내 띠 없음
+            for o in OBJECTS:
+                if o['kind'] == 'table':
+                    o['number'] = o.get('number') or {'tA': 1, 'tB': 2}.get(o['id'])
+                    o['number_by'] = ''
+            self.assign = ''
+        elif self.assign == 'default' and os.environ.get('FAKE_MERGED') != '1':
             h = OBJECTS[0]
             ts = sorted([o for o in OBJECTS if o['kind'] == 'table'], key=lambda o: math.hypot(o['x'] - h['x'], o['y'] - h['y']))
             for n, o in enumerate(ts, 1):
                 o['number'], o['number_by'] = n, 'default'
         self.x = self.y = self.yaw = 0.0           # home 기준
+        self.merged_seen = False
         self.state, self.i, self.wait = 'idle', 0, 0.0
         self.order, self.rejected, self.message, self.seq, self.table, self.people = '', '', '주문을 기다립니다', 0, 1, 1
         self.create_timer(0.05, self.tick_move)
@@ -164,6 +178,12 @@ class FakeLimo(Node):
         dt = 0.05
         if self.state == 'running':
             it, st = PLAN[self.i]
+            if MERGE and not self.merged_seen and math.hypot(self.x - MERGED_TABLE['x'], self.y - MERGED_TABLE['y']) < 1.5:
+                self.merged_seen = True                       # 라이다로 붙은 모양을 봄 → 지도 고치고 길 바꿈
+                OBJECTS[1:] = [MERGED_TABLE]
+                self.message = '식탁 두 개가 붙어 있습니다 — 하나(1번)로 보고 차립니다'
+                self.speak('식탁 두 개가 붙어 있어요. 하나로 보고 1번 식탁에 차릴게요')
+                self.tick_status()
             g = self.goal()
             done = False
             if g is None:                       # 집기·놓기: 제자리에서 잠깐

@@ -80,7 +80,9 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
     }) {
         // 식탁 번호 안내 (실행기 status 의 table_assign)
         val unnumbered = tables.any { it.number == null }
-        if (tables.isNotEmpty() && (assign == "needed" || assign == "default" || unnumbered)) {
+        // 번호 지정은 예비 기능: 기본(고정 지도)에서는 숨기고, 실행기가 지정이 필요하다고 하거나 번호 없는 식탁이 있을 때만 보인다
+        val showAssign = tables.isNotEmpty() && (assign == "needed" || assign == "default" || unnumbered)
+        if (showAssign) {
             val need = assign == "needed" || unnumbered
             Text(
                 if (need) "식탁 번호를 정해 주세요 — 지도에서 식탁을 눌러 1번·2번을 고르세요"
@@ -90,7 +92,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 color = if (need) Palette.Warn else cs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             )
         }
-        if (tables.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showAssign) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onAuto, enabled = canAssign, modifier = Modifier.weight(1f)) { Text("자동 번호", fontSize = 14.sp) }
             OutlinedButton(onClick = { pickAll = true }, enabled = canAssign, modifier = Modifier.weight(1f)) { Text("한꺼번에 지정", fontSize = 14.sp) }
         }
@@ -217,7 +219,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                     }
                 }
             }
-            if (tables.isNotEmpty())
+            if (showAssign)
                 Text("식탁을 누르면 번호를 바꿀 수 있어요", Modifier.align(Alignment.BottomCenter).padding(6.dp),
                     fontSize = 11.sp, color = cs.onSurfaceVariant)
             if (pose == null)
