@@ -99,9 +99,9 @@ traj_speed_scale_max: 1.0     # 시범 속도보다 빠르게는 안 함
 traj_hold_s_max: 10.0         # end hold 최대 (리드 규칙)
 traj_fold_speed: 0.5          # 데몬이 스스로 접을 때 속도 = vmax × 이 값
 gripper_min: -0.15            # 그리퍼 명령 최소 (최대는 robot_io gripper_open_max 0.70)
-traj_floor_margin: 0.03       # 손끝·손목이 바닥 위 3 cm 아래로 가면 거부 (바닥 = 기준점 아래 0.145)
-traj_body_box: [-0.17, 0.17, -0.12, 0.12]   # LIMO 몸통 x0 x1 y0 y1 (m, 기준점 중심, AgileX 사양 322×220 mm 로 둠, 실측 확인 필요)
-traj_body_top_z: 0.06         # 몸통 윗면 (팔 받침 높이, 추정)
+traj_floor_margin: 0.03       # 팔 링크 겉면·그리퍼·카메라 브래킷이 바닥 위 3 cm 아래로 가면 거부 (바닥 = 기준점 아래 0.145)
+traj_body_margin: 0.015       # LIMO 몸통·바퀴·받침·본체 카메라·라이다 보호 상자(scripts/limo_body.py, 공식 xacro·메시 값, 실측 아님) 여유
+traj_path_step: 0.05          # 웨이포인트 사이 보간 경로를 관절 변화 0.05 rad 마다 팔 전체 검사
 traj_hold_min: {cup: 0.30}    # 잡음 판정 기준. 접시·수저는 시범 쥔 값(-0.06~0.13)이 빈손(-0.06~-0.09)과 겹쳐 기준 없음 (확인 필요)
 traj_empty_g: -0.06
 

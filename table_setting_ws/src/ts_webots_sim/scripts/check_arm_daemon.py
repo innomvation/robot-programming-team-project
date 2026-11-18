@@ -10,7 +10,7 @@ usage (ROS 2 Jazzy 를 source 한 셸에서):
       12 ROS 입구 (/ts/arm/run·stop·result·status: 성공, 접은 자세 경고, busy 거부, stop, 시간 제한 stop, 상한 거부, ros2 topic pub) ·
       13 온도/오류 경보 (/dynamic_joint_states 흉내: 모름이면 안 막음, 45 C 넘으면 거부·실행 중 stop, 식으면 풀림, 오류 비트) ·
       14 traj 관절값 목록 따라가기 (시퀀스 파일 검증, 한계·그리퍼·점프·속도·바닥/몸통 거부, 미리 만든 시퀀스 실행·잡음 판정,
-         빈손 판정, stop → 접기, stop 두 번 → 그 자리, 경보 중 거부·실행 중 경보 → 접기, hold 자동 접기, ROS /ts/arm/traj·시간 제한 → 접기,
+         몸통 관통 경로 거부(14l), 빈손 판정, stop → 접기, stop 두 번 → 그 자리, 경보 중 거부·실행 중 경보 → 접기, hold 자동 접기, ROS /ts/arm/traj·시간 제한 → 접기,
          녹화 → LeRobot v2.1 변환)
 가짜 팔은 JTC 처럼 궤적에 없는 관절을 받은 순간의 명령값으로 채운다 (fake_arm_controller.py 머리말의 근거 링크).
 프로세스는 이 스크립트가 띄운 것만 PID 로 끈다.
@@ -645,7 +645,7 @@ def traj_tests():
           treq({'waypoints': [{'q': [1.4, -1.68, 1.67, 1.20, 0.0]}]}),
           treq({'waypoints': [{'q': [0.0, -1.68, 1.67, 1.20, 1.0], 't': 0.4}]}),
           treq({'waypoints': [{'q': [0.0, -1.0, 1.6, 1.5, 0.0]}]}),
-          treq({'waypoints': [{'q': [0.008, 1.474, -0.527, 0.624, 0.008]}]}),
+          treq({'waypoints': [{'q': [1.57, 1.4, -0.3, 0.6, 0.0]}]}),
           treq({'waypoints': [{'q': FOLD}], 'speed_scale': 1.5}),
           treq({'waypoints': [{'q': [0.0, -1.2, 1.67, 1.20, 0.0]}], 'end': 'hold', 'hold_s': 11})]
     time.sleep(0.3)
@@ -653,6 +653,20 @@ def traj_tests():
     okk = [r['code'] == 2 and k in why(r) for r, k in zip(rs, keys)]
     check('14b 실행 전 거부: 관절 한계(joint2 -1.70) · 그리퍼 0.9 · 점프 1.4 · 속도 2.5 rad/s · 몸통 · 바닥 · speed_scale 1.5 · hold_s 11, 아무것도 안 보냄',
           all(okk) and rx() == n0, ' | '.join(why(r)[:38] for r in rs) if not all(okk) else '보낸 궤적 %d' % (rx() - n0))
+
+    # 14l 웨이포인트는 각각 괜찮지만 그 사이 보간 경로가 LIMO 앞 머리(카메라·라이다 덮개)를 지나감 → 거부 (limo_body.py 상자, 팔 전체)
+    n0 = rx()
+    fold_mid = [0.0 + (-0.51 - 0.0) / 2, (-1.68 - 0.05) / 2, (1.67 + 0.7) / 2, (1.20 + 1.22) / 2, 1.07 / 2]
+    r_ok = None
+    try:
+        r_ok = arm_traj.plan({'waypoints': [{'q': fold_mid}, {'q': [-0.51, -0.05, 0.7, 1.22, 1.07]}]}, FOLD, 0.55, FOLD, c, 0.70)
+    except arm_traj.TrajRefused as e:
+        r_ok = str(e)
+    r = treq({'waypoints': [{'q': fold_mid}, {'q': [-0.51, -0.05, 0.7, 1.22, 1.07]}, {'q': [0.21, 0.43, 0.51, 0.13, 0.51]}]})
+    time.sleep(0.3)
+    check('14l 몸통 관통 경로 거부: 웨이포인트 3개 각각은 통과하지만 2→3 보간 경로가 LIMO 앞 머리 보호 상자 안 → code 2, 아무것도 안 보냄',
+          isinstance(r_ok, dict) and r['code'] == 2 and '중간' in why(r) and 'LIMO 몸통 보호 상자' in why(r) and rx() == n0,
+          '앞 두 개만: %s / 셋: %s' % ('OK' if isinstance(r_ok, dict) else r_ok, why(r)[:120]))
 
     # 14c 미리 만든 시퀀스 (컵 2, 쥐고 들기까지) → 잡음 true, 끝은 접기
     t0 = time.monotonic()

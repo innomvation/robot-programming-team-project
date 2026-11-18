@@ -12,7 +12,8 @@
 
 검사 (하나라도 어기면 실행 전에 거부, 이유는 result 의 why):
   관절 한계 (omx_ik.LIMITS = 실물 xacro, 출처는 omx_ik.py), 그리퍼 [gripper_min, gripper_open_max],
-  관절 최대 속도·가속 (아래 기본값 출처), 웨이포인트 사이 한 번에 너무 큰 점프, 손끝·손목이 바닥/LIMO 몸통보다 아래 (FK, 구간 사이도 표본),
+  관절 최대 속도·가속 (아래 기본값 출처), 웨이포인트 사이 한 번에 너무 큰 점프, 팔 링크·그리퍼·카메라 브래킷이 바닥 또는 LIMO 몸통 보호 상자(limo_body.py)에 닿음
+  (FK, 웨이포인트와 그 사이 보간 경로 표본),
   끝 접기 구간 (마지막 웨이포인트 → fold_q) 도 같은 검사.
 """
 import json
@@ -47,13 +48,12 @@ DEFAULTS = {
                                                 # 시범 action 최소 -0.142
     # 바닥·몸통 (omx_ik 기준 좌표 = LIMO 몸체 기준점, 바닥 위 0.145 = environment.yaml robot.body_origin_height)
     'traj_floor_z': -0.145,
-    'traj_floor_margin': 0.03,                  # 손끝이 바닥 위 3 cm 아래로 가면 거부
-    # LIMO 몸통 상자 (x, y 범위, 윗면 z). 크기는 AgileX LIMO 사양 322 × 220 mm 를 기준점 중심으로 둔 값 (실측 아님, 확인 필요),
-    # 윗면 = 팔 받침 높이 0.06 (environment.yaml D1 - 몸체 기준점, 추정). 접은 자세 손끝 z 0.076 이 통과해야 한다
-    'traj_body_box': [-0.17, 0.17, -0.12, 0.12],
-    'traj_body_top_z': 0.06,
-    'traj_body_margin': 0.01,
-    'traj_path_samples': 8,                     # 구간마다 FK 를 볼 중간 점 수 (관절 공간 직선 = JTC 위치만 궤적의 보간)
+    'traj_floor_margin': 0.03,                  # 팔 점(링크는 반지름 뺀 겉면)이 바닥 위 3 cm 아래로 가면 거부
+    # LIMO 몸통·바퀴·받침·본체 카메라·라이다 보호 상자 여러 개 (limo_body.py BOXES, AgileX 공식 xacro·메시에서 잰 값, 실측 아님).
+    # 팔 링크(캡슐)·그리퍼 상자 모서리·손끝·카메라 브래킷 점이 (상자 + 반지름 + 이 여유) 안이면 거부
+    'traj_body_margin': 0.015,
+    'traj_path_samples': 8,                     # 구간마다 FK 를 볼 중간 점 최소 수 (관절 공간 직선 = JTC 위치만 궤적의 보간)
+    'traj_path_step': 0.05,                     # 그리고 중간 점 사이 관절 변화가 이 값(rad) 이하가 되게 더 촘촘히
     'traj_hold_min': {'cup': 0.30},             # 잡음 판정: 닫은 뒤 그리퍼 ≥ 이 값이면 잡음. 컵 시범 0.38~0.46 / 빈손 약 -0.06
     'traj_empty_g': -0.06,                      # 빈손 그리퍼 (11/16 실물 -0.055, 텔레오퍼레이션 끝까지 쥐면 -0.06~-0.09)
 }
@@ -86,31 +86,10 @@ def wrist_point(q):
     return k.J1[0] + r * math.cos(q1), k.J1_Y + r * math.sin(q1), k.SHOULDER_Z + z
 
 
-def point_bad(p, c, what):
-    x, y, z = p
-    fz = float(c['traj_floor_z']) + float(c['traj_floor_margin'])
-    if z < fz:
-        return '%s 높이 %.3f < 바닥 + 여유 %.3f (z, LIMO 기준점 기준 m)' % (what, z, fz)
-    x0, x1, y0, y1 = [float(v) for v in c['traj_body_box']]
-    top = float(c['traj_body_top_z']) + float(c['traj_body_margin'])
-    if x0 <= x <= x1 and y0 <= y <= y1 and z < top:
-        return '%s (%.3f, %.3f, %.3f) 가 LIMO 몸통 위 %.3f 보다 낮음' % (what, x, y, z, top)
-    return None
-
-
 def pose_bad(q, c):
-    k = _omx()
-    for p, what in ((k.fk(q), '손끝'), (wrist_point(q), '손목')):
-        b = point_bad(p, c, what)
-        if b:
-            return b
-    # 손목 카메라 브래킷 (연장값 = environment.yaml robot.camera_bracket_extension, 모양은 arm_geom.py)
-    import arm_geom
-    for what, p in arm_geom.bracket_points(q):
-        b = point_bad(p, c, '카메라 브래킷 ' + what)
-        if b:
-            return b
-    return None
+    """바닥·LIMO 몸통 보호 상자 검사 (팔 링크·그리퍼·손끝·카메라 브래킷, limo_body.py). 이유 글 또는 None."""
+    import limo_body
+    return limo_body.collision(q, float(c['traj_floor_z']), float(c['traj_floor_margin']), float(c['traj_body_margin']))
 
 
 def check_limits(q):
@@ -131,7 +110,8 @@ def seg_time_auto(qa, qb, c, frac=None):
 
 def check_segment(qa, qb, T, c, label, jump=True):
     """한 구간 (qa → qb, 실제 시간 T) 의 점프·속도·경로 FK. 이유 글 또는 None.
-    jump=False: 데몬이 스스로 만드는 접기 구간 (관절 공간 직선이라 나눠도 경로가 같다) — 점프 대신 FK 표본을 더 촘촘히."""
+    jump=False: 데몬이 스스로 만드는 접기 구간 (관절 공간 직선이라 나눠도 경로가 같다) — 점프 검사 안 함.
+    중간 자세는 관절 변화 traj_path_step 마다 (최소 traj_path_samples 개) 팔 전체를 바닥·몸통 상자와 검사."""
     ms = [float(v) for v in c['traj_max_step']]
     vm = [float(v) for v in c['traj_vmax']]
     for j, (a, b) in enumerate(zip(qa, qb)):
@@ -141,9 +121,7 @@ def check_segment(qa, qb, T, c, label, jump=True):
         if T > 0 and d / T > vm[j] + 1e-9:
             return '%s: %s 속도 %.2f rad/s > 한계 %.2f (%.3f rad / %.2f s, t 를 늘리거나 speed_scale 을 줄이기)' % (
                 label, ARM[j], d / T, vm[j], d, T)
-    n = int(c['traj_path_samples'])
-    if not jump:
-        n = max(n, int(math.ceil(max(abs(b - a) for a, b in zip(qa, qb)) / 0.1)))
+    n = max(int(c['traj_path_samples']), int(math.ceil(max(abs(b - a) for a, b in zip(qa, qb)) / float(c['traj_path_step']))) - 1)
     for i in range(1, n + 1):
         a = i / float(n + 1)
         q = [x + (y - x) * a for x, y in zip(qa, qb)]
