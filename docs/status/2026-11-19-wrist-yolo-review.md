@@ -229,3 +229,5 @@ TensorRT 엔진은 GPU 종류와 TensorRT 버전에 묶이므로 LIMO(Jetson Ori
 - 변환·비교 결과: `~/label_review_1119/compare/` — `per_image.csv`(사진별), `summary.md`(묶음·물건·분할 표), `failed_pending.csv`, `labels/`(검수 YOLO txt)
 - 데이터셋: `~/label_review_1119/dataset_v2/`, 학습 결과 `~/label_review_1119/runs/`, 채점 결과 `~/label_review_1119/eval/`
 - 코드: `~/label_review_1119/tools/` (`review_compare.py`, `build_v2.py`, `train.py`, `eval_v2.py`). 로컬 경로를 쓰므로 11/18과 같이 저장소에는 넣지 않았다.
+
+> **11/19 리드 결정: OBB 작업 중단.** 수저는 수저통에 꽂혀 방향이 정해져 있어 방향 인식이 필요 없음. 위 OBB 초안·스크립트(scripts/wrist_yolo_obb/, ~/Desktop/OBB검수_1119/)는 보관만 하고 팀원에게 보내지 않음. 수저 위치 흔들림은 수저통(칸막이·구멍 크기) 고정으로 해결.
