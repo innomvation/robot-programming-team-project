@@ -90,7 +90,7 @@ class FurnitureLocalizer(Node):
             self.create_subscription(Image, '/camera/depth/image_raw', lambda m: setattr(self, 'depth', m), 2)
             self.create_subscription(CameraInfo, '/camera/depth/camera_info', lambda m: setattr(self, 'Kd', np.array(m.k, float).reshape(3, 3)), 2)
         self.create_timer(0.05, self._publish_tf)
-        self.create_timer(0.5, self._track)
+        self.create_timer(0.2, self._track)        # 5 Hz: 움직이는 중에도 따라 고침
         self._publish_state()
 
     # ---------------------------------------------------------------- 받기·내기
@@ -554,10 +554,13 @@ class FurnitureLocalizer(Node):
         st = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
         o_now = self.lookup('odom', self.p('base_frame'))
         o_then = self.lookup('odom', self.p('base_frame'), rclpy.time.Time.from_msg(m.header.stamp))
-        if o_now is None or o_then is None or self.now() - st > 0.5:
+        if o_now is None or o_then is None or self.now() - st > 0.3:
             return
-        if math.hypot(o_now[0] - o_then[0], o_now[1] - o_then[1]) > 0.005 or abs(C.wrap(o_now[2] - o_then[2])) > math.radians(0.5):
-            return                        # 움직이는 중 스캔은 쓰지 않음 (시각 어긋남)
+        # 움직이는 중에도 고친다 (점은 스캔 시각의 odom 자세로 옮김). 예전엔 멈췄을 때만 고쳐 긴 주행(0.8 m/s, 바퀴 미끄러짐 2~3 %)에서
+        # 25 cm 까지 틀어졌다 (검증 시험). 다만 한 장 스캔(0.1 s) 동안 많이 움직이면 점이 번지므로 느릴 때만
+        dt_ = max(1e-3, self.now() - st)
+        if math.hypot(o_now[0] - o_then[0], o_now[1] - o_then[1]) / dt_ > 0.35 or abs(C.wrap(o_now[2] - o_then[2])) / dt_ > 0.6:
+            return
         r = self.scan_odom(m)
         if r is None:
             return
@@ -597,13 +600,23 @@ class FurnitureLocalizer(Node):
                     100 * math.hypot(Ti[0] - T[0], Ti[1] - T[1]), math.degrees(C.wrap(Ti[2] - T[2]))))
                 self._set(reanchor=[round(Ti[0] - T[0], 4), round(Ti[1] - T[1], 4), round(math.degrees(C.wrap(Ti[2] - T[2])), 2)])
                 return
-            if math.hypot(Ti[0] - T[0], Ti[1] - T[1]) < 0.12 and abs(C.wrap(Ti[2] - T[2])) < math.radians(8):
-                Ts.append(Ti)
-                self.track['disagree'][n] = 0
-            else:
-                self.track['disagree'][n] = self.track['disagree'].get(n, 0) + 1     # 옮겨진 가구로 보고 뺌
+            Ts.append((n, Ti))
         if not Ts:
             return
+        # 맞춘 가구가 둘 이상이면 서로 맞는(6 cm·3도) 가장 큰 무리만 (옮겨진 가구가 위치를 끌고 가지 않게). 하나면 그것
+        # (가구 맞추기 자체가 예측 자리 25 cm 안에서만 찾으므로 그 밖으로 끌려가지 않는다)
+        group = []
+        for n_, Ti_ in Ts:
+            g_ = [(m_, Tj) for m_, Tj in Ts if math.hypot(Tj[0] - Ti_[0], Tj[1] - Ti_[1]) < 0.06 and abs(C.wrap(Tj[2] - Ti_[2])) < math.radians(3)]
+            if len(g_) > len(group):
+                group = g_
+        if len(Ts) >= 2 and len(group) < 2:
+            for n_, _ in Ts:
+                self.track['disagree'][n_] = self.track['disagree'].get(n_, 0) + 1
+            return                        # 서로 안 맞음 -> 어느 것이 옮겨졌는지 모름 -> 이번엔 안 고침
+        for n_, _ in Ts:
+            self.track['disagree'][n_] = 0 if any(n_ == m_ for m_, _ in group) else self.track['disagree'].get(n_, 0) + 1
+        Ts = [Tj for _, Tj in group]
         th = math.atan2(sum(math.sin(t[2]) for t in Ts), sum(math.cos(t[2]) for t in Ts))
         Tm = (float(np.mean([t[0] for t in Ts])), float(np.mean([t[1] for t in Ts])), th)
         g = float(self.p('track_gain'))
