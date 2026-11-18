@@ -1297,6 +1297,24 @@ def top_shot(path):
     log('top-down capture: %s' % path)
 
 
+WAIT_ORDER = os.environ.get('SCEN_WAIT_ORDER') == '1'
+
+
+def restock():
+    """다음 주문 전: 물건을 모두 처음 자리로 (식기함 다시 채우기), 결과 기록 비우기."""
+    if HELD[0]:
+        detach()
+    for key, o in OBJ.items():
+        o['tr'].setSFVec3f(o['p0'])
+        o['rot'].setSFRotation(o['r0'])
+        o['node'].resetPhysics()
+    for lst in (RESULT, PICKSTAT, FINAL_TASKS, DROPPED_IDX, ALIGN_LOG, STOPS):
+        del lst[:]
+    PHASES.clear()
+    SUMMARY[0] = ''
+    ABORT[0] = None
+
+
 def main():
     # ROS 쪽 준비 (컨트롤러가 켜질 때까지)
     t0 = time.time()
@@ -1337,6 +1355,13 @@ def main():
         spin_some()
         obj_step()
         view_step()
+        if done and WAIT_ORDER and len(ORDER_MSG) > 1:          # 앞 주문이 중간에 멈췄어도 다음 주문은 받는다 (restock 이 멈춤 상태를 지움)
+            # 11/18 (5) 다음 주문: 식기함을 다시 채우고(쓴 물건을 처음 자리로 = 사람이 채운 것으로 봄) 위치 찾기 없이 이어서
+            ORDER_MSG.pop(0)
+            log('다음 주문 받음: "%s" -> 식기함 다시 채움 (시뮬 감독이 쓴 물건을 처음 자리로)' % ORDER_MSG[0])
+            restock()
+            task = setting_task()
+            done = False
         if not done:
             try:
                 next(task)
@@ -1349,8 +1374,11 @@ def main():
                     while not sup.movieIsReady() and time.time() - t1 < 600:
                         sup.step(DT)
                     log('movie ready: %s (failed=%s)' % (movie, sup.movieFailed()))
-                if os.environ.get('SCEN_EXIT_AT_END') == '1':
+                if os.environ.get('SCEN_EXIT_AT_END') == '1' and not WAIT_ORDER:
                     break
+                if WAIT_ORDER:
+                    log('다음 주문 기다리는 중 (/ts/order). 끝내려면 Webots 창을 닫거나 Ctrl+C')
+                    label('waiting for next order (/ts/order)')
 
 
 main()
