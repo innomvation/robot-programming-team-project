@@ -473,14 +473,19 @@ def plan_pick(item, k, pose):
     side = 1 if to_base(tgt, pose)[1] > 0 else -1
     o, c = GRIP[item]
     if item in ('plate', 'cup'):
-        lift_z = tgt[2] + (0.06 if item == 'plate' else 0.05)
+        # 컵: 옆 컵(윗면 0.252 m) 위를 지나 carry 로 돌므로 든 컵 아래 끝이 그보다 높게 12 cm 든다. 5 cm 만 들면 돌면서
+        # 옆 컵에 걸려 손에서 빠졌다 (11/19 시험: 식기함을 떠나 2 s 만에 '빠짐'). 닿게 손 기울기를 조금(최대 10도) 바꿈
+        lift_z = tgt[2] + (0.06 if item == 'plate' else 0.12)
         up = None
-        for dz in (lift_z - tgt[2], 0.04, 0.03):
-            try:
-                up = _line(pose, tgt, tgt[2], tgt, tgt[2] + dz, pg, q5g)
+        for dz in ((lift_z - tgt[2], 0.04, 0.03) if item == 'plate' else (0.12, 0.10, 0.08, 0.05)):
+            for pd_ in ((0,) if item == 'plate' else (0, -5, 5, -10)):
+                try:
+                    up = _line(pose, tgt, tgt[2], tgt, tgt[2] + dz, pg + math.radians(pd_), q5g)
+                    break
+                except ValueError:
+                    continue
+            if up is not None:
                 break
-            except ValueError:
-                continue
         if up is None:
             raise ValueError('%s %d lift' % (item, k + 1))
         carry = _carry_q(pose, side, 0.33 if item == 'plate' else 0.36, pg, q5g)
