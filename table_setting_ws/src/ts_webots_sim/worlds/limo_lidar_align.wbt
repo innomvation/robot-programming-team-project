@@ -1,0 +1,126 @@
+#VRML_SIM R2025a utf8
+# 라이다 평행 주차 시험 월드 (2026-11-17, ts_navigation/scripts/lidar_align.py).
+# LIMO 가르친 자리 = 원점 (0, 0, 0°). 식기함은 LIMO 오른쪽(-y), 긴 변이 LIMO 진행 방향(x)과 나란하다.
+# 실물 측정(11-17): 판 60x40 cm, 높이 16 cm, 다리 = 종이컵 4개(라이다 높이 0.111 m 에서 점 묶음으로 보임, 판은 안 보임).
+#   다리 간격: 짧은 변 방향 0.25 m, 긴 변 방향 0.43 m. 가르친 자리에서 앞쪽 다리 2개 = base_link (0.238, -0.185), (0.238, -0.435)
+#   (실측 평균 (0.248, -0.185), (0.228, -0.428) 의 가운데). 판 가장자리: 가까운 긴 변은 다리 줄에서 5 cm (실측 3~7 cm),
+#   먼 긴 변 10 cm, 짧은 변 8.5 cm (가정). LIMO 오른쪽 면(y -0.11)과 판 가장자리(y -0.135) 간격 2.5 cm.
+# 식탁 = 1인 자리 40x30 cm 두 개 = 80x30 cm 판, 높이 16 cm, 종이컵 다리 4개 (다리 간격 0.64 x 0.18, 가정).
+#   식탁 자리 가르친 자리: seat1 (1.25, 0, 0°), seat2 (1.65, 0, 0°).
+# 벽: 식기함·식탁 뒤 y -0.70 (실물은 식기함이 벽 가까이. 다리 찾기가 벽을 다리로 착각하지 않는지 보려고).
+# DEF LIMO 와 align_probe(슈퍼바이저)는 시험 스크립트(check_lidar_align.sh)가 LIMO 를 옮기고 참 위치를 읽는 데 쓴다.
+EXTERNPROTO "../protos/LimoOmx.proto"
+EXTERNPROTO "../protos/OmxFArm.proto"
+WorldInfo {
+  basicTimeStep 10
+  contactProperties [
+    ContactProperties {
+      material1 "wheel"
+      material2 "default"
+      coulombFriction 1.0
+      forceDependentSlip 0.01
+      bounce 0
+    }
+  ]
+}
+Viewpoint {
+  orientation 0.3 0.3 -0.9 1.6
+  position 0.6 1.6 1.6
+}
+Background { skyColor [0.4 0.6 0.8] }
+DirectionalLight { direction -0.5 -0.5 -1 }
+Solid {
+  children [ Shape { geometry Plane { size 6 6 } } ]
+  name "floor"
+  boundingObject Plane { size 6 6 }
+}
+DEF LIMO LimoOmx {
+  translation 0 0 0.145
+  name "LIMO"
+  controller "<extern>"
+  armSlot [ OmxFArm { } ]
+}
+# ---- 식기함: 판 + 종이컵 다리 4개 (컵은 반지름 3.5 cm 원기둥으로 단순화)
+DEF HOLDER Solid {
+  translation 0 0 0
+  children [
+    Pose {
+      translation 0.023 -0.335 0.155
+      children [ Shape { appearance PBRAppearance { baseColor 0.05 0.05 0.05 roughness 1 metalness 0 } geometry Box { size 0.60 0.40 0.01 } } ]
+    }
+    DEF CUPLEG Pose {
+      translation 0.238 -0.185 0.075
+      children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.035 height 0.15 } } ]
+    }
+    Pose {
+      translation 0.238 -0.435 0.075
+      children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.035 height 0.15 } } ]
+    }
+    Pose {
+      translation -0.192 -0.185 0.075
+      children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.035 height 0.15 } } ]
+    }
+    Pose {
+      translation -0.192 -0.435 0.075
+      children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.035 height 0.15 } } ]
+    }
+  ]
+  name "holder"
+  boundingObject Group {
+    children [
+      Pose { translation 0.023 -0.335 0.155 children [ Box { size 0.60 0.40 0.01 } ] }
+      Pose { translation 0.238 -0.185 0.075 children [ Cylinder { radius 0.035 height 0.15 } ] }
+      Pose { translation 0.238 -0.435 0.075 children [ Cylinder { radius 0.035 height 0.15 } ] }
+      Pose { translation -0.192 -0.185 0.075 children [ Cylinder { radius 0.035 height 0.15 } ] }
+      Pose { translation -0.192 -0.435 0.075 children [ Cylinder { radius 0.035 height 0.15 } ] }
+    ]
+  }
+}
+# ---- 식탁: 80x30 cm 판 (1인 자리 40x30 두 개) + 종이컵 다리 4개, 중심 (1.75, -0.285)
+DEF TABLE Solid {
+  translation 1.75 -0.285 0
+  children [
+    Pose {
+      translation 0 0 0.155
+      children [ Shape { appearance PBRAppearance { baseColor 0.55 0.35 0.2 roughness 1 metalness 0 } geometry Box { size 0.80 0.30 0.01 } } ]
+    }
+    Pose {
+      translation 0.32 0.09 0.075
+      children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.035 height 0.15 } } ]
+    }
+    Pose {
+      translation 0.32 -0.09 0.075
+      children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.035 height 0.15 } } ]
+    }
+    Pose {
+      translation -0.32 0.09 0.075
+      children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.035 height 0.15 } } ]
+    }
+    Pose {
+      translation -0.32 -0.09 0.075
+      children [ Shape { appearance PBRAppearance { baseColor 0.95 0.95 0.95 roughness 1 metalness 0 } geometry Cylinder { radius 0.035 height 0.15 } } ]
+    }
+  ]
+  name "table"
+  boundingObject Group {
+    children [
+      Pose { translation 0 0 0.155 children [ Box { size 0.80 0.30 0.01 } ] }
+      Pose { translation 0.32 0.09 0.075 children [ Cylinder { radius 0.035 height 0.15 } ] }
+      Pose { translation 0.32 -0.09 0.075 children [ Cylinder { radius 0.035 height 0.15 } ] }
+      Pose { translation -0.32 0.09 0.075 children [ Cylinder { radius 0.035 height 0.15 } ] }
+      Pose { translation -0.32 -0.09 0.075 children [ Cylinder { radius 0.035 height 0.15 } ] }
+    ]
+  }
+}
+# ---- 벽 (식기함·식탁 뒤)
+Solid {
+  translation 0.9 -0.71 0.2
+  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.8 0.75 roughness 1 metalness 0 } geometry Box { size 4.0 0.02 0.4 } } ]
+  name "wall"
+  boundingObject Box { size 4.0 0.02 0.4 }
+}
+Robot {
+  name "align_probe"
+  supervisor TRUE
+  controller "<extern>"  # check_lidar_align.sh 가 webots-controller 로 align_probe.py 를 띄운다 (LIMO 옮기기·참 위치)
+}

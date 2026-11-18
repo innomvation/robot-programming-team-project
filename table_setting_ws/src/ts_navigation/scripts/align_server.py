@@ -13,7 +13,7 @@
 """
 import threading
 
-from align_station import fmt_result, make_cmd_pub, run_align, stop_robot, _odom_sub
+from align_station import fmt_result, make_cmd_pub, plugins, run_align, stop_robot, _odom_sub
 
 
 def cmd_serve(cfg, args, aa):
@@ -24,7 +24,7 @@ def cmd_serve(cfg, args, aa):
     from ts_interfaces.action import AlignToStation
 
     rclpy.init()
-    node = rclpy.create_node('aruco_align_server')
+    node = rclpy.create_node('%s_server' % getattr(aa, 'NODE_PREFIX', 'aruco_align'))
     send = make_cmd_pub(node, cfg, args.dry_run)
     odom = _odom_sub(node, cfg)
     feed = aa.StatusFeed(cfg, None)
@@ -47,7 +47,7 @@ def cmd_serve(cfg, args, aa):
                 fb.state = s
                 gh.publish_feedback(fb)
             r = run_align(cfg, feed, station, send, lambda: gh.is_cancel_requested, on_state,
-                          log=lambda s: log.info(s))
+                          log=lambda s: log.info(s), **plugins(aa))
             res = AlignToStation.Result()
             res.success = bool(r.get('success'))
             de, ae = r['distance_error_m'], r['angle_error_deg']

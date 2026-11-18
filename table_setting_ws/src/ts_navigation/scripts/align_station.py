@@ -51,6 +51,7 @@ class AlignController:
 
     tick(meas, now) 를 control_hz 로 부르면 (v, w, 끝) 을 돌려준다. 끝은 None(진행 중) 또는 결과 dict.
     """
+    WHAT = '마커'    # 안 보일 때 메시지에 쓰는 이름
 
     def __init__(self, cfg, now):
         self.c = cfg
@@ -158,15 +159,19 @@ class AlignController:
             return self._fail('시간 초과 %.0f s' % c['time_limit_s'])
         if self.last_vis_t is None:
             if now - self.t0 > max(1.5, 3 * c['lost_timeout_s']):
-                return self._fail('마커가 안 보임')
+                return self._fail('%s가 안 보임' % self.WHAT)
             self.cmd = (0.0, 0.0)
             return 0.0, 0.0, None
         if now - self.last_vis_t > c['lost_timeout_s']:
-            return self._fail('마커를 %.1f s 넘게 놓침' % c['lost_timeout_s'])
+            return self._fail('%s를 %.1f s 넘게 놓침' % (self.WHAT, c['lost_timeout_s']))
         if not self._within_limits(self.odo):
             return self._fail('움직인 양이 제한을 넘음 (앞뒤 %.1f cm, 좌우 %.1f cm, 회전 %.1f°)' % (
                 self.odo[0] * 100, self.odo[1] * 100, math.degrees(self.odo[2])))
+        return self._step(meas, fresh, now)
 
+    def _step(self, meas, fresh, now):
+        """상태별 동작 (안전 검사를 지난 뒤). 측정 방식이 다르면 (라이다) 이것과 _result 만 바꾼다."""
+        c = self.c
         m = self.last
         tol = c['tol_xy_m']
         v = w = 0.0
@@ -293,8 +298,12 @@ def stop_robot(send, odom_state=None, hold_s=0.3):
         time.sleep(0.05)
 
 
-def run_align(cfg, feed, station, send, should_cancel=lambda: False, on_state=None, log=print):
-    """맞추기 한 번. 결과 dict (취소면 'canceled': True). 끝에는 반드시 0 속도."""
+def run_align(cfg, feed, station, send, should_cancel=lambda: False, on_state=None, log=print,
+              extract_fn=None, ctl_cls=None):
+    """맞추기 한 번. 결과 dict (취소면 'canceled': True). 끝에는 반드시 0 속도.
+    extract_fn / ctl_cls: 측정 방식별 (기본 ArUco = extract / AlignController, 라이다 = lidar_align 의 것)."""
+    extract_fn = extract_fn or extract
+    ctl_cls = ctl_cls or AlignController
     feed.select(station)
     ctl = None
     period = 1.0 / float(cfg['control_hz'])
@@ -307,7 +316,7 @@ def run_align(cfg, feed, station, send, should_cancel=lambda: False, on_state=No
             if should_cancel():
                 out = {'canceled': True, 'success': False, 'message': '취소됨'}
                 break
-            meas = extract(feed.get(), station)
+            meas = extract_fn(feed.get(), station)
             if ctl is None:
                 if meas is None:
                     if now - t_sel > 3.0:
@@ -315,14 +324,14 @@ def run_align(cfg, feed, station, send, should_cancel=lambda: False, on_state=No
                         break
                     time.sleep(0.05)
                     continue
-                ctl = AlignController(cfg, now)
+                ctl = ctl_cls(cfg, now)
             v, w, res = ctl.tick(meas, now)
             send(v, w)
             if ctl.state != last_state:
                 last_state = ctl.state
                 if on_state:
                     on_state(ctl.state)
-                log('[align] %s 단계: %s %s' % (station, ctl.state, ctl.note if ctl.state == 'side' else ''))
+                log('[align] %s 단계: %s %s' % (station, ctl.state, ctl.note if ctl.state in ('side', 'plan') else ''))
             if res is not None:
                 out = res
                 break
@@ -357,6 +366,11 @@ def fmt_result(r):
         r.get('odo', [0, 0, 0])[0] * 100, r.get('odo', [0, 0, 0])[1] * 100, math.degrees(r.get('odo', [0, 0, 0])[2])))
 
 
+def plugins(aa):
+    """측정 모듈(aa)이 자기 측정값 읽기·제어기를 내놓으면 그것을 쓴다 (lidar_align). 없으면 ArUco 기본."""
+    return {'extract_fn': getattr(aa, 'align_extract', None), 'ctl_cls': getattr(aa, 'AlignControllerCls', None)}
+
+
 def cmd_align(cfg, args, aa):
     import rclpy
     if not args.dry_run and cfg['_profile'] == 'real' and not args.yes:
@@ -365,7 +379,7 @@ def cmd_align(cfg, args, aa):
             print('취소함')
             return 1
     rclpy.init()
-    node = rclpy.create_node('aruco_align_cli')
+    node = rclpy.create_node('%s_cli' % getattr(aa, 'NODE_PREFIX', 'aruco_align'))
     send = make_cmd_pub(node, cfg, args.dry_run)
     odom = _odom_sub(node, cfg)
     from rclpy.executors import SingleThreadedExecutor
@@ -381,7 +395,7 @@ def cmd_align(cfg, args, aa):
     feed = aa.StatusFeed(cfg, args.station)
     stop = {'flag': False}
     try:
-        r = run_align(cfg, feed, args.station, send, lambda: stop['flag'])
+        r = run_align(cfg, feed, args.station, send, lambda: stop['flag'], **plugins(aa))
     except KeyboardInterrupt:
         stop_robot(send, odom)
         r = {'canceled': True, 'success': False, 'message': 'Ctrl+C', 'distance_error_m': float('nan'),
