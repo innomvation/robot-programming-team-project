@@ -42,7 +42,74 @@ def parse(d):
     r['watch'] = re.search(r'SEMMAP carry watch (.*)', t).group(1) if 'SEMMAP carry watch' in t else '[]'
     r['drops'] = re.findall(r"운반 중 떨어뜨림 \((.*?)\)", t)
     r['edge'] = re.search(r'SEMMAP edge src (.*)', t).group(1).strip() if 'SEMMAP edge src' in t else ''
+    m = re.search(r'LOC  위치 추정(?:\(AMCL\))? 오차 정답 대비: 평균 ([\d.]+) cm, 최대 ([\d.]+) cm', t)
+    r['loc_err'] = (float(m.group(1)), float(m.group(2))) if m else None
+    m = re.search(r'SEMMAP locmatch (.*) truth_moved (.*)', t)
+    r['locmatch'], r['truth_moved'] = None, None
+    if m:
+        import json
+        try:
+            r['locmatch'] = json.loads(m.group(1))
+            r['truth_moved'] = json.loads(m.group(2))
+        except ValueError:
+            pass
+    m = re.search(r'SEMMAP locstate (.*)', t)
+    r['locstate'] = {}
+    if m:
+        import json
+        try:
+            r['locstate'] = json.loads(m.group(1))
+        except ValueError:
+            pass
     return r
+
+
+def moved_ok(r):
+    """가구 기준 위치 찾기가 옮겨진 가구를 맞혔나: 하나만 옮긴 시험에서 (믿은 무리 = 안 옮긴 것) 판정이 정답과 같으면 True. 모르면 None."""
+    lm, tm = r.get('locmatch'), r.get('truth_moved')
+    if not lm or tm is None or lm.get('relative') or len(tm) != 1:
+        return None
+    ver = set(lm.get('verified') or [])
+    if tm[0] not in ver:          # 옮긴 것을 이번 맞추기에서 못 봄 -> 판정할 수 없음 (빼고 셈)
+        return None
+    return set(lm.get('moved') or []) == {tm[0]}
+
+
+def compact(label, runs):
+    N = len(runs)
+    f = lambda k: '%d/%d' % (k, N)
+    le = [r['loc_err'][0] for r in runs if r['loc_err']]
+    mo = [moved_ok(r) for r in runs]
+    mo = [x for x in mo if x is not None]
+    ph = np.array([(a, b) for r in runs for (w, n, a, b, c) in r['parks'] if n == 'holder'])
+    pt = np.array([(a, b) for r in runs for (w, n, a, b, c) in r['parks'] if n.startswith('table')])
+    ok3 = lambda p: '%d/%d' % (int(np.sum((p[:, 0] <= 3) & (p[:, 1] <= 2))), len(p)) if len(p) else '-'
+    items = {}
+    for r in runs:
+        for it, e, on, ok in r['truth']:
+            items.setdefault(it, []).append(ok == 'PASS')
+    tl = [r['t_end'] for r in runs if r['t_end']]
+    trk = sum((r['locstate'].get('track_lines') or {}).get('n_fix', 0) for r in runs)
+    return '| %s | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |' % (
+        label, N, f(sum(r['loc_ok'] for r in runs)), f(sum(found(r, 'holder') for r in runs)), f(sum(found(r, 'table1') for r in runs)),
+        ('%d/%d' % (sum(mo), len(mo))) if mo else '-', ('%.1f / %.1f' % (np.median(le), max(le))) if le else '-',
+        ok3(ph), ok3(pt), f(sum(r['n_ok'] == 4 for r in runs)),
+        ', '.join('%s %d' % (k[:4], sum(v)) for k, v in items.items()), ('%.0f' % np.median(tl)) if tl else '-', trk or '-')
+
+
+def compare(args):
+    print('| 조건 | 시험 | 위치 찾기 | 식기함 찾기 | 식탁 찾기 | 옮긴 가구 맞힘 | 위치 오차 중앙/최대 (cm) | 식기함 주차 3cm·2도 | 식탁 주차 3cm·2도 | 1명 성공 | 물건별 성공 | 시간 중앙 (s) | 트랙 선 고침 |')
+    print('|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+    for a in args:
+        label, _, root = a.partition('=')
+        runs = []
+        for rt in root.split(','):
+            for d in sorted(glob.glob(os.path.join(rt, '[0-9]*')), key=lambda x: int(os.path.basename(x))):
+                r = parse(d)
+                if r:
+                    runs.append(r)
+        if runs:
+            print(compact(label, runs))
 
 
 def found(r, n):
@@ -73,6 +140,8 @@ def classify(r):
 
 
 def main():
+    if sys.argv[1:2] == ['--compare']:
+        return compare(sys.argv[2:])
     runs = []
     for root in sys.argv[1:]:
         for d in sorted(glob.glob(os.path.join(root, '[0-9]*')), key=lambda x: int(os.path.basename(x))):

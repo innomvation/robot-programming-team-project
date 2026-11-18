@@ -129,6 +129,72 @@ SKIRT = os.environ.get('SCEN_SKIRT') == '1'   # 식탁 옆면 가림(치마). �
 FINGER_CONTACT = 'coulombFriction 3 bounce 0 softCFM 0.001 softERP 0.4'
 
 
+# 11/18 (5) 리드: 실제 시연장(강의실)에는 벽이 없다 -> SCEN_NOWALLS=1 이면 벽을 빼고 바닥을 넓히고, 강의실 책상·의자(다리만 보임)를
+# 일하는 곳 밖 1.5~4 m 에 무작위로 둔다 (SCEN_CLUTTER_SEED). 지나가는 사람(SCEN_WALKERS 명)은 실행기가 움직인다.
+# 바닥 마찰 SCEN_FLOOR_MU (기본 1.0, 강의실 바닥은 더 미끄러울 수 있어 0.5 도 시험)
+NOWALLS = os.environ.get('SCEN_NOWALLS') == '1'
+FLOOR_SIZE = '12 12' if NOWALLS else '4.6 4.8'
+
+
+def _legs(cx, cy, yaw, sx, sy, r, h, rgb):
+    out = []
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    for a in (-1, 1):
+        for b in (-1, 1):
+            lx, ly = a * (sx / 2 - 0.03), b * (sy / 2 - 0.03)
+            out.append(cyla((cx + c * lx - s_ * ly, cy + s_ * lx + c * ly, h / 2), r, h, app(rgb, 0.5)))
+    return out
+
+
+def classroom():
+    """강의실 책상(0.6 x 0.45, 다리 4개, 윗면 0.72 m)·의자(0.4 x 0.4, 다리 4개, 앉는 면 0.45 m). 일하는 곳(바닥 계획 범위 + 0.25 m) 밖,
+    식탁·식기함(배치 자세)에서 1.8~4.3 m (가구를 ±0.3 m 옮겨도 1.5~4 m)."""
+    import numpy as np
+    rng = np.random.default_rng(int(os.environ.get('SCEN_CLUTTER_SEED', '0') or 0))
+    x0, x1, y0, y1 = L.ROOM
+    furn = [((L.HOLDER_X[0] + L.HOLDER_X[1]) / 2, 0.0)] + [tuple(c[:2]) for c in L.TABLES.values()]
+    kids = []
+    placed = []
+    n_desk = int(os.environ.get('SCEN_CLUTTER_N', '8'))
+    tries = 0
+    while len(placed) < n_desk and tries < 2000:
+        tries += 1
+        x, y = rng.uniform(x0 - 4.0, x1 + 4.0), rng.uniform(y0 - 4.0, y1 + 4.0)
+        if x0 - 0.6 < x < x1 + 0.6 and y0 - 0.6 < y < y1 + 0.6:
+            continue
+        d = min(math.hypot(x - fx, y - fy) for fx, fy in furn)
+        if not (1.8 <= d <= 4.3) or abs(x + 0.6) > 5.5 or abs(y + 1.3) > 5.5:
+            continue
+        if any(math.hypot(x - px, y - py) < 1.0 for px, py in placed):
+            continue
+        placed.append((x, y))
+        yaw = float(rng.choice([0.0, math.pi / 2])) + rng.uniform(-0.2, 0.2)
+        kids += _legs(x, y, yaw, 0.6, 0.45, 0.015, 0.70, (0.55, 0.55, 0.58))
+        kids.append(boxa((x, y, 0.71), (0.6 * abs(math.cos(yaw)) + 0.45 * abs(math.sin(yaw)), 0.6 * abs(math.sin(yaw)) + 0.45 * abs(math.cos(yaw)), 0.02),
+                         app((0.75, 0.62, 0.45), 0.6)))
+        cx_, cy_ = x - 0.45 * math.sin(yaw), y + 0.45 * math.cos(yaw)      # 의자 = 책상 앞 0.45 m
+        kids += _legs(cx_, cy_, yaw, 0.4, 0.4, 0.012, 0.45, (0.3, 0.3, 0.32))
+        kids.append(boxa((cx_, cy_, 0.46), (0.4, 0.4, 0.02), app((0.25, 0.35, 0.6), 0.6)))
+    walkers = []
+    for k in range(int(os.environ.get('SCEN_WALKERS', '0') or 0)):
+        legs_ = ' '.join(cyla((0, dy, 0.42), 0.06, 0.84, app((0.2, 0.22, 0.3), 0.6)) for dy in (-0.1, 0.1))
+        body = boxa((0, 0, 1.15), (0.25, 0.42, 0.62), app((0.7, 0.3, 0.25), 0.6))
+        walkers.append('DEF WALKER%d Solid { translation 0 0 -5 name "walker%d" children [ %s %s ] }' % (k + 1, k + 1, legs_, body))
+    return 'Solid { name "classroom" children [ %s ] }\n%s' % (' '.join(kids), '\n'.join(walkers))
+
+
+def track():
+    """바닥 트랙 (보이기만, 충돌 없음): 흰 판 + 검은 선 3 cm (scripts/localize/track_map.py)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'localize'))
+    import track_map as TM
+    kids = [boxa((TM.CENTER[0], TM.CENTER[1], 0.0005), (TM.SIZE[0], TM.SIZE[1], 0.001), app((0.95, 0.95, 0.95), 0.9))]
+    for x0, y0, x1, y1 in TM.lines():
+        sx = abs(x1 - x0) + TM.LINE_W
+        sy = abs(y1 - y0) + TM.LINE_W
+        kids.append(boxa(((x0 + x1) / 2, (y0 + y1) / 2, 0.0012), (sx, sy, 0.001), app((0.05, 0.05, 0.05), 0.9)))
+    return 'Solid { name "track" children [ %s ] }' % ' '.join(kids)
+
+
 def world():
     I, T, S = L.I, L.T, L.S
     w = []
@@ -138,9 +204,10 @@ EXTERNPROTO "../../protos/LimoOmx.proto"
 EXTERNPROTO "../../protos/OmxFArm.proto"
 WorldInfo {
   info [ "11/18 2인 자리 세팅 시나리오 (물건 4종 x 2자리)" ]
-  basicTimeStep 10
+  basicTimeStep %s
   contactProperties [
     ContactProperties { material1 "wheel" material2 "default" coulombFriction 1.0 forceDependentSlip 0.01 bounce 0 }
+    ContactProperties { material1 "wheel" material2 "floor" coulombFriction %s forceDependentSlip 0.01 bounce 0 }
     ContactProperties { material1 "finger" %s }
   ]
 }
@@ -151,21 +218,31 @@ DEF VIEW Viewpoint {
 %s
 Solid {
   translation -0.6 -1.3 0
-  children [ Shape { appearance %s geometry Plane { size 4.6 4.8 } } ]
+  children [ Shape { appearance %s geometry Plane { size %s } } ]
   name "floor"
-  boundingObject Plane { size 4.6 4.8 }
-}''' % (os.environ.get('SCEN_FINGER_CONTACT', FINGER_CONTACT), RL['lights'] if LOOK else '''Background { skyColor [0.85 0.87 0.9] }
+  contactMaterial "floor"
+  boundingObject Plane { size %s }
+}''' % (os.environ.get('SCEN_DT', '10'), os.environ.get('SCEN_FLOOR_MU', '1.0'), os.environ.get('SCEN_FINGER_CONTACT', FINGER_CONTACT),
+       RL['lights'] if LOOK else '''Background { skyColor [0.85 0.87 0.9] }
 DirectionalLight { direction -0.4 0.3 -1 intensity 1.6 castShadows FALSE }
 DirectionalLight { direction 0.4 -0.6 -1 intensity 0.7 castShadows FALSE }''',
-       look('floor', None, (4.6 / 0.25, 4.8 / 0.25)) if LOOK else 'PBRAppearance { baseColor 0.78 0.76 0.72 roughness 1 metalness 0 }'))
+       look('floor', None, (4.6 / 0.25, 4.8 / 0.25)) if LOOK else 'PBRAppearance { baseColor 0.78 0.76 0.72 roughness 1 metalness 0 }',
+       FLOOR_SIZE, FLOOR_SIZE))
+    if NOWALLS:
+        w.append(classroom())
+    if os.environ.get('SCEN_TRACK') == '1':
+        w.append(track())
     # 벽 (x = WALL_X, 식기함 쪽만)
     wx = L.WALL_X + 0.01
-    w.append('Solid { name "wall" children [ %s ] boundingObject Pose { translation %s -1.3 0.25 children [ Box { size 0.02 4.8 0.5 } ] } }' % (
-        boxa((wx, -1.3, 0.25), (0.02, 4.8, 0.5), look('wall', (0.92, 0.92, 0.9), (4.8 / 0.5, 1))), f(wx)))
+    if not NOWALLS:
+        w.append('Solid { name "wall" children [ %s ] boundingObject Pose { translation %s -1.3 0.25 children [ Box { size 0.02 4.8 0.5 } ] } }' % (
+            boxa((wx, -1.3, 0.25), (0.02, 4.8, 0.5), look('wall', (0.92, 0.92, 0.9), (4.8 / 0.5, 1))), f(wx)))
     # 방 둘레 낮은 벽 (11/18 실물형: 라이다 위치 추정(AMCL)이 볼 것. 실물 식당 벽 위치는 확인 필요). 바닥 끝에 높이 0.3
     for name, c, size in (('wall_w', (L.ROOM_WALLS['x0'] - 0.01, (L.ROOM_WALLS['y0'] + L.ROOM_WALLS['y1']) / 2, 0.15), (0.02, L.ROOM_WALLS['y1'] - L.ROOM_WALLS['y0'], 0.3)),
                           ('wall_s', ((L.ROOM_WALLS['x0'] + L.WALL_X) / 2, L.ROOM_WALLS['y0'] - 0.01, 0.15), (L.WALL_X - L.ROOM_WALLS['x0'], 0.02, 0.3)),
                           ('wall_n', ((L.ROOM_WALLS['x0'] + L.WALL_X) / 2, L.ROOM_WALLS['y1'] + 0.01, 0.15), (L.WALL_X - L.ROOM_WALLS['x0'], 0.02, 0.3))):
+        if NOWALLS:
+            continue
         w.append('Solid { name "%s" children [ %s ] boundingObject Pose { translation %s %s %s children [ Box { size %s %s %s } ] } }' % (
             name, boxa(c, size, look('wall', (0.92, 0.92, 0.9), (max(size[0], size[1]) / 0.5, 0.6))), f(c[0]), f(c[1]), f(c[2]), f(size[0]), f(size[1]), f(size[2])))
     # 식기함: 검정 판 + 종이컵 다리 4개 (다리 높이 = 윗면 - 판 두께)

@@ -55,6 +55,12 @@ def nodes(S):
     if os.environ.get('SEMMAP_PARTICLES'):
         amcl_over['max_particles'] = int(os.environ['SEMMAP_PARTICLES'])
     backend = os.environ.get('SEMMAP_BACKEND', 'amcl')   # amcl (기본) | slam_map (slam_toolbox 지도 만들기) | slam_loc (slam_toolbox 위치 추정 모드, 비교용)
+    if backend == 'furniture':
+        # 11/18 (5) 벽 없는 시연장: AMCL·벽 지도 없이 가구(치마 직사각형) 기준 위치 찾기·고치기 (scripts/localize/furniture_localizer.py)
+        out.append(Node(executable='python3', arguments=[os.path.join(S, 'scripts', 'localize', 'furniture_localizer.py')],
+                        name='furniture_localizer', output='screen', parameters=[st]))
+        out += _rest(S, cfg, '', st, localizer=False)
+        return out
     if backend.startswith('slam'):
         out.append(slam_node(S, backend))
         # Jazzy slam_toolbox 는 lifecycle 노드 -> 켜 줘야 함 (bond 없음)
@@ -94,12 +100,13 @@ def slam_node(S, backend):
     return Node(package='slam_toolbox', executable=exe, name='slam_toolbox', output='screen', parameters=[base, p])
 
 
-def _rest(S, cfg, walls, st):
+def _rest(S, cfg, walls, st, localizer=True):
     out = []
-    out.append(Node(executable='python3', arguments=[os.path.join(S, 'scripts', 'localize', 'global_localizer.py')],
-                    name='global_localizer', output='screen',
-                    parameters=[st, {'map_yaml': walls, 'autostart': os.environ.get('SEMMAP_LOC_AUTOSTART', ''),
-                                     'spin_deg': float(os.environ.get('SEMMAP_SPIN_DEG', '360'))}]))
+    if localizer:
+        out.append(Node(executable='python3', arguments=[os.path.join(S, 'scripts', 'localize', 'global_localizer.py')],
+                        name='global_localizer', output='screen',
+                        parameters=[st, {'map_yaml': walls, 'autostart': os.environ.get('SEMMAP_LOC_AUTOSTART', ''),
+                                         'spin_deg': float(os.environ.get('SEMMAP_SPIN_DEG', '360'))}]))
     save = os.environ.get('SEMMAP_SAVE', '/tmp/ts_semmap_objects_%s.yaml' % os.environ.get('ROS_DOMAIN_ID', '0'))
     if os.environ.get('SEMMAP_KEEP_SAVE') != '1' and os.path.exists(save):
         os.remove(save)

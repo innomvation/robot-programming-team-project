@@ -179,13 +179,14 @@ def _rect_dist(a, b):
     return best
 
 
-def random_moves(rng, dpos=0.3, dyaw=20.0, gap=0.55, wall_gap=0.03, room_gap=0.45):
+def random_moves(rng, dpos=0.3, dyaw=20.0, gap=0.55, wall_gap=0.03, room_gap=0.45, only=None):
     """무작위 시험 배치 (11/18 (3) 리드: 식탁·식기함 ±0.3 m, ±20도). 식탁 1·2 와 식기함을 함께 옮긴다.
     조건: 물체 사이 gap(LIMO 가 지나갈 틈) 이상, 식기함은 벽(앞)과 wall_gap 이상, 나머지 방 벽과 room_gap 이상.
     식기함의 LIMO 서는 자리(두 긴 변 옆)가 벽 안에 있어야 함."""
     names = list(NOMINAL)
     for _ in range(2000):
-        mv = {n: (float(rng.uniform(-dpos, dpos)), float(rng.uniform(-dpos, dpos)), float(rng.uniform(-dyaw, dyaw))) for n in names}
+        mv = {n: (float(rng.uniform(-dpos, dpos)), float(rng.uniform(-dpos, dpos)), float(rng.uniform(-dyaw, dyaw))) if only in (None, n)
+              else (0.0, 0.0, 0.0) for n in names}
         rects = {}
         for n in names:
             size = (L.H['size_x'], L.H['size_y']) if n == 'holder' else (L.T['size_x'], L.T['size_y'])
@@ -202,5 +203,5 @@ def random_moves(rng, dpos=0.3, dyaw=20.0, gap=0.55, wall_gap=0.03, room_gap=0.4
                     y0 < L.ROOM_WALLS['y0'] + room_gap or y1 > L.ROOM_WALLS['y1'] - room_gap:
                 ok = False
         if ok:
-            return mv
+            return mv if only is None else {only: mv[only]}
     raise RuntimeError('배치 못 찾음')

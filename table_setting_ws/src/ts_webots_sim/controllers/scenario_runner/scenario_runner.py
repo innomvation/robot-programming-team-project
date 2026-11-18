@@ -156,9 +156,10 @@ def est_pose():
     except Exception:
         pass
     EST['t'] = t
-    if EST['pose'] is not None:
+    if EST['pose'] is not None and (not SEMMAP or SMH.ST.get('t_loc') is not None):    # 위치를 찾은 뒤부터
         g = gt_pose()
-        e = math.hypot(g[0] - EST['pose'][0], g[1] - EST['pose'][1])
+        ep = SMH.to_truth_frame(EST['pose']) if SEMMAP else EST['pose']      # 벽 없음(가구 기준): 식기함 기준 상대 오차
+        e = math.hypot(g[0] - ep[0], g[1] - ep[1])
         EST['max_err'] = max(EST['max_err'], e)
         EST['n'] += 1
         EST['sum_err'] += e
@@ -210,7 +211,57 @@ for item, d in DEFS.items():
 HELD = [None]
 
 
+# 11/18 (5) 벽 없는 강의실 월드: 지나가는 사람 (gen_scenario_world SCEN_WALKERS). 정해진 길을 0.5 m/s 로 오가고, LIMO 0.8 m 안이면 멈춰 비켜 준다
+WALK_PATHS = [((-2.45, 0.7), (-2.45, -3.3)), ((1.35, 0.9), (1.35, -3.4)), ((-2.6, 1.4), (0.9, 1.4)), ((-2.6, -4.0), (0.9, -4.0))]
+WALKERS = []
+for _k in range(8):
+    _n = sup.getFromDef('WALKER%d' % (_k + 1))
+    if _n is None:
+        break
+    WALKERS.append({'node': _n, 'path': WALK_PATHS[_k % len(WALK_PATHS)], 's': (0.37 * (_k + 1)) % 1.0, 'dir': 1})
+
+
+def walkers_step():
+    if not WALKERS:
+        return
+    lp = limo.getPosition()
+    for w_ in WALKERS:
+        a, b = w_['path']
+        L_ = math.dist(a, b)
+        x = a[0] + (b[0] - a[0]) * w_['s']
+        y = a[1] + (b[1] - a[1]) * w_['s']
+        if math.hypot(x - lp[0], y - lp[1]) > 0.8:
+            w_['s'] += w_['dir'] * 0.5 * DT / 1000.0 / L_
+            if w_['s'] > 1.0 or w_['s'] < 0.0:
+                w_['dir'] *= -1
+                w_['s'] = min(1.0, max(0.0, w_['s']))
+        yaw = math.atan2((b[1] - a[1]) * w_['dir'], (b[0] - a[0]) * w_['dir'])
+        w_['node'].getField('translation').setSFVec3f([x, y, 0.0])
+        w_['node'].getField('rotation').setSFRotation([0, 0, 1, yaw])
+
+
+_TILT_T = [-1.0]
+
+
+def gt_w():
+    try:
+        return limo.getVelocity()[5]
+    except Exception:
+        return float('nan')
+
+
 def obj_step():
+    walkers_step()
+    if os.environ.get('SCEN_GRASP_DBG') == '1' and REAL:
+        h_ = HELD[0]
+        carrying = h_ is not None and h_[0] in ('spoon', 'chopsticks')
+        if sup.getTime() - _TILT_T[0] >= (0.25 if carrying else 2.0):
+            _TILT_T[0] = sup.getTime()
+            if carrying:
+                log('  [쥔 수저] %s, 그리퍼 %.3f, 팔 %s, LIMO w %.2f' % (grasp_rel(h_), JS.get('gripper_joint_1', 0.0),
+                    ' '.join('%.2f' % JS.get('joint%d' % i, 0.0) for i in range(1, 5)), gt_w()))
+            else:
+                log('  [수저 기울기] %s' % stick_tilts())
     for key, o in OBJ.items():
         if o['pinned']:
             o['tr'].setSFVec3f(o['p0'])
@@ -1219,7 +1270,7 @@ def judge(tasks, T_SET=0.0, T_HOME=None):
         for a_ in ALIGN_LOG:
             lines.append('ALIGN %s: 라이다 맞추기 %d번째에 %s (%.1f s)' % (a_[0], a_[1], a_[3], a_[2]))
     if REAL and EST['n']:
-        lines.append('LOC  위치 추정(AMCL) 오차 정답 대비: 평균 %.1f cm, 최대 %.1f cm (%d 스텝)' % (
+        lines.append('LOC  위치 추정 오차 정답 대비: 평균 %.1f cm, 최대 %.1f cm (%d 스텝)' % (
             100 * EST['sum_err'] / EST['n'], 100 * EST['max_err'], EST['n']))
     if ABORT[0]:
         lines.append('STOPPED: %s' % ABORT[0])

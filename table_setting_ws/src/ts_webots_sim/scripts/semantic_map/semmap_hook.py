@@ -39,7 +39,12 @@ def setup_world(sup):
     moves = SS.parse_moves(os.environ.get('SEMMAP_MOVES', ''))
     if os.environ.get('SEMMAP_RANDOM'):     # 무작위 시험 (11/18 (3)): 식탁 1·2, 식기함을 ±0.3 m·±20도 (지나갈 틈·벽 확인)
         import numpy as np
-        moves = SS.random_moves(np.random.default_rng(int(os.environ['SEMMAP_RANDOM'])))
+        rng_ = np.random.default_rng(int(os.environ['SEMMAP_RANDOM']))
+        only = None
+        if os.environ.get('SEMMAP_RANDOM_ONE') == '1':
+            # 11/18 (5) 리드: 가구 하나가 옮겨지면 다른 가구와의 상대 배치로 어느 것이 옮겨졌는지 판단 -> 무작위로 하나만 옮김
+            only = sorted(NOMINAL)[int(rng_.integers(len(NOMINAL)))]
+        moves = SS.random_moves(rng_, only=only)
     if moves:
         SS.Mover(sup).move(moves)
     st = os.environ.get('SEMMAP_START', '')
@@ -370,8 +375,9 @@ def startup(sup, cmd, limo_pose, log, wait):
             break
         yield
     ST['t_loc'] = sup.getTime() - t0
-    log('[물체 지도] 위치 찾기 %s (%.1f s), 자세 %s, 퍼짐 %s, 후보 %s' % (s.get('state'), ST['t_loc'], s.get('pose'), s.get('spread'),
-                                                           (s.get('match') or {}).get('cands')))
+    log('[물체 지도] 위치 찾기 %s (%.1f s), 자세 %s, 퍼짐 %s, 맞춤 %s' % (s.get('state'), ST['t_loc'], s.get('pose'), s.get('spread'),
+                                                           json.dumps(s.get('match'), ensure_ascii=False)))
+    ST['loc_match'] = s.get('match')
     if s.get('state') != 'converged':
         ST['abort'] = '위치 찾기 실패'
         return
@@ -462,6 +468,21 @@ def ensure_seen(name):
         yield from settle(1.0)
 
 
+FURNITURE = os.environ.get('SEMMAP_BACKEND') == 'furniture'
+
+
+def to_truth_frame(pose):
+    """벽 없는 시연장(가구 기준 위치)에서는 지도 원점이 정답 세계와 같다는 보장이 없다 (가구가 다 옮겨지면 식기함 기준 상대 위치만 의미 있음).
+    그래서 오차를 잴 때는 지도 자세를 '지도 식기함 -> 정답 식기함' 변환으로 옮겨 비교한다. 벽 있음(AMCL)은 그대로."""
+    if not FURNITURE:
+        return pose
+    o = ((ST['objects'] or {}).get('objects') or {}).get('holder')
+    if not o:
+        return pose
+    tr = SS.actual_pose('holder', ST.get('moves', {}).get('holder', (0, 0, 0)))
+    return C.apply_delta(C.delta(tuple(o['pose']), tr), tuple(pose))
+
+
 def summary_lines():
     out = []
     objs = (ST['objects'] or {}).get('objects', {})
@@ -470,11 +491,15 @@ def summary_lines():
     for e in (ST['objects'] or {}).get('events', []):
         out.append('SEMMAP event %s' % (e,))
     out.append('SEMMAP localize %.1f s, holder find %s s, table find %s s' % (ST.get('t_loc') or -1, ST.get('t_find'), ST.get('t_find_table')))
+    out.append('SEMMAP locmatch %s truth_moved %s' % (json.dumps(ST.get('loc_match'), ensure_ascii=False),
+                                                     json.dumps(sorted(n for n, v in ST.get('moves', {}).items() if any(abs(x) > 1e-6 for x in v)))))
+    out.append('SEMMAP locstate %s' % json.dumps({k: v for k, v in (ST.get('loc') or {}).items() if k in ('track', 'track_lines')}, ensure_ascii=False))
     for n, o in objs.items():                       # 지도 오차 = 물체 지도 마지막 자세 ↔ 실제(옮긴) 자세
         if n in NOMINAL:
             tr = SS.actual_pose(n, ST.get('moves', {}).get(n, (0, 0, 0)))
+            op = to_truth_frame(o['pose'])
             out.append('SEMMAP maperr %s %.1f cm %.1f deg moved %.1f cm %.1f deg seen %d' % (
-                n, 100 * math.hypot(o['pose'][0] - tr[0], o['pose'][1] - tr[1]), abs(C.wrap_deg(o['pose'][2] - tr[2])),
+                n, 100 * math.hypot(op[0] - tr[0], op[1] - tr[1]), abs(C.wrap_deg(op[2] - tr[2])),
                 100 * math.hypot(tr[0] - NOMINAL[n][0], tr[1] - NOMINAL[n][1]), abs(C.wrap_deg(tr[2] - NOMINAL[n][2])), ST['conf'].get(n, 0)))
     for pk in PARKS:
         out.append('SEMMAP park %s | %s | %.1f cm %.1f deg lat %.1f cm' % pk)

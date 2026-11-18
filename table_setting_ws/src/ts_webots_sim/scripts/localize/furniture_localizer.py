@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""11/18 (5) 가구 기준 위치 찾기 ROS 2 노드 (벽 없는 시연장용, SEMMAP_BACKEND=furniture). AMCL·벽 지도 대신 이 노드가 map->odom 을 낸다.
+
+리드: 실제 시연장(강의실)에는 벽이 없다. 위치는 odom(EKF: 바퀴 + IMU) + 라이다로 본 식기함·식탁 치마 직사각형(변·모서리)을 표지물로 고친다.
+가구 배치(/semantic_map/objects) = 지도. 계산은 furniture_loc.py.
+  - 시작 (/localize/start): 제자리 한 바퀴 돌며 라이다를 odom 좌표로 모음 -> furniture_loc.localize (찾기 -> 후보 -> 지도 가구마다 다시 맞춰 확인).
+    식기함 + 다른 가구 하나 이상이 확인되어야 믿는다 (직사각형·식탁 2개 대칭). 안 되면 가장 트인 쪽으로 0.7 m 가서 다시 (최대 max_attempts).
+  - 그 뒤 (추적): 멈춰 있을 때 0.5 s 마다 가까운 가구(2.5 m 안)를 예측 자세 근처에서 다시 맞춰, 지금 map<-odom 과 12 cm·8도 안으로 맞는 것들로
+    map<-odom 을 반쯤 당겨 고친다. 안 맞는 가구는 옮겨진 것으로 보고 빼고 (물체 지도 노드가 그 가구 자세를 갱신), 몇 번 안 맞았는지 상태에 적는다.
+  - 상태: /localize/state (global_localizer 와 같은 꼴: state, t_start, pose, spread, match ...). 위치를 찾기 전에는 map->odom 을 0 으로 낸다
+    (실행기 준비 확인용). 물체 지도 노드는 need_loc 이면 converged 전에는 재지 않는다.
+"""
+import json
+import math
+import os
+import sys
+import threading
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import TransformStamped, Twist, TwistStamped
+from rclpy.node import Node
+from rclpy.qos import QoSDurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Image, LaserScan
+from std_msgs.msg import String
+import tf2_ros
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, '..', 'semantic_map'))
+import furniture_loc as F  # noqa: E402
+import track_map as TM  # noqa: E402
+import semmap_core as C  # noqa: E402
+import s2r as S2R  # noqa: E402
+
+LATCH = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+
+
+def yaw_of(q):
+    return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+
+class FurnitureLocalizer(Node):
+    def __init__(self):
+        super().__init__('furniture_localizer')
+        P = self.declare_parameter
+        P('cmd_vel_topic', '/diffdrive_controller/cmd_vel')
+        P('cmd_vel_stamped', True)
+        P('spin_speed', 0.6)
+        P('max_attempts', 4)
+        P('base_frame', 'base_link')
+        P('lidar_x', 0.103)
+        P('track_range', 2.5)
+        P('track_gain', 0.5)
+        P('track_aid', os.environ.get('SEMMAP_TRACK_AID', '0') == '1')   # 바닥 트랙 선 보조 (본체 카메라)
+        P('camera_frame', 'camera_color_optical_frame')
+        P('base_height', 0.145)        # base_link 바닥 위 높이 (시뮬, semantic_map_node 와 같음)
+        self.p = lambda n: self.get_parameter(n).value
+        self.tf = tf2_ros.Buffer()
+        self.tfl = tf2_ros.TransformListener(self.tf, self)
+        self.tfb = tf2_ros.TransformBroadcaster(self)
+        Msg = TwistStamped if self.p('cmd_vel_stamped') else Twist
+        self.pub_cmd = self.create_publisher(Msg, self.p('cmd_vel_topic'), 10)
+        self.pub_state = self.create_publisher(String, '/localize/state', LATCH)
+        self.scan = None
+        self.scan_seq = 0
+        self.create_subscription(LaserScan, '/scan', self._on_scan, qos_profile_sensor_data)
+        self.objects = None
+        self.create_subscription(String, '/semantic_map/objects', self._on_objects, LATCH)
+        self.create_subscription(String, '/localize/start', lambda m: self.start(m.data or 'furniture'), 10)
+        self.T = (0.0, 0.0, 0.0)          # map <- odom
+        self.converged = False
+        self.lock = threading.Lock()
+        self.state = {'state': 'idle', 'method': 'furniture'}
+        self.busy = False
+        self.track = {'n_fix': 0, 'n_obs': 0, 'disagree': {}, 'last_fix': None}
+        self.color, self.K = None, None
+        self.track_stat = {'n_try': 0, 'n_fix': 0, 'last': None}
+        self.t_furn_fix = -1e9
+        if self.p('track_aid'):
+            self.create_subscription(Image, '/camera/color/image_raw', lambda m: setattr(self, 'color', m), 2)
+            self.create_subscription(CameraInfo, '/camera/depth/camera_info', lambda m: setattr(self, 'K', np.array(m.k, float).reshape(3, 3)), 2)
+            self.create_timer(0.5, self._track_lines)
+        self.create_timer(0.05, self._publish_tf)
+        self.create_timer(0.5, self._track)
+        self._publish_state()
+
+    # ---------------------------------------------------------------- 받기·내기
+    def _on_scan(self, m):
+        self.scan = m
+        self.scan_seq += 1
+
+    def _on_objects(self, m):
+        try:
+            d = json.loads(m.data)
+            self.objects = d
+        except ValueError:
+            pass
+
+    def _publish_state(self):
+        self.pub_state.publish(String(data=json.dumps(self.state)))
+
+    def _set(self, **kw):
+        if 'state' in kw and kw['state'] != self.state.get('state'):
+            self.get_logger().info('상태 -> %s' % kw['state'])
+        self.state.update(kw)
+        self._publish_state()
+
+    def _publish_tf(self):
+        with self.lock:
+            T = self.T
+        t = TransformStamped()
+        t.header.stamp = (self.get_clock().now() + rclpy.duration.Duration(seconds=0.1)).to_msg()
+        t.header.frame_id = 'map'
+        t.child_frame_id = 'odom'
+        t.transform.translation.x, t.transform.translation.y = float(T[0]), float(T[1])
+        t.transform.rotation.z, t.transform.rotation.w = math.sin(T[2] / 2), math.cos(T[2] / 2)
+        self.tfb.sendTransform(t)
+
+    # ---------------------------------------------------------------- 도구
+    def now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def cmd(self, v, w):
+        v, w = S2R.cmd_model(v, w)
+        if self.p('cmd_vel_stamped'):
+            m = TwistStamped()
+            m.header.stamp = self.get_clock().now().to_msg()
+            m.header.frame_id = self.p('base_frame')
+            m.twist.linear.x, m.twist.angular.z = float(v), float(w)
+        else:
+            m = Twist()
+            m.linear.x, m.angular.z = float(v), float(w)
+        self.pub_cmd.publish(m)
+
+    def lookup(self, target, source, stamp=None):
+        try:
+            t = self.tf.lookup_transform(target, source, stamp if stamp is not None else rclpy.time.Time(),
+                                         timeout=rclpy.duration.Duration(seconds=0.2))
+        except Exception:
+            return None
+        return (t.transform.translation.x, t.transform.translation.y, yaw_of(t.transform.rotation))
+
+    def sleep(self, sec):
+        t_end = self.now() + sec
+        while self.now() < t_end and rclpy.ok():
+            threading.Event().wait(0.01)
+
+    def scan_base(self, m):
+        """base_link 기준 점 + (같은 순서) 빔 거리·각. 앞 0.25 m·±45도 = 쥔 물건 (빼기)."""
+        r = np.asarray(m.ranges, float)
+        a = m.angle_min + m.angle_increment * np.arange(len(r))
+        ok = np.isfinite(r) & (r > 0.12) & (r < 8.0) & ~((r < 0.25) & (np.abs(a) < math.radians(45)))
+        return np.stack([self.p('lidar_x') + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+
+    def scan_odom(self, m):
+        """(odom 기준 점, odom 기준 라이다 위치) 또는 None (그 시각 TF 없음)."""
+        o = self.lookup('odom', self.p('base_frame'), rclpy.time.Time.from_msg(m.header.stamp))
+        if o is None:
+            return None
+        Pb = self.scan_base(m)
+        Po = F.C.to_world(Pb, o) if len(Pb) else np.zeros((0, 2))
+        s = F.compose(o, (self.p('lidar_x'), 0.0, 0.0))
+        return Po, np.array(s[:2]), o
+
+    def objmap(self):
+        d = self.objects or {}
+        return d.get('objects') or {}, d.get('models') or {}
+
+    # ---------------------------------------------------------------- 시작: 한 바퀴 -> 맞추기
+    def start(self, method):
+        if self.busy:
+            return
+        self.busy = True
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        t0 = self.now()
+        self.state = {'state': 'spinning', 'method': 'furniture', 'attempt': 0, 't_start': t0}
+        self._publish_state()
+        while self.objects is None and self.now() - t0 < 10:
+            self.sleep(0.1)
+        ok = False
+        res = None
+        try:
+            for attempt in range(int(self.p('max_attempts'))):
+                self._set(state='spinning', attempt=attempt + 1)
+                P, sensor, last = self._spin_collect()
+                self._set(state='matching')
+                objs, models = self.objmap()
+                if len(P) >= 30 and objs:
+                    res = F.localize(P, sensor, objs, models, pts_all=P)
+                if os.environ.get('SEMMAP_FLOC_DUMP'):     # 디버그: 모은 점 저장 (furniture_loc 를 따로 시험)
+                    np.savez(os.path.join(os.environ['SEMMAP_FLOC_DUMP'], 'spin_%d.npz' % attempt), P=P, sensor=sensor,
+                             objects=json.dumps(objs), models=json.dumps(models))
+                dets = F.detect_rects(P, sensor, models) if res is None and len(P) >= 30 and models else []
+                self.get_logger().info('시도 %d: 점 %d, 찾은 직사각형 %s -> %s' % (attempt + 1, len(P),
+                                       [(d[0], [round(v, 2) for v in d[1][:2]]) for d in dets], 'ok' if res else '안 됨'))
+                if res is not None:
+                    with self.lock:
+                        self.T = tuple(res['T'])
+                    self.converged = True
+                    ok = True
+                    break
+                self._set(state='recovering', info='식기함 + 가구 하나가 안 보임 -> 트인 쪽으로 옮겨 다시')
+                self._move_open(last)
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error('위치 찾기 오류: %r' % e)
+        self.cmd(0, 0)
+        o = self.lookup('odom', self.p('base_frame'))
+        pose = None
+        if ok and o is not None:
+            q = F.compose(self.T, o)
+            pose = [round(q[0], 4), round(q[1], 4), round(math.degrees(q[2]), 2)]
+        match = None if res is None else {k: res[k] for k in ('n', 'verified', 'anchor', 'moved', 'relative', 'n_dets', 'n_cands')}
+        self._set(state='converged' if ok else 'failed', t_end=self.now(), duration=round(self.now() - t0, 2), pose=pose,
+                  spread=[0.0, 0.0], match=match)
+        self.get_logger().info('가구 기준 위치 찾기 %s (%.1f s): %s %s' % (self.state['state'], self.now() - t0, pose, match))
+        self.busy = False
+
+    def _spin_collect(self):
+        """제자리 한 바퀴 (odom 닫힌 고리). 반환 (odom 점, 가운데 라이다 위치, 마지막 스캔)."""
+        o0 = None
+        while o0 is None:
+            o0 = self.lookup('odom', self.p('base_frame'))
+            self.sleep(0.05)
+        pts, sens = [], []
+        seq = self.scan_seq
+        turned, prev = 0.0, o0[2]
+        target = 2 * math.pi
+        w = float(self.p('spin_speed'))
+        t_lim = self.now() + target / w * 2.5 + 5.0
+        last = None
+        while turned < target and self.now() < t_lim:
+            self.cmd(0.0, max(S2R.W_MIN, w * min(1.0, max(0.35, (target - turned) / 0.5))))
+            threading.Event().wait(0.01)
+            if self.scan_seq == seq:
+                continue
+            seq = self.scan_seq
+            m = self.scan
+            r = self.scan_odom(m)
+            if r is None:
+                continue
+            Po, s, o = r
+            turned += abs(C.wrap(o[2] - prev))
+            prev = o[2]
+            pts.append(Po)
+            sens.append(s)
+            last = m
+        self.cmd(0, 0)
+        self.sleep(0.3)
+        P = np.concatenate(pts) if pts else np.zeros((0, 2))
+        S = np.mean(sens, axis=0) if sens else np.zeros(2)
+        return P, S, last
+
+    def _move_open(self, m):
+        """가장 트인 쪽(빔 거리 가장 긴 30도 묶음)으로 돌아 0.7 m 곧게 (앞 0.4 m 안에 무엇이 있으면 멈춤)."""
+        if m is None:
+            return
+        r = np.asarray(m.ranges, float)
+        a = m.angle_min + m.angle_increment * np.arange(len(r))
+        r = np.where(np.isfinite(r), r, 8.0)
+        best, ab = -1, 0.0
+        for c in np.radians(np.arange(-100, 101, 10)):
+            sel = np.abs(a - c) < math.radians(15)
+            if sel.any() and np.min(r[sel]) > best:
+                best, ab = float(np.min(r[sel])), float(c)
+        o0 = self.lookup('odom', self.p('base_frame'))
+        if o0 is None:
+            return
+        want = C.wrap(o0[2] + ab)
+        t_end = self.now() + 10
+        while self.now() < t_end:
+            o = self.lookup('odom', self.p('base_frame'))
+            e = C.wrap(want - o[2])
+            if abs(e) < math.radians(3):
+                break
+            self.cmd(0.0, math.copysign(max(S2R.W_MIN, min(0.6, abs(e) * 1.5)), e))
+            threading.Event().wait(0.02)
+        self.cmd(0, 0)
+        dist = min(0.7, max(0.0, best - 0.5))
+        o1 = self.lookup('odom', self.p('base_frame'))
+        t_end = self.now() + 10
+        while self.now() < t_end:
+            o = self.lookup('odom', self.p('base_frame'))
+            if math.hypot(o[0] - o1[0], o[1] - o1[1]) >= dist:
+                break
+            sc = self.scan
+            if sc is not None:
+                rr = np.asarray(sc.ranges, float)
+                aa = sc.angle_min + sc.angle_increment * np.arange(len(rr))
+                front = np.isfinite(rr) & (np.abs(aa) < math.radians(30)) & (rr > 0.25)
+                if front.any() and np.min(rr[front]) < 0.4:
+                    break
+            self.cmd(0.2, 0.0)
+            threading.Event().wait(0.02)
+        self.cmd(0, 0)
+        self.sleep(0.5)
+
+    # ---------------------------------------------------------------- 추적
+    def _track(self):
+        if not self.converged or self.busy or self.scan is None:
+            return
+        m = self.scan
+        st = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
+        o_now = self.lookup('odom', self.p('base_frame'))
+        o_then = self.lookup('odom', self.p('base_frame'), rclpy.time.Time.from_msg(m.header.stamp))
+        if o_now is None or o_then is None or self.now() - st > 0.5:
+            return
+        if math.hypot(o_now[0] - o_then[0], o_now[1] - o_then[1]) > 0.005 or abs(C.wrap(o_now[2] - o_then[2])) > math.radians(0.5):
+            return                        # 움직이는 중 스캔은 쓰지 않음 (시각 어긋남)
+        r = self.scan_odom(m)
+        if r is None:
+            return
+        Po, s, o = r
+        objs, models = self.objmap()
+        with self.lock:
+            T = self.T
+        Ts = []
+        for n, ob in objs.items():
+            mdl = models.get(ob['model'], {})
+            if not mdl.get('skirt'):
+                continue
+            op = (ob['pose'][0], ob['pose'][1], math.radians(ob['pose'][2]))
+            pred = F.compose(F.inverse(T), op)
+            if math.hypot(pred[0] - s[0], pred[1] - s[1]) > self.p('track_range'):
+                continue
+            dp = F.object_correction(mdl, pred, Po, s, pts_all=Po, gate=0.25)
+            self.track['n_obs'] += 1
+            if dp is None:
+                continue
+            s_best = min(F.sym_steps(mdl), key=lambda st_: abs(C.wrap(dp[2] + st_ - pred[2])))
+            Ti = F.compose(op, F.inverse((dp[0], dp[1], C.wrap(dp[2] + s_best))))
+            if math.hypot(Ti[0] - T[0], Ti[1] - T[1]) < 0.12 and abs(C.wrap(Ti[2] - T[2])) < math.radians(8):
+                Ts.append(Ti)
+                self.track['disagree'][n] = 0
+            else:
+                self.track['disagree'][n] = self.track['disagree'].get(n, 0) + 1     # 옮겨진 가구로 보고 뺌
+        if not Ts:
+            return
+        th = math.atan2(sum(math.sin(t[2]) for t in Ts), sum(math.cos(t[2]) for t in Ts))
+        Tm = (float(np.mean([t[0] for t in Ts])), float(np.mean([t[1] for t in Ts])), th)
+        g = float(self.p('track_gain'))
+        with self.lock:
+            self.T = (T[0] + g * (Tm[0] - T[0]), T[1] + g * (Tm[1] - T[1]), C.wrap(T[2] + g * C.wrap(Tm[2] - T[2])))
+        self.track['n_fix'] += 1
+        self.t_furn_fix = self.now()
+        self.track['last_fix'] = [round(Tm[0] - T[0], 4), round(Tm[1] - T[1], 4), round(math.degrees(C.wrap(Tm[2] - T[2])), 2)]
+        if self.track['n_fix'] % 10 == 1:
+            self._set(track=dict(self.track))
+
+
+def _quat_mat(t):
+    q = t.transform.rotation
+    x, y, z, w = q.x, q.y, q.z, q.w
+    R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                  [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                  [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+    return R, np.array([t.transform.translation.x, t.transform.translation.y, t.transform.translation.z])
+
+
+def _track_lines(self):
+    """바닥 트랙 선 보조: 가구로 1.5 s 넘게 못 고쳤을 때, 본체 컬러 화면의 검은 화소를 바닥 평면에 비춰 지도로 옮기고,
+    알고 있는 트랙 선(track_map) 옆 10 cm 띠 안 점으로 RANSAC 직선 -> 방향 차(선이 지도 축과 나란)와 옆 차를 구해 map<-odom 을 조금(0.3) 고친다.
+    가구가 모두 따로 옮겨져 식기함 기준(상대) 지도일 때는 바닥 트랙과 지도 원점이 달라 쓰지 않는다."""
+    if not self.converged or self.busy or self.color is None or self.K is None or (self.state.get('match') or {}).get('relative'):
+        return
+    if self.now() - self.t_furn_fix < 1.5:
+        return
+    m = self.color
+    stamp = rclpy.time.Time.from_msg(m.header.stamp)
+    o = self.lookup('odom', self.p('base_frame'), stamp)
+    try:
+        tc = self.tf.lookup_transform(self.p('base_frame'), self.p('camera_frame'), rclpy.time.Time())
+    except Exception:
+        return
+    if o is None:
+        return
+    self.track_stat['n_try'] += 1
+    ch = len(m.data) // (m.width * m.height)
+    img = np.frombuffer(bytes(m.data), np.uint8).reshape(m.height, m.width, ch)[::4, ::4, :3].astype(np.float32).mean(axis=2)
+    vv, uu = np.nonzero(img < 70)
+    if len(uu) < 20:
+        return
+    Kinv = np.linalg.inv(self.K)
+    rays = (Kinv @ np.stack([uu * 4.0, vv * 4.0, np.ones(len(uu))])).T
+    R, t = _quat_mat(tc)
+    d = rays @ R.T
+    zf = -float(self.p('base_height'))
+    ok = d[:, 2] < -1e-3
+    s_ = (zf - t[2]) / d[ok, 2]
+    Pb = t[None, :2] + d[ok, :2] * s_[:, None]
+    near = np.linalg.norm(Pb, axis=1) < 2.0
+    Pb = Pb[near]
+    if len(Pb) < 20:
+        return
+    with self.lock:
+        T = self.T
+    Pm = F.C.to_world(F.C.to_world(Pb, o), T)
+    cx, cy = TM.CENTER
+    inmat = (np.abs(Pm[:, 0] - cx) < TM.SIZE[0] / 2 + 0.05) & (np.abs(Pm[:, 1] - cy) < TM.SIZE[1] / 2 + 0.05)
+    Pm = Pm[inmat]
+    rng = np.random.default_rng(0)
+    dyaws, shifts = [], []
+    for x0, y0, x1, y1 in TM.lines():
+        u = np.array([x1 - x0, y1 - y0], float)
+        Ln = np.linalg.norm(u)
+        u /= Ln
+        n = np.array([-u[1], u[0]])
+        rel = Pm - np.array([x0, y0])
+        along, perp = rel @ u, rel @ n
+        band = (np.abs(perp) < 0.10) & (along > -0.05) & (along < Ln + 0.05)
+        Q = Pm[band]
+        if len(Q) < 15:
+            continue
+        best = None
+        for _ in range(60):
+            i, j = rng.choice(len(Q), 2, replace=False)
+            v = Q[j] - Q[i]
+            if np.linalg.norm(v) < 0.1:
+                continue
+            nv = np.array([-v[1], v[0]]) / np.linalg.norm(v)
+            inl = np.abs((Q - Q[i]) @ nv) < 0.015
+            if best is None or inl.sum() > best.sum():
+                best = inl
+        if best is None or best.sum() < 12:
+            continue
+        R_ = Q[best]
+        c = R_.mean(axis=0)
+        w, V = np.linalg.eigh(np.cov((R_ - c).T))
+        ud = V[:, 1]
+        ext = np.ptp((R_ - c) @ ud)
+        if ext < 0.25:
+            continue
+        dyaw = math.atan2(ud[1], ud[0]) - math.atan2(u[1], u[0])
+        dyaw = (dyaw + math.pi / 2) % math.pi - math.pi / 2          # 직선은 방향이 없음
+        off = float((c - np.array([x0, y0])) @ n)
+        if abs(dyaw) > math.radians(6) or abs(off) > 0.08:
+            continue
+        dyaws.append(dyaw)
+        shifts.append(-off * n)
+    if not dyaws:
+        return
+    g = 0.3
+    dth = -g * float(np.median(dyaws))
+    sh = g * np.mean(shifts, axis=0)
+    rob = F.compose(T, o)
+    with self.lock:
+        # 로봇 자리를 중심으로 dth 돌리고 sh 만큼 옮김: T' = Tr(sh) Rot_rob(dth) T
+        c_, s_r = math.cos(dth), math.sin(dth)
+        x, y = T[0] - rob[0], T[1] - rob[1]
+        self.T = (rob[0] + c_ * x - s_r * y + sh[0], rob[1] + s_r * x + c_ * y + sh[1], C.wrap(T[2] + dth))
+    self.track_stat['n_fix'] += 1
+    self.track_stat['last'] = [round(math.degrees(dth), 2), round(float(sh[0]), 4), round(float(sh[1]), 4), len(dyaws)]
+    if self.track_stat['n_fix'] % 5 == 1:
+        self._set(track_lines=dict(self.track_stat))
+
+
+FurnitureLocalizer._track_lines = _track_lines
+
+
+def main():
+    rclpy.init()
+    n = FurnitureLocalizer()
+    ex = rclpy.executors.SingleThreadedExecutor()
+    ex.add_node(n)
+    try:
+        ex.spin()
+    except KeyboardInterrupt:
+        pass
+    n.cmd(0, 0)
+    rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
