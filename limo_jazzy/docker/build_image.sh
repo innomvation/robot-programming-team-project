@@ -5,7 +5,7 @@
 # 로그: ~/limo_jazzy/build_image.log
 set -euo pipefail
 cd "$(dirname "$0")/.."
-TAG=${TAG:-limo-jazzy:0.1}
+TAG=${TAG:-limo-jazzy:0.2}
 BASE=${BASE:-ros:jazzy-ros-base}
 echo "$(date '+%F %T') build $TAG from $BASE" | tee build_image.log
 time docker build --build-arg BASE="$BASE" -t "$TAG" -f docker/Dockerfile . 2>&1 | tee -a build_image.log

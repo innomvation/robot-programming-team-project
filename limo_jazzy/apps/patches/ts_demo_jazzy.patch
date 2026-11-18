@@ -1,0 +1,129 @@
+--- a/table_setting_ws/src/ts_demo/scripts/demo_runner.py
++++ b/table_setting_ws/src/ts_demo/scripts/demo_runner.py
+@@ -14,9 +14,9 @@
+   python3 demo_runner.py run --fake            # 가짜 세상(라이다·바퀴·팔)으로 전체 흐름 시험 (ROS 없이)
+ 
+ 기본은 DRY: 바퀴·팔·음성 명령을 보내지 않고 계획만 로그로 낸다. --live 일 때만 보낸다.
+-ROS 연결 (11/18 확인): 호스트 Humble 의 센서·바퀴(/scan /odom /cmd_vel)는 ROS_LOCALHOST_ONLY=1 에서만,
+-컨테이너(Jazzy, Fast DDS 도메인 0)의 /ts/arm/* 와 say_node 의 /ts/say 는 ROS_LOCALHOST_ONLY=0 + UDPv4 에서만 보인다.
+-그래서 한 프로세스에 rclpy 컨텍스트를 둘 만든다 (lo = 1, net = 0). FASTDDS_BUILTIN_TRANSPORTS=UDPv4 는 demo.sh 가 넣는다.
++ROS 연결: 센서·바퀴(limo_jazzy 컨테이너)·팔(open_manipulator·physical_ai_server)·음성·이 실행기(ts_apps 컨테이너)가 모두 Jazzy, 같은 도메인
++(limo_jazzy.sh 가 ROS_DOMAIN_ID·ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST·FASTDDS_BUILTIN_TRANSPORTS=UDPv4 를 넣는다)이라 컨텍스트 하나로 다 보인다.
++예전 호스트 Humble 때의 ROS_LOCALHOST_ONLY 1/0 컨텍스트 둘은 없앴다 (docs/setup/limo_jazzy_port.md 9절).
+ """
+ import argparse
+ import json
+@@ -673,7 +673,6 @@
+ class RosIO:
+     def __init__(self, cfg, live):
+         import rclpy
+-        from rclpy.context import Context
+         from rclpy.executors import SingleThreadedExecutor
+         from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy
+         from std_msgs.msg import String, Empty
+@@ -683,18 +682,9 @@
+         self.rclpy, self.String, self.Empty, self.Twist = rclpy, String, Empty, Twist
+         self.CompressedImage, self.qsens = CompressedImage, qos_profile_sensor_data
+         self.cfg, self.live = cfg, live
+-        env0 = os.environ.get('ROS_LOCALHOST_ONLY')
+-        os.environ['ROS_LOCALHOST_ONLY'] = '1'
+-        rclpy.init()                                   # 기본 컨텍스트 = 호스트 센서·바퀴 (lidar_align.LidarFeed 도 여기 붙는다)
+-        os.environ['ROS_LOCALHOST_ONLY'] = '0'
+-        self.ctx = Context()
+-        rclpy.init(context=self.ctx)                   # 팔·음성
+-        if env0 is None:
+-            os.environ.pop('ROS_LOCALHOST_ONLY')
+-        else:
+-            os.environ['ROS_LOCALHOST_ONLY'] = env0
++        rclpy.init()                                   # 컨텍스트 하나 (lidar_align.LidarFeed 도 여기 붙는다)
+         self.lo = rclpy.create_node('ts_demo_runner')
+-        self.net = rclpy.create_node('ts_demo_runner_net', context=self.ctx)
++        self.net = self.lo                             # 예전 이름 (팔·음성 쪽). 같은 노드
+         self.d = {'odom': None, 'scan': None, 'arm': None, 'vision': None, 'stop': False}
+         self.lo.create_subscription(Odometry, cfg['pose_topic'], lambda m: self.d.__setitem__('odom', (time.time(), m)), 10)
+         self.lo.create_subscription(LaserScan, '/scan', lambda m: self.d.__setitem__('scan', (time.time(), m)), qos_profile_sensor_data)
+@@ -704,7 +694,7 @@
+         self.lo.create_subscription(CameraInfo, cfg['depth_info_topic'], lambda m: self.d.__setitem__('K', list(m.k)), qos_profile_sensor_data)
+         self.d['orders'] = []
+         self.status_pubs = []
+-        for n in (self.lo, self.net):                  # 멈춤·주문은 어느 쪽에서 보내도 받는다 (앱 rosbridge 가 호스트/컨테이너 어디든)
++        for n in (self.lo,):                  # 멈춤·주문은 어느 쪽에서 보내도 받는다 (앱 rosbridge 가 호스트/컨테이너 어디든)
+             n.create_subscription(Empty, '/ts/demo/stop', lambda m: self.d.__setitem__('stop', True), 10)
+             n.create_subscription(String, '/ts/order', lambda m: self.d['orders'].append(m.data), 10)
+             self.status_pubs.append(n.create_publisher(String, '/ts/demo/status', 10))   # 상태는 DRY 에서도 보냄 (명령 아님)
+@@ -715,12 +705,11 @@
+         self.stop_pub = self.net.create_publisher(Empty, '/ts/arm/stop', 10) if live else None
+         self.say_pub = self.net.create_publisher(String, '/ts/say', 10) if live else None
+         self.traj_pub = self.net.create_publisher(String, '/ts/arm/traj', 10) if live else None
+-        self.exs = []
+-        for node, ctx in ((self.lo, None), (self.net, self.ctx)):
+-            ex = SingleThreadedExecutor(context=ctx) if ctx else SingleThreadedExecutor()
+-            ex.add_node(node)
+-            self.exs.append(ex)
+-            threading.Thread(target=self._spin, args=(ex,), daemon=True).start()
++        ex = SingleThreadedExecutor()
++        ex.add_node(self.lo)
++        self.exs = [ex]
++        self.th = threading.Thread(target=self._spin, args=(ex,), daemon=True)
++        self.th.start()
+ 
+     def _spin(self, ex):
+         while self.rclpy.ok():
+@@ -862,11 +851,11 @@
+         return None
+ 
+     def close(self):
++        # Jazzy: 다른 스레드가 spin_once 중일 때 executor.shutdown() 하고 끝내면 종료 때 'terminate called without an active exception'
++        # (SIGABRT, 코어) 이 난다 (데스크탑 12번 중 11번). 컨텍스트를 먼저 끄면 spin_once 가 ExternalShutdownException 으로 빠지므로 그 스레드를 기다린 뒤 끝낸다.
+         self.send(0.0, 0.0)
+-        for ex in self.exs:
+-            ex.shutdown(timeout_sec=0.5)
+         self.rclpy.try_shutdown()
+-        self.rclpy.try_shutdown(context=self.ctx)
++        self.th.join(timeout=1.0)
+ 
+ 
+ # ---------------------------------------------------------------- 실행기
+--- a/table_setting_ws/src/ts_demo/scripts/demo.sh
++++ b/table_setting_ws/src/ts_demo/scripts/demo.sh
+@@ -1,5 +1,5 @@
+ #!/bin/bash
+-# LIMO 에서 demo_runner 켜고 끄기 (호스트 셸, Humble). 위치: ~/ts_demo/scripts/demo.sh
++# LIMO 에서 demo_runner 켜고 끄기 (ts_apps 컨테이너 안, Jazzy: limo_jazzy.sh demo ...). 위치: ~/ts_demo/scripts/demo.sh
+ #   demo.sh check                 토픽·자리 기록·지금 보이는 다리·식탁 옆면 직선과 1명 자리 배치 계획 (읽기만)
+ #   demo.sh detect [--n 10]       지금 라이다로 식기함·식탁을 크기(직사각형 윤곽)로 판별, 등록되면 주차 자리 계산 (읽기만, 파일 안 씀)
+ #   demo.sh pose NAME             지금 자세를 자리 NAME 으로 기록 (읽기만)       예: home, holder_plate, table1_seat1, via_table
+@@ -11,9 +11,9 @@
+ #   demo.sh log                   마지막 실행 출력 따라 보기
+ set +u
+ D=$(cd "$(dirname "$0")/.." && pwd)
+-source /opt/ros/humble/setup.bash
++source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash
+ set -u
+-export FASTDDS_BUILTIN_TRANSPORTS=UDPv4      # 컨테이너(Jazzy) 의 /ts/arm/status 가 공유 메모리로는 안 옴 (11/18 확인)
++export FASTDDS_BUILTIN_TRANSPORTS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}   # 컨테이너끼리 공유 메모리로는 안 옴 (11/18). 도메인·발견 범위는 limo_jazzy.sh 가 넣음
+ export TS_NAV_DIR=$D/nav
+ PY="python3 -u $D/scripts/demo_runner.py --config $D/config/demo_runner.yaml"
+ PID=/tmp/ts_demo_runner.pid
+@@ -24,17 +24,17 @@
+   check) exec $PY check ;;
+   detect) exec $PY detect "$@" ;;
+   pose)  exec $PY pose "$@" ;;
+-  teach) ROS_LOCALHOST_ONLY=1 exec python3 $D/nav/lidar_align.py --config $D/nav/lidar_align.yaml teach "$@" ;;
+-  legs)  ROS_LOCALHOST_ONLY=1 exec python3 $D/nav/lidar_align.py --config $D/nav/lidar_align.yaml legs ;;
++  teach) exec python3 $D/nav/lidar_align.py --config $D/nav/lidar_align.yaml teach "$@" ;;
++  legs)  exec python3 $D/nav/lidar_align.py --config $D/nav/lidar_align.yaml legs ;;
+   dry)   exec $PY run "$@" ;;
+   live)
+     if [ -f $PID ] && kill -0 "$(cat $PID)" 2>/dev/null; then echo "이미 실행 중 (pid $(cat $PID))"; exit 1; fi
+     setsid nohup $PY run --live "$@" > $OUT 2>&1 &
+     echo $! > $PID; echo "시작 pid $! (로그 $OUT, 멈춤: $0 stop)" ;;
+   stop)
+-    ROS_LOCALHOST_ONLY=1 timeout 5 ros2 topic pub --once /ts/demo/stop std_msgs/msg/Empty '{}' >/dev/null 2>&1 &
++    timeout 5 ros2 topic pub --once /ts/demo/stop std_msgs/msg/Empty '{}' >/dev/null 2>&1 &
+     if [ -f $PID ]; then kill -INT "$(cat $PID)" 2>/dev/null; sleep 2; kill -0 "$(cat $PID)" 2>/dev/null && kill -TERM "$(cat $PID)"; rm -f $PID; fi
+-    ROS_LOCALHOST_ONLY=1 timeout 5 ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/Twist '{}' >/dev/null 2>&1
++    timeout 5 ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/Twist '{}' >/dev/null 2>&1
+     echo "멈춤 보냄" ;;
+   log) exec tail -n 50 -f $OUT ;;
+   *) sed -n 2,13p "$0"; exit 1 ;;

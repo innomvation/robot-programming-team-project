@@ -4,6 +4,8 @@
 ROS 2 Jazzy 컨테이너 `limo_jazzy` 에서 돌릴 준비를 데스크탑에서 끝냈다. 필요한 패키지는 모두 Jazzy 에서 빌드되고(고친 곳 4군데),
 가짜 하판(MCU)으로 `/odom` 50 Hz · `/imu` 100 Hz · `/odometry/filtered` 30 Hz · rosbridge 까지 확인했다.
 라이다·카메라는 데스크탑에 실물이 없어 "켜지고 장치를 기다리는 것"까지만 봤다. LIMO 에서는 **원본 설정을 읽어 비교 → 이미지 빌드 → 호스트 launch 끄고 컨테이너 켜기 → 점검** 순서로 하고, 약 1시간 30분~2시간 30분 걸릴 것으로 본다.
+**11-19 추가 (9절):** 호스트 Humble 에 남던 우리 프로그램(자율 실행기 `ts_demo`, 안전 이동 `safe_move.py`, 음성 `ts_voice`)도 같은 이미지의 두 번째 컨테이너 `ts_apps` 로 옮길 준비를 했다.
+끝 상태는 **LIMO 호스트에 ROS 프로그램 0개** (`limo_jazzy.sh host-ros` 로 확인). 데스크탑 Jazzy 에서 가짜 하판·가짜 라이다/깊이로 실행기 check·dry, safe_move turn/drive·장애물 정지, 음성 재생까지 확인했다. LIMO 에서 약 1시간~1시간 30분 더 걸린다.
 
 - 지킬 것: LIMO **호스트에서 apt/dpkg 금지, `wego_ws` 수정 금지.** 설치·빌드는 모두 컨테이너(이미지) 안에서. 프로세스는 PID 로만 끈다.
 - 되돌리기는 컨테이너를 끄고 호스트 launch 를 원래대로 켜면 끝이다 (호스트를 하나도 안 바꾸므로).
@@ -15,7 +17,7 @@ ROS 2 Jazzy 컨테이너 `limo_jazzy` 에서 돌릴 준비를 데스크탑에서
 - 호스트 센서는 `ROS_LOCALHOST_ONLY=1`, 팔은 도메인 0 이라 실행기가 rclpy 컨텍스트를 둘 만든다 (`limo_demo_runner.md` "ROS 연결"),
 - TF 가 두 그래프로 갈라진다.
 
-바퀴·센서도 Jazzy 로 옮기면 같은 배포판·같은 도메인 하나가 된다. 다만 **호스트에서 Humble 로 도는 우리 스크립트(실행기·음성 등)는 그대로 Humble** 이라 그쪽 섞임은 남는다 (8절 위험).
+바퀴·센서도 Jazzy 로 옮기면 같은 배포판·같은 도메인 하나가 된다. 그리고 호스트에서 Humble 로 돌던 우리 프로그램(실행기·safe_move·음성)도 `ts_apps` 컨테이너로 옮겨서 섞임을 없앤다 (9절). 그러면 호스트에는 docker 와 파일만 남는다.
 
 ## 2. 패키지별 Jazzy 상태 (2026-11-18 조사)
 | 패키지 (LIMO 판) | Jazzy 상태 | 이번에 쓰는 것 | 출처 |
@@ -72,7 +74,7 @@ LIMO 판에는 `base_footprint`, `depth_camera_link`, gazebo 플러그인이 없
 | `/ydlidar_ros2_driver_node` | `/scan` laser_link, ±110°, 10 Hz | `config/ydlidar_limo.yaml` — **포트·baud·sample_rate·reversion/inverted 는 LIMO 에서 복사 필요** |
 | `/camera/camera` (dabai.launch.py) | `/camera/color/image_raw`, `/camera/depth/image_raw` (색에 맞춤), `/camera/depth_registered/points` | 해상도·fps 는 실측값으로 넣음. **wego 가 쓰는 orbbec launch·인자 확인 필요** (DaBai DC1 은 README 표에 없고 udev 규칙에만 있음) |
 | `/ekf_filter_node` | `/odometry/filtered` 30 Hz + odom→base_link | `config/ekf.yaml` = 표준값 + 30 Hz. **LIMO 에서 복사 필요** |
-| `robot_state_publisher` + `joint_state_publisher` | base_link·laser_link·imu_link·바퀴 | LIMO URDF |
+| `/limo/robot_state_publisher` + `/limo/joint_state_publisher` | base_link·laser_link·imu_link·바퀴. 토픽은 `/limo/joint_states`·`/limo/robot_description` (팔의 `/joint_states`·`/robot_description` 과 안 겹치게, 11-19) | LIMO URDF |
 | 카메라 받침 정적 TF 3개 | base_link→camera_mount→camera_rotate→camera_link | 프레임 이름은 wego `camera_tilt_launch.py` 와 같음, **값은 시뮬 값 — 확인 필요** |
 | `/rosbridge_websocket` | 포트 9091 | 호스트 본체 rosbridge 와 같은 포트 |
 | (선택) `arm_tf:=true` | base_link→world (OMX-F URDF 뿌리) | 시뮬 armMount (0, 0, 0.06), 높이 추정 |
@@ -119,18 +121,21 @@ cd ~/limo_jazzy/docker
 bash limo_jazzy.sh host-status        # 호스트에서 장치를 잡은 프로세스 목록
 bash limo_jazzy.sh host-stop          # teleop_launch 를 PID 로 SIGINT (또는 그 터미널에서 Ctrl+C)
 #   호스트 rosbridge 9091 을 따로 켰다면 그것도 PID 로 끈다 (같은 포트)
-LIMO_BASE_DEV=/dev/<5-2 에서 정한 것> LIMO_LIDAR_DEV=/dev/<라이다> bash limo_jazzy.sh create
+# 장치 이름은 ~/limo_jazzy/limo_jazzy.env 에 적어 둔다 (boot 도 읽음). 라이다는 번호(/dev/ttyUSB0) 대신 by-id — 번호면 create 가 거부
+printf 'LIMO_BASE_DEV=/dev/<5-2 에서 정한 것>\nLIMO_LIDAR_DEV=/dev/serial/by-id/<라이다>\n' > ~/limo_jazzy/limo_jazzy.env
+bash limo_jazzy.sh create
 bash limo_jazzy.sh up                 # 컨테이너 안에서 launch (백그라운드, /tmp/bringup.pid)
 bash limo_jazzy.sh log 80
 bash limo_jazzy.sh check 15           # 아래 체크리스트 자동 점검
 ```
 장치 넘기기 (`create` 가 하는 것):
 - 바퀴 직렬: `--device <실제 장치>:<같은 이름>` (컨테이너 안 이름 = launch `base_port`).
-- 라이다 USB 직렬: `--device <실제 장치>:/dev/ydlidar`. 호스트 udev 별칭(`/dev/ydlidar` 등)이 없으면 `/dev/serial/by-id/...` 를 준다. 컨테이너를 만들 때 실제 장치(`/dev/ttyUSB0` 등)로 고정되므로 **USB 를 다시 꽂아 번호가 바뀌면 `remove` → `create`**.
+- 라이다 USB 직렬: `--device <실제 장치>:/dev/ydlidar`. 호스트 udev 별칭(`/dev/ydlidar` 등)이 없으면 `/dev/serial/by-id/...` 를 준다. 팔의 U2D2·OpenRB(by-id 이름에 ROBOTIS·OpenRB·U2D2·FTDI)와 같은 장치이면 `create` 가 거부한다. 손목 카메라(`/dev/video*`, `/dev/v4l/by-id/*USB_2.0_Camera*`)는 넘기지 않는다 (physical_ai_server 것). 컨테이너를 만들 때 실제 장치(`/dev/ttyUSB0` 등)로 고정되므로 **USB 를 다시 꽂아 번호가 바뀌면 `remove` → `create`**.
 - 카메라 USB (Orbbec, libusb·LibUVC 방식): `-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule 'c 189:* rmw' -v /run/udev:/run/udev:ro`. 컨테이너 안은 root 라 udev 권한 규칙은 필요 없다.
 - udev 규칙: **호스트에 새로 깔지 않는다** (호스트 수정). 호스트에 이미 있는 규칙(wego 설치 때 들어간 것, 5-1 에서 목록 저장)과 별칭을 그대로 쓴다.
 - 카메라가 안 잡히면: `bash limo_jazzy.sh remove && DEV_MODE=privileged bash limo_jazzy.sh create` (`--privileged -v /dev:/dev`, 모든 장치).
-- 통신: `--network host`, 기본 `ROS_DOMAIN_ID=0`, `rmw_fastrtps_cpp`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (팔 드라이버가 11/16·11/18 실물에서 Fast DDS·도메인 0 이었음; 컨테이너끼리 공유 메모리 문제 피하기). 5-2 에서 다르면 바꾼다.
+- 통신: `--network host`, 기본 `ROS_DOMAIN_ID=0`, `rmw_fastrtps_cpp`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (팔 드라이버가 11/16·11/18 실물에서 Fast DDS·도메인 0 이었음; 컨테이너끼리 공유 메모리 문제 피하기), **`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`** (9-5). 5-2 에서 다르면 바꾼다.
+- 포트: `up` 은 9091 을 누가 이미 쓰면(호스트 rosbridge) 거부한다. 9092(팔 rosbridge, physical_ai_server)는 건드리지 않는다.
 
 ### 5-5. 확인 체크리스트
 `limo_jazzy.sh check 15 --arm` 이 1~5 를 자동으로 PASS/FAIL 로 찍는다. 기준은 호스트 실측값.
@@ -138,7 +143,7 @@ bash limo_jazzy.sh check 15           # 아래 체크리스트 자동 점검
 2. `/odom` 40~60 Hz, `/imu` 80~120 Hz, `/odometry/filtered` 25~35 Hz (frame odom). 바퀴 띄운 채 `/cmd_vel` 0.05 m/s 를 1 s 만 → odom 이 늘었다 멈추는지.
 3. 카메라: `/camera/color/image_raw`·`/camera/depth/image_raw` 20~35 Hz, frame `camera_color_optical_frame`, `/camera/depth_registered/points` 나옴, `camera_info` 의 fx≈490.9·cx≈317.5·cy≈217.4 (호스트 값).
 4. TF 하나: 뿌리 프레임이 `odom` 하나, base_link·laser_link·imu_link·camera_link·camera_color_optical_frame 이 모두 이어짐.
-5. 팔과 같은 그래프: 같은 도메인에서 `/joint_states` 에 joint1..5·gripper 가 보이고, `arm_tf:=true` 로 켰을 때 `link1`·`end_effector_link` 뿌리도 `odom`.
+5. 팔과 같은 그래프: 같은 도메인에서 `/joint_states` 에 joint1..5·gripper 가 보이고 **바퀴 관절은 안 섞이고**(바퀴는 `/limo/joint_states`), **팔 데몬 `/ts/arm/status` 가 2 Hz 넘게 보이고**(통신 설정을 바꿔도 팔이 보이는지), `arm_tf:=true` 로 켰을 때 `link1`·`end_effector_link` 뿌리도 `odom`.
    (`bash limo_jazzy.sh up arm_tf:=true`; 팔 데몬 `arm_daemon.sh status` 의 `rmw`·`domain` 과 같아야 함)
 6. rosbridge 9091: 데스크탑 `~/limo_viz/start.sh` (9091 중계) 로 RViz 에 scan·odom·카메라가 보이는지. 팔 rosbridge 9092 는 그대로.
 7. 부하: `tegrastats` 또는 `top` 으로 CPU (UDP 로 카메라·점구름을 보내면 호스트 때보다 무거울 수 있음, 8절).
@@ -150,7 +155,7 @@ bash ~/limo_jazzy/docker/limo_jazzy.sh down      # 컨테이너 안 노드 끄�
 bash ~/limo_jazzy/docker/limo_jazzy.sh remove    # 컨테이너 지우기 (이미지는 남겨 다시 쓸 수 있음)
 source /opt/ros/humble/setup.bash && source ~/wego_ws/install/setup.bash && ros2 launch wego teleop_launch.py viz:=true
 ```
-호스트는 하나도 안 바꿨으므로 이것으로 원래 상태다. 이미지까지 지우려면 `docker image rm limo-jazzy:0.1` (+ `ros:jazzy-ros-base`).
+호스트는 하나도 안 바꿨으므로 이것으로 원래 상태다. 이미지까지 지우려면 `docker image rm limo-jazzy:0.2` (+ `ros:jazzy-ros-base`).
 컨테이너는 `--restart no` 라 LIMO 를 껐다 켜면 자동으로 안 켜진다 → 재부팅하면 호스트 방식으로 돌아간다 (자동 시작은 검증 뒤에 따로 정한다).
 
 ## 6. 걸리는 시간 (LIMO 를 켠 뒤 실제 작업)
@@ -171,8 +176,8 @@ source /opt/ros/humble/setup.bash && source ~/wego_ws/install/setup.bash && ros2
 - DaBai DC1 이 v1.5.8 `dabai.launch.py` 로 잡히는지 (호스트도 같은 판이므로 아마 됨).
 
 ## 8. 위험
-- **호스트 Humble 스크립트는 여전히 섞인다:** 실행기(`demo_runner`), `ts_sense`, 음성은 호스트 Humble 에서 `ROS_LOCALHOST_ONLY=1` 로 센서를 읽었다. 센서가 컨테이너(도메인 0, UDP)로 가면 이 스크립트들은 `ROS_LOCALHOST_ONLY=0`·도메인 0·UDP 로 바꿔야 하고, 그래도 Humble↔Jazzy 사이다. 섞임을 완전히 없애려면 이 스크립트들도 Jazzy 컨테이너로 옮겨야 한다 (다음 일).
-- **같은 네트워크 노출:** 도메인 0 + localhost 제한 없음 → 학교 와이파이·Tailscale 의 다른 ROS 와 섞일 수 있다. 팔과 함께 다른 도메인 번호로 옮기는 것을 검토.
+- **호스트 Humble 스크립트:** 실행기·safe_move·음성도 `ts_apps` 컨테이너로 옮긴다 (9절). 센서만 옮기고 이것들을 호스트에 두면 Humble↔Jazzy 가 섞이므로 **센서와 같은 날 같이 옮긴다.**
+- **같은 네트워크 노출:** 우리 컨테이너는 `LOCALHOST` 범위라 바깥에서 안 보인다. 팔 컨테이너는 아직 도메인 0 + `SUBNET`(기본) 이라 학교 와이파이·Tailscale 의 다른 ROS(도메인 0)와 섞일 수 있다 → 9-5 제안.
 - **카메라를 UDP 로 보내면 무겁다:** 색 640×480×30 fps ≈ 28 MB/s, 깊이 ≈ 18 MB/s, 색 점구름은 그보다 훨씬 크다. 호스트에서는 같은 Humble 끼리 공유 메모리였다. CPU 가 넘치면 점구름 끄기(`enable_colored_point_cloud`) 또는 `IPC_HOST=1` + 공유 메모리.
 - **라이다 방향 설정이 틀리면 거울상 스캔** → 장애물 정지가 반대쪽을 본다. 5-5 의 손 시험을 꼭 한다. 처음 주행은 바퀴를 띄우고, 바닥 주행은 닫힌 고리 + 장애물 정지 + 카메라 확인으로만.
 - **USB 번호가 바뀌면** 컨테이너 장치 연결이 끊긴다 (`remove` → `create`, 또는 `DEV_MODE=privileged`).
@@ -180,16 +185,158 @@ source /opt/ros/humble/setup.bash && source ~/wego_ws/install/setup.bash && ros2
 - **imu_link TF 이중 발행:** limo_base(정적 0,0,0)와 URDF(0,0,−0.1)가 같은 프레임을 낸다 (호스트도 같을 수 있음, 5-2 에서 확인).
 - 데스크탑 시험은 가짜 하판·장치 없음 상태다. 실제 직렬 타이밍, 라이다·카메라 드라이버의 arm64 실행은 LIMO 에서 처음 본다.
 
+## 9. 우리 프로그램도 Jazzy 로 — 끝 상태 "호스트 ROS 프로그램 0개" (2026-11-19)
+**결론:** 호스트 Humble 에서 `ROS_LOCALHOST_ONLY=1` 로 돌던 우리 프로그램 3개를 **같은 이미지(`limo-jazzy:0.2`)의 두 번째 컨테이너 `ts_apps`** 로 옮긴다.
+센서 컨테이너 `limo_jazzy`·`ts_apps`·팔 컨테이너가 모두 Jazzy·도메인 0·Fast DDS(UDPv4)라 한 그래프가 되고, 우리 컨테이너는 발견 범위를 `LOCALHOST` 로 둬서 바깥 ROS 와 섞이지 않는다.
+실행기의 "컨텍스트 둘(ROS_LOCALHOST_ONLY 1/0)" 우회는 **없앤다** (근본 원인 = 배포판·통신 설정이 둘로 갈라진 것이 사라지므로).
+
+### 9-1. 옮기는 것
+| 프로그램 | 예전 (호스트 Humble) | 이제 (`ts_apps`, Jazzy) |
+|---|---|---|
+| 자율 실행기 `ts_demo` (`demo_runner.py`, `demo.sh`, nav 3개) | `~/ts_demo/scripts/demo.sh` (Humble source, 컨텍스트 둘) | `limo_jazzy.sh demo <demo.sh 인자>` → 컨테이너 안에서 같은 `~/ts_demo/scripts/demo.sh` (호스트 폴더 연결, 경로 같음) |
+| 안전 이동 `safe_move.py` | `~/ts_sense/safe_move.py` | `limo_jazzy.sh move turn 30` / `move drive 0.3 [속도]` → 이미지 안 `/opt/ts_apps/safe_move.py` (저장소 `limo_jazzy/apps/`) |
+| 음성 `ts_voice` (`say_node`, PR #53) | `colcon build` 후 `ros2 run ts_voice say_node` | `limo_jazzy.sh voice-up` → 소스 폴더 `~/table_setting_ws/src/ts_voice` 를 읽기 전용으로 연결, 빌드 없이 `ts_voice.say_node:main` |
+
+호스트에 남는 것: 파일(`~/ts_demo`, `~/ts_sense`, `~/ts_sim`, `~/ts_vision_src`, `~/ts_vision_teach`, `~/ts_backup`, `~/.config/ts_*`, `~/.local/share/ts_voice`), docker, crontab `@reboot limo_boot.sh` 한 줄. **ROS 프로그램은 0개.**
+
+### 9-2. 컨테이너를 어떻게 나누나 (비교 → 권장)
+| | A. 팔 이미지(open_manipulator·physical_ai_server)에 넣기 | B. 센서 컨테이너 `limo_jazzy` 하나에 같이 | **C. 같은 이미지, 컨테이너 둘 (`limo_jazzy` + `ts_apps`)** |
+|---|---|---|---|
+| 이미지 | ROBOTIS 이미지를 고침 → 팔 세션 영역, 업데이트 때 깨짐 | 하나 | 하나 (`limo-jazzy:0.2`) |
+| 장치 | 팔 장치(U2D2·손목 카메라)와 한 컨테이너 | 센서 장치 + `/dev/snd` 한 곳 | 센서 = 바퀴·라이다·USB 카메라 / 앱 = `/dev/snd` 만 |
+| 다시 만들기 | 팔 드라이버까지 멈춤 | USB 번호가 바뀌어 `remove`→`create` 하면 실행기·음성도 같이 죽음 | 서로 따로 (센서를 다시 만들어도 음성은 그대로) |
+| 권한 | 팔 컨테이너 권한 그대로 | root + 장치 전부 | 센서 = root, 앱 = **호스트 사용자 번호**(로그·자리 기록 파일 주인이 wego) |
+| 코드 갱신 | 팔 배포 스크립트에 섞임 | 이미지 다시 빌드 또는 연결 | 실행기·음성은 호스트 폴더 연결 → `deploy_demo.sh`·scp 그대로, 이미지 안 다시 만듦 |
+| 단점 | 팔 쪽 사람과 계속 조율해야 함 | 실패가 번짐 | 컨테이너 하나 더 (메모리 수십 MB, 9-8 에서 잼) |
+
+**권장: C.** 같은 이미지라 Jazzy·Fast DDS·패키지 판이 센서와 똑같고, 실패·다시 만들기·권한이 나뉜다. 팔 컨테이너는 그대로 둔다 (팔 세션 확정: 도메인 0·UDPv4·fastrtps·`/ts/arm/*`·9092 유지).
+
+### 9-3. Jazzy 에서 고친 것
+| 무엇 | 증상 / 이유 | 고친 것 | 어디 |
+|---|---|---|---|
+| 실행기 컨텍스트 둘 | Humble 때 센서(LOCALHOST_ONLY=1)와 팔(0)이 갈라져 있어서 만든 우회. Jazzy 한 그래프에서는 필요 없고, `ROS_LOCALHOST_ONLY` 는 Jazzy 에서 폐기 예정 (rcl 경고: "ROS_LOCALHOST_ONLY is deprecated but still honored") | 컨텍스트·노드 하나 (`self.net = self.lo`), 멈춤·주문 구독도 한 번만 | `apps/patches/ts_demo_jazzy.patch` |
+| 실행기 종료 abort | Jazzy 에서 다른 스레드가 `spin_once` 중일 때 `executor.shutdown()` 하고 끝내면 `terminate called without an active exception` → SIGABRT·코어. 데스크탑 최소 재현 12번 중 11번, 실행기 `check` 4번 중 4번 | `close()`: 바퀴 0 → `rclpy.try_shutdown()` (spin_once 가 `ExternalShutdownException` 으로 빠짐) → 스레드 join. 고친 뒤 10번 중 0번 | 같은 패치 |
+| `demo.sh` | `source /opt/ros/humble/setup.bash`, `ROS_LOCALHOST_ONLY=1` (teach·legs·stop) | `/opt/ros/${ROS_DISTRO:-jazzy}`, LOCALHOST_ONLY 지움 (통신 값은 limo_jazzy.sh 가 넣음) | 같은 패치 |
+| safe_move Ctrl+C | rclpy 기본 신호 처리는 Ctrl+C 때 컨텍스트를 먼저 꺼서, `finally` 의 바퀴 0 발행이 실패할 수 있음 | `SignalHandlerOptions.NO` + 파이썬 KeyboardInterrupt, SIGTERM 도 같게 → 시험: 회전 중 SIGINT·SIGTERM 뒤 odom 속도 0 | `apps/safe_move.py` |
+| safe_move 자세 끊김 | EKF·바퀴 노드가 죽으면 마지막 자세로 40 s 동안 계속 명령 | 자세가 0.5 s 넘게 안 오면 멈추고 `자세(odom) 끊김` (시험: 회전 중 EKF 멈춤 → 30° 에서 정지) | 같은 파일 |
+| LIMO 관절 토픽 | 팔도 `/joint_states`·`/robot_description` 을 씀 → 한 그래프에서 겹침 | LIMO 쪽 rsp·jsp 를 namespace `limo` 로 (`/limo/joint_states`). `/tf` 는 함께 쓰고 `arm_tf` 하나로 이음 | launch |
+| ts_voice | Jazzy 빌드·실행 그대로 됨 (`colcon build` 경고 0, `test_voice.py` 3개 OK). **코드 안 고침** | — | — |
+
+**패치 적용 (임시 → 대체 계획):** 실행기 파일은 `feature/limo-demo-runner` 에서 다른 세션이 작업 중이라 이 브랜치에서 고치지 않았다. 패치는 11-19 00:20 그 브랜치 작업 트리(HEAD 6bb74e9 + 수정 중)에 `git apply --check` 로 맞는 것을 확인했다.
+- **대체 계획(근본):** demo 브랜치 담당이 이 패치를 그 브랜치에 커밋한다 → `deploy_demo.sh` 그대로.
+- 그 전까지만 (임시): 배포한 LIMO 사본에 `patch -d ~/ts_demo -p4 < ~/limo_jazzy/apps/patches/ts_demo_jazzy.patch`. `limo_jazzy.sh demo` 는 `demo.sh` 에 아직 `/opt/ros/humble` 이 있으면 거부한다.
+
+### 9-4. 소리 장치 (ts_voice)
+- `/dev/snd` 를 `--device` 로 넘기고, 컨테이너는 호스트 사용자 번호로 돌므로 **호스트 `audio` 그룹 번호**를 `--group-add` 로 준다 (`getent group audio`).
+- ts_voice 는 카드 번호 대신 **이름**으로 스피커 두 대를 찾는다 (`/proc/asound/cards` 에서 `GeneralPlus`, `USB PnP Audio Device`). 그런데 docker 는 기본으로 `/proc/asound` 를 가린다
+  (moby `daemon/pkg/oci/defaults.go` 의 `defaultLinuxMaskedPaths` 에 `/proc/asound`). 그래서 `ts_apps` 는 `--security-opt systempaths=unconfined` 로 만든다 (`/proc` 가리기를 끔).
+  - 대가: 컨테이너 안에서 `/proc/sys` 등이 쓰기 가능해진다 (사용자 번호가 wego 라 root 쓰기 파일은 여전히 못 씀). `ts_apps` 에만 쓴다.
+  - 더 좁은 해결 (송우주 확인 필요, ts_voice 고침): 카드 목록 파일 경로를 파라미터로 받게 하면 `-v /proc/asound/cards:/run/asound_cards:ro` 처럼 읽기 파일 하나만 넘길 수 있다 → 그때 `systempaths=unconfined` 를 뺀다.
+- 이미지에 `espeak-ng` 가 들어가서 **목록 밖 문장(도움 요청)도 읽는다** (호스트에는 apt 금지라 없었음).
+- LIMO 에서 확인할 것: `limo_jazzy.sh apps-status` 에 카드 두 개가 보이는지, `voice-up` 시작 로그의 `출력 장치: plughw:N,0, plughw:M,0`, PulseAudio/PipeWire 가 카드를 잡고 있지 않은지 (`capture_host_reference.sh` 가 모음). 호스트 say_node 를 끄지 않고 켜면 같은 카드를 둘이 열려다 "장치 사용 중" 이 날 수 있다.
+
+### 9-5. 통신 설정
+| 무엇 | 값 | 이유 |
+|---|---|---|
+| `ROS_DOMAIN_ID` | 0 | 팔 쪽 확정값 (팔 드라이버·데몬·rb9092·손목 노드) |
+| `RMW_IMPLEMENTATION` | `rmw_fastrtps_cpp` | 팔과 같게 |
+| `FASTDDS_BUILTIN_TRANSPORTS` | `UDPv4` | 컨테이너끼리 공유 메모리로는 안 넘어감 (11/02·11/17) |
+| `ROS_AUTOMATIC_DISCOVERY_RANGE` | **`LOCALHOST`** (우리 컨테이너 둘) | 이 컴퓨터 안의 노드만 찾는다 → 학교 와이파이·Tailscale 의 다른 ROS 가 우리 `/cmd_vel` 받는 쪽(limo_base)을 못 찾는다 |
+| `ROS_LOCALHOST_ONLY` | 쓰지 않음 | Jazzy 에서 폐기 예정. `ROS_AUTOMATIC_DISCOVERY_RANGE`·`ROS_STATIC_PEERS` 로 대체 (rcl 경고 문구, 데스크탑 확인) |
+
+- 공식 설명: "LOCALHOST means a node will only try to discover other nodes on the same machine." 다른 컴퓨터의 노드는 그쪽이 `ROS_STATIC_PEERS` 로 이 컴퓨터를 지정해야만 붙는다
+  ([ROS 2 Jazzy 문서 Improved Dynamic Discovery](https://github.com/ros2/ros2_documentation/blob/jazzy/source/Tutorials/Advanced/Improved-Dynamic-Discovery.rst) 의 "Different hosts" 표).
+  `rmw_zenoh` 는 이 설정을 지원하지 않는다 (같은 문서) — 팔 컨테이너의 zenohd 는 켜져 있지만 RMW 는 fastrtps 라 상관없다.
+- **같은 컴퓨터 안에서는 범위가 달라도 서로 보인다** (데스크탑 Jazzy, 도메인 38, 메시지 수): 보내는 쪽 SUBNET → 받는 쪽 LOCALHOST 59, LOCALHOST→SUBNET 58, LOCALHOST↔LOCALHOST 59, SUBNET↔SUBNET 61 (UDPv4·기본 전송 둘 다).
+  그래서 **팔 컨테이너는 그대로(SUBNET) 둬도** 실행기가 `/ts/arm/*` 를 보고 팔이 `/tf` 를 본다 (데스크탑: SUBNET 가짜 팔 데몬의 `/ts/arm/status` 5.1 Hz 를 LOCALHOST 점검기·실행기가 받음).
+- 바깥에서 들어오는 길은 **rosbridge 웹소켓만**: 9091 (센서 컨테이너, RViz·앱 주문 `/ts/order` 등), 9092 (팔, MCP). 둘 다 DDS 가 아니라 TCP 라 발견 범위와 무관하다. 데스크탑 BT 가 `/ts/say` 를 DDS 로 바로 보내던 방식은 LOCALHOST 에서는 안 된다 → rosbridge 로 보내거나, 꼭 DDS 로 해야 하면 그 컴퓨터만 `ROS_STATIC_PEERS` 로 지정한다.
+- **남는 노출 (팔 세션에 제안):** 팔 컨테이너는 도메인 0·SUBNET 이라 같은 와이파이의 다른 ROS(도메인 0)가 `/ts/arm/run` 등을 볼 수 있다. `limo_boot.sh` 의 팔 드라이버·rb9092·손목 노드 `docker exec` 에 `-e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` 를 더하면 막힌다 (데몬은 드라이버 환경을 복사하므로 따라옴). 위 시험대로 우리 쪽과는 계속 통한다.
+- 확인: `limo_jazzy.sh ros-env` (우리 값과 팔 드라이버 값 비교), `limo_jazzy.sh check 15 --arm` (`/ts/arm/status` 보임).
+
+### 9-6. 부팅 순서와 장치 충돌
+1. 부팅 40 s 뒤 `limo_boot.sh` (팔): 컨테이너 대기 → zenohd → follower_ai → arm_daemon → rb9092 → wrist_vision_node (팔 세션, `~/rpt-armd` `docs/setup/arm_daemon.md` 9-12).
+2. 그 **끝에 한 줄** (팔 세션이 `limo_boot.sh` 에 추가, 제안): `bash ~/limo_jazzy/docker/limo_jazzy.sh boot >> ~/ts_boot.log 2>&1`.
+   `boot` 는 20 s 기다린 뒤 호스트 센서 프로세스(wego teleop 등)가 장치를 잡고 있으면 **아무것도 켜지 않고** 끝난다. 아니면 센서 컨테이너 → `ts_apps` → 음성 순서로 켠다. **실행기(바퀴를 움직이는 것)는 자동으로 켜지 않는다.** `~/ts_noauto` 가 있으면 건너뛴다 (팔과 같은 규칙).
+3. 호스트 쪽 자동 시작(wego 대시보드 "센서 활성화" 등)이 있으면 **센서 컨테이너 전환 날에 끈다** — 무엇이 켜는지는 `capture_host_reference.sh` 의 "자동 시작" 칸(crontab·systemd·autostart·bashrc)에서 찾는다 (확인 필요). 끄기 전까지는 `boot` 가 위 2 의 검사로 물러난다.
+4. 장치: 바퀴 `ttyTHS1`(확인 필요), 라이다 by-id, Orbbec 은 libusb(`/dev/bus/usb`), 소리 `/dev/snd`. 팔 U2D2(by-id)·손목 카메라(`/dev/v4l/by-id/*USB_2.0_Camera*-video-index0`)는 우리 컨테이너에 안 넘긴다. `DEV_MODE=privileged` 는 카메라 문제 풀 때만.
+5. 포트: 9091 은 센서 컨테이너만 (호스트 rosbridge 가 있으면 `up` 이 거부), 9092 는 팔.
+
+### 9-7. LIMO 에서 할 일 (5절 다음, 같은 날)
+```bash
+# (데스크탑) 이 브랜치 limo_jazzy/ 보내기 — 5-3 과 같음. 실행기 배포: deploy_demo.sh (demo 브랜치), 패치가 아직 없으면 9-3 의 임시 patch
+bash ~/limo_jazzy/docker/limo_jazzy.sh host-ros             # 옮기기 전: 호스트 say_node·실행기·safe_move 목록 (PID 기록)
+#   호스트 say_node·실행기는 PID 로 끈다 (kill -INT <PID>). 이름으로 죽이지 않는다
+cd ~/limo_jazzy/docker
+bash limo_jazzy.sh apps-create && bash limo_jazzy.sh apps-status   # 카드 두 개·uid 확인
+bash limo_jazzy.sh voice-up                                          # 출력 장치 두 개 로그
+docker exec -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ts_apps bash -c 'source /opt/ros/jazzy/setup.bash && ros2 topic pub --once -w 1 /ts/say std_msgs/msg/String "{data: \"1번 테이블 세팅을 시작합니다.\"}"'
+bash limo_jazzy.sh demo check                                        # 자세·스캔·깊이·팔 상태 (읽기만)
+bash limo_jazzy.sh demo dry --items plate                            # 계획만 (바퀴·팔·음성 안 보냄)
+# 바퀴를 띄운 채(받침 위)로만:
+bash limo_jazzy.sh move turn 30;  bash limo_jazzy.sh move drive 0.1 0.05   # 결과 JSON, 바퀴 멈춤 확인
+bash limo_jazzy.sh check 15 --arm                                    # 센서 + 팔 /ts/arm/status + 관절 토픽 안 겹침
+bash limo_jazzy.sh host-ros                                          # **PASS 호스트에 남은 ROS 프로그램 0 개** 여야 끝
+bash limo_jazzy.sh load 30                                           # 팔 YOLO + Orbbec + 두 컨테이너 동시 부하 (9-8)
+```
+바닥 주행은 이 뒤에 리드 입회로, 닫힌 고리 + 장애물 정지 + 카메라 확인으로만 한다 (11/18 규칙).
+되돌리기: `limo_jazzy.sh voice-down; limo_jazzy.sh apps-remove` → 5-6 → 호스트에서 예전 방식(백업해 둔 예전 `~/ts_demo`, `ros2 run ts_voice say_node`)으로. 그래서 배포 전에 `cp -a ~/ts_demo ~/ts_demo_humble_backup`.
+
+### 9-8. 부하 측정 (Jetson Orin Nano 8 GB)
+`limo_jazzy.sh load 30` = `docker stats`(컨테이너별 CPU·메모리·네트워크) + `free -m` + `tegrastats` 30 s + CPU 상위 10개. 세 번 잰다: ① 팔만(YOLO 손목 노드 포함) ② + 센서 컨테이너(Orbbec·점구름) ③ + ts_apps(실행기 dry 반복). 기준: CPU 합 80 % 아래, 남은 메모리 1 GB 위 (추정 기준, 리드 확인 필요). 넘으면 먼저 색 점구름 끄기(`enable_colored_point_cloud`), 그다음 깊이 fps 낮추기.
+
+### 9-9. 데스크탑 시험 결과 (Ubuntu 24.04, Jazzy, 도메인 61 + LOCALHOST, docker 없음 → 컨테이너와 같은 환경 변수로 직접 실행, `LOCAL=1`)
+| 시험 | 결과 |
+|---|---|
+| 가짜 하판 + bringup (라이다·카메라 끔) + `fake_sensors.py` → `check_limo_topics.py 8 --no-camera --arm` | `/scan` 10.0 Hz 248빔 ±110°, `/odom` 51 Hz, `/imu` 101 Hz, `/odometry/filtered` 30 Hz, TF 뿌리 odom 하나, `/limo/joint_states` 바퀴 4개, `/joint_states` 에 바퀴 없음, 가짜 팔 `/ts/arm/status` 5.1 Hz PASS (팔 TF 는 가짜라 없음) |
+| safe_move turn 30 / −30 / 82 | 28.5° / −28.7° / 80.6° (가짜 EKF 지연, 실물 11/18 은 27→25.6°) |
+| safe_move drive 0.6 (앞 0.8 m 벽) | 0.175 m 에서 `앞 장애물` 정지 (깊이 30~40 cm) |
+| safe_move drive −0.3 / −0.15 | 거부 (`후진은 0.2 m 이하만`) / 0.145 m |
+| safe_move 회전 중 SIGINT·SIGTERM, EKF 멈춤 | `중단` 후 odom 속도 0 / `자세(odom) 끊김` 30° 에서 정지 |
+| 실행기 `demo check` (패치판) | 자세·스캔 248빔·깊이 640×480·팔 상태(가짜, SUBNET) 받음, 종료 코드 0 |
+| 실행기 `demo detect` | 가짜 식탁 윤곽을 세상 좌표 (−0.29, −1.30) 로 찾음 (가짜 식탁 −0.3, −1.3). 식기함은 "애매" — 판별기는 다른 세션 작업 중 |
+| 실행기 `demo dry --items plate` | 시작·사진·찾기·실패 알림·복귀 계획까지 끝까지 돌고 종료 코드 1 (식기함 못 찾음), abort 0 |
+| 패치 전 실행기 (Jazzy) | ROS 는 되지만 (컨텍스트 둘 다 메시지 받음) `check` 종료 때 abort 2/2 → 9-3 패치 |
+| 음성 (소스 폴더 PYTHONPATH, `voice-up`) | 목록 문장 재생 완료, 목록 밖 문장 → 기본 안내 (espeak-ng 없는 데스크탑), 카드 이름 두 개 → `plughw:1,0, plughw:0,0` 동시 재생 경로 |
+| `limo_jazzy.sh` 문법 (`bash -n`), `host-ros` | 데스크탑에서 ROS 노드(librcl 올린 프로세스) 87개를 찾아 FAIL 로 찍음 (시뮬이 도는 데스크탑이라 맞음) |
+| 못 한 것 | docker 가 데스크탑에 없어 이미지 빌드·`apps-create`·`/dev/snd` 넘기기·`systempaths` 는 LIMO 에서 처음 본다 |
+
+데스크탑 재시험: `source /opt/ros/jazzy/setup.bash; source ~/limo_jazzy_ws/deps_env.sh; source ~/limo_jazzy_ws/install/setup.bash; export ROS_DOMAIN_ID=61 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST FASTDDS_BUILTIN_TRANSPORTS=UDPv4`
+→ `python3 limo_jazzy/tools/fake_limo_mcu.py /tmp/ttyLIMO_FAKE_APPS &` → `ros2 launch limo_jazzy_bringup limo_jazzy_bringup.launch.py base_port:=../tmp/ttyLIMO_FAKE_APPS lidar:=false camera:=false rosbridge:=false &`
+→ `python3 limo_jazzy/tools/fake_sensors.py --world demo &` → `LOCAL=1 ROS_DOMAIN_ID=61 bash limo_jazzy/docker/limo_jazzy.sh move turn 30` / `LOCAL=1 TS_DEMO_DIR=<패치한 ts_demo> ... demo check`.
+가짜 하판 링크 이름은 시험마다 다르게 한다 (같은 `/tmp/ttyLIMO_FAKE` 를 다른 세션이 쓰고 있으면 덮어씀).
+
+### 9-10. 걸리는 시간 (5절에 더해)
+| 단계 | 예상 |
+|---|---|
+| 이미지 다시 빌드 (OpenCV·espeak-ng 추가, 받기 약 0.1~0.2 GB 추정) | 10~20분 |
+| 실행기 배포·패치 확인, 호스트 프로그램 끄기 | 10분 |
+| apps-create·소리 두 대 확인 | 10~20분 (카드 이름·권한이 처음엔 안 맞을 수 있음) |
+| demo check·dry, safe_move 띄운 채 시험 | 15분 |
+| check --arm, host-ros, 부하 3번 | 15분 |
+| 재부팅 → boot 순서 확인 | 10~15분 |
+| **합계** | **약 1시간 10분 ~ 1시간 30분** |
+
+### 9-11. 위험
+- **실행기 패치가 demo 브랜치에 안 들어가면** 배포마다 손 패치가 필요하고, 그 브랜치가 바뀌면 패치가 안 맞는다 → demo 브랜치 담당에게 넘김 (9-3).
+- **`systempaths=unconfined`** (`ts_apps` 만): `/proc` 가리기를 끈다. ts_voice 가 카드 목록 파일 경로를 받게 되면 뺀다 (9-4).
+- **소리 장치 동시 사용:** 호스트 say_node·PulseAudio 가 카드를 잡고 있으면 컨테이너 aplay 가 실패한다 → 호스트 것을 먼저 끈다.
+- **wrist 사진 복사:** 실행기의 `wrist_files()` 는 `docker exec physical_ai_server` 를 부른다. 컨테이너 안에는 docker 가 없어 "복사 실패" 로 남고 진행은 계속된다 (로그 사진만 빠짐). docker 소켓을 넘기면 컨테이너가 호스트 전체를 쥐므로 넘기지 않는다 → 손목 노드가 사진을 공유 폴더에 쓰게 하는 쪽을 팔 세션과 정한다 (확인 필요).
+- **팔 컨테이너 SUBNET 노출** (9-5 제안 전까지).
+- **실물 처음:** 컨테이너 안 실행기의 실제 라이다·카메라 주기, 소리 카드, 부하는 LIMO 에서 처음 본다. 바닥 주행은 바퀴를 띄운 시험 뒤에 리드 입회로.
+
 ## 파일
 | 경로 | 내용 |
 |---|---|
 | `limo_jazzy/limo_jazzy_bringup/` | ROS 패키지: launch, `config/ekf.yaml`, `config/ydlidar_limo.yaml`, LIMO URDF |
 | `limo_jazzy/docker/Dockerfile`, `build_image.sh` | 이미지 (ros:jazzy-ros-base + apt + 고정 커밋 소스 + 패치 + colcon) |
 | `limo_jazzy/docker/limo_jazzy.repos`, `fetch_sources.py`, `patches/` | 소스 고정 커밋, 얕게 받기, 패치 2개 |
-| `limo_jazzy/docker/limo_jazzy.sh` | 호스트 상태·끄기, 컨테이너 만들기(장치 넘기기)·켜기·끄기·점검·지우기 |
+| `limo_jazzy/docker/limo_jazzy.sh` | 호스트 상태·끄기, 센서 컨테이너 만들기(장치 넘기기)·켜기·끄기·점검·지우기, `ts_apps` (실행기·safe_move·음성), `host-ros`·`ros-env`·`load`·`boot` |
 | `limo_jazzy/tools/capture_host_reference.sh` | LIMO 호스트 원본 읽기만 해서 모으기 |
 | `limo_jazzy/tools/check_limo_topics.py` | 주기·frame·scan 각도·TF 나무 점검 (PASS/FAIL) |
 | `limo_jazzy/tools/fake_limo_mcu.py` | 데스크탑용 가짜 LIMO 하판 (직렬 규약 흉내) |
+| `limo_jazzy/tools/fake_sensors.py` | 데스크탑용 가짜 라이다·깊이·색 카메라 (odom 평면의 벽·직사각형 윤곽) |
+| `limo_jazzy/apps/safe_move.py` | 안전 이동 (닫힌 고리 회전·직진 + 장애물 정지), Jazzy 판. 예전 LIMO `~/ts_sense/safe_move.py` |
+| `limo_jazzy/apps/patches/ts_demo_jazzy.patch` | 실행기 Jazzy 변경 (컨텍스트 하나, 종료 abort, demo.sh) — demo 브랜치에 넣을 것 (9-3) |
 
 데스크탑에서 다시 시험: `~/limo_jazzy_ws` 에서 `source /opt/ros/jazzy/setup.bash; source deps_env.sh; source install/setup.bash`,
 `python3 limo_jazzy/tools/fake_limo_mcu.py /tmp/ttyLIMO_FAKE &` → `ros2 launch limo_jazzy_bringup limo_jazzy_bringup.launch.py base_port:=../tmp/ttyLIMO_FAKE lidar:=false camera:=false` → `python3 limo_jazzy/tools/check_limo_topics.py 8`.

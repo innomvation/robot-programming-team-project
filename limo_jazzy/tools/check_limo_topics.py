@@ -8,6 +8,8 @@
 사용 (컨테이너 안이든 호스트든, 보고 싶은 쪽의 RMW·ROS_DOMAIN_ID 로):
   python3 check_limo_topics.py            # 10 s
   python3 check_limo_topics.py 20 --arm   # 20 s, 팔(/joint_states 의 joint1..) 프레임도 같은 나무인지
+                                          #   + 팔 데몬 /ts/arm/status 가 보이는지 (2 Hz 넘게), /joint_states 에 바퀴가 안 섞였는지
+  python3 check_limo_topics.py 8 --no-camera   # 카메라 없는 시험 (데스크탑 가짜 하판)
 끝 코드: 0 = 모두 PASS, 1 = FAIL 있음.
 """
 import math
@@ -20,6 +22,7 @@ from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityP
                        qos_profile_sensor_data)
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState, LaserScan, PointCloud2
+from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
 # (토픽, 종류, 최소 Hz, 최대 Hz, 기대 frame_id 또는 None)
@@ -35,6 +38,7 @@ EXPECT = [
 ]
 SCAN_ANGLE = math.radians(110.0)   # ±110°
 SCAN_BEAMS = 248
+WHEELS = {'front_left_wheel', 'front_right_wheel', 'rear_left_wheel', 'rear_right_wheel'}
 
 
 class Checker(Node):
@@ -57,6 +61,11 @@ class Checker(Node):
         self.create_subscription(TFMessage, '/tf_static', lambda m: self.tf(m, True), static_qos)
         self.joint_names = set()
         self.create_subscription(JointState, '/joint_states', self.js, QoSProfile(depth=10))
+        # LIMO 바퀴 관절은 /limo/joint_states (팔의 /joint_states 와 안 겹치게, launch namespace limo)
+        self.limo_joints = set()
+        self.create_subscription(JointState, '/limo/joint_states', lambda m: self.limo_joints.update(m.name), QoSProfile(depth=10))
+        self.arm_status = []
+        self.create_subscription(String, '/ts/arm/status', lambda m: self.arm_status.append(time.monotonic()), QoSProfile(depth=10))
 
     def cb(self, topic, msg):
         now = time.monotonic()
@@ -94,7 +103,10 @@ def main():
         rclpy.spin_once(n, timeout_sec=0.1)
     fails = 0
     print(f'== 토픽 ({dur:.0f} s)')
+    no_cam = '--no-camera' in sys.argv
     for topic, _typ, lo, hi, frame in EXPECT:
+        if no_cam and topic.startswith('/camera'):
+            continue
         c = n.count.get(topic, 0)
         hz = (c - 1) / (n.last[topic] - n.first[topic]) if c > 1 and n.last[topic] > n.first[topic] else 0.0
         ok = lo <= hz <= hi and (frame is None or n.frame.get(topic) == frame)
@@ -114,7 +126,7 @@ def main():
         fails += 1
         print('FAIL /scan 못 받음')
     print('== TF 나무')
-    need = ['base_link', 'laser_link', 'imu_link', 'camera_link', 'camera_color_optical_frame']
+    need = ['base_link', 'laser_link', 'imu_link', 'camera_link'] + ([] if no_cam else ['camera_color_optical_frame'])
     if '--arm' in sys.argv:
         need += ['link1', 'end_effector_link']
     for f in need:
@@ -124,8 +136,22 @@ def main():
         print(f'{"PASS" if ok else "FAIL"} {f:28s} 뿌리 = {r}')
     roots = sorted({n.root_of(f) for f in n.edges})
     print(f'뿌리 프레임 {len(roots)}개: {roots}  (1개 = odom 이어야 한 나무)')
+    ok = WHEELS <= n.limo_joints
+    fails += not ok
+    print(f'{"PASS" if ok else "FAIL"} /limo/joint_states 바퀴 관절 {sorted(n.limo_joints & WHEELS)}')
+    ok = not (WHEELS & n.joint_names)
+    fails += not ok
+    print(f'{"PASS" if ok else "FAIL"} /joint_states 에 바퀴 관절 없음 (팔 것과 안 섞임){"" if ok else ": " + str(sorted(WHEELS & n.joint_names))}')
     if '--arm' in sys.argv:
         print(f'/joint_states 관절: {sorted(n.joint_names)}')
+        ok = {'joint1', 'joint5'} <= n.joint_names
+        fails += not ok
+        print(f'{"PASS" if ok else "FAIL"} 팔 /joint_states 보임 (joint1..5)')
+        t = n.arm_status
+        hz = (len(t) - 1) / (t[-1] - t[0]) if len(t) > 1 and t[-1] > t[0] else 0.0
+        ok = hz >= 2.0
+        fails += not ok
+        print(f'{"PASS" if ok else "FAIL"} 팔 데몬 /ts/arm/status {hz:.1f} Hz (기대 약 5, 2 넘게) — 같은 도메인·발견 범위로 팔이 보이는지')
     print('결과:', 'PASS' if fails == 0 else f'FAIL {fails}개')
     n.destroy_node()
     rclpy.shutdown()

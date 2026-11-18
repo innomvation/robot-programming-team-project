@@ -5,7 +5,9 @@
   /ydlidar_ros2_driver_node      -> /scan 10 Hz BEST_EFFORT, laser_link, ±110°
   /camera/camera (Orbbec DaBai)  -> /camera/color/image_raw, /camera/depth/image_raw (색에 맞춤), depth_registered/points
   /ekf_filter_node               -> /odometry/filtered 30 Hz + odom->base_link TF
-  /robot_state_publisher         -> base_link, laser_link, imu_link, 바퀴 (LIMO 에서 쓰던 URDF 그대로)
+  /limo/robot_state_publisher    -> base_link, laser_link, imu_link, 바퀴 (LIMO 에서 쓰던 URDF 그대로)
+                                    관절·URDF 토픽은 /limo/joint_states·/limo/robot_description (팔의 /joint_states·/robot_description 과 안 겹치게).
+                                    /tf·/tf_static 은 팔과 같은 것을 쓴다 (프레임 이름이 안 겹침: LIMO base_link.. / 팔 world·link0..7)
   /rosbridge_websocket           -> 포트 9091 (호스트 본체용 rosbridge 와 같은 포트)
 "확인 필요" 표시는 LIMO 호스트의 wego 원본을 읽고 맞춰야 하는 값 (docs/setup/limo_jazzy_port.md).
 
@@ -122,16 +124,18 @@ def generate_launch_description():
         condition=IfCondition(LC('ekf')), parameters=[LC('ekf_params')],
     )
 
-    # 7) URDF
+    # 7) URDF. 팔 컨테이너(open_manipulator)도 /joint_states·/robot_description·robot_state_publisher 를 쓰므로 (도메인 0 같은 그래프)
+    #    LIMO 쪽은 namespace limo 에 둔다 -> /limo/joint_states, /limo/robot_description, /limo/robot_state_publisher.
+    #    두 나무는 /tf 에서 arm_tf (base_link->world) 정적 TF 하나로 잇는다.
     rsp = Node(
         package='robot_state_publisher', executable='robot_state_publisher', name='robot_state_publisher',
-        output='log', condition=IfCondition(LC('rsp')),
+        namespace='limo', output='log', condition=IfCondition(LC('rsp')),
         parameters=[{'robot_description': robot_description}],
     )
     # 호스트도 바퀴 관절 0 을 10 Hz 로 냈다 (limo_sensors.py README: "the robot publishes zeros at 10 Hz").
     jsp = Node(
         package='joint_state_publisher', executable='joint_state_publisher', name='joint_state_publisher',
-        output='log', condition=IfCondition(LC('rsp')), parameters=[{'rate': 10}],
+        namespace='limo', output='log', condition=IfCondition(LC('rsp')), parameters=[{'rate': 10}],
     )
 
     # 8) rosbridge (Jazzy apt ros-jazzy-rosbridge-server 2.x)

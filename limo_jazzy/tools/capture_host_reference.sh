@@ -32,6 +32,23 @@ for f in /etc/udev/rules.d/*; do grep -l -i -E 'ydlidar|2bc5|orbbec|limo|10c4|1a
 log 호스트 ROS 프로세스 '(명령줄 그대로)'
 run "ps -eo pid,etime,args | grep -E 'ros2|_node|launch|rosbridge|limo|ydlidar|camera|ekf' | grep -v grep"
 for p in $(pgrep -f 'teleop_launch.py'); do run "tr '\\0' '\\n' < /proc/$p/environ | grep -E 'ROS|RMW|FASTRTPS|CYCLONE'"; done
+log 호스트에 남은 우리 프로그램 '(Jazzy 컨테이너로 옮길 것: 실행기·safe_move·음성)'
+run "ps -eo pid,etime,args | grep -E 'demo_runner|safe_move|say_node|ts_voice|lidar_align|align_station' | grep -v grep"
+run "ls -la ~/ts_demo ~/ts_sense ~/table_setting_ws/src ~/.local/share/ts_voice ~/.config/ts_demo ~/.config/ts_lidar 2>&1 | head -80"
+log 자동 시작 '(호스트 teleop·센서가 부팅 때 저절로 켜지는지: 대시보드 센서활성화 등)'
+run "crontab -l"
+run "systemctl --user list-unit-files --state=enabled --no-pager; systemctl list-unit-files --state=enabled --no-pager | grep -i -E 'ros|wego|limo|teleop|dashboard|docker'"
+run "ls -la ~/.config/autostart /etc/xdg/autostart 2>/dev/null | grep -v -E '^total'"
+run "grep -l -i -E 'ros2|teleop|wego' ~/.config/autostart/* /etc/systemd/system/*.service ~/.config/systemd/user/*.service 2>/dev/null"
+run "grep -n -E 'ros|ROS_|wego|limo' ~/.bashrc ~/.profile 2>/dev/null"
+log 소리 장치 '(ts_voice 컨테이너: /dev/snd, audio 그룹, /proc/asound 카드 이름)'
+run "cat /proc/asound/cards; aplay -l; ls -l /dev/snd; getent group audio; id"
+run "pgrep -a -f 'pulseaudio|pipewire|wireplumber'"
+log 카메라·직렬 고정 이름 '(번호 대신 by-id 로 넘김)'
+run "ls -l /dev/v4l/by-id/ /dev/v4l/by-path/ 2>/dev/null; ls -l /dev/video* 2>/dev/null"
+run "docker inspect physical_ai_server --format 'net={{.HostConfig.NetworkMode}} ipc={{.HostConfig.IpcMode}} priv={{.HostConfig.Privileged}} restart={{.HostConfig.RestartPolicy.Name}} {{json .HostConfig.Devices}} {{json .HostConfig.Binds}}'"
+run "docker inspect open_manipulator physical_ai_server --format '{{.Name}} {{json .Config.Env}}'"
+run "ss -ltnp 2>/dev/null | grep -E ':909[0-9]'"
 log wego_ws 소스 버전
 run "ls $WS/src"
 for d in "$WS"/src/*/; do
