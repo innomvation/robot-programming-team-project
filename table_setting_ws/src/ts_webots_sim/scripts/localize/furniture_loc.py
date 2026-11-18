@@ -263,9 +263,20 @@ def localize(P, sensor_xy, objects, models, pts_all=None, gate=0.45, sensors_all
         spread = max(math.hypot(t[0] - Tf[0], t[1] - Tf[1]) for _, t, _ in Ti)
         key = (len(Ti), len(group), -spread)
         if best is None or key > best[0]:
+            # 확인 안 된 지도 가구 중 그 자리가 '비어 보이는'(빔이 뚫고 지나간) 것 = 지도 자리에서 없어짐 (옮겨졌는데 아직 못 본 것)
+            missing = []
+            for n, o in objects.items():
+                if n in names_ok:
+                    continue
+                m = models[o['model']]
+                pred = compose(inverse(Tf), (o['pose'][0], o['pose'][1], math.radians(o['pose'][2])))
+                th_ = C.see_through(pts_all if pts_all is not None else P, sensor_xy if sensors_all is None else sensors_all, pred,
+                                    m['size'][0] / 2, m['size'][1] / 2)
+                if th_ > 20:
+                    missing.append(n)
             gn = {n for n, _ in group}
             best = (key, {'T': Tf, 'n': len(Ti), 'verified': names_ok, 'anchor': sorted(gn), 'moved': [n for n in names_ok if n not in gn],
-                          'relative': relative, 'ok': True, 'n_dets': len(dets), 'n_cands': len(cands)})
+                          'relative': relative, 'ok': True, 'n_dets': len(dets), 'n_cands': len(cands), 'missing': missing})
     if best is None and no_holder:
         # 식기함이 안 보임: 식기함 자리가 비어 보이지 않는(빔이 안 지나간) 후보가 하나뿐이면 그것 (서로 30 cm·20도 안이면 같은 후보)
         alive = [c for c in no_holder if c[1] <= 3]

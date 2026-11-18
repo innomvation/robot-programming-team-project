@@ -274,6 +274,10 @@ class FurnitureLocalizer(Node):
                 # 정해진 지도(식기함·식탁 1·2 자리·번호)를 먼저 맞춘다. 맞으면 그대로 (옮겨진 가구는 상대 배치로 가려 물체 지도가 갱신).
                 # 안 맞으면(배치가 지도와 많이 다름) 이 스캔부터 지도 없이 찾기로 이어 간다
                 r0 = F.localize(P, sensor, objs, models, pts_all=self.spin_all, sensors_all=self.spin_all_sensors)
+                if r0 is not None and r0.get('missing'):
+                    # 지도 가구 중 그 자리가 비어 보이는 것이 있음 -> 옮겨졌다 (붙인 식탁 등). 지도 없이 찾기로 어디로 갔는지 찾는다
+                    self.get_logger().info('정해진 지도 일부만 맞음, 지도 자리에 없음: %s -> 지도 없이 찾기' % r0['missing'])
+                    r0 = None
                 if r0 is not None:
                     self.provisional = bool(r0.get('provisional'))
                     with self.lock:

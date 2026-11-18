@@ -171,6 +171,47 @@ class SemanticMap(Node):
             ex |= np.min(np.linalg.norm(P[:, None, :] - legs[None], axis=2), axis=1) < 0.08
         return ex
 
+    def _try_join(self, name, prior, P, robot, all_pts):
+        """name 식탁에 다른 식탁을 붙였는지: 붙인 모델을 name 의 긴 축 양쪽(±32.5 cm)에 맞춰 보고, 같은 쪽이 2 번 연속 맞으면
+        두 반쪽을 식탁 둘로 등록한다 (식기함에서 가까운 반쪽이 작은 번호, pair 표시). 반환: 지도를 바꿨으면 True."""
+        mp = self.om.models['table_pair']
+        half = mp['size'][0] / 4
+        best = None
+        for sx in (-1, 1):
+            c = C.to_world(np.array([[sx * half, 0.0]]), prior)[0]
+            fp = C.fit_skirt(mp, (c[0], c[1], prior[2]), P, robot[:2], gate=0.25, pts_all=all_pts)
+            if fp is not None and C.good_skirt(fp) and max([v[2] - v[1] for k, v in fp['faces'].items() if k[1] == 'y'] or [0.0]) >= 0.9:
+                if best is None or fp['score'] > best[1]['score']:
+                    best = (sx, fp)
+        if best is None:
+            self.join_pending = None
+            return False
+        sx, fp = best
+        prev = getattr(self, 'join_pending', None)
+        if not prev or prev[0] != name or np.linalg.norm(np.array(prev[1][:2]) - fp['pose'][:2]) > 0.05:
+            self.join_pending = (name, tuple(fp['pose']))
+            return False
+        self.join_pending = None
+        halves = [C.to_world(np.array([[s_ * half, 0.0]]), fp['pose'])[0] for s_ in (-1, 1)]
+        tables = sorted(n for n, o in self.om.objects.items() if o['model'] == 'table')
+        other = [n for n in tables if n != name]
+        if not other:
+            return False
+        hp = self.om.prior('holder') if 'holder' in self.om.objects else (0.0, 0.0, 0.0)
+        halves.sort(key=lambda q: math.hypot(q[0] - hp[0], q[1] - hp[1]))     # 식기함에서 가까운 반쪽 = 작은 번호
+        names = sorted([name, other[0]])
+        th = math.degrees(fp['pose'][2])
+        for nm, q in zip(names, halves):
+            o = self.om.objects[nm]
+            o['pose'] = [round(float(q[0]), 4), round(float(q[1]), 4), round(th, 2)]
+            o['updated_at'] = self.now()
+            o['confidence'] = 0.8
+        self.om.objects[names[0]]['pair'], self.om.objects[names[1]]['pair'] = names[1], names[0]
+        self.get_logger().info('붙인 식탁 찾음: %s + %s (130 x 61) -> 지도 갱신 %s' % (names[0], names[1], [self.om.objects[n]['pose'] for n in names]))
+        self.pub_obs.publish(String(data=json.dumps({'t': round(self.now(), 3), 'name': names[0], 'good': True, 'pair': True, 'result': 'update',
+                                                      'pose': self.om.objects[names[0]]['pose']})))
+        return True
+
     def dark_check(self, pose, model, M_cam):
         """맞춘 식탁 옆면(보이는 쪽)을 컬러 화면에 비춰 어두운 점 비율. 반환 (화면 안 점 수, 어두운 수) 또는 None (영상 없음)."""
         c = self.color
@@ -372,6 +413,12 @@ class SemanticMap(Node):
                 f = C.fit_skirt(model, prior, P, robot[:2], global_search=searching,
                                 exclude=self._exclude_mask(P, name) if searching else None, pts_all=all_pts)
                 good = C.good_skirt(f)
+                if (not good and f is not None and o['model'] == 'table' and not o.get('pair') and 'table_pair' in self.om.models
+                        and f.get('overrun', 0) > 1):
+                    # 식탁 옆면이 모서리 너머로 이어짐 = 옆에 다른 식탁을 붙였을 수 있다 -> 붙인 식탁(130 x 61)을 양쪽으로 맞춰 본다
+                    if self._try_join(name, prior, P, robot, all_pts):
+                        changed = True
+                        continue
                 if good and self.p('use_color'):
                     dark = self.dark_check(f['pose'], model, M_cam)
                     if dark is not None and dark[0] >= 3 and dark[1] < self.p('dark_min_frac') * dark[0]:
