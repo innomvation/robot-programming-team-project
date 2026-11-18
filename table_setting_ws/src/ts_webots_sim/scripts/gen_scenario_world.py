@@ -4,6 +4,9 @@
 실행용 감독 로봇(scenario_sup). 값은 scripts/scenario_layout.py (config/environment.yaml `scenario:`).
 
 usage: gen_scenario_world.py [--out PATH]   (기본 worlds/generated/scenario_2seat.wbt, 만든 경로를 출력)
+SCEN_LOOK=real : 같은 배치·같은 충돌 모양에 실물 겉모습만 입힌 월드 (기본 출력 worlds/generated/scenario_2seat_real.wbt).
+  실물 손목 영상에서 잘라 낸 사진 질감(worlds/textures/real_look, scripts/real_look/make_textures.py), 매끈한 종이컵,
+  줄무늬 종이컵 수저통, 그림자 있는 조명, 실물에 맞춘 손목 카메라 값 (config/environment.yaml `real_look:`).
 """
 import math
 import os
@@ -31,6 +34,11 @@ def cyl(c, r, h, rgb):
         f(c[0]), f(c[1]), f(c[2]), app(rgb), f(r), f(h))
 
 
+def cyla(c, r, h, a):
+    return 'Pose { translation %s %s %s children [ Shape { appearance %s geometry Cylinder { radius %s height %s } } ] }' % (
+        f(c[0]), f(c[1]), f(c[2]), a, f(r), f(h))
+
+
 def cup_stack(r_bottom, r_top, h, rgb, n=4, z0=0.0):
     """종이컵(원뿔대)을 원기둥 n 개로. r_bottom = 아래, r_top = 위."""
     out = []
@@ -52,6 +60,63 @@ def cup_bound(r_bottom, r_top, h, n=4):
 WHITE = (0.95, 0.95, 0.93)
 REAL = os.environ.get('SCEN_REAL') == '1'   # 실물형: 접시 테두리·수저통에 충돌 모양 (마찰로 쥐기, 수저는 통에 기대 섬)
 BLACK = (0.08, 0.08, 0.08)
+LOOK = os.environ.get('SCEN_LOOK') == 'real'   # 실물 겉모습 (11/18 리드: 시뮬 손목 화면을 실물처럼)
+RL = L._C.get('real_look', {})
+TEX = '../textures/real_look/'
+
+
+def tex(name, scale=(1, 1), rgb=(1, 1, 1), rough=0.9):
+    return ('PBRAppearance { baseColor %s %s %s roughness %s metalness 0 baseColorMap ImageTexture { url [ "%s%s.jpg" ] } '
+            'textureTransform TextureTransform { scale %s %s } }' % (f(rgb[0]), f(rgb[1]), f(rgb[2]), f(rough), TEX, name, f(scale[0]), f(scale[1])))
+
+
+def look(role, rgb, scale=(1, 1)):
+    """실물 겉모습이면 사진 질감, 아니면 예전 단색 (예전 월드는 글자 하나 안 바뀜)."""
+    if LOOK and role in RL.get('textures', {}):
+        t = RL['textures'][role]
+        return tex(t['map'], scale, t.get('tint', (1, 1, 1)), t.get('rough', 0.9))
+    return app(rgb)
+
+
+def boxa(c, size, a):
+    return 'Pose { translation %s %s %s children [ Shape { appearance %s geometry Box { size %s %s %s } } ] }' % (
+        f(c[0]), f(c[1]), f(c[2]), a, f(size[0]), f(size[1]), f(size[2]))
+
+
+def frustum(r_bottom, r_top, h, a, n=40, z0=0.0):
+    """매끈한 종이컵(원뿔대) 겉면 + 윗면/아랫면 (실물 겉모습 전용). 질감은 둘레로 한 바퀴."""
+    pts, tc, idx, tci = [], [], [], []
+    for i in range(n + 1):
+        t = 2 * math.pi * i / n
+        for z, r in ((z0, r_bottom), (z0 + h, r_top)):
+            pts.append('%s %s %s' % (f(r * math.cos(t)), f(r * math.sin(t)), f(z)))
+            tc.append('%s %s' % (f(i / n), f((z - z0) / h)))
+    for i in range(n):
+        a0, a1, b0, b1 = 2 * i, 2 * i + 2, 2 * i + 1, 2 * i + 3
+        idx.append('%d %d %d %d -1' % (a0, a1, b1, b0))
+    k = len(pts)
+    for z, r in ((z0, r_bottom), (z0 + h, r_top)):
+        pts.append('0 0 %s' % f(z))
+        for i in range(n + 1):
+            t = 2 * math.pi * i / n
+            pts.append('%s %s %s' % (f(r * math.cos(t)), f(r * math.sin(t)), f(z)))
+    for c, z, up in ((k, z0, False), (k + n + 2, z0 + h, True)):
+        for i in range(n):
+            tri = (c, c + 1 + i, c + 2 + i) if up else (c, c + 2 + i, c + 1 + i)
+            idx.append('%d %d %d -1' % tri)
+    return ('Shape { appearance %s geometry IndexedFaceSet { coord Coordinate { point [ %s ] } texCoord TextureCoordinate { point [ %s ] } '
+            'coordIndex [ %s ] texCoordIndex [ %s ] creaseAngle 0.8 } }' % (
+                a, ', '.join(pts), ', '.join(tc), ' '.join(idx[:n]) + ' ' + ' '.join(idx[n:]),
+                ' '.join('%d %d %d %d -1' % (2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1) for i in range(n)) + ' ' +
+                ' '.join('0 0 0 -1' for _ in range(2 * n))))
+
+
+def cam_fields():
+    """실물에 맞춘 손목 카메라 (config real_look.camera, scripts/real_look/cam_fit.py). Webots 는 왜곡 없이 더 넓게(render_fov) 찍고,
+    렌즈 왜곡·흐림·잡음·JPEG 은 scripts/real_look/postproc.py 가 640x480 실물 화각으로 바꾼다 (Webots Lens 는 모서리가 검게 비어서)."""
+    c = RL['camera']
+    return (' cameraFieldOfView %s cameraPitch %s cameraYaw %s cameraRoll %s armColor %s %s %s' % (
+        f(c['render_fov']), f(c['pitch']), f(c['yaw']), f(c['roll']), *(f(v) for v in RL['arm_rgb'])))
 
 
 def world():
@@ -73,25 +138,26 @@ DEF VIEW Viewpoint {
   orientation -0.33 0.33 0.88 1.69
   position -0.25 -2.75 1.95
 }
-Background { skyColor [0.85 0.87 0.9] }
-DirectionalLight { direction -0.4 0.3 -1 intensity 1.6 castShadows FALSE }
-DirectionalLight { direction 0.4 -0.6 -1 intensity 0.7 castShadows FALSE }
+%s
 Solid {
   translation -0.6 -1.3 0
-  children [ Shape { appearance PBRAppearance { baseColor 0.78 0.76 0.72 roughness 1 metalness 0 } geometry Plane { size 4.6 4.8 } } ]
+  children [ Shape { appearance %s geometry Plane { size 4.6 4.8 } } ]
   name "floor"
   boundingObject Plane { size 4.6 4.8 }
-}''')
+}''' % (RL['lights'] if LOOK else '''Background { skyColor [0.85 0.87 0.9] }
+DirectionalLight { direction -0.4 0.3 -1 intensity 1.6 castShadows FALSE }
+DirectionalLight { direction 0.4 -0.6 -1 intensity 0.7 castShadows FALSE }''',
+       look('floor', None, (4.6 / 0.25, 4.8 / 0.25)) if LOOK else 'PBRAppearance { baseColor 0.78 0.76 0.72 roughness 1 metalness 0 }'))
     # 벽 (x = WALL_X, 식기함 쪽만)
     wx = L.WALL_X + 0.01
     w.append('Solid { name "wall" children [ %s ] boundingObject Pose { translation %s -1.3 0.25 children [ Box { size 0.02 4.8 0.5 } ] } }' % (
-        box((wx, -1.3, 0.25), (0.02, 4.8, 0.5), (0.92, 0.92, 0.9)), f(wx)))
+        boxa((wx, -1.3, 0.25), (0.02, 4.8, 0.5), look('wall', (0.92, 0.92, 0.9), (4.8 / 0.5, 1))), f(wx)))
     # 방 둘레 낮은 벽 (11/18 실물형: 라이다 위치 추정(AMCL)이 볼 것. 실물 식당 벽 위치는 확인 필요). 바닥 끝에 높이 0.3
     for name, c, size in (('wall_w', (L.ROOM_WALLS['x0'] - 0.01, (L.ROOM_WALLS['y0'] + L.ROOM_WALLS['y1']) / 2, 0.15), (0.02, L.ROOM_WALLS['y1'] - L.ROOM_WALLS['y0'], 0.3)),
                           ('wall_s', ((L.ROOM_WALLS['x0'] + L.WALL_X) / 2, L.ROOM_WALLS['y0'] - 0.01, 0.15), (L.WALL_X - L.ROOM_WALLS['x0'], 0.02, 0.3)),
                           ('wall_n', ((L.ROOM_WALLS['x0'] + L.WALL_X) / 2, L.ROOM_WALLS['y1'] + 0.01, 0.15), (L.WALL_X - L.ROOM_WALLS['x0'], 0.02, 0.3))):
         w.append('Solid { name "%s" children [ %s ] boundingObject Pose { translation %s %s %s children [ Box { size %s %s %s } ] } }' % (
-            name, box(c, size, (0.92, 0.92, 0.9)), f(c[0]), f(c[1]), f(c[2]), f(size[0]), f(size[1]), f(size[2])))
+            name, boxa(c, size, look('wall', (0.92, 0.92, 0.9), (max(size[0], size[1]) / 0.5, 0.6))), f(c[0]), f(c[1]), f(c[2]), f(size[0]), f(size[1]), f(size[2])))
     # 식기함: 검정 판 + 종이컵 다리 4개 (다리 높이 = 윗면 - 판 두께)
     H = L.H
     th = H['thickness']
@@ -101,7 +167,7 @@ Solid {
     for sx in (-1, 1):
         for sy in (-1, 1):
             p = (cx + sx * (H['size_x'] / 2 - 0.06), cy + sy * (H['size_y'] / 2 - 0.06))
-            legs.append('Pose { translation %s %s 0 children [ %s ] }' % (f(p[0]), f(p[1]), ' '.join(cup_stack(0.035, 0.0265, legh, WHITE))))
+            legs.append('Pose { translation %s %s 0 children [ %s ] }' % (f(p[0]), f(p[1]), frustum(0.035, 0.0265, legh, look('paper', WHITE)) if LOOK else ' '.join(cup_stack(0.035, 0.0265, legh, WHITE))))
     w.append('''DEF HOLDER Solid {
   name "holder"
   children [
@@ -109,7 +175,7 @@ Solid {
     %s
   ]
   boundingObject Pose { translation %s %s %s children [ Box { size %s %s %s } ] }
-}''' % (box((cx, cy, L.TOP - th / 2), (H['size_x'], H['size_y'], th), BLACK), '\n    '.join(legs),
+}''' % (boxa((cx, cy, L.TOP - th / 2), (H['size_x'], H['size_y'], th), look('board', BLACK, (H['size_x'] / 0.12, H['size_y'] / 0.12))), '\n    '.join(legs),
         f(cx), f(cy), f(L.TOP / 2), f(H['size_x']), f(H['size_y']), f(L.TOP)))
     # 접시
     pr, ph = L.PLATE_R, I['plate_h']
@@ -118,7 +184,7 @@ Solid {
         if L.PLATE_DISH:   # 오목한 접시: 바닥판 + 테두리 벽 24 조각 (보이는 모양 = 충돌 모양). scenario_layout.PLATE_VERTICAL 주석
             parts, vis = ['Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] }' % (
                 f(L.PLATE_FLOOR_T / 2), f(L.PLATE_WALL_R - L.PLATE_WALL_T / 2), f(L.PLATE_FLOOR_T))], []
-            vis.append(cyl((0, 0, L.PLATE_FLOOR_T / 2), L.PLATE_WALL_R - L.PLATE_WALL_T / 2, L.PLATE_FLOOR_T, WHITE))
+            vis.append(cyla((0, 0, L.PLATE_FLOOR_T / 2), L.PLATE_WALL_R - L.PLATE_WALL_T / 2, L.PLATE_FLOOR_T, look('plate', WHITE)))
             hw = ph - L.PLATE_FLOOR_T
             for i in range(24):
                 a_ = 2 * math.pi * i / 24
@@ -126,7 +192,7 @@ Solid {
                     f(L.PLATE_WALL_R * math.cos(a_)), f(L.PLATE_WALL_R * math.sin(a_)), f(L.PLATE_FLOOR_T + hw / 2), f(a_))
                 size = 'Box { size %s %s %s }' % (f(L.PLATE_WALL_T), f(2 * math.pi * L.PLATE_WALL_R / 24 + 0.002), f(hw))
                 parts.append(seg % size)
-                vis.append(seg % ('Shape { appearance %s geometry %s }' % (app(WHITE), size)))
+                vis.append(seg % ('Shape { appearance %s geometry %s }' % (look('plate', WHITE), size)))
             w.append('''DEF PLATE%d Solid {
   translation %s %s %s
   name "plate%d"
@@ -141,8 +207,9 @@ Solid {
   children [ %s %s %s ]
   boundingObject %s
   physics Physics { density -1 mass %s }
-}''' % (k + 1, f(x), f(y), f(L.TOP + 0.0005), k + 1, cyl((0, 0, 0.002), pr * 0.72, 0.004, WHITE),
-            cyl((0, 0, ph / 2 + 0.003), pr, ph - 0.006, WHITE), cyl((0, 0, ph - 0.0015), pr * 0.70, 0.0012, (0.86, 0.86, 0.84)),
+}''' % (k + 1, f(x), f(y), f(L.TOP + 0.0005), k + 1, cyla((0, 0, 0.002), pr * 0.72, 0.004, look('plate', WHITE)),
+            cyla((0, 0, ph / 2 + 0.003), pr, ph - 0.006, look('plate', WHITE)),
+            cyla((0, 0, ph - 0.0015), pr * 0.70, 0.0012, look('plate_in', (0.86, 0.86, 0.84))),
             ('Group { children [ Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] } '
              'Pose { translation 0 0 %s children [ Cylinder { radius %s height %s } ] } ] }' % (
                  f(L.PLATE_COLLIDE_H / 2), f(L.PLATE_FOOT_R), f(L.PLATE_COLLIDE_H), f(L.PLATE_RIM_Z), f(pr), f(L.PLATE_RIM_T))) if REAL else
@@ -158,7 +225,8 @@ Solid {
   children [ %s ]
   boundingObject %s
   physics Physics { density -1 mass %s }
-}''' % (k + 1, f(x), f(y), f(L.TOP + 0.0005), k + 1, ' '.join(cup_stack(rr, rb, hc, WHITE, 6)), cup_bound(rr, rb, hc),
+}''' % (k + 1, f(x), f(y), f(L.TOP + 0.0005), k + 1, (frustum(rr, rb, hc, look('paper', WHITE)) + ' ' +    # + 입구 말린 테두리
+                cyla((0, 0, 0.002), rr + 0.0015, 0.004, look('paper', WHITE))) if LOOK else ' '.join(cup_stack(rr, rb, hc, WHITE, 6)), cup_bound(rr, rb, hc),
             f(I['cup_mass'])))
     # 수저통 (세운 종이컵, 고정, 충돌 모양 없음: 수저는 집기 전까지 감독이 제자리에 붙잡아 둔다)
     j1b = L.joint1_world(L.STATIONS['holder_b'])
@@ -174,7 +242,8 @@ Solid {
                     f((ri + 0.0015) * math.cos(a_)), f((ri + 0.0015) * math.sin(a_)), f(hc / 2), f(a_), f(2 * math.pi * ri / 12 + 0.002), f(hc)))
             bo = ' boundingObject Group { children [ %s ] }' % ' '.join(parts)
         w.append('Solid { translation %s %s %s name "%s_holder" children [ %s ]%s }' % (
-            f(hx), f(hy), f(L.TOP), name, ' '.join(cup_stack(rb, rr, hc, (0.97, 0.97, 0.97) if name == 'spoon' else (0.93, 0.95, 0.97), 6)), bo))
+            f(hx), f(hy), f(L.TOP), name, frustum(rb, rr, hc, look('holder_' + name, None, (2, 1))) if LOOK else
+            ' '.join(cup_stack(rb, rr, hc, (0.97, 0.97, 0.97) if name == 'spoon' else (0.93, 0.95, 0.97), 6)), bo))
     # 수저: 원점 = 아래 끝 가운데, +z 로 길이. 얇은 쪽(x)이 손가락 닫는 방향
     wrap = [(0.95, 0.45, 0.1), (0.85, 0.12, 0.1)]
     for name, defn in (('chopsticks', 'CHOP'), ('spoon', 'SPOON')):
@@ -185,14 +254,16 @@ Solid {
             Ln = o['len']
             if name == 'chopsticks':
                 t, wd = I['chop_t'], I['chop_w']
-                kids = [box((0, 0, Ln * 0.42), (t, wd, Ln * 0.84), wrap[k]), box((0, 0, Ln * 0.92), (t * 0.8, wd * 0.8, Ln * 0.16), (0.85, 0.7, 0.45))]
+                kids = [boxa((0, 0, Ln * 0.42), (t, wd, Ln * 0.84), look('wrap', wrap[k])) if LOOK else box((0, 0, Ln * 0.42), (t, wd, Ln * 0.84), wrap[k]),
+                        box((0, 0, Ln * 0.92), (t * 0.8, wd * 0.8, Ln * 0.16), (0.85, 0.7, 0.45))]
                 bound = 'Pose { translation 0 0 %s children [ Box { size %s %s %s } ] }' % (f(Ln / 2), f(t), f(wd), f(Ln))
                 mass = 0.01
             else:
                 hl, bl = Ln - 0.05, 0.05
-                kids = [box((0, 0, bl + hl / 2), (0.004, 0.012, hl), (0.75, 0.76, 0.78)),
+                sc = tuple(RL['spoon_rgb']) if LOOK else (0.75, 0.76, 0.78)   # 실물 숟가락 = 흰 플라스틱 (유하민 11/17 영상)
+                kids = [box((0, 0, bl + hl / 2), (0.004, 0.012, hl), sc),
                         'Pose { translation 0 0 %s children [ Transform { scale 0.5 1.75 2.5 children [ Shape { appearance %s geometry Sphere { radius 0.01 subdivision 2 } } ] } ] }' % (
-                            f(bl / 2), app((0.75, 0.76, 0.78), 0.4))]
+                            f(bl / 2), app(sc, 0.6 if LOOK else 0.4))]
                 bound = 'Group { children [ Pose { translation 0 0 %s children [ Box { size 0.004 0.012 %s } ] } Pose { translation 0 0 %s children [ Box { size 0.01 0.035 %s } ] } ] }' % (
                     f(bl + hl / 2), f(hl), f(bl / 2), f(bl))
                 mass = 0.02
@@ -207,11 +278,12 @@ Solid {
     # 식탁 (2개): 검정 상판 + 자리 2개 표시(옅은 파랑 테두리) + 종이컵 다리. 긴 변이 x
     sx, sy = T['size_x'], T['size_y']
     for t, tc in L.TABLES.items():
-        kids = [box((0, 0, T['top'] - th / 2), (sx, sy, th), BLACK)]
+        kids = [boxa((0, 0, T['top'] - th / 2), (sx, sy, th), look('table', BLACK, (sx / 0.12, sy / 0.12)))]
         for p in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
             kids.append('Pose { translation %s %s 0 children [ %s ] }' % (f(p[0] * (sx / 2 - 0.06)), f(p[1] * (sy / 2 - 0.06)),
+                                                                         frustum(0.035, 0.0265, T['top'] - th, look('paper', WHITE)) if LOOK else
                                                                          ' '.join(cup_stack(0.035, 0.0265, T['top'] - th, WHITE))))
-        for seat in (1, 2):
+        for seat in ((1, 2) if not LOOK else ()):   # 실물 겉모습: 자리 테두리·번호 점(보기용 표시)은 실물에 없어서 뺌
             s_ = L.seat_frame(t, seat)
             c = L.seat_point(t, seat, (0, S['depth'] / 2))
             lx, ly = c[0] - tc[0], c[1] - tc[1]
@@ -223,7 +295,7 @@ Solid {
                 ey = (la if la != 1 else S['width']) * abs(su[1]) + (lb if lb != 1 else S['depth']) * abs(sv[1])
                 kids.append(box((lx + ox, ly + oy, T['top'] + 0.0004), (ex, ey, 0.0008), (0.45, 0.65, 0.85)))
         # 식탁 번호 표시: 서쪽 끝 상판 위 흰 점 t 개 (보기용)
-        for i in range(t):
+        for i in (range(t) if not LOOK else ()):
             kids.append(cyl((-sx / 2 + 0.03, (i - (t - 1) / 2) * 0.03, T['top'] + 0.001), 0.009, 0.002, WHITE))
         w.append('''DEF TABLE%d Solid {
   translation %s %s 0
@@ -239,19 +311,19 @@ Solid {
   selfCollision TRUE
   controller "<extern>"
   armMount 0 0 %s
-  armSlot [ OmxFArm { cameraBracketExtension %s cameraBracketCollision %s } ]
+  armSlot [ OmxFArm { cameraBracketExtension %s cameraBracketCollision %s%s } ]
 }
 Robot {
   name "scenario_sup"
   supervisor TRUE
   controller "<extern>"  # scripts/run_scenario.sh 가 controllers/scenario_runner 를 붙인다
 }''' % (f(hx), f(hy), f(L.LIMO_Z), f(math.radians(hyaw)), f(L._D['mount_z']), f(L._C['robot']['camera_bracket_extension']),
-        'FALSE' if os.environ.get('SCEN_BRACKET_COLLIDE') == '0' else 'TRUE'))
+        'FALSE' if os.environ.get('SCEN_BRACKET_COLLIDE') == '0' else 'TRUE', cam_fields() if LOOK else ''))
     return '\n'.join(w) + '\n'
 
 
 if __name__ == '__main__':
-    out = os.path.join(PKG, 'worlds', 'generated', 'scenario_2seat.wbt')
+    out = os.path.join(PKG, 'worlds', 'generated', 'scenario_2seat_real.wbt' if LOOK else 'scenario_2seat.wbt')
     if '--out' in sys.argv:
         out = sys.argv[sys.argv.index('--out') + 1]
     os.makedirs(os.path.dirname(out), exist_ok=True)
