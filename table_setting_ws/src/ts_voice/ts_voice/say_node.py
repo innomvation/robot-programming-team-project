@@ -20,15 +20,21 @@ class SayNode(Node):
         super().__init__('ts_voice')
         self.declare_parameter('voice_dir', '~/.local/share/ts_voice')
         self.declare_parameter('alsa_device', 'default')
-        self.declare_parameter('alsa_card_name', 'GeneralPlus')
+        self.declare_parameter('alsa_card_name', 'GeneralPlus,USB PnP Audio Device')   # 쉼표로 여러 개 = 스피커 여러 대에 동시에
         self.declare_parameter('queue_size', 10)
         self.declare_parameter('dynamic_voice', 'ko')
         self.declare_parameter('dynamic_speed', 145)
         self.declare_parameter('person_near', DEFAULT_SPEECH['person_near'])
         self._voice_dir = Path(str(self.get_parameter('voice_dir').value)).expanduser()
-        self._device = self._resolve_device(
-            str(self.get_parameter('alsa_card_name').value),
-            str(self.get_parameter('alsa_device').value))
+        fallback = str(self.get_parameter('alsa_device').value)
+        names = [n.strip() for n in str(self.get_parameter('alsa_card_name').value).split(',') if n.strip()]
+        devices = []
+        for n in names or ['']:
+            d = self._resolve_device(n, None)
+            if d and d not in devices:
+                devices.append(d)
+        self._devices = devices or [fallback]
+        self._device = ', '.join(self._devices)
         self._voice = str(self.get_parameter('dynamic_voice').value)
         self._speed = int(self.get_parameter('dynamic_speed').value)
         self._person_near = str(self.get_parameter('person_near').value)
@@ -63,8 +69,7 @@ class SayNode(Node):
         except OSError:
             device = None
         if device is None:
-            self.get_logger().warning(
-                f"'{card_name}' 오디오 카드를 찾지 못해 alsa_device({fallback})를 사용합니다")
+            self.get_logger().warning(f"'{card_name}' 오디오 카드를 찾지 못했습니다")
             return fallback
         return device
 
@@ -76,9 +81,24 @@ class SayNode(Node):
         if not self._messages.put(phrase, rank):
             self.get_logger().warning('일반 안내 대기열이 가득 차 문장을 버렸습니다')
 
-    def _play(self, wav):
-        subprocess.run(['aplay', '-q', '-D', self._device, str(wav)],
-                       capture_output=True, timeout=30, check=True)
+    def _play(self, wav, data=None):
+        """찾은 스피커 모두에 동시에 재생한다 (하나라도 실패하면 예외)."""
+        procs = []
+        for dev in self._devices:
+            cmd = ['aplay', '-q', '-D', dev] + ([] if data is not None else [str(wav)])
+            procs.append(subprocess.Popen(cmd, stdin=subprocess.PIPE if data is not None else None,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
+        errs = []
+        for dev, pr in zip(self._devices, procs):
+            try:
+                _, err = pr.communicate(input=data, timeout=30)
+            except subprocess.TimeoutExpired:
+                pr.kill()
+                raise
+            if pr.returncode != 0:
+                errs.append(f'{dev}: {err.decode(errors="ignore").strip()}')
+        if errs:
+            raise subprocess.CalledProcessError(1, 'aplay', stderr='; '.join(errs))
 
     def _speak_loop(self):
         while not self._stop.is_set():
@@ -95,8 +115,7 @@ class SayNode(Node):
                         ['espeak-ng', '-v', self._voice, '-s', str(self._speed), '--stdout', phrase],
                         capture_output=True, timeout=30, check=True,
                     ).stdout
-                    subprocess.run(['aplay', '-q', '-D', self._device], input=wav,
-                                   capture_output=True, timeout=30, check=True)
+                    self._play(None, data=wav)
                 else:
                     self.get_logger().error(f'목록 밖 문장을 읽지 못해 기본 안내를 재생합니다: {phrase}')
                     self._play(self._fallback)
