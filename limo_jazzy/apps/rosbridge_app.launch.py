@@ -10,7 +10,7 @@ ts_apps 는 센서와 같은 통신 설정(ROS_DOMAIN_ID=0, ROS_AUTOMATIC_DISCOV
 FASTDDS_BUILTIN_TRANSPORTS=UDPv4, rmw_fastrtps_cpp)이라 /odometry/filtered·/scan 이 그대로 보인다.
 웹소켓은 TCP 라 DDS 발견 범위(LOCALHOST)와 상관없이 휴대폰에서 붙을 수 있다.
 
-- 앱이 보낼 수 있는 것(pub): /ts/order, /ts/demo/stop
+- 앱이 보낼 수 있는 것(pub): /ts/order, /ts/demo/stop, /ts/demo/assign (식탁 번호 지정)
 - 앱이 받을 수 있는 것(sub): /ts/demo/status, /ts/say, /ts/demo/scene, /odometry/filtered, /scan
 - rosbridge 는 비밀번호가 없다. 그래서 같은 와이파이에 있는 누구나 이 포트로 위 토픽은 보낼 수 있다.
   대신 바퀴·팔 토픽(/cmd_vel, /ts/arm/* 등)은 이 포트로는 절대 열리지 않는다.
@@ -28,7 +28,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-PUB = ['/ts/order', '/ts/demo/stop']
+PUB = ['/ts/order', '/ts/demo/stop', '/ts/demo/assign']   # assign = 식탁 번호 지정 JSON ({"table1":"tA"} 하나씩·여럿, {"auto":true} 자동)
 SUB = ['/ts/demo/status', '/ts/say', '/ts/demo/scene', '/odometry/filtered', '/scan']   # 뒤 셋은 지도 화면용 (앱이 0.2~0.5 초 간격으로만 받음)
 
 
