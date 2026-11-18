@@ -46,6 +46,8 @@ PRE_DZ, HIGH_DZ, LIFT_DZ = 0.03, 0.08, 0.06
 CAM = (0.096, -0.015, 0.03)
 SHOW_XYZ, SHOW_PITCH_DEG, SHOW_S = (0.32, -0.015, 0.06), 40.0, 2.0
 TUCK_R, TUCK_Z = 0.13, 0.20        # 웅크리기: joint1 축에서 13 cm, 높이 0.20 (몸통 위 14 cm)
+# 옆으로 돌기는 팔을 든 채로 (11/18 실물: 접은 높이에서 돌면 그리퍼가 LIMO 윗판에 끌림 — 리드). 어깨·팔꿈치·손목 = 든 자세
+RAISE = [-0.798, 0.983, 0.939]
 
 
 def eps(spec):
@@ -136,7 +138,8 @@ def build(name, obj, g, n, hold):
     x, y, z = omx_ik.fk(g)
     USED.clear()
     high, pre, lift = up(g, HIGH_DZ, 'high_dz'), up(g, PRE_DZ, 'pre_dz'), up(g, LIFT_DZ, 'lift_dz')
-    rot = [g[0], FOLD[1], FOLD[2], FOLD[3], g[4]]
+    rot = [g[0]] + RAISE + [g[4]]
+    raise_q = [0.0] + RAISE + [0.0]
     hd = math.atan2(y - omx_ik.J1_Y, x - omx_ik.J1[0])
     tuck = ik_search(omx_ik.J1[0] + TUCK_R * math.cos(hd), omx_ik.J1_Y + TUCK_R * math.sin(hd), TUCK_Z,
                      g[0] - g[4], g[1] + g[2] + g[3], g[4])
@@ -147,6 +150,7 @@ def build(name, obj, g, n, hold):
     def W(tag, q, **kw):
         return dict({'tag': tag, 'q': r4(q)}, **kw)
     wps = [
+        W('raise', raise_q),
         W('rot', rot),
         W('high', high, g=OPEN_G),
         W('pre', pre),
@@ -162,6 +166,7 @@ def build(name, obj, g, n, hold):
         W('putback', putdown, t=1.0, g=OPEN_G, grip_t=0.8, part='putback'),
         W('high', high, part='putback'),
         W('rot', rot, part='putback'),
+        W('raise', raise_q, part='putback'),
         # 안 되놓기 (put_back false): 앞 웅크리기 → 접기 (물건을 쥔 채)
         W('tuck_front', tuck_front, part='keep'),
     ]
