@@ -4,11 +4,22 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,16 +28,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +62,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,15 +76,20 @@ class MainActivity : ComponentActivity() {
     private val vm: RemoteViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)   // 시연 중 화면이 꺼져 정지 버튼이 사라지지 않게
-        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { RemoteScreen(vm) } } }
+        setContent {
+            LimoTheme {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { RemoteScreen(vm) }
+            }
+        }
     }
 }
 
-private val RED = Color(0xFFC62828)
-private val GREEN = Color(0xFF2E7D32)
-private val AMBER = Color(0xFFF9A825)
+// 시연 순서 (실행기 objects 기본 순서). 상태의 item 이 이 중 몇 번째인지로 진행 막대를 그린다.
+private val ITEMS = listOf("plate" to "접시", "cup" to "컵", "spoon" to "숟가락", "chopsticks" to "젓가락")
+private val STEPS = listOf("holder" to "이동", "pick" to "집기", "table" to "식탁", "place" to "놓기")
 
 @Composable
 fun RemoteScreen(vm: RemoteViewModel) {
@@ -74,27 +102,29 @@ fun RemoteScreen(vm: RemoteViewModel) {
     var showSettings by remember { mutableStateOf(vm.host.isBlank()) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); nowMs = System.currentTimeMillis() } }
+    val connected = conn == RosBridge.Conn.CONNECTED
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        ConnectionBar(conn, err, vm.bridge.currentUrl) { showSettings = true }
-        Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OrderCard(enabled = conn == RosBridge.Conn.CONNECTED) { t, p -> vm.sendOrder(t, p) }
-            StatusCard(status, statusAt, nowMs, conn == RosBridge.Conn.CONNECTED)
-            SayCard(say)
+        Header(conn, err, vm.bridge.currentUrl) { showSettings = true }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val wide = maxWidth >= 720.dp     // 갤럭시 탭 가로: 두 칸
+            if (wide) {
+                Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Pane(Modifier.weight(1f)) {
+                        StatusHero(status, statusAt, nowMs, connected)
+                        OrderCard(connected) { t, p -> vm.sendOrder(t, p) }
+                    }
+                    Pane(Modifier.weight(1f)) { SayCard(say) }
+                }
+            } else {
+                Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                    StatusHero(status, statusAt, nowMs, connected)
+                    OrderCard(connected) { t, p -> vm.sendOrder(t, p) }
+                    SayCard(say)
+                }
+            }
         }
-        notice?.let {
-            Text(it, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                color = if (it.contains("못")) RED else Color.DarkGray, fontSize = 15.sp)
-        }
-        // 비상 정지: 스크롤과 상관없이 항상 화면 아래에 보인다. 확인 창 없이 바로 보낸다.
-        Button(
-            onClick = { vm.emergencyStop() },
-            modifier = Modifier.fillMaxWidth().height(110.dp).padding(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = RED),
-        ) { Text("비상 정지", fontSize = 34.sp, fontWeight = FontWeight.Bold) }
+        StopArea(notice, connected) { vm.emergencyStop() }
     }
 
     if (showSettings) SettingsDialog(vm.host, vm.port, onDismiss = { showSettings = false }) { h, p ->
@@ -103,93 +133,296 @@ fun RemoteScreen(vm: RemoteViewModel) {
 }
 
 @Composable
-fun ConnectionBar(conn: RosBridge.Conn, err: String?, url: String?, onSettings: () -> Unit) {
+private fun Pane(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        content = content,
+    )
+}
+
+// ───────────────────────── 위: 제목 + 연결 ─────────────────────────
+@Composable
+fun Header(conn: RosBridge.Conn, err: String?, url: String?, onSettings: () -> Unit) {
     val (color, text) = when (conn) {
-        RosBridge.Conn.CONNECTED -> GREEN to "연결됨"
-        RosBridge.Conn.CONNECTING -> AMBER to "연결 중…"
-        RosBridge.Conn.DISCONNECTED -> RED to if (url == null) "설정 필요" else "끊김 (다시 붙는 중)"
+        RosBridge.Conn.CONNECTED -> Palette.Ok to "연결됨"
+        RosBridge.Conn.CONNECTING -> Palette.Warn to "연결 중"
+        RosBridge.Conn.DISCONNECTED -> Palette.Stop to if (url == null) "설정 필요" else "끊김 · 다시 붙는 중"
     }
-    Row(Modifier.fillMaxWidth().background(Color(0xFFF2F2F2)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(16.dp).background(color, CircleShape))
-        Spacer(Modifier.size(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text(url ?: "LIMO 주소를 넣어 주세요", fontSize = 13.sp, color = Color.Gray)
-            if (conn != RosBridge.Conn.CONNECTED && err != null) Text(err, fontSize = 12.sp, color = RED)
+    val dot by animateColorAsState(color, label = "dot")
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("LIMO 리모컨", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.clip(CircleShape).background(dot.copy(alpha = 0.13f)).padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(dot))
+                    Spacer(Modifier.width(6.dp))
+                    Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = dot)
+                    if (url != null) Text("  ${url.removePrefix("ws://")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            IconButton(onClick = onSettings) {
+                Icon(Icons.Filled.Settings, "연결 설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        OutlinedButton(onClick = onSettings) { Text("연결 설정") }
+        if (conn != RosBridge.Conn.CONNECTED && err != null)
+            Text(err, fontSize = 12.sp, color = Palette.Stop, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
+// ───────────────────────── 진행 상태 (큰 카드) ─────────────────────────
+@Composable
+fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
+    val state = s?.state ?: ""
+    val base = when (state) {
+        "running" -> Palette.Running
+        "done" -> Palette.Ok
+        "failed", "stopped" -> Palette.Stop
+        else -> Palette.NavySoft
+    }
+    val c1 by animateColorAsState(base, label = "hero")
+    val title = when {
+        s == null -> "대기 중"
+        state.isEmpty() -> "상태"
+        else -> s.stateKo
+    }
+    val itemIdx = ITEMS.indexOfFirst { it.first == s?.item }
+    val stepIdx = STEPS.indexOfFirst { it.first == s?.step }
+    val progress = when {
+        state == "done" -> 1f
+        itemIdx < 0 -> 0f
+        else -> (itemIdx * STEPS.size + (stepIdx.coerceAtLeast(0) + 1)).toFloat() / (ITEMS.size * STEPS.size)
+    }
+    val p by animateFloatAsState(progress, label = "progress")
+
+    Box(
+        Modifier.fillMaxWidth().shadow(10.dp, MaterialTheme.shapes.large, spotColor = c1)
+            .clip(MaterialTheme.shapes.large)
+            .background(Brush.linearGradient(listOf(c1, c1.copy(alpha = 0.78f).compositeOver(Palette.Navy))))
+            .padding(20.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("진행 상태", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+            val sub = listOfNotNull(
+                s?.itemKo?.takeIf { it.isNotEmpty() },
+                s?.stepKo?.takeIf { it.isNotEmpty() },
+            ).joinToString(" · ")
+            if (sub.isNotEmpty()) Text(sub, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            if (!s?.message.isNullOrEmpty()) Text(s!!.message, color = Color.White.copy(alpha = 0.9f), fontSize = 15.sp)
+
+            LinearProgressIndicator(
+                progress = { p },
+                modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape),
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.22f),
+                drawStopIndicator = {},
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ITEMS.forEachIndexed { i, (_, ko) ->
+                    val done = state == "done" || (itemIdx >= 0 && i < itemIdx)
+                    val cur = i == itemIdx && state == "running"
+                    ItemChip(ko, done, cur, Modifier.weight(1f))
+                }
+            }
+            val ago = (now - at) / 1000
+            if (connected && state == "running" && ago > 5)
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Warning, null, tint = Palette.Stop, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("상태가 ${ago}초째 안 옵니다", color = Palette.Stop, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            if (s == null) Text("주문을 보내면 여기서 진행을 볼 수 있어요", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+        }
+    }
+}
+
+private fun Color.compositeOver(bg: Color): Color {
+    val a = alpha
+    return Color(red * a + bg.red * (1 - a), green * a + bg.green * (1 - a), blue * a + bg.blue * (1 - a), 1f)
+}
+
+@Composable
+private fun ItemChip(label: String, done: Boolean, current: Boolean, modifier: Modifier) {
+    val bg = when {
+        done -> Color.White
+        current -> Color.White.copy(alpha = 0.30f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    Row(
+        modifier.clip(RoundedCornerShape(12.dp)).background(bg).padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (done) {
+            Icon(Icons.Filled.Check, null, tint = Palette.Ok, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(3.dp))
+        }
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (done) Palette.Navy else Color.White, maxLines = 1)
+    }
+}
+
+// ───────────────────────── 주문 ─────────────────────────
 @Composable
 fun OrderCard(enabled: Boolean, onSend: (Int, Int) -> Unit) {
     var table by remember { mutableIntStateOf(1) }
     var people by remember { mutableIntStateOf(2) }
     var confirm by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("주문", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text("테이블")
-            Choice(listOf(1, 2, 3), table, { "${it}번" }) { table = it }
-            Text("인원")
-            Choice(listOf(1, 2), people, { "${it}명" }) { people = it }
-            Button(onClick = { confirm = true }, enabled = enabled, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                Text("${Topics.orderText(table, people)} 세팅 보내기", fontSize = 18.sp)
+    SectionCard("새 주문") {
+        Label("테이블")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            (1..3).forEach { t ->
+                SelectTile(selected = t == table, modifier = Modifier.weight(1f), onClick = { table = t }) { sel ->
+                    Text("$t", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = tileText(sel))
+                    Text("번 테이블", fontSize = 12.sp, color = tileText(sel).copy(alpha = 0.8f))
+                }
             }
-            if (!enabled) Text("연결돼야 보낼 수 있습니다", color = Color.Gray, fontSize = 13.sp)
         }
+        Label("인원")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            (1..2).forEach { n ->
+                SelectTile(selected = n == people, modifier = Modifier.weight(1f), onClick = { people = n }) { sel ->
+                    Row { repeat(n) { Icon(Icons.Filled.Person, null, tint = tileText(sel), modifier = Modifier.size(26.dp)) } }
+                    Text("${n}명", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = tileText(sel))
+                }
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Button(
+            onClick = { confirm = true },
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().height(58.dp),
+            shape = MaterialTheme.shapes.medium,
+            colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent, contentColor = Color.White),
+        ) {
+            Icon(Icons.Filled.Send, null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("${Topics.orderText(table, people)} 세팅", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        if (!enabled) Text("LIMO 와 연결되면 보낼 수 있어요", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterHorizontally))
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text("주문 확인") },
-        text = { Text("\"${Topics.orderText(table, people)}\" 세팅을 LIMO 에 보낼까요?\n보내면 LIMO 가 움직이기 시작합니다.") },
-        confirmButton = { TextButton(onClick = { onSend(table, people); confirm = false }) { Text("보내기") } },
+        title = { Text("이 주문을 보낼까요?", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(Topics.orderText(table, people) + " 세팅", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Palette.Accent)
+                Text("보내면 LIMO 가 바로 움직이기 시작합니다. 주변에 사람이나 물건이 없는지 확인해 주세요.")
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSend(table, people); confirm = false },
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent)) { Text("보내기") }
+        },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } },
     )
 }
 
 @Composable
-fun Choice(values: List<Int>, selected: Int, label: (Int) -> String, onPick: (Int) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        values.forEach { v ->
-            if (v == selected) Button(onClick = { onPick(v) }, Modifier.weight(1f).height(52.dp)) { Text(label(v), fontSize = 18.sp) }
-            else OutlinedButton(onClick = { onPick(v) }, Modifier.weight(1f).height(52.dp)) { Text(label(v), fontSize = 18.sp) }
-        }
-    }
-}
+private fun tileText(selected: Boolean) = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
 
 @Composable
-fun StatusCard(s: DemoStatus?, at: Long, now: Long, connected: Boolean) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("진행 상태", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            if (s == null) {
-                Text("아직 받은 상태가 없습니다", color = Color.Gray)
-            } else {
-                val color = when (s.state) { "done" -> GREEN; "failed", "stopped" -> RED; else -> Color.Unspecified }
-                if (s.state.isNotEmpty()) Text(s.stateKo, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = color)
-                if (s.step.isNotEmpty()) Text("단계: ${s.stepKo}", fontSize = 18.sp)
-                if (s.item.isNotEmpty()) Text("물건: ${s.itemKo}", fontSize = 18.sp)
-                if (s.result.isNotEmpty()) Text("결과: ${if (s.result == "ok") "성공" else if (s.result == "fail") "실패" else s.result}", fontSize = 18.sp)
-                if (s.message.isNotEmpty()) Text(s.message, fontSize = 16.sp)
-                val ago = (now - at) / 1000
-                if (connected && s.state == "running" && ago > 5) Text("상태가 ${ago}초째 안 옵니다", color = RED)
+private fun SelectTile(selected: Boolean, modifier: Modifier, onClick: () -> Unit, content: @Composable ColumnScope.(Boolean) -> Unit) {
+    val bg by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, label = "tile")
+    Column(
+        modifier.height(84.dp).clip(MaterialTheme.shapes.medium).background(bg)
+            .border(if (selected) 0.dp else 1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) { content(selected) }
+}
+
+// ───────────────────────── 음성 안내 ─────────────────────────
+@Composable
+fun SayCard(lines: List<String>) {
+    SectionCard("LIMO 가 한 말") {
+        if (lines.isEmpty()) {
+            Text("아직 없어요", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+        } else {
+            lines.forEachIndexed { i, line ->
+                val time = line.substringBefore("  ")
+                val text = line.substringAfter("  ")
+                Row(verticalAlignment = Alignment.Top) {
+                    Box(
+                        Modifier.clip(RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 16.dp))
+                            .background(if (i == 0) Palette.Accent.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(horizontal = 14.dp, vertical = 9.dp)
+                            .weight(1f, fill = false),
+                    ) { Text(text, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface) }
+                    Spacer(Modifier.width(8.dp))
+                    Text(time, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+                }
             }
         }
     }
 }
 
+// ───────────────────────── 공통 카드 ─────────────────────────
 @Composable
-fun SayCard(lines: List<String>) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("음성 안내", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            if (lines.isEmpty()) Text("아직 없습니다", color = Color.Gray)
-            lines.forEach { Text(it, fontSize = 15.sp) }
+private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        shadowElevation = 2.dp,
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface)
+            content()
         }
     }
 }
 
+@Composable
+private fun Label(text: String) =
+    Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+// ───────────────────────── 아래: 비상 정지 (항상 보임) ─────────────────────────
+@Composable
+fun StopArea(notice: String?, connected: Boolean, onStop: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AnimatedVisibility(notice != null, enter = fadeIn(), exit = fadeOut()) {
+            val bad = notice?.contains("못") == true
+            Text(
+                notice ?: "",
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(if (bad) Palette.Stop.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                color = if (bad) Palette.Stop else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 14.sp, fontWeight = if (bad) FontWeight.Bold else FontWeight.Medium,
+            )
+        }
+        // 확인 창 없이 바로 보낸다. 끊겨 있어도 눌리게 두고(눌렀는데 아무 반응 없는 것보다), 못 보냈다고 알린다.
+        Button(
+            onClick = onStop,
+            modifier = Modifier.fillMaxWidth().height(92.dp).shadow(12.dp, MaterialTheme.shapes.large, spotColor = Palette.Stop),
+            shape = MaterialTheme.shapes.large,
+            colors = ButtonDefaults.buttonColors(containerColor = Palette.Stop, contentColor = Color.White),
+        ) {
+            Icon(Icons.Filled.Warning, null, modifier = Modifier.size(34.dp))
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("비상 정지", fontSize = 30.sp, fontWeight = FontWeight.Black)
+                if (!connected) Text("연결 끊김 — 보내지지 않을 수 있음", fontSize = 12.sp, color = Color.White.copy(alpha = 0.9f))
+            }
+        }
+    }
+}
+
+// ───────────────────────── 연결 설정 ─────────────────────────
 @Composable
 fun SettingsDialog(host0: String, port0: Int, onDismiss: () -> Unit, onSave: (String, Int) -> Unit) {
     var host by remember { mutableStateOf(host0) }
@@ -198,17 +431,19 @@ fun SettingsDialog(host0: String, port0: Int, onDismiss: () -> Unit, onSave: (St
     val ok = host.isNotBlank() && p != null && p in 1..65535
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("연결 설정") },
+        title = { Text("연결 설정", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(host, { host = it }, label = { Text("LIMO IP (예: 192.168.0.10)") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text("포트 (앱 전용 rosbridge, 기본 ${Topics.DEFAULT_PORT})") },
-                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                Text("LIMO 와 같은 와이파이에 연결돼 있어야 합니다.", fontSize = 13.sp, color = Color.Gray)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(host, { host = it }, label = { Text("LIMO 주소 (IP)") }, placeholder = { Text("예: 192.168.0.10") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text("포트") },
+                    supportingText = { Text("앱 전용 rosbridge, 기본 ${Topics.DEFAULT_PORT}") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                Text("휴대폰이 LIMO 와 같은 와이파이(또는 Tailscale)에 연결돼 있어야 합니다.", fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(host, p!!) }, enabled = ok) { Text("저장하고 연결") } },
+        confirmButton = { Button(onClick = { onSave(host, p!!) }, enabled = ok) { Text("저장하고 연결") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
     )
 }
