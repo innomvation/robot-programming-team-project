@@ -910,7 +910,7 @@ class Vision(Node):
         if not gref:
             return {'ok': False, 'why': '%s 에 grasp_ref (리드가 잡아 준 쥐기 자세) 가 없음' % preset}
         ref_px = ov['map'].get('%s_px' % preset.replace('_', ''))
-        sp, max_move, gmin = float(req.get('speed', 0.5)), float(req.get('max_move', 0.03)), float(T.get('grip_held_min', 0.30))
+        sp, max_move, gmin = float(req.get('speed', 0.5)), float(req.get('max_move', 0.05)), float(T.get('grip_held_min', 0.30))
         self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')               # 모델을 먼저 올림
         self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
         ovq = [round(float(v), 4) for v in ov['q']]
