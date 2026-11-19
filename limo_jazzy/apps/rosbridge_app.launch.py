@@ -6,9 +6,9 @@
 휴대폰 리모컨 앱(feature/limo-remote-app, app/limo_remote/)이 붙는 곳. 토픽·JSON 형식은 앱 README 가 기준.
 9091(센서 컨테이너, 모든 토픽)은 개발용(RViz·데스크탑 디버그)으로만 쓰고, 앱은 여기만 쓴다.
 
-ts_apps 는 센서와 같은 통신 설정(ROS_DOMAIN_ID=0, ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST,
+ts_apps 는 센서와 같은 통신 설정(ROS_DOMAIN_ID=0, ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET(임시, 문서 9-5),
 FASTDDS_BUILTIN_TRANSPORTS=UDPv4, rmw_fastrtps_cpp)이라 /odometry/filtered·/scan 이 그대로 보인다.
-웹소켓은 TCP 라 DDS 발견 범위(LOCALHOST)와 상관없이 휴대폰에서 붙을 수 있다.
+웹소켓은 TCP 라 DDS 발견 범위와 상관없이 휴대폰에서 붙을 수 있다.
 
 - 앱이 보낼 수 있는 것(pub): /ts/order, /ts/demo/stop, /ts/demo/assign (식탁 번호 지정)
 - 앱이 받을 수 있는 것(sub): /ts/demo/status, /ts/say, /ts/demo/scene, /odometry/filtered, /scan

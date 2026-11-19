@@ -24,8 +24,14 @@
 #   LIMO_LIDAR_DEV  라이다 장치 (기본 /dev/ydlidar). /dev/ttyUSB* 번호는 거부 -> /dev/serial/by-id/...
 #   DEV_MODE        devices(기본) | privileged(모든 /dev, 카메라가 안 잡힐 때만)
 #   ROS_DOMAIN_ID   기본 0 (팔 드라이버와 같게, 11/18 실물)    RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp
-#   ROS_AUTOMATIC_DISCOVERY_RANGE 기본 LOCALHOST (우리 컨테이너는 이 컴퓨터 안의 노드만 찾음 -> 와이파이·Tailscale 의 다른 ROS 와 안 섞임)
-#   FASTDDS_BUILTIN_TRANSPORTS 기본 UDPv4 (컨테이너끼리 공유 메모리로는 안 넘어가는 문제, 11/02·11/17)
+#   NET_SCOPE       subnet(기본, **임시**) | lo
+#                   subnet = SUBNET + UDPv4 (팔 rb9092·손목 노드와 같은 값). 같은 와이파이의 다른 LIMO(도메인 0 기본)와 토픽이 섞여
+#                            남의 /cmd_vel 이 우리 바퀴로 들어올 수 있다 -> 안전 문제. 근본 해결 = LIMO 의 모든 컨테이너(팔 포함)를
+#                            팀 전용 ROS_DOMAIN_ID 로 + Fast DDS 인터페이스를 lo 로 제한 (팔 세션과 맞춰서, 문서 9-5)
+#                   lo     = Fast DDS XML(fastdds_localhost_udp.xml)로 루프백(127.0.0.1) UDP 만 (위 근본 해결의 lo 제한 부분, 시험판)
+#                   ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST 는 쓰지 않는다: 컨테이너끼리 /dev/shm 이 달라 데이터가 0 개 (11-19 실물)
+#   ROS_AUTOMATIC_DISCOVERY_RANGE 기본 SUBNET
+#   FASTDDS_BUILTIN_TRANSPORTS 기본 UDPv4 (컨테이너끼리 공유 메모리로는 안 넘어감, 11/02·11/17·11/19)
 #   TS_VOICE_SRC (기본 ~/table_setting_ws/src/ts_voice)  TS_VOICE_DIR (기본 ~/.local/share/ts_voice)
 #   TS_VOICE_CARDS (기본 'GeneralPlus,USB PnP Audio Device')
 #   APP_PORT (기본 9093) 앱 전용 rosbridge 포트. 9091 = 센서 컨테이너(모든 토픽, 개발용), 9092 = 팔
@@ -33,6 +39,7 @@
 #   LOCAL=1  docker 없이 이 컴퓨터에서 바로 실행 (데스크탑 시험용: demo·move·voice-up)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+SELF="$HERE/$(basename "$0")"   # 자기 자신 다시 부르기: "$0" 은 `bash limo_jazzy.sh` 처럼 상대 이름이면 PATH 에서 못 찾음 (11-19 실물), 실행 권한도 필요 없게 bash 로
 ENVF=${LIMO_JAZZY_ENV:-$HERE/../limo_jazzy.env}
 # shellcheck disable=SC1090
 [ -f "$ENVF" ] && . "$ENVF"
@@ -44,8 +51,13 @@ LIMO_LIDAR_DEV=${LIMO_LIDAR_DEV:-/dev/ydlidar}
 DEV_MODE=${DEV_MODE:-devices}
 DOMAIN=${ROS_DOMAIN_ID:-0}
 RMW=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
-RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}
+RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}
 FDDS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
+NET_SCOPE=${NET_SCOPE:-subnet}   # 임시 (위 설명)
+DDS_XML_HOST=$HERE/fastdds_localhost_udp.xml          # 호스트 파일 (컨테이너에 읽기 전용으로 연결)
+DDS_XML=/etc/limo_jazzy/fastdds_localhost_udp.xml      # 컨테이너 안 경로
+[ "${LOCAL:-0}" = 1 ] && DDS_XML=$DDS_XML_HOST
+XMLV=${DDS_XML}; [ "$NET_SCOPE" = lo ] || XMLV=""
 TS_VOICE_SRC=${TS_VOICE_SRC:-$HOME/table_setting_ws/src/ts_voice}
 TS_VOICE_DIR=${TS_VOICE_DIR:-$HOME/.local/share/ts_voice}
 TS_VOICE_CARDS=${TS_VOICE_CARDS:-GeneralPlus,USB PnP Audio Device}
@@ -56,12 +68,15 @@ say() { echo "$(date '+%T') $*"; }
 # 모든 docker exec 에 같은 통신 설정을 넣는다 (컨테이너를 만들 때 값과 달라도 이 값이 이김)
 ROSENV=(-e ROS_DOMAIN_ID="$DOMAIN" -e RMW_IMPLEMENTATION="$RMW" -e ROS_AUTOMATIC_DISCOVERY_RANGE="$RANGE"
         -e FASTDDS_BUILTIN_TRANSPORTS="$FDDS")
+# 빈 값으로 넣으면 Fast DDS 가 "XMLPARSER Error realpath failed" 를 찍는다 -> lo 일 때만 넣는다
+[ -n "$XMLV" ] && ROSENV+=(-e FASTRTPS_DEFAULT_PROFILES_FILE="$XMLV")
+XMLMNT=(-v "$DDS_XML_HOST:/etc/limo_jazzy/fastdds_localhost_udp.xml:ro")
 
 # ts_apps 안에서 명령 (LOCAL=1 이면 이 컴퓨터에서 같은 환경으로)
 in_apps() {
   if [ "${LOCAL:-0}" = 1 ]; then
     env ROS_DOMAIN_ID="$DOMAIN" RMW_IMPLEMENTATION="$RMW" ROS_AUTOMATIC_DISCOVERY_RANGE="$RANGE" \
-        FASTDDS_BUILTIN_TRANSPORTS="$FDDS" TS_APPS_DIR="$HERE/../apps" PYTHONPATH="$TS_VOICE_SRC:${PYTHONPATH:-}" bash -c "unset ROS_LOCALHOST_ONLY; $1"
+        FASTDDS_BUILTIN_TRANSPORTS="$FDDS" ${XMLV:+FASTRTPS_DEFAULT_PROFILES_FILE="$XMLV"} TS_APPS_DIR="$HERE/../apps" PYTHONPATH="$TS_VOICE_SRC:${PYTHONPATH:-}" bash -c "unset ROS_LOCALHOST_ONLY; $1"
   else
     docker start "$APPS" >/dev/null || { say "$APPS 컨테이너 없음 -> apps-create"; return 2; }
     docker exec -i "${ROSENV[@]}" -e TS_APPS_DIR=/opt/ts_apps "$APPS" bash -c "unset ROS_LOCALHOST_ONLY; $1"
@@ -131,7 +146,10 @@ case "${1:-status}" in
     done
     exit 1 ;;
   host-stop)
-    lp=$(for p in $(host_pids); do tr '\0' ' ' < /proc/$p/cmdline | grep -q 'teleop_launch.py' && echo $p; done | head -1)
+    # ros2 launch 프로세스 자체에 보낸다. 감싼 셸(`bash -c "... ros2 launch ..."`)은 cmdline 에 같은 글자가 있지만
+    # 자식이 끝날 때까지 SIGINT 를 미뤄서 아무 일도 안 일어난다 (11-19 LIMO 실물: 20 s 동안 그대로)
+    lp=$(for p in $(host_pids); do tr '\0' ' ' < /proc/$p/cmdline | grep -q -E 'ros2 launch .*teleop_launch\.py' \
+           && [ "$(cat /proc/$p/comm 2>/dev/null)" != bash ] && echo $p; done | head -1)
     if [ -z "$lp" ]; then say "호스트 teleop_launch 없음"; else
       say "호스트 teleop_launch PID $lp 에 SIGINT"; kill -INT "$lp"
       for _ in $(seq 20); do [ -d /proc/$lp ] || break; sleep 1; done
@@ -147,11 +165,11 @@ case "${1:-status}" in
     say "FAIL 호스트에 남은 ROS 프로그램 $(echo "$ros" | wc -l) 개 (Jazzy 컨테이너로 옮기거나 PID 로 끈다):"
     echo "$ros" | sed 's/^ros /  /'; exit 1 ;;
   ros-env)
-    echo "우리 컨테이너: ROS_DOMAIN_ID=$DOMAIN RMW=$RMW ROS_AUTOMATIC_DISCOVERY_RANGE=$RANGE FASTDDS_BUILTIN_TRANSPORTS=$FDDS"
+    echo "우리 컨테이너: ROS_DOMAIN_ID=$DOMAIN RMW=$RMW NET_SCOPE=$NET_SCOPE (XML ${XMLV:-없음}) ROS_AUTOMATIC_DISCOVERY_RANGE=$RANGE FASTDDS_BUILTIN_TRANSPORTS=$FDDS"
     echo -n "팔 드라이버(open_manipulator ros2_control_node): "
     docker exec open_manipulator bash -c 'p=$(pgrep -f ros2_control_node | head -1); [ -n "$p" ] && tr "\0" "\n" < /proc/$p/environ | grep -E "^(ROS_DOMAIN_ID|RMW_IMPLEMENTATION|ROS_AUTOMATIC_DISCOVERY_RANGE|ROS_LOCALHOST_ONLY|FASTDDS_BUILTIN_TRANSPORTS)=" | tr "\n" " " || echo "안 켜짐"' 2>/dev/null || echo "(컨테이너 없음)"
     echo
-    echo "-> 도메인·RMW 가 같아야 서로 보인다. 팔이 SUBNET(기본)이고 우리가 LOCALHOST 여도 같은 컴퓨터 안에서는 통한다 (데스크탑 시험, 문서 9절)." ;;
+    echo "-> 도메인·RMW 가 같아야 서로 보인다. 우리 쪽은 루프백 UDP 라 팔이 SUBNET·LOCALHOST 어느 쪽이어도 같은 컴퓨터 안에서 통한다 (11-19 실물, 문서 9-5)." ;;
   create)
     docker inspect "$NAME" >/dev/null 2>&1 && { say "$NAME 이미 있음 (지우려면 remove)"; exit 0; }
     devs=()
@@ -169,9 +187,10 @@ case "${1:-status}" in
             -v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule 'c 189:* rmw' -v /run/udev:/run/udev:ro)
     fi
     [ "${IPC_HOST:-0}" = 1 ] && devs+=(--ipc host)
-    docker run -d --name "$NAME" --restart no --network host "${ROSENV[@]}" \
+    # --init: PID 1 이 좀비를 거둬서 kill -0 이 끝난 launch 를 살아 있다고 보지 않게 (sleep infinity 는 안 거둠, 11-19 실물)
+    docker run -d --init --name "$NAME" --restart no --network host "${ROSENV[@]}" "${XMLMNT[@]}" \
       -e LIMO_BASE_PORT="${LIMO_BASE_DEV#/dev/}" -v /etc/localtime:/etc/localtime:ro \
-      "${devs[@]}" "$IMAGE" sleep infinity && say "$NAME 만듦 ($DEV_MODE, domain $DOMAIN, $RANGE, $RMW, $FDDS)" ;;
+      "${devs[@]}" "$IMAGE" sleep infinity && say "$NAME 만듦 ($DEV_MODE, domain $DOMAIN, NET_SCOPE $NET_SCOPE, $RMW)" ;;
   up)
     shift
     docker start "$NAME" >/dev/null || exit 2
@@ -180,11 +199,18 @@ case "${1:-status}" in
     if ! echo " $* " | grep -q ' rosbridge:=false ' && port_busy "${RB_PORT:-9091}"; then
       say "포트 ${RB_PORT:-9091} 를 이미 누가 씀 (호스트 rosbridge?) -> 그것을 PID 로 끄거나 rosbridge:=false"; ss -ltnp 2>/dev/null | grep ":${RB_PORT:-9091} "; exit 3
     fi
-    docker exec "${ROSENV[@]}" "$NAME" bash -c "$SRC && setsid nohup ros2 launch limo_jazzy_bringup limo_jazzy_bringup.launch.py base_port:=\$LIMO_BASE_PORT $* > /tmp/bringup.log 2>&1 < /dev/null & echo \$! > /tmp/bringup.pid"
-    sleep 8; "$0" status ;;
+    # `A && B &` 로 쓰면 목록 전체가 서브셸로 가서 $! 가 그 셸(나중에 좀비)이 된다 -> down 이 launch 를 못 끄던 문제 (11-19 실물).
+    # 중괄호 안에서 setsid 만 뒤로 보내야 $! = ros2 launch PID.
+    # env --default-signal=INT: 셸이 & 로 뒤에 보낸 프로그램은 SIGINT 가 "무시" 로 물려받아져 launch 가 Ctrl+C(SIGINT)를 못 받았다 (11-19 실물)
+    docker exec "${ROSENV[@]}" "$NAME" bash -c "$SRC && { setsid nohup env --default-signal=INT ros2 launch limo_jazzy_bringup limo_jazzy_bringup.launch.py base_port:=\$LIMO_BASE_PORT $* > /tmp/bringup.log 2>&1 < /dev/null & echo \$! > /tmp/bringup.pid; }"
+    sleep 8; bash "$SELF" status ;;
   down)
-    docker exec "$NAME" bash -c 'p=$(cat /tmp/bringup.pid 2>/dev/null); [ -n "$p" ] && kill -INT $p 2>/dev/null; for i in $(seq 15); do kill -0 $p 2>/dev/null || exit 0; sleep 1; done; kill -TERM $p; exit 1' \
-      && say "꺼짐" || say "15 s 안에 안 꺼져 SIGTERM 보냄" ;;
+    # 터미널 Ctrl+C 처럼 프로세스 묶음 전체(launch + 노드들, setsid 로 만든 묶음)에 SIGINT. launch 하나에만 보내면
+    # launch 만 끝나고 노드들이 남았다 (11-19 실물). 묶음이 다 끝날 때까지 기다린다 (컨테이너는 --init 이라 좀비가 안 남음)
+    docker exec "$NAME" bash -c 'p=$(cat /tmp/bringup.pid 2>/dev/null); [ -z "$p" ] && exit 0
+      kill -INT -- -$p 2>/dev/null; for i in $(seq 15); do kill -0 -- -$p 2>/dev/null || exit 0; sleep 1; done
+      kill -TERM -- -$p 2>/dev/null; sleep 5; kill -0 -- -$p 2>/dev/null && kill -KILL -- -$p 2>/dev/null; exit 1' \
+      && say "꺼짐" || say "15 s 안에 안 꺼져 SIGTERM(그래도 남으면 SIGKILL) 보냄" ;;
   status)
     docker ps -a --filter "name=^${NAME}$" --format '{{.Names}} {{.Status}}'
     docker exec "${ROSENV[@]}" "$NAME" bash -c "$SRC && p=\$(cat /tmp/bringup.pid 2>/dev/null); kill -0 \$p 2>/dev/null && echo \"bringup PID \$p 살아 있음\" || echo 'bringup 꺼짐'; ros2 node list --no-daemon 2>/dev/null" ;;
@@ -196,7 +222,7 @@ case "${1:-status}" in
     else say "앱 rosbridge $APP_PORT: 응답 없음 (app-bridge-up 으로 켬. 앱이 안 붙음)"; [ $rc = 0 ] && rc=4; fi
     exit $rc ;;
   remove)
-    "$0" down >/dev/null 2>&1; docker rm -f "$NAME" && say "$NAME 지움 (이미지 $IMAGE 는 남김)" ;;
+    bash "$SELF" down >/dev/null 2>&1; docker rm -f "$NAME" && say "$NAME 지움 (이미지 $IMAGE 는 남김)" ;;
 
   # ---------------------------------------------------------------- 우리 프로그램 (ts_apps)
   apps-create)
@@ -212,12 +238,12 @@ case "${1:-status}" in
       snd=(--device /dev/snd --group-add "$(getent group audio | cut -d: -f3)" --security-opt systempaths=unconfined)
     else say "/dev/snd 없음 (소리 없이 만듦)"; fi
     # 호스트 사용자 번호로 돈다 -> 로그·자리 기록 파일 주인이 wego (root 파일이 안 생김). 경로도 호스트와 같게 ($HOME/...)
-    docker run -d --name "$APPS" --restart no --network host "${ROSENV[@]}" \
+    docker run -d --init --name "$APPS" --restart no --network host "${ROSENV[@]}" "${XMLMNT[@]}" \
       --user "$(id -u):$(id -g)" -e HOME="$HOME" -e ROS_LOG_DIR=/tmp/ros_log -e TS_NAV_DIR="$HOME/ts_demo/nav" \
       -e PYTHONPATH=/opt/ts_voice_src/ts_voice_pkg -v /etc/localtime:/etc/localtime:ro \
-      "${mnt[@]}" "${snd[@]}" "$IMAGE" sleep infinity && say "$APPS 만듦 (uid $(id -u), domain $DOMAIN, $RANGE)" ;;
+      "${mnt[@]}" "${snd[@]}" "$IMAGE" sleep infinity && say "$APPS 만듦 (uid $(id -u), domain $DOMAIN, NET_SCOPE $NET_SCOPE)" ;;
   apps-remove)
-    "$0" app-bridge-down >/dev/null 2>&1; "$0" voice-down >/dev/null 2>&1; "$0" demo stop >/dev/null 2>&1; docker rm -f "$APPS" && say "$APPS 지움" ;;
+    bash "$SELF" app-bridge-down >/dev/null 2>&1; bash "$SELF" voice-down >/dev/null 2>&1; bash "$SELF" demo stop >/dev/null 2>&1; docker rm -f "$APPS" && say "$APPS 지움" ;;
   apps-status)
     docker ps -a --filter "name=^${APPS}$" --format '{{.Names}} {{.Status}}'
     in_apps 'for f in /tmp/ts_voice.pid /tmp/ts_demo_runner.pid; do p=$(cat $f 2>/dev/null); kill -0 $p 2>/dev/null && echo "$f PID $p 살아 있음" || echo "$f 꺼짐"; done; cat /proc/asound/cards 2>&1 | grep -E "^ ?[0-9]" ; id' ;;
@@ -225,7 +251,7 @@ case "${1:-status}" in
     # ts_voice 는 빌드 없이 소스 폴더를 PYTHONPATH 로 쓴다 (ament_python, 진입점 say_node:main). 호스트 install/ (Humble) 은 안 씀
     in_apps "[ -s /tmp/ts_voice.pid ] && kill -0 \$(cat /tmp/ts_voice.pid) 2>/dev/null && { echo '이미 켜져 있음'; exit 0; }
       source /opt/ros/jazzy/setup.bash
-      setsid nohup python3 -u -c 'from ts_voice.say_node import main; main()' --ros-args \
+      setsid nohup env --default-signal=INT python3 -u -c 'from ts_voice.say_node import main; main()' --ros-args \
         -p voice_dir:=$(printf %q "$TS_VOICE_DIR") -p alsa_card_name:=$(printf %q "$TS_VOICE_CARDS") ${TS_VOICE_ARGS:-} > /tmp/ts_voice.log 2>&1 < /dev/null & echo \$! > /tmp/ts_voice.pid
       sleep 3; tail -n 5 /tmp/ts_voice.log" ;;
   voice-down)
@@ -237,7 +263,7 @@ case "${1:-status}" in
     in_apps "p=\$(cat /tmp/ts_app_bridge.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "이미 켜져 있음 (포트 $APP_PORT)"; exit 0; }
     port_busy "$APP_PORT" && { say "포트 $APP_PORT 를 이미 누가 씀 -> 확인 뒤 PID 로 끈다"; ss -ltnp 2>/dev/null | grep ":$APP_PORT "; exit 3; }
     in_apps "source /opt/ros/jazzy/setup.bash; [ -f \$HOME/limo_jazzy_ws/deps_env.sh ] && source \$HOME/limo_jazzy_ws/deps_env.sh
-      setsid nohup ros2 launch \$TS_APPS_DIR/rosbridge_app.launch.py port:=$APP_PORT > /tmp/ts_app_bridge.log 2>&1 < /dev/null & echo \$! > /tmp/ts_app_bridge.pid
+      setsid nohup env --default-signal=INT ros2 launch \$TS_APPS_DIR/rosbridge_app.launch.py port:=$APP_PORT > /tmp/ts_app_bridge.log 2>&1 < /dev/null & echo \$! > /tmp/ts_app_bridge.pid
       for i in \$(seq 30); do grep -q 'started on port' /tmp/ts_app_bridge.log && break; sleep 0.5; done; tail -n 3 /tmp/ts_app_bridge.log"
     app_bridge_ok && say "앱 rosbridge $APP_PORT 켜짐" || { say "앱 rosbridge $APP_PORT 응답 없음 -> app-bridge-log"; exit 2; } ;;
   app-bridge-down)
@@ -267,11 +293,11 @@ case "${1:-status}" in
     sleep "${BOOT_SETTLE_S:-20}"     # 호스트 자동 시작(teleop 등)이 있으면 그것이 먼저 뜰 시간을 준 뒤 본다
     pids=$(host_pids)
     if [ -n "$pids" ]; then say "호스트 센서 프로세스가 장치를 잡고 있음 ($pids) -> 컨테이너를 켜지 않음 (호스트 자동 시작을 먼저 끈다, 문서 9-6)"; exit 3; fi
-    docker inspect "$NAME" >/dev/null 2>&1 || "$0" create || exit 2
-    "$0" up || exit 2
-    docker inspect "$APPS" >/dev/null 2>&1 || "$0" apps-create || exit 2
-    docker start "$APPS" >/dev/null && "$0" voice-up
-    "$0" app-bridge-up || say "앱 rosbridge 를 못 켬 (센서·음성은 그대로). app-bridge-log 확인"
+    docker inspect "$NAME" >/dev/null 2>&1 || bash "$SELF" create || exit 2
+    bash "$SELF" up || exit 2
+    docker inspect "$APPS" >/dev/null 2>&1 || bash "$SELF" apps-create || exit 2
+    docker start "$APPS" >/dev/null && bash "$SELF" voice-up
+    bash "$SELF" app-bridge-up || say "앱 rosbridge 를 못 켬 (센서·음성은 그대로). app-bridge-log 확인"
     say "boot 끝 (센서 + 음성 + 앱 rosbridge $APP_PORT). 실행기는 사람이 demo.sh 로 켠다" ;;
   load)
     s=${2:-10}

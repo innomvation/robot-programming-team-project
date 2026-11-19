@@ -241,7 +241,7 @@ source /opt/ros/humble/setup.bash && source ~/wego_ws/install/setup.bash && ros2
 | `ROS_DOMAIN_ID` | 0 | 팔 쪽 확정값 (팔 드라이버·데몬·rb9092·손목 노드) |
 | `RMW_IMPLEMENTATION` | `rmw_fastrtps_cpp` | 팔과 같게 |
 | `FASTDDS_BUILTIN_TRANSPORTS` | `UDPv4` | 컨테이너끼리 공유 메모리로는 안 넘어감 (11/02·11/17) |
-| `ROS_AUTOMATIC_DISCOVERY_RANGE` | **`LOCALHOST`** (우리 컨테이너 둘) | 이 컴퓨터 안의 노드만 찾는다 → 학교 와이파이·Tailscale 의 다른 ROS 가 우리 `/cmd_vel` 받는 쪽(limo_base)을 못 찾는다 |
+| `ROS_AUTOMATIC_DISCOVERY_RANGE` | ~~`LOCALHOST`~~ → **`SUBNET` (임시, 11-19 실물, 11절)** | LOCALHOST 는 컨테이너끼리 데이터가 0 개였다 (11절). 그래서 팔 rb9092·손목 노드와 같은 SUBNET 으로 둔다 → 아래 "남는 노출" 이 우리 바퀴에도 해당 |
 | `ROS_LOCALHOST_ONLY` | 쓰지 않음 | Jazzy 에서 폐기 예정. `ROS_AUTOMATIC_DISCOVERY_RANGE`·`ROS_STATIC_PEERS` 로 대체 (rcl 경고 문구, 데스크탑 확인) |
 
 - 공식 설명: "LOCALHOST means a node will only try to discover other nodes on the same machine." 다른 컴퓨터의 노드는 그쪽이 `ROS_STATIC_PEERS` 로 이 컴퓨터를 지정해야만 붙는다
@@ -338,6 +338,65 @@ bash limo_jazzy.sh load 30                                           # 팔 YOLO 
 **빌드 부하 줄이기 (팔 시험 중):** `LOW=1 bash docker/build_image.sh` = 병렬 2 (`make -j2`·`colcon --parallel-workers 2`) + 클라이언트 `nice -n 19`/`ionice -c3`. 컴파일은 dockerd 쪽에서 돌아 nice 가 직접 닿지 않으므로 줄이는 효과는 JOBS 쪽이 크다 (더 줄이려면 `JOBS_LOW=1`).
 
 **실물에서만 확인 (teleop 꺼져 못 잰 것):** `/scan` 실제 빔 수·주기 (계산 추정 약 245빔/±110°, 11/6 실측은 248빔) 와 `inverted:=true` 방향(앞뒤·좌우가 시뮬/호스트와 같은지) / 노드 이름·param dump·QoS·camera_info / TF 그림 (imu_link 0 vs −0.1 어느 쪽이 이기나) / 카메라 점구름 토픽 이름(`/camera/depth/points` 추정)과 깊이 frame / 컨테이너 실제 메모리 / pipewire 의 소리 카드 점유.
+
+## 11. LIMO 실물 포팅 결과 (2026-11-19 16:24~17:07, 바퀴 안 움직임)
+**결론:** 호스트 Humble teleop 을 끄고 센서 컨테이너 `limo_jazzy` + `ts_apps` 로 옮겼다. 호스트 ROS 프로그램 0 개, 팔 토픽·TF 가 한 그래프로 보인다.
+바퀴를 실제로 돌리는 시험(5-5 의 `/cmd_vel` 0.05 m/s, safe_move)·라이다 손 시험·재부팅은 **리드 입회로 남겼다.**
+
+### 걸린 시간 (실측)
+| 단계 | 시간 | 비고 |
+|---|---|---|
+| 0 상태 확인 | 약 1분 | 디스크 21 GB, available 2.7 GiB |
+| 1 이미지 보내기 (`cat tar.gz \| tailscale ssh ... 'gunzip \| docker load'`) | **13분 06초** (786 s, 1.2 GB, 약 1.5 MB/s) | LIMO 의 이미지 ID `8866a51d` = config 해시. 빌드 로그의 `662c45db` 는 manifest 해시라 같은 이미지 (tar 의 index.json·manifest.json 로 확인) |
+| 2 `limo_jazzy/` 보내기 | 4 s | |
+| 3 host-stop → create → up → check | 약 26분 | 대부분 아래 문제 풀기 (스크립트 고침 4개 + 통신 범위) |
+| 4 5-5 점검 | 약 3분 | |
+| 5 ts_apps (만들기·음성·9093·demo check·dry·host-ros) | 약 3분 | 실행기 배포 29884a0 |
+| **합계** | **약 43분** | 예상(5·9절) 2시간 40분~4시간보다 짧음: 이미지 빌드를 데스크탑에서 미리 함 |
+
+### 실물에서 고친 것 (`limo_jazzy/docker/limo_jazzy.sh`)
+| 증상 | 원인 | 고친 것 |
+|---|---|---|
+| `host-stop` 이 SIGINT 를 보내도 20 s 동안 그대로 | 감싼 셸 `bash -c "... ros2 launch ..."` 를 골랐다. bash 는 자식이 끝날 때까지 신호를 미룸 | `ros2 launch` 프로세스 자체를 고름 (comm 이 bash 인 것 뺌) |
+| `up` 끝에 `limo_jazzy.sh: command not found` | `"$0" status` — `bash limo_jazzy.sh` 처럼 상대 이름이면 PATH 에서 못 찾음 | `bash "$SELF"` (절대 경로) |
+| `down` 이 15 s 뒤 SIGTERM, 노드가 그대로 남고 다음 `up` 은 "이미 켜져 있음" | ① `$SRC && setsid ... &` 는 목록 전체가 서브셸로 가서 PID 파일이 그 셸(좀비)을 가리킴 ② PID 1 `sleep infinity` 가 좀비를 안 거둬 `kill -0` 이 계속 성공 ③ `&` 로 뒤에 보낸 프로그램은 SIGINT 가 "무시" 로 물려받아져 launch 가 SIGINT 를 못 받음 | ① 중괄호 안에서 setsid 만 뒤로 ② `docker run --init` (두 컨테이너) ③ `env --default-signal=INT` ④ 프로세스 묶음 전체에 SIGINT → **`down` 5 s, 노드 0 개** |
+| 빈 `FASTRTPS_DEFAULT_PROFILES_FILE=` 경고 | — | 값이 있을 때만 넣음 |
+
+### 통신 범위: LOCALHOST → SUBNET (임시)
+- **증상:** 처음 설정(도메인 0·fastrtps·UDPv4·`LOCALHOST`, `--network host`)으로는 센서 컨테이너에서 팔 `/ts/arm/status`·`/joint_states` 가 **0 개** (발견은 됨, 데이터만 안 옴).
+- **시험 (LIMO, 일회용 컨테이너):** 우리 쪽 `LOCALHOST` 는 팔과도, 우리 컨테이너끼리도(`/odometry/filtered`) 0 개. `--ipc host` + root 일 때만 받음 (uid 1000 은 `--ipc host` 여도 0 개: 팔이 만든 `/dev/shm/fastrtps_*` 가 root 0644).
+  우리 쪽 `SUBNET`+UDPv4 는 uid 1000·root 모두 받음. → LOCALHOST 는 같은 컴퓨터 상대에게 공유 메모리로 보내려 하고, `/dev/shm` 이 다른 컨테이너끼리는 안 닿는 것으로 본다 (추정, Fast DDS 소스로 확인 필요). 데스크탑 시험(9-5)은 컨테이너가 없어 이 문제가 안 보였다.
+- **실제 팔 쪽 값 (/proc environ, 읽기만):** `arm_daemon` = SUBNET·FASTDDS 변수 없음, `ros2_control_node` = LOCALHOST·FASTDDS 변수 없음, rb9092·손목 노드 = SUBNET+UDPv4.
+- **지금 (임시):** 우리 두 컨테이너 = SUBNET + UDPv4 (`NET_SCOPE=subnet` 기본, Dockerfile ENV 도 SUBNET 으로 — 이미지 0.2 는 LOCALHOST 지만 `-e` 로 덮어씀).
+- **위험 (안전 문제):** 도메인 0 + SUBNET 이면 같은 와이파이의 다른 팀 LIMO(도메인 0 기본)와 토픽이 섞인다. **남의 `/cmd_vel` 이 우리 limo_base 로 들어올 수 있다.** 바퀴 시험 전에 리드에게 알림.
+- **근본 해결 (계획, 팔 세션과 맞춰서):** LIMO 안의 모든 컨테이너(팔 포함)를 팀 전용 `ROS_DOMAIN_ID` 로 바꾸고, Fast DDS 인터페이스를 lo 로 제한한다.
+  lo 제한은 `limo_jazzy/docker/fastdds_localhost_udp.xml` (루프백 UDP 만, `NET_SCOPE=lo`) 로 시험했다: 일회용 컨테이너에서 팔 `/ts/arm/status` 를 받았고 소켓이 127.0.0.1 에만 열렸다. 다만 그 뒤 재시험에서 SUBNET 쪽도 같이 0 개였던 때가 있어 결과가 한 번뿐이다 → **다시 시험 필요.**
+
+### 5-5 점검 결과
+| 항목 | 결과 |
+|---|---|
+| `/scan` | 9.1~10.0 Hz, laser_link, ±110°, 248빔 (`demo check` 는 249) — PASS |
+| `/odom` · `/imu` · `/odometry/filtered` | 따로 재면 `/odom` 50.0 Hz (`ros2 topic hz`). `check` 안에서는 22~32 Hz 로 FAIL — 점검기 한 프로세스가 영상까지 받느라 밀리는 것으로 봄. `/imu` 100 Hz, `/odometry/filtered` 30.4~30.8 Hz |
+| 카메라 | DaBai DC1 잡힘 (기본 `devices` 방식, privileged 불필요). 깊이 19~22 Hz, 점구름 11~16 Hz, **색 8.6~16 Hz (기준 20 미만, 확인 필요)** — 호스트 때 값은 못 잼. 시작 로그 `Failed to setup devices: unknown error` 한 줄 뒤 정상 연결 |
+| TF | `arm_tf:=true` 로 켜면 뿌리 `odom` 1개 (link1·end_effector_link 포함). 끄면 팔은 `world` 뿌리로 따로. **지금 `arm_tf:=true` 로 켜 둠** (높이 0.06 m 는 시뮬 추정) |
+| 팔 | `/ts/arm/*` 10개 보임, `/ts/arm/status` 5.0 Hz, `/joint_states` 에 joint1..5·gripper, 바퀴 관절 안 섞임 |
+| 9091 / 9092 / 9093 | 9091 = 센서 컨테이너, 9092 그대로, 9093 웹소켓 101 OK (구독 시험: `/odometry/filtered` 옴, `/ts/arm/status`·`/joint_states` 안 옴) |
+| 라이다 방향 | 호스트 teleop 때 잡아 둔 스캔(`~/limo_port_1119/host_scan.txt`)과 비교: 같은 순서 상관 +0.60, 뒤집은 순서 −0.62 → 호스트와 같은 방향(거울상 아님)으로 보임. 장면이 달라져 약한 근거 → **손 시험은 나중 (리드)** |
+| 부하 | CPU 6코어 평균 약 30%, 컨테이너 `limo_jazzy` 59~65% (한 코어 기준)·417 MiB, `ts_apps` 210 MiB. available 2.8~3.1 GiB, swap 584 MB |
+| down/up | 고친 뒤 `down` 5 s, 노드 0 개 |
+| 라이다 로그 | 시작 때 `Checksum error` 10줄쯤 뒤 정상 (YDLIDAR 시작 때 흔함, 주기 정상) |
+
+### ts_apps
+- 소리: 카드는 USB PnP Audio Device 하나 (`GeneralPlus` 없음 → 경고 후 `plughw:0,0` 하나로 준비). 재생 시험은 안 함 (리드 입회).
+- 실행기: `deploy_demo.sh` 로 29884a0 (Jazzy 변경이 이미 들어 있어 임시 patch 불필요). 예전 판 백업 `~/ts_demo_ef7e1c1_backup_1119`.
+- `demo check`: 자세·스캔 249빔·깊이 640×480·팔 상태 받음, 코드 0. `demo dry --items plate`: 끝까지 돌고 코드 1 (바퀴가 안 움직이니 식기함 줄 맞추기 실패 — 데스크탑과 같음), abort 0, `/cmd_vel` 안 보냄.
+- `host-ros`: **PASS 호스트 ROS 프로그램 0 개.**
+
+### 리드가 할 것
+1. 바퀴 띄우고 `/cmd_vel` 0.05 m/s 1 s → `limo_jazzy.sh move turn 30`, `move drive 0.1 0.05` (그 전에 위 SUBNET 위험 확인)
+2. 라이다 손 시험 (앞·왼쪽)
+3. 재부팅 → `limo_boot.sh` 끝의 `boot` 가 센서 → ts_apps → 음성 → 9093 순서로 켜는지 (호스트 teleop 자동 시작 없음 확인됨)
+4. 색 영상 주기 (20 Hz 미만) 판단, 소리 재생 1번
 
 ## 파일
 | 경로 | 내용 |
