@@ -130,6 +130,17 @@ async def main(a):
                 if a.dry:
                     break
                 if abs(g_end - s['g']) > 0.05:
+                    closing = g_end < s['g'] - 0.15
+                    if closing and a.dz > 0:
+                        # 쥐기 직전: 손끝을 그 자리에서 dz 만큼 수직으로 내린 뒤 닫는다 (11/20 실물: 자리는 맞았는데 살짝 위에서 쥐어 빗나감 —
+                        # 11/13 녹화와 식기함 판·컵 높이 차이 또는 처짐). 손끝 수평 위치·숙임·손목은 정책 그대로
+                        qe = wps[-1]['q']; x, y, z = omx_ik.fk(qe)
+                        try:
+                            ql = clamp(omx_ik.ik_q5(x, y, z - a.dz, qe[4], qe[1] + qe[2] + qe[3]))
+                            wps.append({'q': [round(v, 4) for v in ql], 't': 1.0, 'tag': 'act_lower'})
+                            print('   쥐기 전에 %.1f cm 내림' % (a.dz * 100), flush=True)
+                        except ValueError as e:
+                            print('   내리기 자세를 못 만듦 (%s) → 그대로 쥠' % e, flush=True)
                     wps[-1]['g'] = round(min(max(g_end, -0.14), 0.70), 3)
                 rid = 'act_c%d' % k
                 await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 5, 'chain': True,
@@ -144,6 +155,7 @@ async def main(a):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(); p.add_argument('--obj', default='cup', choices=['cup', 'spoon', 'chopsticks', 'plate'])
+    p.add_argument('--dz', type=float, default=0.015, help='쥐기 직전 손끝을 수직으로 내리는 양 m (0 이면 안 내림)')
     p.add_argument('--cycles', type=int, default=8); p.add_argument('--speed', type=float, default=0.5); p.add_argument('--dry', action='store_true')
     a = p.parse_args()
     try:
