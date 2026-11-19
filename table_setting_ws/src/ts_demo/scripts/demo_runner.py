@@ -3514,7 +3514,8 @@ class Runner:
             self._guarded(self.straight_to, compose(sp, (-0.15, 0.0, 0.0))[:2], sp[2], sp, False, 0.005)
             if self.front_fix(name):
                 sp = self.station_pose(name)
-            self._guarded(self.straight_to, sp[:2], sp[2], sp, False, 0.005)
+            # 마지막 0.15 m: 정지 허용 5 -> 3 mm (늘 목표 앞에서 멈춰 앞뒤가 짧던 몫을 줄임, 목표 ± 1 cm)
+            self._guarded(self.straight_to, sp[:2], sp[2], sp, False, 0.003)
         finally:
             self.side_wall = None
         # 3) 옆 곧은 면으로 확인 (간격·각도). 맞으면 그 값으로 LIMO 자세의 좌우·방향을 고친다
@@ -3889,7 +3890,7 @@ class Runner:
         옆면은 화면 그쪽 가장자리에서 가운데 쪽으로 멀어지며, 가장 가운데 쪽 검은 열 = 먼 모서리. 옆면 좌우 거리는 라이다 옆면
         (side_line, 가까운 부분은 정면이라 정확) -> x = 카메라 x + (옆면 y - 카메라 y) / tan(방위). 판 높이 띠의 줄은 깊이로 맞춘 바닥으로.
         반환 base x 측정 목록 (스커트 없는 상판은 라이다 끝점이 흔들려 front_fix 가 0/6 장)."""
-        L = self.side_line(name, n=3)
+        L = self.side_line(name)                     # 7 장 (다리만 보이는 장이 섞이면 3 장으로는 자주 모자람 -> 앞뒤를 odom 으로만 가서 1.5 cm 짧았음)
         if L is None:
             return []
         yf = s_ * abs(float(L['d']))
