@@ -3929,10 +3929,21 @@ class Runner:
             elif board.sum() >= 30:
                 self.boardz_obs.setdefault(r.get('kind', 'holder'), []).append((zb, float(np.percentile(h[board], 98))))
             if board.sum() >= 30:
-                ay = np.abs(Y[board])
-                m = np.array([float(np.percentile(X[board], 5)), s * float(np.percentile(ay, 5))])
-                outs.append((m, None, 'board'))
-                continue
+                # 상판 점으로 모서리를 잴 때는 그 모서리가 카메라 시야 안이어야 한다: 판 앞 0.55 m 에서는 판 끝 모서리가 카메라
+                # 바로 옆(앞 2 cm, 옆 12 cm)이라 시야 밖이고, 보이는 상판 점의 가장 앞(5 %) 이 모서리보다 17~20 cm 뒤라
+                # '모서리가 22.4 cm 뜀' 이 됐다 (11/19 18:59 실물). 시야 밖이면 상판 점으로는 안 잼 (다리·라이다·앞 회차 값으로)
+                locs = [compose(inv(T), (q[0], q[1], 0.0))[:2] for q in
+                        [compose(inv(sp0), (q2[0], q2[1], 0.0))[:2] for q2 in rect_corners(r['center'], r['yaw'], r['dims'])]]
+                cand = sorted(locs, key=lambda q: abs(q[1] - float(self.c['cam_xyz'][1])))[:2]
+                qc = min(cand, key=lambda q: q[0])
+                Zc = qc[0] - float(self.c['cam_xyz'][0])
+                vis = Zc > 0.25 and abs(math.degrees(math.atan2(qc[1] - float(self.c['cam_xyz'][1]), Zc))) < float(self.c.get('depth_fov_deg', 33.0)) - 3.0
+                if vis:
+                    ay = np.abs(Y[board])
+                    m = np.array([float(np.percentile(X[board], 5)), s * float(np.percentile(ay, 5))])
+                    outs.append((m, None, 'board'))
+                    continue
+                self._cam_why = '상판 모서리가 카메라 시야 밖 (앞 %.2f m)' % Zc
             if legs.sum() < 15:
                 continue
             P = np.stack([X[legs], Y[legs]], axis=1)
