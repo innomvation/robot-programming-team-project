@@ -813,6 +813,52 @@ class Vision(Node):
                 return D, checks, None
         return None, checks, '%d 번 옮겨 봐도 %.0f mm 안으로 안 맞음 → 내려가지 않음' % (nmax, tol)
 
+    def overview_pick(self, req):
+        """전체 보기로 잡기 (11/20 리드 방식): 리드가 잡아 준 식기함 전체가 보이는 높은 자세에서 사진 한 장 → 그 컵이 기준에서 몇 cm 옮겨졌는지
+        → 리드가 잡아 준 쥐기 자세를 그만큼 옮겨 → 그 위 14 cm 로 가서 수직으로 내려가 쥐고 → 수직으로 올라와 → 접기.
+        {"cmd": "overview_pick", "object": "cup", "preset": "cup_1"}   기준: visual_teach/overview_ref.json (map, cupN_px), <preset>_taught.json 의 grasp_ref
+        컵 근처에서는 사람이 보여 준 쥐기 자세와 그 위 수직 길만 쓴다 (낮은 곳에서 옆으로 움직이지 않음)."""
+        import visual_req as vr
+        preset, rid, obj = req.get('preset', 'cup_1'), req.get('id') or 'ovp', req.get('object', 'cup')
+        ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
+        T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % preset)))
+        gref = (T.get('grasp_ref') or {}).get('q')
+        if not gref:
+            return {'ok': False, 'why': '%s 에 grasp_ref (리드가 잡아 준 쥐기 자세) 가 없음' % preset}
+        m = ov['map']; a, b = complex(*m['a']), complex(*m['b'])
+        ref_px = m.get('%s_px' % preset.replace('_', '')) or m.get('cup1_px' if preset.endswith('1') else 'cup2_px')
+        self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')               # 모델을 먼저 올림 (팔을 세워 두고 기다리지 않게)
+        self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
+        go = vr.overview_go('%s_go' % rid, ov['q'], list(self.arm['q']), speed=float(req.get('speed', 0.5)))
+        self.traj_pub.publish(String(data=json.dumps(go)))
+        ovq = go['waypoints'][-1]['q']
+        self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
+        self.arm_settle()
+        with self.lock:
+            img = None if self.frame is None else self.frame.copy()
+        if img is None:
+            return {'ok': False, 'why': '사진 없음'}
+        self.save('%s_overview.jpg' % rid, img)
+        f, boxes = self.feature(obj, img, 'yolo', near=tuple(ref_px))
+        if f is None:
+            return {'ok': False, 'why': '전체 보기에서 %s 를 못 찾음 (상자 %s)' % (obj, boxes[:3])}
+        bx = f['box']; p_now = complex((bx[0] + bx[2]) / 2, -(bx[1] + bx[3]) / 2); p_ref = complex(ref_px[0], -ref_px[1])
+        dw = a * (p_now - p_ref)
+        dxy = [dw.real, dw.imag]; dist = abs(dw)
+        info = {'px_now': [round(p_now.real, 1), round(-p_now.imag, 1)], 'px_ref': ref_px, 'moved_cm': [round(dxy[0] * 100, 1), round(dxy[1] * 100, 1)]}
+        if dist > float(req.get('max_move', 0.06)):
+            return dict(info, ok=False, why='컵이 기준에서 %.1f cm 옮겨져 있음 (한도 %.0f cm) → LIMO 를 옮겨야 함' % (dist * 100, float(req.get('max_move', 0.06)) * 100))
+        try:
+            gq = vr.shift_by_world(gref, dxy)
+        except ValueError as e:
+            return dict(info, ok=False, why='옮긴 쥐기 자세를 못 만듦: %s' % e)
+        gr = vr.overview_grasp('%s_grasp' % rid, ovq, gq, speed=float(req.get('speed', 0.5)), obj=obj)
+        self.mark(gr, 'grasp', rid, T.get('grip_held_min', 0.30), carry=True)
+        self.send_chained(gr)
+        self.arm_wait(lambda s_: gr['id'] in self.results and not s_.get('busy'), 120, '잡기 끝', rid=gr['id'])
+        r = self.results[gr['id']]
+        return dict(info, ok=bool(r.get('ok')), held=r.get('holding_object'), grip=r.get('grip_pos'), grasp_q=gq, why=r.get('why', ''))
+
     def taught_pick(self, req):
         """사람이 손으로 잡아 준 자세로 잡기 — LIMO 혼자 판단하고 다시 잡는다 (11/18 리드: "못 잡았으면 바로 리플랜").
         {"cmd": "taught_pick", "preset": "cup_2", "tries": 3}. 자세 파일: config/visual_teach/<preset>_taught.json (carry, pre, down, grasp, open_g, grip_held_min, retry).
@@ -1030,6 +1076,8 @@ class Vision(Node):
             return self.taught_pick(req)
         if cmd == 'taught_set':
             return self.taught_set(req)
+        if cmd == 'overview_pick':
+            return self.overview_pick(req)
         if cmd == 'measure':
             return self.measure(req)
         if cmd == 'snap':     # 손목 사진 한 장 그대로 (상자 안 그림) → 파일 + /ts/arm/wrist_photo. ACT 정책 실행기가 쓴다 (11/20)

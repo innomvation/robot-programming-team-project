@@ -18,6 +18,7 @@ MODELS = os.path.expanduser('~/Downloads/gdrive_1116/act_results/ACT_training_re
 URL = os.environ.get('ACT_WS', 'ws://100.74.196.60:9092')
 START = [0.0, -1.68, 1.67, 1.25, 0.0]          # 11/13 시범 시작 자세 평균 [0, −1.69, 1.67, 1.25, 0] 에서 12번만 한계 안쪽
 J2_MIN = -1.684
+RUN = time.strftime('%H%M%S')    # 실행마다 다른 id: 데몬은 마지막 결과를 남겨 두어(transient local) 같은 id 면 옛 거부를 새 것으로 읽었다 (11/20)
 LIM = list(omx_ik.LIMITS.values())
 
 
@@ -113,8 +114,11 @@ async def main(a):
             print('/ts/arm/status 안 옴'); return
         try:
             if not a.dry:
-                rid = 'act_start'
-                await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': [{'q': START, 'g': 0.55}], 'speed_scale': 0.5, 'end': 'hold', 'hold_s': 6, 'chain': True,
+                rid = 'act_start_%s' % RUN
+                import arm_traj
+                path = arm_traj.fold_points(br.status['q'], START, max_step=0.9)    # 그 자리에서 들기 → 시작 모양 → 돌기 (낮은 곳에서 돌지 않음)
+                wps0 = [{'q': [round(v, 4) for v in q]} for q in path]; wps0[-1]['g'] = 0.55
+                await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps0, 'speed_scale': 0.5, 'end': 'hold', 'hold_s': 6, 'chain': True,
                                              'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15]})
                 await br.wait_reach(rid, START, 40)
                 print('시작 자세 도착', flush=True)
@@ -122,7 +126,7 @@ async def main(a):
             for k in range(a.cycles):
                 s = br.status
                 state = list(s['q']) + [s['g']]
-                img = await br.snap('act_%d' % k)
+                img = await br.snap('act_%d_%s' % (k, RUN))
                 cv2.imwrite(os.path.join(out, '%02d.jpg' % k), img)
                 ch = predict(pol, pre, post, img, state)
                 log.write(json.dumps({'k': k, 't': time.time(), 'q': s['q'], 'g': s['g'], 'cmd_1s': [round(float(v), 4) for v in ch[29]]}) + '\n'); log.flush()
@@ -140,7 +144,7 @@ async def main(a):
                 if a.stop_at_grasp and g_end < s['g'] - 0.15 and not gripped:
                     # 쥐기 직전 멈춤 (11/20 리드: 그 자세에서 손으로 고쳐 보정을 구한다): 이 묶음의 팔 움직임만 하고 그리퍼는 닫지 않는다 →
                     # 멈춤 두 번 = 데몬이 접지 않고 그 자리 유지 (traj_fold_pause_s 안의 두 번째 stop)
-                    rid = 'act_pre_grasp'
+                    rid = 'act_pre_grasp_%s' % RUN
                     await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 10, 'chain': True,
                                                  'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
                     await br.wait_reach(rid, wps[-1]['q'], 25)
@@ -174,8 +178,8 @@ async def main(a):
                     if closing:
                         gripped = True; g_end = -0.14; lowered_done_close = True
                     wps[-1]['g'] = round(min(max(g_end, -0.14), 0.70), 3)
-                rid = 'act_c%d' % k
-                await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 5, 'chain': True,
+                rid = 'act_c%d_%s' % (k, RUN)
+                await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 10, 'chain': True,
                                              'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
                 await br.wait_reach(rid, wps[-1]['q'], 25)
         except (KeyboardInterrupt, asyncio.CancelledError):
@@ -183,7 +187,7 @@ async def main(a):
         except RuntimeError as e:
             print('멈춤:', e)
         try:                                   # 끝 자세 사진 (쥐었는지 보기)
-            cv2.imwrite(os.path.join(out, 'end.jpg'), await br.snap('act_end'))
+            cv2.imwrite(os.path.join(out, 'end.jpg'), await br.snap('act_end_%s' % RUN))
             s = br.status or {}; log.write(json.dumps({'k': 'end', 'q': s.get('q'), 'g': s.get('g')}) + '\n'); log.close()
             print('끝 사진 저장, 그리퍼 %s' % s.get('g'), flush=True)
         except Exception as e:

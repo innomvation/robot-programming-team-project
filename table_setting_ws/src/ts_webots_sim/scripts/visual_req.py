@@ -403,6 +403,44 @@ def taught_shift(rid, T, q_from, q_to, speed=0.4):
     return _taught_req(rid, wps, speed=speed, T=T, hold_s=6.0)
 
 
+def overview_go(rid, ov_q, q_now, speed=0.5):
+    """전체 보기 자세로 (리드가 손으로 잡아 준 식기함 전체가 보이는 높은 자세, overview_ref.json). 낮은 곳에서 돌지 않게
+    지금 자리에서 접은 모양으로 올린 뒤 (arm_traj.fold_points) 그 높이에서 돌고, 보기 자세로 뻗는다."""
+    fq = _cfg()[1]
+    path = arm_traj.fold_points(q_now, [float(ov_q[0])] + list(fq[1:4]) + [float(ov_q[4])], max_step=0.9) + [list(ov_q)]
+    wps = subdivide([{'q': list(q_now)}] + [{'q': [round(v, 4) for v in q]} for q in path], 0.9)[1:]
+    wps[-1]['tag'] = 'overview'
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': 8.0, 'chain': True, 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 90}
+
+
+def above_grasp(grasp_q, lift=0.14):
+    """쥐기 자세에서 손끝만 lift m 수직으로 올린 자세 (숙임·손목 그대로). 11/20 실물: 첫 번째 컵 쥐기 자세에서 14 cm 올리기를 부딪힘 없이 함."""
+    import omx_ik
+    x, y, z = omx_ik.fk(list(grasp_q))
+    return [round(v, 4) for v in omx_ik.ik_q5(x, y, z + lift, grasp_q[4], grasp_q[1] + grasp_q[2] + grasp_q[3])]
+
+
+def overview_grasp(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup'):
+    """전체 보기 자세 → (높이) 컵 14 cm 위 → 수직으로 내려가 쥐기 → 판단 → 수직으로 다시 올라옴 → 접기 (올리고 → 돌기).
+    grasp_q 는 사진으로 옮긴 쥐기 자세. 사람이 보여 준 쥐기 자세와 그 위 수직 길만 쓴다 (낮은 곳에서 옆으로 움직이지 않음)."""
+    up = above_grasp(grasp_q, lift)
+    wps = subdivide([{'q': list(ov_q)}, {'q': up, 'tag': 'above', 'g': open_g, 'g_move': True}], 0.9)[1:]
+    wps += [{'q': [round(v, 4) for v in grasp_q], 'tag': 'grasp', 't': 3.0, 'g': -0.14, 'grip_t': 1.2},
+            {'q': up, 'tag': 'lift', 't': 3.0, 'check': True}]
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'fold', 'object': obj, 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
+
+
+def shift_by_world(q, dxy):
+    """자세 q 의 손끝을 바닥 평면에서 (dx, dy) m 옮긴 자세 — 팔 축 기준 (손끝 거리 변화, joint1 변화) 로 바꿔 shift_pose 로."""
+    import math, omx_ik
+    x, y, _ = omx_ik.fk(list(q)); jx, jy = omx_ik.J1[0], omx_ik.J1_Y
+    r0, a0 = math.hypot(x - jx, y - jy), math.atan2(y - jy, x - jx)
+    r1, a1 = math.hypot(x + dxy[0] - jx, y + dxy[1] - jy), math.atan2(y + dxy[1] - jy, x + dxy[0] - jx)
+    return shift_pose(list(q), r1 - r0, a1 - a0)
+
+
 def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
     """못 잡았을 때 두 단계로 물러난다 (임시책 A3 근본 해결, 11/19): ① 팔은 그대로 둔 채 그리퍼만 열어 컵·판과의 접촉을 푼다
     ② 그다음 pre 로 올라가 6 s 기다림 (그 안에 다시 잡기를 이어 보냄, 안 오면 데몬이 스스로 접는다).
