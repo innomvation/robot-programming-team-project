@@ -64,7 +64,8 @@ up() {
   envs=$(r 'docker exec open_manipulator bash -c "tr \"\\0\" \"\\n\" < /proc/\$(pgrep -f ros2_control_node | head -1)/environ | grep -E \"^(RMW_IMPLEMENTATION|ROS_DOMAIN_ID)=\""' || true)
   rmw=$(echo "$envs" | sed -n 's/^RMW_IMPLEMENTATION=//p'); dom=$(echo "$envs" | sed -n 's/^ROS_DOMAIN_ID=//p')
   echo "드라이버: RMW=${rmw:-(기본 fastrtps)} DOMAIN=${dom:-53}"
-  r "docker exec -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-53} physical_ai_server bash /root/rb9092.sh start"
+  tsip=$(r "ip -4 -o addr show tailscale0 | awk '{print \$4}' | cut -d/ -f1 | head -1" 2>/dev/null)   # 9092 는 Tailscale 주소에만 (rb9092.sh 머리말)
+  r "docker exec -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-53} -e RB_ADDR=$tsip physical_ai_server bash /root/rb9092.sh start"
 }
 
 check() {

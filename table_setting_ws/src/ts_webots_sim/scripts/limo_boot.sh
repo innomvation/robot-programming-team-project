@@ -67,7 +67,9 @@ say "팔 데몬: $(docker exec open_manipulator bash /root/ts_sim/scripts/arm_da
 
 envs=$(docker exec open_manipulator bash -c 'tr "\0" "\n" < /proc/$(pgrep -f ros2_control_node | head -1)/environ | grep -E "^(RMW_IMPLEMENTATION|ROS_DOMAIN_ID)="' 2>/dev/null)
 rmw=$(echo "$envs" | sed -n 's/^RMW_IMPLEMENTATION=//p'); dom=$(echo "$envs" | sed -n 's/^ROS_DOMAIN_ID=//p')
-say "rosbridge 9092: $(docker exec $DISC -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-$TSDOM} physical_ai_server bash /root/rb9092.sh start 2>&1 | head -1 | cut -c1-60)"
+# 9092 는 LIMO 의 Tailscale 주소에만 묶는다 (학교 와이파이에서 못 붙게, 11/19 메인 요청). 주소를 못 구하면 rb9092.sh 가 127.0.0.1 로
+tsip=$(ip -4 -o addr show tailscale0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
+say "rosbridge 9092: $(docker exec $DISC -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-$TSDOM} -e RB_ADDR=$tsip physical_ai_server bash /root/rb9092.sh start 2>&1 | head -1 | cut -c1-90)"
 
 # 손목 카메라: /dev/v4l/by-id 고정 이름으로 찾고 (번호는 꽂는 순서·Orbbec 에 따라 바뀜, 11/18 video2 → video0), 없으면 장치 이름으로. 컨테이너에는 실제 장치 경로를 넘긴다
 dev=""; for f in /dev/v4l/by-id/*USB_2.0_Camera*-video-index0 /dev/v4l/by-id/*USB_2.0_Camera*index0; do [ -e "$f" ] && { dev=$(readlink -f "$f"); break; }; done; [ -n "$dev" ] || dev=$(for v in /sys/class/video4linux/video*; do grep -q "USB 2.0 Camera" "$v/name" 2>/dev/null && [ "$(cat "$v/index")" = 0 ] && echo /dev/$(basename "$v"); done | head -1)
