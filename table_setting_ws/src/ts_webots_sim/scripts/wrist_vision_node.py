@@ -50,9 +50,11 @@ MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 �
     # 숟가락·젓가락 방향 상자(OBB) 모델을 학습하면 파일 이름만 바꿔 넣는다 (WV_SPOON_MODEL·WV_CHOP_MODEL). 노드는 결과에 obb 가 있으면 방향을 읽는다
     # 11/19 다시 학습한 모델 (검토: robot-programming-team-project feature/wrist-yolo-review-1119 docs/status/2026-11-19-wrist-yolo-review.md):
     # 숟가락 검출 49 → 74 %, 젓가락 68 → 87 %, 종이컵 89 → 99 % (컵은 입력 960 → 640). 옛 1118 파일은 LIMO 에 남겨 둠 (환경 변수로 되돌림)
-    'spoon': (os.environ.get('WV_SPOON_MODEL', 'spoon_detector_wrist_1119.pt'), int(os.environ.get('WV_SPOON_IMGSZ', 640))),
-    'chopsticks': (os.environ.get('WV_CHOP_MODEL', 'chopsticks_detector_wrist_1119.pt'), int(os.environ.get('WV_CHOP_IMGSZ', 960))),
-    'cup': (os.environ.get('WV_CUP_MODEL', 'paper_cup_detector_wrist_1119.pt'), int(os.environ.get('WV_CUP_IMGSZ', 640))),
+    'spoon': (os.environ.get('WV_SPOON_MODEL', 'spoon_detector_wrist_1119.engine'), int(os.environ.get('WV_SPOON_IMGSZ', 640))),
+    'chopsticks': (os.environ.get('WV_CHOP_MODEL', 'chopsticks_detector_wrist_1119.engine'), int(os.environ.get('WV_CHOP_IMGSZ', 960))),
+    # 11/20: 같은 onnx(1119)로 LIMO 에서 만든 FP16 TensorRT 엔진이 기본. 손목 사진 24장 비교에서 .pt 와 상자·conf 가 같고 (컵 conf 0.401 경계 상자 1개만 차이)
+    # 처리 시간 컵 38 → 20 ms, 숟가락 37 → 17 ms, 젓가락 43 → 35 ms. 엔진 파일이 없으면 같은 이름의 .pt 로 (로그에 남김)
+    'cup': (os.environ.get('WV_CUP_MODEL', 'paper_cup_detector_wrist_1119.engine'), int(os.environ.get('WV_CUP_IMGSZ', 640))),
 }
 TEACH_DIR = os.environ.get('WV_TEACH_DIR', os.path.join(HERE, '..', 'config', 'visual_teach'))
 OUT_DIR = os.environ.get('WV_OUT_DIR', '/tmp/ts_vision')
@@ -354,7 +356,10 @@ class Vision(Node):
             from ultralytics import YOLO
             path, _ = MODELS[obj]
             self.model = None; torch.cuda.empty_cache()       # 메모리가 빠듯해 (Orin Nano 8 GB) 모델은 하나만 올린다
-            self.model = YOLO(os.path.join(YOLO_DIR, 'models', path)); self.model_name = obj
+            mp = os.path.join(YOLO_DIR, 'models', path)
+            if mp.endswith('.engine') and not os.path.exists(mp):
+                print('엔진 %s 없음 → .pt 로' % mp, flush=True); mp = mp[:-len('.engine')] + '.pt'
+            self.model = YOLO(mp, task='detect'); self.model_name = obj
         r = self.model.predict(img, imgsz=MODELS[obj][1], device=0, half=True, conf=0.25, verbose=False)[0]
         return self.pick_box(r, obj, conf_min, near)
 
