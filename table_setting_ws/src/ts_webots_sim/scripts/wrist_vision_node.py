@@ -1162,12 +1162,47 @@ class Vision(Node):
         return best[:3]
 
     @staticmethod
+    def reach_info(x, y):
+        """base_link 바닥 점 (x, y) 의 컵을 지금 쥘 수 있나 + 못 쥐면 LIMO 가 옆면을 따라(앞뒤 = base_link x) 얼마나 가야 하나 (11/19 메인 요청:
+        식기함 옆면에 3 cm 간격으로 평행 주차하므로 옆으로 다가가기 대신 앞뒤 이동량). 실제 IK (쥐기·14 cm 위·높이 들기 자세) 로 확인한다.
+        along_x_m: 닿게 되는 가장 작은 앞(+)/뒤(−) 이동. along_x_to_taught_m: 가장 가까운 가르친 자리와 앞뒤가 같아지는 이동 (가장 검증된 자리).
+        LIMO 가 앞으로 s 가면 물체는 팔 기준 x − s 로 보인다."""
+        import visual_req as vr
+        T, q, pre = Vision.nearest_taught((x, y))
+        if T is None:
+            return {'ok': False, 'why': '가르친 쥐기 자세 없음'}
+
+        def ok_at(xx):
+            T2, q2, p2 = Vision.nearest_taught((xx, y))
+            ax, ay = Vision.anchor_of(p2, q2)
+            try:
+                gq = vr.shift_by_world(q2, [xx - ax, y - ay]); vr.above_grasp(gq); vr.high_above(gq)
+                return True
+            except ValueError:
+                return False
+        ax, ay = Vision.anchor_of(pre, q)
+        out = {'ok': ok_at(x), 'nearest_taught': pre, 'along_x_to_taught_m': round(x - ax, 3)}
+        if out['ok']:
+            out['along_x_m'] = 0.0
+            return out
+        for k in range(1, 41):                  # 1 cm 씩 40 cm 까지, 앞뒤 중 가까운 쪽
+            for sgn in (1, -1):
+                if ok_at(x - sgn * 0.01 * k):
+                    out['along_x_m'] = round(sgn * 0.01 * k, 3)
+                    return out
+        out['along_x_m'] = None
+        out['why'] = '앞뒤로 40 cm 안에서는 안 닿음 (옆으로 %.2f m, 식기함 옆면에 더 붙거나 다른 옆면에서)' % y
+        return out
+
+    @staticmethod
     def need_move_to(x, y, reach=0.33):
         """팔이 안 닿는 자리 → LIMO 가 그쪽으로 얼마나 다가가야 하나 (팔 축에서의 거리 − 컵 쥐는 숙임의 도달 약 0.33 m, 11/19 격자 계산)."""
         import omx_ik
         r = math.hypot(x - omx_ik.J1[0], y - omx_ik.J1_Y)
+        ri = Vision.reach_info(x, y)
         return {'target_base_xy': [round(x, 3), round(y, 3)], 'from_joint1_m': round(r, 3), 'closer_m': round(max(0.0, r - reach), 3),
-                'note': '추정: LIMO 를 물체 쪽으로 closer_m 만큼 (팔 기준 방향 target_base_xy)'}
+                'along_x_m': ri.get('along_x_m'), 'along_x_to_taught_m': ri.get('along_x_to_taught_m'),
+                'note': 'along_x_m: 옆면을 따라 앞(+)/뒤(−)로 이만큼 가면 닿음 (IK 확인). closer_m: 물체 쪽으로 다가가기 (추정)'}
 
     def locate_target(self, target, obj, rid, k, tol=0.06, clear=0.08):
         """전체 보기 사진 한 장에서 목표 물체를 다시 찾는다 → (손끝 이동량 [dx, dy], 기록, T, grasp_ref, preset). 못 찾으면 dxy None."""
@@ -1232,8 +1267,9 @@ class Vision(Node):
                 _, boxes = self.feature(obj, img, 'yolo', q_at=q)
                 counts[obj] = sum(1 for b in boxes if b[4] >= CONF_OBJ.get(obj, CONF_MIN))
         with m.lock:
-            objs = sorted(t['id'] for t in m.tracks.values() if t.get('state') == 'seen')
-        return {'ok': True, 'counts': counts, 'seen': objs}
+            ts = [dict(t) for t in m.tracks.values() if t.get('state') == 'seen']
+        reach = {t['id']: self.reach_info(*t['base']) for t in ts if t['obj'] == 'cup' and t.get('base')}
+        return {'ok': True, 'counts': counts, 'seen': sorted(t['id'] for t in ts), 'reach': reach}
 
     def check_fix(self, gq, cinfo, max_fix=0.03):
         """쥐기 직전 사진의 어긋남 (상자 가운데 x, 위 변 y; 기준 사진 대비 px) → 컵이 실제로 있는 바닥 이동량 [dx, dy] m.

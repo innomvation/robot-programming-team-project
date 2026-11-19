@@ -184,6 +184,12 @@ class ObjectMarkers:
                     tid = '%s#%d' % (k, self.counter[k])
                     self.tracks[tid] = {'id': tid, 'obj': obj}
                 self.tracks[tid].update(conf=d['conf'], odom=d['odom'], frame=d['frame'], base=d['base'], state='seen', where='holder', t=now, miss=0)
+                if obj == 'cup' and hasattr(self.n, 'reach_info'):     # 찍은 순간 주차 자리 기준 (LIMO 가 움직이면 다시 scan)
+                    try:
+                        ri = self.n.reach_info(*d['base'])
+                        self.tracks[tid]['reach'] = {k: ri.get(k) for k in ('ok', 'along_x_m', 'along_x_to_taught_m')}
+                    except Exception:
+                        pass
             for t in cand:                          # 이번 사진에 안 보인 같은 종류 → 2 번 연속이면 뺀다
                 if t['id'] not in used_t:
                     t['miss'] = t.get('miss', 0) + 1
@@ -293,9 +299,12 @@ class ObjectMarkers:
                     self.tracks.pop(tid); continue
                 if 'odom' not in t:
                     continue
-                out.append({'id': tid, 'kind': KIND[t['obj']], 'name': SHAPE[t['obj']][3], 'conf': t.get('conf'),
-                            'xyz': [round(v, 3) for v in t['odom'][:3]], 'yaw': round(t['odom'][3], 3), 'frame': t['frame'],
-                            'state': t['state'], 'where': t.get('where'), 'age_s': round(now - t['t'], 1)})
+                o = {'id': tid, 'kind': KIND[t['obj']], 'name': SHAPE[t['obj']][3], 'conf': t.get('conf'),
+                     'xyz': [round(v, 3) for v in t['odom'][:3]], 'yaw': round(t['odom'][3], 3), 'frame': t['frame'],
+                     'state': t['state'], 'where': t.get('where'), 'age_s': round(now - t['t'], 1)}
+                if t.get('reach') is not None:
+                    o['reach'] = t['reach']
+                out.append(o)
         self.obj_pub.publish(String(data=json.dumps({'t': round(now, 3), 'frame': FRAME, 'objects': out}, ensure_ascii=False)))
 
     def scan_loop(self):
