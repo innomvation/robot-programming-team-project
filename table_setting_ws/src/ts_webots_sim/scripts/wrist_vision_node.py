@@ -313,8 +313,9 @@ class Vision(Node):
         except Exception as e:     # 노드는 죽지 않고 이유를 낸다
             out.update(ok=False, why=repr(e))
         out['t_s'] = round(time.time() - t0, 2); out['t'] = time.time(); out['bad_reads'] = self.bad
-        if req.get('cmd') in ('overview_pick', 'overview_place', 'taught_pick') and (not out.get('ok') or req.get('clip')):
-            try:      # 실패(또는 clip 요청)면 이 요청 동안의 손목 영상을 GIF 로 (길면 2 장마다 1 장)
+        # 놓기는 성공 판정이어도 남긴다 (11/20: 그리퍼는 열렸는데 컵이 넘어진 놓기 실패를 로봇이 몰랐다)
+        if req.get('cmd') in ('overview_pick', 'overview_place', 'taught_pick') and (not out.get('ok') or req.get('clip') or req.get('cmd') == 'overview_place'):
+            try:      # 실패(또는 clip 요청, 놓기)면 이 요청 동안의 손목 영상을 GIF 로 (길면 2 장마다 1 장)
                 out['clip'] = self.save_clip('%s' % req.get('id'), t_from=t0 - 1.0, step=1 if out['t_s'] < 40 else 2)
             except Exception as e:
                 out['clip_err'] = repr(e)
@@ -1072,9 +1073,24 @@ class Vision(Node):
         T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % preset)))
         gref = (T.get('grasp_ref') or {}).get('q')
         sp = float(req.get('spread', 0.02))
-        for _ in range(20):
+        # 다른 컵 쪽으로는 옮겨 놓지 않는다 (11/20: 두 번째 컵을 첫 번째 컵 쪽 0.9 cm 에 놓다가 첫 번째 컵을 쳐 기울였고,
+        # 다음 회차에 기운 컵을 얕게 쥐어 들다 빠짐). 다른 쥐기 기준들의 손끝 자리에서 원래보다 가까워지는 옮김은 버린다
+        import glob, omx_ik
+        me = omx_ik.fk(list(gref))[:2]; others = []
+        for f in glob.glob(os.path.join(TEACH_DIR, '*_taught.json')):
+            if os.path.basename(f) == '%s_taught.json' % preset:
+                continue
+            try:
+                oq = (json.load(open(f)).get('grasp_ref') or {}).get('q')
+                if oq:
+                    others.append(omx_ik.fk(list(oq))[:2])
+            except Exception:
+                pass
+        for _ in range(40):
             r, a = sp * math.sqrt(random.random()), random.uniform(0, 2 * math.pi)
             d = [r * math.cos(a), r * math.sin(a)]
+            if any(math.dist((me[0] + d[0], me[1] + d[1]), o) < math.dist(me, o) for o in others):
+                continue
             try:
                 pq = vr.shift_by_world(gref, d); tr = vr.overview_place(rid, pq, speed=float(req.get('speed', 0.5)), obj=obj)
                 break
