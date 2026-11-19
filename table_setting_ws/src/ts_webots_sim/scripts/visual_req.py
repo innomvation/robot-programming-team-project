@@ -497,7 +497,9 @@ def overview_place(rid, place_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup', c
     up = above_grasp(place_q, lift)
     back = [list(q) for q in reversed((carry_path or CARRY_PATH)[2:])][1:]    # 마지막(운반 자세)은 지금 자리라 뺌. 앞 두 점은 안 씀 (overview_close 와 같은 길)
     wps = subdivide([{'q': list((carry_path or CARRY_PATH)[-1])}] + [{'q': q} for q in back] + [{'q': high_above(place_q), 'tag': 'high'}, {'q': up, 'tag': 'above'}], 0.9)[1:]
-    wps += [{'q': [round(v, 4) for v in place_q], 'tag': 'place', 't': 3.0},
+    # 쥐었던 높이까지 내리면 (처짐·쥔 높이 차이로) 컵을 바닥에 꾹 눌러 넘어뜨렸다 (11/20 리드) → 1.5 cm 위에서 놓아 살짝 떨어뜨린다
+    drop = above_grasp(place_q, 0.015)
+    wps += [{'q': drop, 'tag': 'place', 't': 3.0},
             {'g': open_g, 'grip_t': 0.8, 'tag': 'release'},
             {'q': up, 'tag': 'up', 't': 3.0}]
     return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'fold', 'object': obj, 'body_margin': 0.0,
