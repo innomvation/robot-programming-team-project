@@ -1,0 +1,350 @@
+# ts_demo Nav2 설정 (ROS 2 Jazzy, navigation2 1.3.x). 실행기(demo_runner.py)는 "어디에 설지(목표 자세)"만 정하고,
+# 가는 길·장애물 피하기·막혔을 때 다른 길은 Nav2 가 맡는다. 마지막 평행 주차(간격 3 cm)는 실행기가 그대로 닫힌 고리로 한다.
+#
+# 구성 (근거는 docs/setup/limo_demo_nav2.md 에 출처와 같이 적음):
+#  - 위치 추정: 정적 지도·AMCL 없음 (벽 없는 강의실). 실행기가 가구로 고친 자세를 map->odom TF 로 낸다 (REP-105: map->odom 은
+#    위치 추정 부품이 낸다). odom->base_link 는 LIMO EKF(/odometry/filtered) 가 낸다.
+#  - 전역 costmap: map 틀 rolling window 10 x 10 m, 정적 지도 없음 (Nav2 GPS 튜토리얼 nav2_no_map_params.yaml 과 같은 방식).
+#    등록 가구(검은 스커트는 비스듬하면 라이다에 안 보임)는 실행기가 낸 OccupancyGrid(/ts/nav2/furniture_map) 를 StaticLayer 로 넣는다.
+#  - 지역 costmap: odom 틀 rolling 3 x 3 m. 라이다 + 본체 깊이 점구름 -> VoxelLayer (낮은 의자 다리처럼 라이다 높이 아래 물체).
+#  - 지역 계획기: MPPI (DiffDrive). Jazzy nav2_bringup 기본 계획기. 4륜 차동(스키드)이라 옆으로 못 감 -> DiffDrive 모델.
+#    Jetson Orin Nano 부하 때문에 20 Hz, batch 1000, 시각화 끔.
+#  - 전역 계획기: NavFn (A*). Jazzy 기본.
+#  - 안전: collision_monitor (Nav2 의 마지막 단계, 라이다 + 깊이) -> /ts/nav2/cmd_vel -> 실행기가 자기 안전 검사(라이다 0.25 m 정지,
+#    멈춤 요청, 팔 busy)를 거쳐 /cmd_vel 로 보낸다. Nav2 가 바퀴에 바로 보내지 않는다.
+#
+# 메모리: 노드를 한 프로세스(component_container_isolated)에 넣는다 (nav2_demo.launch.py). costmap 은 0.05 m 칸, 지역 60x60, 전역 200x200.
+
+controller_server:
+  ros__parameters:
+    controller_frequency: 20.0          # MPPI model_dt 0.05 와 맞춤 (MPPI 문서: model_dt 는 제어 주기와 같게)
+    costmap_update_timeout: 0.30
+    odom_topic: /odometry/filtered
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
+    use_realtime_priority: false
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.15    # 느린 로봇 (0.2 m/s): 15 s 동안 15 cm 못 가면 막힘 -> BT 복구
+      movement_time_allowance: 15.0
+    general_goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      stateful: True
+      xy_goal_tolerance: 0.06           # 목표는 '줄 맞추는 곳'. 1 cm 줄 맞추기는 실행기(park_geo) 가 가구 윤곽으로 한다
+      yaw_goal_tolerance: 3.14          # 방향은 안 봄: 마지막 방향은 실행기가 대기점(가구에서 0.45 m 넘게)에서 odom 닫힌 고리로 돌린다.
+                                        #   방향까지 맞추라 하면 후진 없는(vx_min 0) MPPI 가 목표 근처에서 맴돌다 'Failed to make progress' (가짜 세상 씨앗 1)
+    FollowPath:
+      # RotationShim: 길 방향과 45° 넘게 틀어져 있으면 먼저 제자리에서 길 쪽으로 돈 뒤 MPPI 에 넘긴다 (Nav2 Rotation Shim 문서).
+      # 후진 없는 MPPI 는 목표가 옆·뒤에 가까이 있으면 거의 0 을 내며 맴돌았다 (가짜 세상 씨앗 1: 0.26 m 앞에서 'Failed to make progress').
+      plugin: "nav2_rotation_shim_controller::RotationShimController"
+      primary_controller: "nav2_mppi_controller::MPPIController"
+      angular_dist_threshold: 0.785
+      forward_sampling_distance: 0.5
+      rotate_to_heading_angular_vel: 0.4
+      max_angular_accel: 1.2
+      simulate_ahead_time: 1.0
+      rotate_to_goal_heading: false     # 마지막 방향은 실행기
+      motion_model: "DiffDrive"
+      time_steps: 50                    # 50 x 0.05 = 2.5 s 앞 (0.2 m/s 면 0.5 m)
+      model_dt: 0.05
+      batch_size: 1000                  # 문서 권장 1000 @ 50 Hz. 20 Hz 라 CPU 는 그보다 적다
+      iteration_count: 1
+      vx_max: 0.22                      # 실행기 fast_linear 0.25 보다 조금 낮게 (사람·의자 사이)
+      vx_min: 0.0                       # 후진은 BT BackUp(0.15 m) 으로만: LIMO 뒤에는 라이다가 없다 (max_reverse_m 규칙)
+      vy_max: 0.0
+      wz_max: 0.6                       # 실행기 fast_angular 와 같게
+      ax_max: 0.5
+      ax_min: -0.5
+      ay_max: 0.0
+      ay_min: 0.0
+      az_max: 1.2
+      vx_std: 0.1
+      vy_std: 0.0
+      wz_std: 0.3
+      prune_distance: 1.0
+      transform_tolerance: 0.2
+      temperature: 0.3
+      gamma: 0.015
+      visualize: false                  # 문서: 시각화는 컨트롤러를 크게 느리게 함 -> 끔
+      regenerate_noises: true
+      critics: ["ConstraintCritic", "CostCritic", "GoalCritic",          # GoalAngleCritic 뺌 (방향은 실행기)
+                "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic"]
+      ConstraintCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 4.0
+      GoalCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 1.0
+      GoalAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.0
+        threshold_to_consider: 0.4
+      PreferForwardCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 0.4
+      CostCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.81
+        near_collision_cost: 253
+        critical_cost: 300.0
+        consider_footprint: false       # 원 근사 (Jetson CPU 아끼기). 의자 장면 몸 여유 0.30 m 로 사각 검사(true)와 같았음
+        collision_cost: 1000000.0
+        near_goal_distance: 0.5
+        trajectory_point_step: 2
+      PathAlignCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 14.0
+        max_path_occupancy_ratio: 0.05
+        trajectory_point_step: 4
+        threshold_to_consider: 0.4
+        offset_from_furthest: 20
+        use_path_orientations: false
+      PathFollowCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        offset_from_furthest: 5
+        threshold_to_consider: 1.0
+      PathAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 2.0
+        offset_from_furthest: 4
+        threshold_to_consider: 0.4
+        max_angle_to_furthest: 1.0
+        mode: 0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 5.0
+      publish_frequency: 1.0
+      global_frame: odom
+      robot_base_frame: base_link
+      transform_tolerance: 0.3
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.05
+      footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"   # LIMO 322 x 220 mm
+      footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
+      track_unknown_space: false
+      plugins: ["furniture_layer", "voxel_layer", "inflation_layer"]
+      furniture_layer:                  # 실행기가 등록한 식기함·식탁 윤곽 (map 틀 OccupancyGrid, 바뀔 때마다 새로)
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: /ts/nav2/furniture_map
+        map_subscribe_transient_local: True
+        subscribe_to_updates: False
+        footprint_clearing_enabled: False
+        transform_tolerance: 0.3
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: True
+        publish_voxel_map: False
+        footprint_clearing_enabled: True
+        origin_z: -0.105                # base_link 아래 바닥 (실행기 floor_z)
+        z_resolution: 0.05
+        z_voxels: 8                     # 바닥 위 0 ~ 0.40 m
+        min_obstacle_height: -0.10      # 층 전체 하한 (기본 0.0 = base_link 높이라 바닥 위 10 cm 아래 의자 다리가 다 빠짐, 의자 장면에서 확인)
+        max_obstacle_height: 0.30
+        unknown_threshold: 15
+        mark_threshold: 0
+        combination_method: 1
+        observation_sources: scan depth
+        scan:                           # 실행기가 쥔 물체가 가린 빔·carry_self_r 안을 뺀 /scan
+          topic: /ts/nav2/scan
+          data_type: "LaserScan"
+          marking: True
+          clearing: True
+          min_obstacle_height: -0.10
+          max_obstacle_height: 0.30
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          inf_is_valid: false
+        depth:                          # 본체 깊이 점구름: 바닥 위 4 cm ~ 0.40 m 만 표시·지우기. 바닥 점으로 지우면 안 됨:
+                                        #   바닥으로 가는 빔이 5 cm 칸의 낮은 칸(의자 다리)을 지나며 지운다 (의자 장면에서 확인)
+          topic: /ts/nav2/depth_points
+          data_type: "PointCloud2"
+          marking: True
+          clearing: True
+          min_obstacle_height: -0.065
+          max_obstacle_height: 0.30
+          obstacle_max_range: 2.0
+          obstacle_min_range: 0.0
+          raytrace_max_range: 2.5
+          raytrace_min_range: 0.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        inflation_radius: 0.40
+        cost_scaling_factor: 6.0
+      always_send_full_costmap: False
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 2.0
+      publish_frequency: 0.5
+      global_frame: map                 # 실행기가 map->odom 을 낸다
+      robot_base_frame: base_link
+      transform_tolerance: 0.3
+      rolling_window: true              # 정적 지도 없음. GPS 튜토리얼 nav2_no_map_params.yaml 과 같은 방식
+      width: 10
+      height: 10
+      resolution: 0.05
+      footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"
+      footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
+      track_unknown_space: false
+      plugins: ["furniture_layer", "voxel_layer", "inflation_layer"]
+      furniture_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: /ts/nav2/furniture_map
+        map_subscribe_transient_local: True
+        subscribe_to_updates: False
+        footprint_clearing_enabled: False
+        transform_tolerance: 0.3
+      voxel_layer:                      # 2D ObstacleLayer 면 라이다 빔이 라이다 높이 아래(의자 다리) 표시를 지운다 -> 전역도 Voxel
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: True
+        publish_voxel_map: False
+        footprint_clearing_enabled: True
+        origin_z: -0.105
+        z_resolution: 0.05
+        z_voxels: 8
+        min_obstacle_height: -0.10      # 층 전체 하한 (기본 0.0 = base_link 높이라 바닥 위 10 cm 아래 의자 다리가 다 빠짐, 의자 장면에서 확인)
+        max_obstacle_height: 0.30
+        unknown_threshold: 15
+        mark_threshold: 0
+        combination_method: 1
+        observation_sources: scan depth
+        scan:
+          topic: /ts/nav2/scan
+          data_type: "LaserScan"
+          marking: True
+          clearing: True
+          min_obstacle_height: -0.10
+          max_obstacle_height: 0.30
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          inf_is_valid: false
+        depth:
+          topic: /ts/nav2/depth_points
+          data_type: "PointCloud2"
+          marking: True
+          clearing: True
+          min_obstacle_height: -0.065
+          max_obstacle_height: 0.30
+          obstacle_max_range: 2.0
+          obstacle_min_range: 0.0
+          raytrace_max_range: 2.5
+          raytrace_min_range: 0.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        inflation_radius: 0.40
+        cost_scaling_factor: 6.0
+      always_send_full_costmap: False
+
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 5.0
+    costmap_update_timeout: 1.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "nav2_navfn_planner::NavfnPlanner"
+      tolerance: 0.25                   # 목표 칸이 막혔으면 이 안의 가장 가까운 빈 칸까지 (실행기 예전 '같은 줄 0.4 m 뒤' 대신)
+      use_astar: true
+      allow_unknown: true
+
+behavior_server:
+  ros__parameters:
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["backup", "wait"]   # Spin 은 안 씀 (가구 옆 제자리 크게 돌기 금지, 11/18 식기함 쓰러뜨림)
+    backup:
+      plugin: "nav2_behaviors::BackUp"
+    wait:
+      plugin: "nav2_behaviors::Wait"
+    local_frame: odom
+    global_frame: map
+    robot_base_frame: base_link
+    transform_tolerance: 0.2
+    simulate_ahead_time: 1.0
+    max_rotational_vel: 0.4
+    min_rotational_vel: 0.12
+    rotational_acc_lim: 1.2
+
+bt_navigator:
+  ros__parameters:
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: /odometry/filtered
+    transform_tolerance: 0.3
+    bt_loop_duration: 10
+    default_server_timeout: 20
+    wait_for_service_timeout: 1000
+    action_server_result_timeout: 900.0
+    navigators: ["navigate_to_pose"]
+    navigate_to_pose:
+      plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
+    # default_nav_to_pose_bt_xml 은 launch 가 nav2/bt/navigate_demo.xml 절대 경로로 넣는다
+    error_code_names:
+      - compute_path_error_code
+      - follow_path_error_code
+
+collision_monitor:
+  ros__parameters:
+    base_frame_id: "base_link"
+    odom_frame_id: "odom"
+    cmd_vel_in_topic: "cmd_vel_nav"     # MPPI 출력 (controller_server cmd_vel -> cmd_vel_nav 로 바꿈)
+    cmd_vel_out_topic: "/ts/nav2/cmd_vel"   # 실행기가 받아 자기 안전 검사 뒤 /cmd_vel 로
+    state_topic: "collision_monitor_state"
+    transform_tolerance: 0.3
+    source_timeout: 1.0
+    base_shift_correction: True
+    stop_pub_timeout: 2.0
+    polygons: ["StopZone", "SlowZone"]
+    StopZone:                           # 몸 앞 6 cm, 옆 2 cm 안에 점 3 개 넘으면 정지
+      type: "polygon"
+      points: "[[0.22, 0.13], [0.22, -0.13], [-0.17, -0.13], [-0.17, 0.13]]"
+      action_type: "stop"
+      min_points: 3
+      visualize: False
+      enabled: True
+    SlowZone:                           # 몸 앞 0.24 m, 옆 7 cm 안이면 절반 속도
+      type: "polygon"
+      points: "[[0.40, 0.18], [0.40, -0.18], [-0.17, -0.18], [-0.17, 0.18]]"
+      action_type: "slowdown"
+      slowdown_ratio: 0.5
+      min_points: 3
+      visualize: False
+      enabled: True
+    observation_sources: ["scan", "depth"]
+    scan:
+      type: "scan"
+      topic: "/ts/nav2/scan"
+      enabled: True
+    depth:
+      type: "pointcloud"
+      topic: "/ts/nav2/depth_points"
+      min_height: -0.065                # base_link 기준: 바닥(-0.105) 위 4 cm ~ 0.30 m
+      max_height: 0.30
+      enabled: True

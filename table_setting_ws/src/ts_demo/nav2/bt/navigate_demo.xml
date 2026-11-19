@@ -1,0 +1,48 @@
+<!--
+  ts_demo 시연용 NavigateToPose 트리 (Jazzy, BehaviorTree.CPP v4).
+  Nav2 기본 navigate_to_pose_w_replanning_and_recovery.xml 을 그대로 따르고 복구 동작만 LIMO 에 맞게 바꿨다:
+  - 복구 6 번 (예전 geo_drive replan_max 6 과 같게). 1 Hz 로 길을 다시 계산한다 (막힌 것이 costmap 에 들어가면 다음 계산에서 다른 길).
+  - 복구: Spin 을 뺐다 (가구 옆 제자리 크게 돌기 금지). 지역 costmap 지우기 -> 3 s 기다리기 (사람은 지나감) -> 0.15 m 후진.
+    후진은 LIMO 뒤에 라이다가 없어서 실행기 max_reverse_m(0.2) 안으로만, 느리게.
+  - 전역 costmap 은 길이 아예 없을 때만 지운다 (깊이로만 보이는 의자 다리를 자주 잊지 않게).
+-->
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
+        <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
+        <RateController hz="1.0">
+          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
+            <Sequence>
+              <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+            </Sequence>
+          </RecoveryNode>
+        </RateController>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
+          <Sequence>
+            <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
+            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+          </Sequence>
+        </RecoveryNode>
+      </PipelineSequence>
+      <Sequence>
+        <Fallback>
+          <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
+          <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+        </Fallback>
+        <ReactiveFallback name="RecoveryFallback">
+          <GoalUpdated/>
+          <RoundRobin name="RecoveryActions">
+            <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <Wait wait_duration="3.0"/>
+            <BackUp backup_dist="0.15" backup_speed="0.05" error_code_id="{backup_code_id}"/>
+          </RoundRobin>
+        </ReactiveFallback>
+      </Sequence>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>
