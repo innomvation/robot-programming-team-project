@@ -6,6 +6,8 @@
   매 tick 다시 봐야 하는 것(비상 정지, 배터리, 사람 접근, 쥔 물건 떨어뜨림)은 ReactiveSequence/ReactiveFallback 이 본다.
   "다른 방법 고르기"(물러났다 다시, 다음 후보, 반대쪽 출발점 …)는 Replan 코드 안이 아니라 Fallback 자식이다.
   작업 결과(다시/넘김/미룸/포기)는 task_outcome.xml 의 조건 노드 + Fallback 이 정하고, SortQueue 는 순서만 바꾼다.
+  사람에게 도움을 요청하지 않는다 (11/19 팀장 결정): 안 되면 다른 방법 → 미룸 → 나중에 한 번 더 → 포기 기록 후 계속.
+  멈추는 것은 안전 잠금뿐이다: 비상 정지, 팔 안전 자세 확인 실패, 취소한 동작의 정지 확인 실패 (사람 요청이 아니라 잠금).
 안전: 움직이는 명령은 앞 동작이 멈춘 것을 확인한 뒤에만 보낸다 ("정지 보장" 절). 트리 구조는 이 규칙과 중단 규칙을 바꾸지 않는다.
 각 단계는 ROS 액션/서비스를 부르기만 한다. 실제 기능은 서버 쪽이 만들고, 지금은 scripts/mock_servers.py 가 대신한다.
 인터페이스: ts_interfaces (액션 FindObject, PickObject, PlaceObject, ParkAlongSide, AlignToStation / 서비스 CheckSetting), Nav2 NavigateToPose,
@@ -49,14 +51,14 @@ from modules.base_bt_nodes_ros import ActionWithROSAction
 from modules.utils import config
 
 BTNodeList.ACTION_NODES.extend([
-    'GoTo', 'Park', 'Align', 'ClearCostmap', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'AskHelp',
+    'GoTo', 'Park', 'Align', 'ClearCostmap', 'Relocalize', 'WaitFor', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'StationFailed',
     'CheckAndRequeue', 'ReportDone', 'UseMethod', 'NoteResult', 'Decide', 'DropLowPriority', 'SortQueue',
 ])
 BTNodeList.CONDITION_NODES.extend([
     'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
     # 작업 결과 판단 (task_outcome.xml)
     'TaskSucceeded', 'MissionAborted', 'HoldingIs', 'AttemptsLeft', 'RetryAllowed', 'FailedAt', 'SeatBlocked', 'SeatGaveUp',
-    'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough',
+    'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough', 'CanDefer',
 ])
 BTNodeList.DECORATOR_NODES.extend(['ForceSuccess', 'Inverter', 'RetryUntilSuccessful'])
 # ForEachTask 는 자식이 2개(작업 하나 서브트리, 작업 결과 서브트리)라 제어 노드로 등록한다 (데코레이터는 자식 1개만 받는다)
@@ -74,6 +76,7 @@ DEFAULTS = {
     # Nav2 제자리걸음 판정: nav_progress_s 동안 남은 거리가 nav_min_progress_m 이상 줄지 않으면 취소하고 실패 (11/19 실물: 2분 제자리)
     'nav_progress_s': 30.0,
     'nav_min_progress_m': 0.05,
+    'block_wait_s': 10.0,                  # 서기의 "기다렸다 다시" 가지: 길이 막혔으면 이만큼 기다린다 (사람이 지나가는 경우)
     # 물건별 식기함 앞 서는 자리 (ADR-9 6번: holder_a = 접시 자리, holder_b = 컵·수저 자리). places.yaml 에 holder_spots 가 없으면 holder 하나를 쓴다
     'item_spot': {'plate': 'holder_a',
                   'cup': 'holder_b',       # 11/16 팀장 확정
@@ -97,13 +100,14 @@ DEFAULTS = {
         'time_target_s_per_seat': 180.0,   # 목표: 2명 6분. 이 속도보다 늦으면 SortQueue 가 남은 작업을 물건 우선순위 순으로 바꾼다
         'home_reserve_s': 20.0,            # 시간 계산 때 홈 복귀에 남겨 둘 시간 (확인 필요)
         'battery_drop_v': None,            # 이 전압 아래면 남은 작업을 빼고 홈으로 (battery_min_v 보다 높게). None 이면 안 봄
-        'rules': {'empty': True, 'seat': True, 'budget': True, 'requeue': True},   # 규칙별 켜기/끄기
+        'rules': {'empty': True, 'seat': True, 'budget': True, 'requeue': True, 'defer': True},   # 규칙별 켜기/끄기
+        'max_defers': 1,                   # (R-defer) 방법을 다 써도 안 된 작업을 뒤로 미루는 횟수. 다른 작업을 끝낸 뒤 한 번 더 하고, 또 안 되면 포기
     },
     'battery_topic': None,                 # 예: /battery_voltage (std_msgs/Float32). None 이면 확인 안 함 (토픽 확인 필요)
     'battery_min_v': 10.0,                 # LIMO는 9.4 V 에서 꺼진다
     'server_wait_s': 5.0,                  # 서버가 이 시간 안에 안 뜨면 실패
     'timeouts_s': {'nav': 120.0, 'park': 40.0, 'align': 30.0, 'find': 30.0, 'pick': 45.0, 'place': 45.0, 'fold': 20.0, 'carry': 20.0,
-                   'check': 15.0, 'clear': 3.0},
+                   'check': 15.0, 'clear': 3.0, 'relocalize': 20.0},
     # 취소(cancel)를 보낸 뒤 서버가 "멈췄다"(goal 이 끝난 상태)고 알려 줄 때까지 기다리는 최대 시간.
     # 이 안에 확인이 안 오면 중단하고 사람을 부른다. 실제 서버가 멈추는 데 걸리는 시간은 확인 필요
     'stop_confirm_timeout_s': 5.0,
@@ -112,6 +116,7 @@ DEFAULTS = {
         'find': '/ts/find_object', 'pick': '/ts/pick_object', 'place': '/ts/place_object',
         'fold': '/ts/fold_arm', 'carry': '/ts/carry_arm', 'check': '/ts/check_setting', 'park': '/ts/park_along_side',
         'clear': ['/global_costmap/clear_entirely_global_costmap', '/local_costmap/clear_entirely_local_costmap'],
+        'relocalize': '/ts/relocalize',    # 위치 다시 맞추기 + 가구(식기함·식탁 옆면) 다시 찾기 (std_srvs/Trigger, 실행기 담당)
         'say': '/ts/say',                  # 스피커로 말할 문장 (std_msgs/String). ts_voice 의 say_node 가 받아 소리로 낸다
         'human_ok': '/ts/human_ok',        # 사람이 로봇을 확인했다는 신호 (std_msgs/String, 내용 상관없음). 중단 잠금을 푼다
     },
@@ -122,13 +127,14 @@ DEFAULTS = {
         'start': '{table}번 테이블 세팅을 시작합니다.',                    # 바로 이어서 작업을 시작할 때
         'done': '{table}번 테이블 세팅을 완료했습니다.',                   # 모든 자리를 다 놓았고 중단이 없을 때만
         'person_near': '사람이 가까이에 있습니다. 잠시 멈추겠습니다.',       # person_near_topic 이 false → true 로 바뀔 때 한 번
-        'left': '{table}번 테이블에서 {n}개를 놓지 못했습니다.',          # 끝날 때 못 한 것이 있으면 (자세한 것은 이어서 도움 요청)
+        'result': '{table}번 테이블, {total}개 중 {placed}개를 놓았습니다.',   # 다 놓지 못했을 때 끝에 결과만 (사람에게 요청하지 않음)
+        'locked': '안전을 위해 멈췄습니다. {reason}',                     # 안전 잠금 (비상 정지, 팔 안전 자세 확인 실패, 정지 확인 실패)
     },
     # 사람 가까이 신호 (std_msgs/Bool). 아직 사람 감지 기능이 없어 기본은 꺼짐 (None). 감지가 생기면 그 토픽 이름을 넣는다.
     # BT 는 이 신호로 말만 한다. 실제 정지는 주행 제어가 맡는다 (음성이 안 나와도 정지는 그대로)
     'person_near_topic': None,
     'person_pause_nav': True,              # 사람 가까이면 주행·주차를 멈추고 기다린다 (WaitPersonClear). 팔 동작은 멈추지 않는다
-    'estop_topic': None,                   # 비상 정지 (std_msgs/Bool, true = 정지). 켜지면 모든 동작 취소·잠금, 사람 확인까지
+    'estop_topic': None,                   # 비상 정지 (std_msgs/Bool, true = 정지). 켜지면 모든 동작 취소·안전 잠금 (/ts/human_ok 로 해제)
     # 쥔 물건 떨어뜨림 감지 (std_msgs/Bool, true = 쥐고 있음). 그리퍼 각도·전류로 서버가 낸다. None 이면 안 봄
     'holding_topic': None,
     'drop_confirm_s': 0.3,                 # 이 시간 동안 계속 false 면 떨어뜨렸다고 본다 (튐 방지)
@@ -247,11 +253,12 @@ def ko_seat(seat):
     return f'{m.group(1)}번 테이블 {m.group(2)}번 자리' if m else str(seat)
 
 
-def ask_help(agent, bb, text):
-    """사람에게 도움 요청. 무엇이 안 됐고 무엇을 해 주면 되는지 한 문장으로 말한다 (스피커용 /ts/say + 로그).
-    요청 횟수는 blackboard['helps'] 에 쌓여 결과 기록과 점수에 들어간다."""
-    bb.setdefault('helps', []).append(text)
-    speak(agent, text, 'error', '도움 요청')
+def safety_lock(agent, bb, kind, reason):
+    """안전 잠금 (사람에게 요청하는 것이 아니다): 비상 정지, 팔 안전 자세 확인 실패, 정지 확인 실패.
+    모든 동작을 막고 남은 작업을 멈춘다. /ts/human_ok 가 와야 풀린다. 끝날 때 ReportDone 이 이유를 한 번 말한다."""
+    if bb.get('abort_kind') not in ('stuck', 'arm', 'estop'):
+        bb['abort'], bb['abort_kind'] = reason, kind
+    latch(kind, reason)
 
 
 def make_pose(p, frame=None):
@@ -433,11 +440,10 @@ class MotionLock:
         for level, text in ev:
             say(agent, text, level)
         for e in stuck:
-            msg = f'{ko_stage(e["key"])} 정지 확인 실패 — 사람 확인'
-            say(agent, f'{e["name"]}: 취소 뒤 {limit:.0f} s 안에 멈춤 확인이 안 옴 → 모든 동작 잠금, 제자리 정지', 'error')
+            msg = f'{ko_stage(e["key"])} 정지 확인 실패'
+            say(agent, f'{e["name"]}: 취소 뒤 {limit:.0f} s 안에 멈춤 확인이 안 옴 → 안전 잠금, 제자리 정지', 'error')
             if not LATCH['reason']:
-                bb['abort'], bb['abort_kind'] = msg, 'stuck'
-                latch('stuck', msg)
+                safety_lock(agent, bb, 'stuck', msg)
             if e['key'] in ('find', 'pick', 'place', 'fold', 'carry'):
                 bb['arm_state'] = 'unknown'
             if e['key'] in ('pick', 'place', 'carry'):
@@ -585,6 +591,8 @@ def sort_queue(bb):
         rank = 0
         if ss.get('blocked') and not ss.get('final_try'):
             rank = 1
+        if t.get('deferred_n'):
+            rank = max(rank, 1)            # R-defer 로 미룬 작업은 다른 작업 뒤로
         if bb['supply'].get(t['item'], {}).get('status') == 'empty':
             rank = 2
         ip = items.index(t['item']) if t['item'] in items else len(items)
@@ -672,7 +680,7 @@ def station_of(bb, kind):
     return (bb.get('plan') or {}).get('spot') or spot_of(bb['task']['item'])
 
 
-SEAT_STAGES = ('nav_seat', 'park_seat', 'align_seat', 'help_seat')
+SEAT_STAGES = ('nav_seat', 'park_seat', 'align_seat', 'station_seat')
 
 
 # ---------------------------------------------------------------- 주문 · 반복 ----------------------------------------------------
@@ -770,6 +778,8 @@ class ForEachTask(Node):
             if rule_on('empty') and sup.get('status') == 'empty' and not t.get('probe'):
                 t['probe'] = True
                 note_replan(agent, bb, 'R-empty', f'미뤄 둔 {josa(ko_item(t["item"]), "을를")} 한 번만 확인 (식기함에 채워졌나)')
+            if t.get('deferred_n'):
+                note_replan(agent, bb, 'R-defer', f'미뤘던 {tkey(t)} 를 다른 작업을 끝낸 뒤 한 번 더 함')
             ss = bb['seat_state'].get(t['seat'], {})
             if ss.get('blocked') and not ss.get('final_try'):
                 ss['final_try'] = True
@@ -867,7 +877,10 @@ class ForEachTask(Node):
         elif decision == 'defer':
             self._record(bb, t, 'deferred')
             self._note(bb, 'deferred', t, bb.get('defer_why', ''))
-            bb['queue'].append({k: v for k, v in t.items() if k != 'probe'})
+            again = {k: v for k, v in t.items() if k != 'probe'}
+            if bb.get('defer_rule') == 'R-defer':
+                again['deferred_n'] = t.get('deferred_n', 0) + 1     # 다른 작업을 끝낸 뒤 한 번 더 (max_defers)
+            bb['queue'].append(again)
             say(agent, f'작업 미룸: {t["item"]} → {t["seat"]}', 'warn')
             bb['task'] = None
         elif decision == 'abort':
@@ -898,16 +911,16 @@ class ForEachTask(Node):
             bb['failed'] = [f for f in bb['failed'] if not same(f)] + [dict(item=t['item'], seat=t['seat'], reason=why)]
             self._note(bb, 'given_up', t, why)
             if bb.get('holding') is not False:
-                # 물건을 든 채로(또는 쥐었는지 모르는 채로) 다음 작업(식기함에서 또 집기)으로 갈 수 없다 → 멈추고 사람이 확인
-                bb['abort'], bb['abort_kind'] = f'{t["item"]} 을 든 채 작업 포기 — 사람이 확인', 'holding'
-                say(agent, f'작업 포기: {t["item"]} 을 든 채라 남은 작업을 멈춥니다', 'error')
+                # 물건을 든 채로는 다음 작업(식기함에서 또 집기)을 할 수 없다 → 남은 작업을 끝내고 쥔 채 이동 자세로 홈 (사람 요청 없음)
+                bb['abort'], bb['abort_kind'] = f'{t["item"]} 을 든 채 놓지 못함 → 남은 작업 끝냄', 'holding'
+                say(agent, f'작업 포기: {t["item"]} 을 든 채라 남은 작업을 끝내고 쥔 채 이동 자세로 홈에 갑니다', 'warn')
             else:
                 say(agent, f'작업 포기: {t["item"]} → {t["seat"]} ({why}), 다음 작업으로', 'warn')
             self._record(bb, t, 'giveup')
             bb['task'] = None
         if bb['task'] is None and bb.get('holding') and not bb.get('abort'):
             # 안전장치: 쥔 채로 다른 작업을 시작하지 않는다
-            bb['abort'], bb['abort_kind'] = f'{t["item"]} 을 든 채 작업이 끝남 — 사람 확인', 'holding'
+            bb['abort'], bb['abort_kind'] = f'{t["item"]} 을 든 채 작업이 끝남 → 남은 작업 끝냄', 'holding'
 
     def halt(self):
         """상위 단계가 멈춤 (배터리 부족·비상 정지). 진행 중인 동작은 아래 노드들의 halt 가 취소하고, 작업은 중단으로 남긴다."""
@@ -1206,7 +1219,7 @@ class NearStation(Cond):
 
 
 class NoEStop(Cond):
-    """매 tick: 비상 정지가 안 눌렸나 (estop_topic, std_msgs/Bool). 눌리면 중단·잠금 → 모든 동작 취소, 사람 확인까지 아무것도 안 함."""
+    """매 tick: 비상 정지가 안 눌렸나 (estop_topic, std_msgs/Bool). 눌리면 안전 잠금 → 모든 동작 취소, 해제 신호 전까지 아무것도 안 함."""
 
     def __init__(self, name, agent):
         super().__init__(name, agent)
@@ -1221,10 +1234,8 @@ class NoEStop(Cond):
         if not self._on:
             return True
         if not LATCH['reason']:
-            msg = '비상 정지 — 사람 확인'
-            bb['abort'], bb['abort_kind'] = msg, 'estop'
-            latch('estop', msg)
-            say(agent, '비상 정지 신호 → 모든 동작 취소, 제자리 정지', 'error')
+            safety_lock(agent, bb, 'estop', '비상 정지')
+            say(agent, '비상 정지 신호 → 모든 동작 취소, 안전 잠금', 'error')
         return False
 
 
@@ -1437,7 +1448,19 @@ class OtherWorkLeft(Cond):
 
     def check(self, agent, bb):
         t = _res(bb).get('task', {})
+        if self.differ == 'any':
+            return bool(bb.get('queue'))
         return any(q[self.differ] != t.get(self.differ) for q in bb.get('queue', []))
+
+
+class CanDefer(Cond):
+    """R-defer: 이 작업을 뒤로 미뤄도 되나. 빈손, 남은 다른 작업이 있음, 아직 max_defers 번 안 미룸.
+    미룬 작업은 다른 작업을 끝낸 뒤 한 번 더 한다. 또 안 되면 포기로 기록하고 계속 (사람 요청 없음)."""
+
+    def check(self, agent, bb):
+        t = _res(bb).get('task', {})
+        return (rule_on('defer') and bb.get('holding') is False and bool(bb.get('queue'))
+                and int(t.get('deferred_n', 0)) < int(RP().get('max_defers', 1)))
 
 
 class OtherSeatWantsItem(Cond):
@@ -1471,6 +1494,11 @@ class NoteResult(Node):
     async def run(self, agent, bb):
         r = _res(bb)
         t = r.get('task') or {}
+        if bb.get('holding') is None and bb.get('arm_state') == 'ok' and not LATCH['reason'] and not bb.get('abort'):
+            # 쥐었는지 모름 (결과를 못 받음). 팔 정리(carry)는 이미 끝났다 → 쥔 것으로 보고 놓기를 한다.
+            # 실제로 빈손이면 놓기 서버가 ERR_NOT_HOLDING 으로 알려 주고, 그때 다시 집는다 (사람 요청 없이 끝까지)
+            bb['holding'] = True
+            note_replan(agent, bb, 'R-unknown', f'{tkey(t)} 쥐었는지 모름 → 쥔 것으로 보고 자리에서 놓기 (빈손이면 놓기 서버가 알려 줌)')
         ss = bb['seat_state'].get(t.get('seat'))
         if not r.get('ok') and _fail_stage(bb) in SEAT_STAGES and ss is not None and rule_on('seat'):
             if ss['final_try']:
@@ -1495,9 +1523,16 @@ class Decide(Node):
         r = _res(bb)
         t = r.get('task') or {}
         if self.do == 'defer':
-            why = '식기함에 없음' if _fail_stage(bb) == 'find' else f'{ko_seat(t.get("seat"))} 막힘'
-            bb['defer_why'] = why
-            note_replan(agent, bb, 'R-empty' if why == '식기함에 없음' else 'R-seat', f'{tkey(t)} 를 뒤로 미룸 ({why}), 다른 작업 먼저')
+            st = _fail_stage(bb)
+            seat_ss = bb['seat_state'].get(t.get('seat'), {})
+            if st == 'find' and (r.get('fail') or {}).get('absent'):
+                why, rule = '식기함에 없음', 'R-empty'
+            elif st in SEAT_STAGES and seat_ss.get('blocked'):
+                why, rule = f'{ko_seat(t.get("seat"))} 막힘', 'R-seat'
+            else:
+                why, rule = f'방법을 다 써도 안 됨 ({st or "?"}) → 다른 작업을 끝낸 뒤 한 번 더', 'R-defer'
+            bb['defer_why'], bb['defer_rule'] = why, rule
+            note_replan(agent, bb, rule, f'{tkey(t)} 를 뒤로 미룸 ({why}), 다른 작업 먼저')
         if TICK_LOG and self.do != 'done':
             say(agent, f'작업 결과: {tkey(t)} → {self.do} (실패 단계 {_fail_stage(bb) or "-"}, 시도 {r.get("attempt")}/{r.get("allowed")})')
         self.status = Status.SUCCESS
@@ -1820,12 +1855,11 @@ class GoTo(TimedAction):
 
     def skip_motion(self, agent, bb):
         if self.target == 'home' and bb.get('order'):
-            if bb.get('holding') is not False:
-                say(agent, '물건을 쥐었거나 쥐었는지 몰라 홈으로 가지 않고 제자리에서 멈춥니다 — 사람 확인', 'error')
-                return Status.SUCCESS
+            # 쥐고 있어도 바로 앞의 팔 정리(carry)가 성공했으면 쥔 채 이동 자세라 주행해도 된다.
+            # 안전 잠금(팔 상태 모름 포함)일 때만 제자리에 멈춘다
             why = blocked_reason(bb)
             if why:
-                say(agent, f'홈으로 가지 않고 제자리에서 멈춥니다 ({why}) — 사람 확인', 'error')
+                say(agent, f'홈으로 가지 않고 제자리에서 멈춥니다 (안전 잠금: {why})', 'error')
                 return Status.SUCCESS
         if self.target not in ('home',) and bb.get('task'):
             p, why = self._pose(bb)
@@ -1953,27 +1987,114 @@ class ClearCostmap(Node):
         self._futs = None
 
 
-class AskHelp(Node):
-    """서기 Fallback 의 마지막 가지: 무엇이 안 됐는지 말하고 멈춘다 (움직이지 않음). 실패 단계 help_<what> 을 남긴다.
-    뒤에 AlwaysFailure 를 붙여 그 사후조건을 실패로 올린다 → task_outcome 이 미룰지·포기할지 정한다."""
+class StationFailed(Node):
+    """서기 Fallback 의 마지막: 모든 방법이 안 됐다고 실패 단계 station_<what> 을 남기고 FAILURE (움직이지 않음, 사람 요청 없음).
+    작업 결과 처리(task_outcome)가 이 작업을 미루고 다른 작업을 먼저 한 뒤 한 번 더 하거나, 또 안 되면 포기로 기록하고 계속한다."""
 
     def __init__(self, name, agent, what='holder'):
-        super().__init__(f'AskHelp[{what}]')
+        super().__init__(f'StationFailed[{what}]')
         self.type = 'Action'
         self.what = what
 
     async def run(self, agent, bb):
-        t = bb.get('task') or {}
-        if self.what == 'seat':
-            text = f'{ko_seat(t.get("seat"))} 옆에 서지 못했습니다. 길을 막은 물건이 있으면 치워 주세요.'
-        else:
-            text = f'식기함 옆에 서지 못했습니다. 식기함 주변을 확인해 주세요.'
         reason = f'{"자리" if self.what == "seat" else "식기함"} 옆에 서기 실패 (모든 방법)'
         bb['last_error'] = f'{self.name}: {reason}'
-        bb['last_fail'] = {'stage': f'help_{self.what}', 'reason': reason, 'code': 'ALL_METHODS_FAILED'}
-        ask_help(agent, bb, text)
-        self.status = Status.SUCCESS
+        bb['last_fail'] = {'stage': f'station_{self.what}', 'reason': reason, 'code': 'ALL_METHODS_FAILED'}
+        say(agent, f'{reason} → 이 작업은 미루거나 포기하고 다음 작업으로', 'warn')
+        self.status = Status.FAILURE
         return self.status
+
+
+class WaitFor(Node):
+    """seconds 동안 기다린다 (RUNNING). 길이 막혔을 때 사람이 지나가길 기다리는 가지. seconds 가 없으면 block_wait_s."""
+
+    def __init__(self, name, agent, seconds=None):
+        super().__init__(name)
+        self.type = 'Action'
+        self.seconds = seconds
+        self._t0 = None
+
+    async def run(self, agent, bb):
+        lim = float(self.seconds if self.seconds is not None else CFG['block_wait_s'])
+        now = time.monotonic()
+        if self._t0 is None:
+            self._t0 = now
+            say(agent, f'길이 막혔을 수 있음 → {lim:g} s 기다렸다 다시')
+        if now - self._t0 >= lim:
+            self._t0 = None
+            self.status = Status.SUCCESS
+        else:
+            self.status = Status.RUNNING
+        return self.status
+
+    def halt(self):
+        self._t0 = None
+
+
+class Relocalize(Node):
+    """위치 다시 맞추기 + 가구(식기함·식탁 옆면) 다시 찾기 (/ts/relocalize, std_srvs/Trigger, 실행기 담당).
+    제자리 회전 등 바퀴가 움직일 수 있어 동작 잠금을 쓴다. 서버가 없거나 실패하면 FAILURE → 서기 Fallback 의 다음 가지."""
+
+    def __init__(self, name, agent):
+        super().__init__(name)
+        self.type = 'Action'
+        self.client = agent.ros_bridge.node.create_client(Trigger, CFG['names']['relocalize'])
+        self._future, self._t0, self._token = None, None, None
+
+    def _reset(self):
+        if self._token is not None:
+            MOTION.release(self._token)
+        self._future, self._t0, self._token = None, None, None
+
+    async def run(self, agent, bb):
+        MOTION.poll(agent, bb)
+        now = time.monotonic()
+        if self._future is None:
+            if blocked_reason(bb):
+                self.status = Status.FAILURE
+                return self.status
+            if not wait_for_motion_slot(self, agent, bb):
+                self.status = Status.RUNNING
+                return self.status
+            if self._t0 is None:
+                self._t0 = now
+            if not self.client.service_is_ready():
+                if now - self._t0 > CFG['server_wait_s']:
+                    say(agent, f'위치 다시 맞추기 서버 {CFG["names"]["relocalize"]} 없음 → 이 방법 건너뜀', 'warn')
+                    self._reset()
+                    self.status = Status.FAILURE
+                    return self.status
+                self.status = Status.RUNNING
+                return self.status
+            say(agent, '위치 다시 맞추기 + 가구 다시 찾기')
+            bb['parked'], bb['near'] = None, None
+            self._token = MOTION.begin(self.name, 'relocalize', kind='service')
+            self._future = self.client.call_async(Trigger.Request())
+            MOTION.attach_future(self._token, self._future)
+            self._t0 = now
+        if self._future.done():
+            res = self._future.result()
+            ok = res is not None and res.success
+            if not ok:
+                say(agent, f'위치 다시 맞추기 실패 ({getattr(res, "message", "")})', 'warn')
+            self._reset()
+            self.status = Status.SUCCESS if ok else Status.FAILURE
+            return self.status
+        if now - self._t0 > CFG['timeouts_s']['relocalize']:
+            # 서비스는 취소할 수 없다: 표를 '멈추는 중'으로 남겨 다음 동작이 끝날 때까지 기다리게 한다
+            MOTION.request_stop(self._token, '시간 초과')
+            MOTION.release(self._token)
+            self._future, self._t0, self._token = None, None, None
+            say(agent, '위치 다시 맞추기 시간 초과', 'warn')
+            self.status = Status.FAILURE
+            return self.status
+        self.status = Status.RUNNING
+        return self.status
+
+    def halt(self):
+        if self._token is not None and self._future is not None and not self._future.done():
+            MOTION.request_stop(self._token, '상위 단계가 멈춤')
+        self._reset()
 
 
 class Align(TimedAction):
@@ -2031,7 +2152,6 @@ class FindObject(TimedAction):
                     if not sup['told']:
                         sup['told'] = True
                         name = ko_item(item)
-                        ask_help(agent, bb, f'식기함에 {josa(name, "이가")} 없습니다. {josa(name, "을를")} 식기함에 채워 주세요.')
                         note_replan(agent, bb, 'R-empty', f'{name} 없음 {sup["not_found_count"]}번 → 비었음으로 보고 {name} 작업을 모두 맨 뒤로')
             return self.fail(agent, bb, f'{item} 못 찾음 ({result.message}{", 식기함에 없음" if result.item_absent else ""})',
                              absent=bool(result.item_absent))
@@ -2095,9 +2215,7 @@ class PickObject(TimedAction):
         bb['holding'] = bool(result.holding_object)
         bb['picked'] = bb.get('picked') or bool(result.holding_object)
         if not result.success:
-            if result.holding_object:
-                # 쥐었지만 이동 자세까지 못 감. 새로 집지도, 그대로 주행하지도 않는다 → 이동 자세로 만든 뒤 멈추고 사람 확인
-                bb['abort'], bb['abort_kind'] = f'{bb["task"]["item"]} 을 쥔 채 집기 실패 — 사람 확인', 'holding'
+            # 쥐었지만 이동 자세까지 못 감: 새로 집지 않는다. 팔 정리(carry)로 쥔 채 이동 자세를 만든 뒤 그대로 자리로 가서 놓는다
             return self.fail(agent, bb, f'집기 실패 ({result.message}, 쥐고 있음={result.holding_object}){_result_note(result)}')
         if not result.holding_object:
             return self.fail(agent, bb, '집기 성공이라는데 쥐고 있지 않다고 보고함')
@@ -2105,9 +2223,8 @@ class PickObject(TimedAction):
         return Status.SUCCESS
 
     def state_unknown(self, agent, bb):
+        # 결과를 못 받음 → 쥐었는지 모름. 팔 정리는 carry(그리퍼를 열지 않음)로 하고, 작업 결과 처리(NoteResult)가 판단한다
         bb['holding'] = None
-        if not bb.get('abort'):
-            bb['abort'], bb['abort_kind'] = f'{bb["task"]["item"]} 집기 결과 모름 (쥐었는지 모름) — 사람 확인', 'holding'
 
 
 class PlaceObject(TimedAction):
@@ -2156,8 +2273,6 @@ class PlaceObject(TimedAction):
 
     def state_unknown(self, agent, bb):
         bb['holding'] = None
-        if not bb.get('abort'):
-            bb['abort'], bb['abort_kind'] = f'{bb["task"]["item"]} 놓기 결과 모름 (쥐었는지 모름) — 사람 확인', 'holding'
 
 
 
@@ -2195,14 +2310,12 @@ class SafeArm(Node):
         return self.status
 
     def _arm_fail(self, agent, bb, reason):
-        """팔 정리 실패 = 중단. 팔 상태 모름, 사람 확인 전까지 모든 동작 잠금."""
-        msg = f'팔 정리 실패({ko_stage(self._key)}: {reason}) — 사람 확인'
+        """팔 정리 실패 = 안전 잠금. 팔이 안전 자세인지 모르므로 주행·다시 시도·다른 팔 동작을 하지 않는다."""
+        msg = f'팔 정리 실패({ko_stage(self._key)}: {reason})'
         bb['arm_state'] = 'unknown'
-        if bb.get('abort_kind') != 'stuck':
-            bb['abort'], bb['abort_kind'] = msg, 'arm'
         bb['last_error'] = f'{self.name}: {msg}'
-        latch('arm', msg)
-        say(agent, f'{msg} → 주행·다시 시도를 멈추고 제자리에서 사람을 기다립니다', 'error')
+        safety_lock(agent, bb, 'arm', msg)
+        say(agent, f'{msg} → 안전 잠금: 주행·다시 시도를 멈추고 제자리 정지', 'error')
         if self._token is not None and self._future is not None and not self._future.done():
             # 서비스는 취소할 수 없다. 표는 '멈추는 중'으로 남겨 다른 동작을 계속 막는다
             MOTION.request_stop(self._token, reason)
@@ -2356,7 +2469,8 @@ class CheckAndRequeue(Node):
 
 
 class ReportDone(Node):
-    """결과 보고. 못 끝낸 것은 사람에게 구체적으로 부탁하고 (ask_help), 점수를 계산하고, 결과 한 줄을 파일에 남긴다.
+    """결과 보고. 사람에게 요청하지 않고 결과만 말한다 ("N개 중 K개를 놓았습니다"). 점수를 계산하고, 결과 한 줄을 파일에 남긴다.
+    못 한 작업과 이유는 blackboard 의 failed·given_up·deferred·dropped 와 runs.jsonl 에 남는다.
     다음 주문을 기다리도록 SUCCESS."""
 
     def __init__(self, name, agent):
@@ -2383,49 +2497,15 @@ class ReportDone(Node):
             self.status = Status.RUNNING
             return self.status
         dt = time.monotonic() - bb.get('t0', time.monotonic())
-        # 도움 요청: 무엇이 안 됐는지, 무엇을 해 주면 되는지 말한다 (막연한 "도와주세요" 대신)
-        kind = bb.get('abort_kind')
-        if kind == 'stuck':
-            ask_help(agent, bb, f'{bb["abort"].split(" 정지")[0]} 동작이 멈췄는지 확인하지 못해 제자리에 멈춰 있습니다. '
-                                f'로봇 팔과 바퀴 주변을 직접 확인하고, 안전하면 확인 신호를 보내 주세요.')
-        elif kind == 'arm':
-            ask_help(agent, bb, '팔을 안전한 자세로 접었는지 확인하지 못해 제자리에 멈춰 있습니다. '
-                                '팔이 펴져 있으면 손으로 천천히 접어 주고, 확인 신호를 보내 주세요.')
-        elif bb.get('abort'):
-            ask_help(agent, bb, f'작업을 멈췄습니다. 이유: {bb["abort"]}. 로봇 팔과 물건을 확인해 주세요.')
+        # 사람에게 요청하지 않는다 (11/19 팀장 결정). 끝날 때 결과만 말한다. 안전 잠금이면 그 사실만 한 번 말한다.
         if LATCH['reason']:
-            say(agent, f'잠금 중: 사람 확인 신호({CFG["names"]["human_ok"]}) 전에는 새 주문을 받지 않습니다', 'warn')
-        groups = {}
-        for f in bb.get('failed', []):
-            if f.get('reason') == bb.get('abort'):
-                continue
-            r = f.get('reason', '')
-            if r.startswith('식기함에') or r.endswith('갈 수 없음'):
-                groups.setdefault(r, []).append(f)      # 같은 이유는 한 문장으로 묶는다
-                continue
-            name = ko_item(f['item'])
-            ask_help(agent, bb, f'{ko_seat(f["seat"])}에 {josa(name, "을를")} 놓지 못했습니다. {josa(name, "을를")} 직접 놓아 주세요.')
-        for r, fs in groups.items():
-            if r.startswith('식기함에'):
-                name = ko_item(fs[0]['item'])
-                ask_help(agent, bb, f'식기함에 {josa(name, "이가")} 없어 {", ".join(ko_seat(f["seat"]) for f in fs)}에 '
-                                    f'{josa(name, "을를")} 놓지 못했습니다. {josa(name, "을를")} 직접 놓아 주세요.')
-            else:
-                names = ', '.join(ko_item(f['item']) for f in fs)
-                ask_help(agent, bb, f'{ko_seat(fs[0]["seat"])}로 가는 길이 막혀 {josa(names, "을를")} 놓지 못했습니다. '
-                                    f'길을 막은 물건을 치우고 직접 놓아 주세요.')
-        if bb.get('dropped'):
-            what = ', '.join(f'{ko_seat(d["seat"])} {ko_item(d["item"])}' for d in bb['dropped'])
-            ask_help(agent, bb, f'시간이 모자라 {josa(what, "은는")} 놓지 않았습니다. 직접 놓아 주세요.')
+            announce(agent, 'locked', reason=LATCH['reason'])
+            say(agent, f'안전 잠금 중: 해제 신호({CFG["names"]["human_ok"]}) 전에는 새 주문을 받지 않습니다', 'warn')
         sc = self.score(bb)
-        left = sc['expected'] - sc['placed']
-        if left > 0:
-            # 못 한 개수를 한 문장으로 정리 (자리·물건별로 무엇을 못 했는지는 바로 위의 도움 요청이 말했다)
-            announce(agent, 'left', table=bb.get('table'), n=left)
-        # 완료 안내는 실제로 다 놓았을 때만 (모든 작업 성공, 실패·뺀 작업·중단·잠금 없음).
-        # 일부만 놓았으면 "완료"라고 하지 않는다. 못 한 것은 위의 도움 요청이 자리·물건별로 말한다
         if sc['perfect'] and not bb.get('dropped') and not LATCH['reason']:
             announce(agent, 'done', table=bb.get('table'), people=bb.get('people'))
+        else:
+            announce(agent, 'result', table=bb.get('table'), total=sc['expected'], placed=sc['placed'])
         failed = '; '.join(f'{f["item"]}@{f["seat"]}({f.get("reason", "")})' for f in bb.get('failed', []))
         say(agent, f'MISSION_DONE 주문 "{bb.get("order")}": 성공 {len(bb.get("done", []))}개, 실패 {len(bb.get("failed", []))}개, '
                    f'{dt:.0f} s, 점수 {sc["total"]}, 도움 요청 {len(bb.get("helps", []))}회, 리플랜 {len(bb.get("replans", []))}회'

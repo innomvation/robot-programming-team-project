@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 사전조건 "자리 옆에 서 있음" (11/19 실물에서 정한 이동·주차 구조, docs/design/bt-ppa.md).
+<!-- 사전조건 "자리 옆에 서 있음" (11/19 실물에서 정한 이동·주차 구조, docs/design/bt-ppa.md 5절).
      큰 이동은 Nav2 (목적지 = 긴 옆면과 평행한 출발점: 옆면에서 13 cm, 판 뒤 끝보다 25 cm 뒤),
      마지막은 라이다로 옆면을 따라 들어가는 주차 (간격 3 cm 목표, 0.5~8 cm · 앞뒤 ±5 cm · 방향 ±5° 안이면 성공).
-     Fallback 이라 위에서부터 하나라도 성공하면 끝난다:
-       이미 옆에 서 있나 → 출발점 확보(Nav2 / 물러나 costmap 비우고 Nav2 / 반대쪽 출발점) 후 주차
-       → (출발점까지는 왔으면) 30 cm 물러났다가 다시 주차 → 도움 요청 안내 후 멈춤(실패)
+     Fallback 이라 위에서부터 하나라도 성공하면 끝난다. 사람에게 도움을 요청하지 않는다 (11/19 팀장 결정):
+       이미 옆에 서 있나 → 출발점 확보(Nav2 / 물러나 costmap 비우고 Nav2) 후 주차 → (출발점까진 왔으면) 30 cm 물러났다 다시 주차
+       → 반대쪽 출발점에서 주차 → 위치 다시 맞추고 가구 다시 찾은 뒤 주차 → 기다렸다(사람이 지나가는 경우) 다시
+       → 모두 안 되면 실패만 남긴다 (StationFailed). 작업 결과 처리가 미루고 나중에 한 번 더, 또 안 되면 포기하고 계속.
      행동마다 시간 제한: Nav2 는 nav_progress_s(30 s) 동안 남은 거리를 못 줄이면 실패 (제자리걸음), 주차는 timeouts_s.park.
      사람이 가까이 오면 WaitPersonClear 가 하던 주행·주차를 멈추고 기다린다 (ReactiveSequence). -->
 <root BTCPP_format="4">
@@ -22,7 +23,6 @@
                 <ClearCostmap/>
                 <GoTo target="seat"/>
               </Sequence>
-              <GoTo target="seat_opposite"/>
             </Fallback>
             <Park target="seat"/>
           </Sequence>
@@ -31,10 +31,22 @@
             <GoTo target="back"/>
             <Park target="seat"/>
           </Sequence>
-          <Sequence label="도움 요청 후 멈춤">
-            <AskHelp what="seat"/>
-            <AlwaysFailure/>
+          <Sequence label="반대쪽 출발점에서 주차">
+            <GoTo target="seat_opposite"/>
+            <Park target="seat"/>
           </Sequence>
+          <Sequence label="위치 다시 맞추고 가구 다시 찾은 뒤 주차">
+            <Relocalize/>
+            <GoTo target="seat"/>
+            <Park target="seat"/>
+          </Sequence>
+          <Sequence label="기다렸다 다시 (길 막힘)">
+            <WaitFor/>
+            <ClearCostmap/>
+            <GoTo target="seat"/>
+            <Park target="seat"/>
+          </Sequence>
+          <StationFailed what="seat"/>
         </Fallback>
       </ReactiveSequence>
     </Fallback>
