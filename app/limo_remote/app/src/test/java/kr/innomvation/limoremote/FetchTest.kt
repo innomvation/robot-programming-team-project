@@ -35,6 +35,9 @@ class FetchTest {
         assertEquals("종이컵 → 2번 테이블 · 집는 중", s.text { "종이컵" })
         val sc = FetchStatus.parse("""{"req":"app-2","cmd":"scan","state":"rejected","stage":"","reason":"다른 일을 하는 중"}""")!!
         assertTrue(sc.finished); assertEquals("사진 찍기 · 못 함 (다른 일을 하는 중)", sc.text { it })
+        val fl = FetchStatus.parse("""{"req":"a","state":"failed","stage":"pick","reason":"still_unreachable","next":"other","object":"x","table":1}""")!!
+        assertEquals("컵 → 1번 테이블 · 실패 (옮겨 섰는데도 닿지 않음) → 다른 물체로", fl.text { "컵" })
+        assertEquals("컵 → 1번 테이블 · 실패 (new_code)", FetchStatus.parse("""{"req":"a","state":"failed","reason":"new_code","table":1}""")!!.text { "컵" })
         val f = FetchStatus.fetchReq("r", "paper_cup#1", 1)
         assertEquals("fetch", f.getString("cmd")); assertEquals("paper_cup#1", f.getString("object")); assertEquals(1, f.getInt("table"))
         assertEquals("scan", FetchStatus.scanReq("r").getString("cmd"))

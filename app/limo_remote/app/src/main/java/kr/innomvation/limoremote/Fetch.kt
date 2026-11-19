@@ -41,7 +41,7 @@ data class ArmObjects(val photo: String = "", val objects: List<ArmObject> = emp
 }
 
 data class FetchStatus(val req: String, val cmd: String, val state: String, val stage: String, val reason: String,
-                       val obj: String, val table: Int?) {
+                       val obj: String, val table: Int?, val next: String = "") {
     val busy get() = state == "accepted" || state == "running"
     val finished get() = state == "done" || state == "failed" || state == "rejected"
 
@@ -52,18 +52,29 @@ data class FetchStatus(val req: String, val cmd: String, val state: String, val 
             "accepted" -> "받음"; "running" -> STAGE[stage] ?: stage.ifEmpty { "하는 중" }
             "done" -> "끝"; "failed" -> "실패"; "rejected" -> "못 함"; else -> state
         }
-        return "$what · $st" + if (reason.isNotEmpty() && (state == "failed" || state == "rejected")) " ($reason)" else ""
+        // 거절 이유는 실행기가 한국어 문장으로, 실패 이유는 코드로 보냄 (실행기 NEXT_OF 기준)
+        val why = if (state == "failed") REASON[reason] ?: reason else reason
+        val nx = NEXT[next]?.let { " → $it" } ?: ""
+        return "$what · $st" + if (why.isNotEmpty() && (state == "failed" || state == "rejected")) " ($why)$nx" else ""
     }
 
     companion object {
         val STAGE = mapOf("scan" to "찍는 중", "to_holder" to "식기함으로 가는 중", "pick" to "집는 중",
             "to_table" to "테이블로 가는 중", "place" to "놓는 중")
 
+        val REASON = mapOf(
+            "no_object" to "식기함에서 그 물체를 못 찾음", "unreachable" to "팔이 닿지 않음",
+            "unreachable_here" to "이 자리에서는 팔이 닿지 않음", "still_unreachable" to "옮겨 섰는데도 닿지 않음",
+            "restop_too_far" to "옮겨 설 거리가 너무 멂", "need_move" to "리모를 옮겨야 함", "pick_fail" to "집기 실패",
+            "scan_fail" to "식기함 찍기 실패", "park_fail" to "주차 실패", "restop_fail" to "옮겨 서기 실패",
+            "closer_fail" to "식기함에 더 붙기 실패", "holder_not_found" to "식기함을 찾지 못함")
+        val NEXT = mapOf("other" to "다른 물체로", "defer" to "나중에 다시", "give_up" to "포기")
+
         fun parse(text: String): FetchStatus? = try {
             val o = JSONObject(text)
             FetchStatus(o.optString("req"), o.optString("cmd").ifEmpty { if (o.optString("stage") == "scan") "scan" else "fetch" },
                 o.optString("state"), o.optString("stage"), o.optString("reason"), o.optString("object"),
-                if (o.has("table") && !o.isNull("table")) o.optInt("table") else null)
+                if (o.has("table") && !o.isNull("table")) o.optInt("table") else null, if (o.isNull("next")) "" else o.optString("next"))
         } catch (e: Exception) { null }
 
         fun scanReq(req: String): JSONObject = JSONObject().put("req", req).put("cmd", "scan")
