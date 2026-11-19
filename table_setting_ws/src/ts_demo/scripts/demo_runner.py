@@ -55,6 +55,10 @@ class NoPath(Abort):
     pass
 
 
+class SideTooClose(Abort):
+    """판 옆을 나란히 가다가 옆 간격이 최소 간격 아래로 줄어 멈춤 (주차면 빠졌다가 다시, 아니면 중단)."""
+
+
 class Blocked(Exception):
     def __init__(self, why, v=0.0, w=0.0):
         super().__init__(why)
@@ -1353,6 +1357,7 @@ class Runner:
         self.layout = []                       # 놓은 물건별 계산 기록
         self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
         self._cf_jump = None
+        self.entry_guard = False               # 주차 들어가기 중: 옆면 간격 지키기 (side_guard)
         self.cf_state = {}                     # 자리별 이번 주차의 모서리 보정 (받은 수, 뛴 값) - 앞 회차보다 3 cm 넘게 뛰면 버림
         self.pose_known = True                 # 11/19 15:15: 손으로 옮긴 출발 -> 맵과 두 가구 넘게 맞기 전에는 '위치 모름' (맵 좌표로 안 감)
         self.map_hold = None                   # 위치 모름일 때 맵 가구 (등록에서 빼 둠, 맞으면 번호·id 이어받음)
@@ -1857,7 +1862,10 @@ class Runner:
                 v = max(-vmax, min(vmax, c['k_lin'] * along))
                 if abs(v) < 0.01:
                     v = 0.01 if v > 0 else -0.01
-                w = max(-wmax, min(wmax, c['k_head'] * la.wrap(yaw_hold - p[2])))
+                yh = yaw_hold
+                if self.side_wall is not None and v > 0 and self.entry_guard:
+                    yh = self.side_guard(p, yaw_hold, along)
+                w = max(-wmax, min(wmax, c['k_head'] * la.wrap(yh - p[2])))
                 self.send(v, w)
                 if not self.live:
                     self.log('  [DRY] 직진 %+.2f m 예정 (최대 %.2f m/s)' % (along, vmax))
@@ -1866,6 +1874,45 @@ class Runner:
             if time.time() - t0 > c['step_time_s']:
                 raise Abort('직진 시간 초과')
             time.sleep(0.05)
+
+    def side_guard(self, p, yaw_hold, left):
+        """판 옆을 나란히 곧게 갈 때 (side_wall): 라이다로 옆면을 재서 (1) 옆 간격이 목표보다 줄거나 면과 비스듬하면 진행 방향을
+        면 쪽 반대로 고치고 (원래 방향에서 최대 6°), (2) 지금 옆 간격이 최소 간격(geom.side_min_gap_m) 아래이거나 몸 앞 모서리가
+        곧 닿으면 멈춘다 (11/19 회귀: 등록 방향이 틀린 채 들어가 몸이 판에 0.2~0.5 cm). 옆면이 안 보이면 원래 방향 그대로."""
+        sw, dist = self.side_wall
+        G = self.c.get('geom') or {}
+        now = time.time()
+        if now - getattr(self, '_sg_t', 0.0) > 0.1:
+            self._sg_t = now
+            self._sg = None
+            sr = self.io.scan_raw()
+            if sr is not None:
+                a, r = sr
+                ok = np.isfinite(r) & (r > 0.05) & (r < 1.0)
+                P = np.stack([self.c['lidar_x'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+                P = P[(P[:, 0] > -0.25) & (P[:, 0] < float(self.c['body_front_m']) + 0.35)]
+                e = fit_edge(P, side=sw, d_range=(0.05, dist + 0.12))
+                if e is not None and e['n'] >= 6 and abs(math.degrees(e['phi'])) < 15.0:
+                    self._sg = e
+        e = getattr(self, '_sg', None)
+        if e is None:
+            return yaw_hold
+        # 몸 앞 모서리가 이번 직진에서 갈 곳까지만 (남은 거리, 최대 0.15 m), 잰 옆면 앞 끝을 넘지 않게
+        L = float(self.c['body_front_m']) + max(0.0, min(0.15, left))
+        L = min(L, float(e['front'][0]) if e.get('front') is not None else L)
+        gap_now = sw * e['d'] - 0.11
+        gap_ahead = sw * (e['d'] + L * math.tan(e['phi'])) - 0.11
+        gmin = float(G.get('side_min_gap_m', 0.012))
+        # 지금 간격이 최소보다 작거나, 진행 방향을 고쳐도 몸 앞 모서리가 곧 닿을 때(앞 0.5 cm 안)만 멈춘다. 비스듬히 줄어드는 것은
+        # 아래에서 진행 방향을 고친다 (앞만 보고 멈추면 판 옆에 비스듬히 선 채 빠지다가 오히려 판에 닿음: 가짜 세상 회귀)
+        if gap_now < gmin or gap_ahead < 0.005:
+            self.halt()
+            raise SideTooClose('판 옆 간격이 %.1f cm (앞 끝 %.1f cm) 로 최소 %.1f cm 아래 -> 멈춤' % (100 * gap_now, 100 * gap_ahead, 100 * gmin))
+        want = dist - 0.11
+        # 면과 나란히 (phi 만큼 돌리기) + 간격 오차를 0.3 m 앞에서 없애는 각도. 원래 방향에서 ±4° 안
+        d_yaw = e['phi'] + sw * math.atan2(gap_now - want, 0.3)
+        d_yaw = max(-math.radians(6.0), min(math.radians(6.0), la.wrap(p[2] + d_yaw - yaw_hold)))
+        return la.wrap(yaw_hold + d_yaw)
 
     def drive_to(self, goal, near_to=None, final_yaw=True):
         """회전 -> 직진 -> 회전. goal = (x, y, yaw) (자리 기록 틀)."""
@@ -3528,11 +3575,23 @@ class Runner:
         self.at_board = True
         try:
             # 자리 0.15 m 앞에서 멈춰 판 옆면의 먼 쪽 끝(앞 모서리)을 재고 그 기준으로 마지막을 간다 (odom 은 0.15 m 만)
-            self._guarded(self.straight_to, compose(sp, (-0.15, 0.0, 0.0))[:2], sp[2], sp, False, 0.005)
+            self.entry_guard = True
+            try:
+                self._guarded(self.straight_to, compose(sp, (-0.15, 0.0, 0.0))[:2], sp[2], sp, False, 0.005)
+            except SideTooClose as e_:
+                return self._fail_park(name, '%s (빠졌다가 다시)' % e_, t)
+            finally:
+                self.entry_guard = False
             if self.front_fix(name):
                 sp = self.station_pose(name)
             # 마지막 0.15 m: 정지 허용 5 -> 3 mm (늘 목표 앞에서 멈춰 앞뒤가 짧던 몫을 줄임, 목표 ± 1 cm)
-            self._guarded(self.straight_to, sp[:2], sp[2], sp, False, 0.003)
+            self.entry_guard = True
+            try:
+                self._guarded(self.straight_to, sp[:2], sp[2], sp, False, 0.003)
+            except SideTooClose as e_:
+                return self._fail_park(name, '%s (빠졌다가 다시)' % e_, t)
+            finally:
+                self.entry_guard = False
         finally:
             self.side_wall = None
         # 3) 옆 곧은 면으로 확인 (간격·각도). 맞으면 그 값으로 LIMO 자세의 좌우·방향을 고친다
