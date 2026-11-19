@@ -433,6 +433,27 @@ def above_grasp(grasp_q, lift=0.14):
     raise ValueError('쥐기 자세 위로 (6 cm 당겨도) 4 cm 도 못 올림: %s' % err)
 
 
+def high_above(grasp_q, tip_h=0.50):
+    """쥔 자리에서 손끝 높이 tip_h(m)까지 곧게 수직으로 올린 자세 (11/20 리드: 두 번째 컵을 쥐고 첫 번째 컵 위로 낮게 지나가며 건드림 →
+    그 자리에서 높이 올린 다음 돈다). 안 닿으면 높이를 줄이고, 그래도 안 되면 LIMO 쪽으로 조금 당긴다."""
+    import math, omx_ik
+    x, y, z = omx_ik.fk(list(grasp_q))
+    jx, jy = omx_ik.J1[0], omx_ik.J1_Y
+    r, ang = math.hypot(x - jx, y - jy), math.atan2(y - jy, x - jx)
+    pitch = grasp_q[1] + grasp_q[2] + grasp_q[3]
+    err = None
+    # 뻗은 끝에서 쥔 자세(첫 번째 컵)는 숙임 그대로는 높이 못 가서, 손을 조금 세우고(숙임 줄임) 더 당기는 것도 차례로 시도
+    for back in (0.0, 0.02, 0.04, 0.06, 0.08, 0.10):
+        for h in (tip_h, 0.48, 0.46, 0.44, 0.42):
+            for dp in (0.0, -0.2, -0.4, -0.6):
+                try:
+                    rr = r - back
+                    return [round(v, 4) for v in omx_ik.ik_q5(jx + rr * math.cos(ang), jy + rr * math.sin(ang), h - 0.145, grasp_q[4], pitch + dp)]
+                except ValueError as e:
+                    err = e
+    raise ValueError('쥔 자리 위로 높이 0.42 m 도 못 올림: %s' % err)
+
+
 def overview_grasp(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup'):
     """전체 보기 자세 → (높이) 컵 14 cm 위 → 수직으로 내려가 쥐기 → 판단 → 수직으로 다시 올라옴 → 접기 (올리고 → 돌기).
     grasp_q 는 사진으로 옮긴 쥐기 자세. 사람이 보여 준 쥐기 자세와 그 위 수직 길만 쓴다 (낮은 곳에서 옆으로 움직이지 않음)."""
@@ -463,7 +484,8 @@ def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup', carry_path=Non
     """그 자리에서 쥐기 → 판단 → 수직으로 들기 → 리드가 보여 준 길로 운반 자세 → 그 자리 유지 (쥔 채 접지 않음, 데몬도 쥔 채면 안 접음)."""
     up = above_grasp(grasp_q, lift)
     wps = [{'g': -0.14, 'grip_t': 1.2, 'tag': 'grasp'}, {'q': up, 'tag': 'lift', 't': 3.0, 'check': True}]
-    wps += subdivide([{'q': up}] + [{'q': list(q)} for q in (carry_path or CARRY_PATH)], 0.9)[1:]
+    # 리드 길의 앞 두 점(첫 번째 컵 위, 높이 0.42~0.52)은 빼고, 그 자리에서 수직으로 높이 올린 뒤 이미 높은 뒷부분(index 2~)만 쓴다
+    wps += subdivide([{'q': up}, {'q': high_above(grasp_q), 'tag': 'high'}] + [{'q': list(q)} for q in (carry_path or CARRY_PATH)[2:]], 0.9)[1:]
     wps[-1]['tag'] = 'carry'
     return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': 10.0, 'object': obj, 'body_margin': 0.0,
             'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
@@ -473,8 +495,8 @@ def overview_place(rid, place_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup', c
     """쥔 물건을 다시 놓기 (11/20 리드: 루틴을 사람 손 없이): 운반 자세에서 리드가 보여 준 높은 길을 거꾸로 → 놓을 자리 위 lift →
     수직으로 내려가 → 그리퍼 열기 → 수직으로 올라와 → 접기 (빈손이라 접은 모양으로 당겨도 됨)."""
     up = above_grasp(place_q, lift)
-    back = [list(q) for q in reversed(carry_path or CARRY_PATH)][1:]          # 마지막(운반 자세)은 지금 자리라 뺌
-    wps = subdivide([{'q': list((carry_path or CARRY_PATH)[-1])}] + [{'q': q} for q in back] + [{'q': up, 'tag': 'above'}], 0.9)[1:]
+    back = [list(q) for q in reversed((carry_path or CARRY_PATH)[2:])][1:]    # 마지막(운반 자세)은 지금 자리라 뺌. 앞 두 점은 안 씀 (overview_close 와 같은 길)
+    wps = subdivide([{'q': list((carry_path or CARRY_PATH)[-1])}] + [{'q': q} for q in back] + [{'q': high_above(place_q), 'tag': 'high'}, {'q': up, 'tag': 'above'}], 0.9)[1:]
     wps += [{'q': [round(v, 4) for v in place_q], 'tag': 'place', 't': 3.0},
             {'g': open_g, 'grip_t': 0.8, 'tag': 'release'},
             {'q': up, 'tag': 'up', 't': 3.0}]
