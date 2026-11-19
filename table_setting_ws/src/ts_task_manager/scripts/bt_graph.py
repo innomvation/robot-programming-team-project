@@ -15,7 +15,7 @@ CONTROL = {'Sequence': '→', 'Fallback': '?', 'ReactiveSequence': 'R→', 'Reac
 DECOR = {'ForceSuccess': '항상 성공', 'Inverter': 'NOT', 'RetryUntilSuccessful': '다시 (빠진 것 있으면)'}
 CONDS = {'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
          'UseMethod', 'TaskSucceeded', 'MissionAborted', 'HoldingIs', 'AttemptsLeft', 'RetryAllowed', 'FailedAt', 'SeatBlocked',
-         'SeatGaveUp', 'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough', 'AlwaysFailure'}
+         'SeatGaveUp', 'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough', 'AlwaysFailure', 'CanDefer'}
 # 조건·행동 이름을 발표용 한국어로 (없으면 XML 이름 그대로)
 KO = {'OrderReceived': '주문 받음?', 'AllSeatsDone': '모든 자리 완료?', 'NoEStop': '비상 정지 아님?', 'BatteryOk': '배터리 OK?',
       'WaitPersonClear': '사람 없음? (있으면 대기)', 'ItemAtSeat': '이미 놓임?', 'Holding': '쥐고 있음?\n(떨어뜨림 감지)', 'AtStation': '이미 옆에 서 있음?',
@@ -24,10 +24,11 @@ KO = {'OrderReceived': '주문 받음?', 'AllSeatsDone': '모든 자리 완료?'
       'AlwaysFailure': '실패', 'NoteResult': '세계 모델 고치기', 'DropLowPriority': '낮은 우선순위 뺌', 'TaskSucceeded': '성공?',
       'MissionAborted': '중단?', 'AttemptsLeft': '시도 남음?', 'RetryAllowed': '바로 다시 가능?', 'SeatBlocked': '자리 막힘?',
       'SeatGaveUp': '막힌 자리 마지막도 실패?', 'LastFindAbsent': '식기함에 없음?', 'ItemEmpty': '물건 다 떨어짐?', 'IsProbe': '확인 시도?',
-      'OtherSeatWantsItem': '쥔 물건 필요한\n다른 자리?', 'TimeEnough': '남은 시간 충분?'}
+      'OtherSeatWantsItem': '쥔 물건 필요한\n다른 자리?', 'TimeEnough': '남은 시간 충분?', 'CanDefer': '미뤄도 되나?\n(아직 안 미룸, 다른 일 남음)',
+      'Relocalize': '위치 다시 맞추기\n+ 가구 다시 찾기', 'WaitFor': '기다리기\n(block_wait_s)'}
 VAL = {'normal': '보통', 'reapproach': '물러났다 다시', 'next_candidate': '다음 후보', 'holder': '식기함', 'seat': '자리', 'home': '홈',
        'back': '30 cm 물러나기', 'holder_back': '경유점', 'holder_opposite': '식기함 반대쪽', 'seat_opposite': '자리 반대쪽',
-       'unfolded': '펴져 있으면', 'yes': '쥠', 'unknown': '모름', 'item': '다른 물건', 'help_holder': '식기함 도움 요청'}
+       'unfolded': '펴져 있으면', 'yes': '쥠', 'unknown': '모름', 'item': '다른 물건', 'station_holder': '식기함 옆에 못 섬'}
 
 
 def leaf_label(el):
@@ -40,8 +41,8 @@ def leaf_label(el):
         return f'옆면 따라 주차\n({VAL.get(arg, arg)})'
     if tag == 'UseMethod':
         return f'방법 「{VAL.get(arg, arg)}」\n써도 되나?'
-    if tag == 'AskHelp':
-        return '도움 요청 안내'
+    if tag == 'StationFailed':
+        return '실패 기록\n(→ 미룸·포기는 결과 처리가)'
     if tag == 'Decide':
         return f'결정: {arg}'
     if tag == 'HoldingIs':
@@ -49,7 +50,7 @@ def leaf_label(el):
     if tag == 'FailedAt':
         return f'실패 단계 = {VAL.get(arg, arg)}?'
     if tag == 'OtherWorkLeft':
-        return f'{"다른 자리" if arg == "seat" else "다른 물건"} 작업 남음?'
+        return {'seat': '다른 자리 작업 남음?', 'item': '다른 물건 작업 남음?'}.get(arg, '남은 작업 있음?')
     if tag == 'SafeArm' and arg:
         return '팔 접기\n(펴져 있으면)'
     if tag in ('AtStation', 'WaitPersonClear', 'NearStation') and arg:
@@ -137,7 +138,7 @@ if __name__ == '__main__':
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(REPO, 'docs', 'assets', 'bt-ppa.png')
     parts = []
     for i, (nm, title) in enumerate([
-            ('table_setting', '① 목표 「모든 자리 완료」 (매 tick 비상 정지·배터리 확인)'),
+            ('table_setting', '① 목표 「모든 자리 완료」 (매 tick 비상 정지·배터리 확인, 사람 도움 요청 없음)'),
             ('set_one_item', '② 작업 하나 「물건이 자리에 놓임」 (집기 방법 = Fallback 자식)'),
             ('at_holder', '③ 「식기함 옆에 서기」 (at_seat.xml 도 같은 모양)')]):
         part = out.replace('.png', f'-{i}.png')
