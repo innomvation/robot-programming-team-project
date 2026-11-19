@@ -155,6 +155,10 @@ def layout_type(W):
 LEGS = {'holder': (0.497, 0.312), 'table': (0.547 + TABLE_D, 0.522 + TABLE_D), 'table2': (0.547 + TABLE_D, 0.522 + TABLE_D)}   # 다리 중심 간격 (식기함 11/18 실측, 식탁 추정)
 
 
+def la_wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
 def set_noskirt(W, keys=('holder',)):
     """가구를 스커트 없는 검은 상자 상판 + 흰 종이컵 다리 4개로 (11/19 오후 현장 사진: 식기함·식탁 모두).
     라이다 평면이 상판 아래 끝 근처라 스캔마다 '상판 면(끝점 흔들림)' 이나 '다리 4 개' 중 하나가 보인다 (ray_scan)."""
@@ -864,11 +868,70 @@ class FakeIO:
             k += 1
             if (v or w) and k % 3 == 0:
                 cl = self._body_clear()
-                if cl < 0.012 and cl < self.min_clear - 0.002:     # 목표 최소 간격 1.2 cm (리드 11/19)
+                if os.environ.get('FAKE_TRACE'):
+                    self._trace_step(now, v, w, cl)
+                # 목표 최소 간격 1.2 cm (리드 11/19). 예전 조건 (cl < min_clear - 2 mm) 은 천천히 다가가면 (한 번에 2 mm 안) 한 번도
+                # 안 찍혀 '가끔 닿음' 이 로그에 안 남았다 -> 1.2 cm 아래로 처음 들어갈 때와 그 뒤 2 mm 더 들어갈 때마다 찍음
+                if cl < 0.012 and cl < getattr(self, '_printed_cl', 9.0) - 0.002:
+                    self._printed_cl = cl
+                    if os.environ.get('FAKE_TRACE'):
+                        self._trace_dump(cl)
                     print('[fake] !! 몸이 가구에 %.1f cm (참 자세 %.2f, %.2f, %+.0f°, 명령 v %.2f w %.2f)' % (
                         100 * cl, self.true[0], self.true[1], math.degrees(self.true[2]), v, w), flush=True)
                 self.min_clear = min(self.min_clear, cl)
             time.sleep(0.02)
+
+    def _trace_step(self, now, v, w, cl):
+        """FAKE_TRACE: 닿기 직전을 보려고 매 순간 기록 (참 자세, 실행기 추정 자세, 명령, 간격, 실행기 마지막 판단·로그)."""
+        rn = getattr(self, 'runner', None)
+        est = None
+        if rn is not None:
+            try:
+                est = dr.compose(rn.anchor, self.odom)
+            except Exception:  # noqa: BLE001
+                est = None
+        tr = getattr(self, '_trace', None)
+        if tr is None:
+            from collections import deque
+            tr = self._trace = deque(maxlen=400)
+        tr.append((now, tuple(round(float(x), 4) for x in self.true), None if est is None else tuple(round(float(x), 4) for x in est),
+                   round(v, 3), round(w, 3), round(cl, 4), getattr(rn, '_last_block', None), (getattr(rn, '_last_log', '') or '')[:70],
+                   getattr(rn, 'side_wall', None), getattr(rn, 'entry_guard', None)))
+
+    def _trace_dump(self, cl):
+        rn = getattr(self, 'runner', None)
+        print('[trace] ===== 몸-가구 %.1f cm: 직전 기록 (시각, 참 자세, 추정 자세, 명령 v w, 간격, 마지막 막힘 판단, 마지막 로그, side_wall, entry_guard)' % (100 * cl), flush=True)
+        tr = list(getattr(self, '_trace', []))
+        t_end = tr[-1][0] if tr else 0
+        last = None
+        for row in tr:
+            if t_end - row[0] > 4.0:
+                continue
+            if last is not None and row[0] - last < 0.25 and row is not tr[-1]:
+                continue
+            last = row[0]
+            print('[trace] %+.2f %s est %s v %.2f w %+.2f gap %.3f block %s | %s | sw %s eg %s' % (
+                row[0] - t_end, row[1], row[2], row[3], row[4], row[5],
+                None if row[6] is None else (round(row[0] - row[6][0], 2), row[6][1], row[6][2], row[6][3]), row[7], row[8], row[9]), flush=True)
+        # 가장 가까운 가구: 등록 위치 오차, 그 면을 라이다가 봤나
+        if rn is not None:
+            P = np.array(self.true[:2])
+            for key, dims in (('holder', HOLDER_TRUE), ('table', TABLE_TRUE), ('table2', TABLE_TRUE)):
+                c, y = self.W[key]
+                if np.linalg.norm(np.asarray(c) - P) > 1.0:
+                    continue
+                regs = [(k, v_) for k, v_ in rn.reg.items() if np.linalg.norm(np.asarray(v_['center']) - np.asarray(c)) < 0.6]
+                r = np.asarray(ray_scan(self.W, self.true, t=time.time()))
+                a = -math.radians(FOV) + math.radians(INC) * np.arange(len(r))
+                ok = r > 0.05
+                o = dr.compose(self.true, (0.103, 0.0, 0.0))
+                pts = np.stack([o[0] + r[ok] * np.cos(a[ok] + self.true[2]), o[1] + r[ok] * np.sin(a[ok] + self.true[2])], axis=1)
+                near = int(np.sum(dr.rect_dist(pts, c, y, dims) < 0.03)) if len(pts) else 0
+                est = dr.compose(rn.anchor, self.odom)
+                print('[trace] 가구 %s 참 (%.3f, %.3f, %+.1f°), 등록 %s, 실행기 자세 오차 (%.3f, %.3f, %+.1f°), 지금 라이다 점 %d 개가 그 윤곽 3 cm 안' % (
+                    key, c[0], c[1], math.degrees(y),
+                    [(k, round(v_['center'][0], 3), round(v_['center'][1], 3), round(math.degrees(v_['yaw']), 1)) for k, v_ in regs],
+                    est[0] - self.true[0], est[1] - self.true[1], math.degrees(la_wrap(est[2] - self.true[2])), near), flush=True)
 
     def make_feed(self, lcfg):
         return FakeFeed(lcfg, self)

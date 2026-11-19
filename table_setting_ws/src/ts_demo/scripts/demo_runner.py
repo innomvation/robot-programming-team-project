@@ -1346,6 +1346,11 @@ KO = {'plate': '접시', 'cup': '컵', 'spoon': '숟가락', 'chopsticks': '젓�
 class Runner:
     def __init__(self, cfg, lcfg, io, live, logdir):
         self.c, self.lcfg, self.io, self.live, self.logdir = cfg, lcfg, io, live, logdir
+        self._last_log, self._last_block = '', (0.0, None)
+        try:
+            io.runner = self                   # 가짜 세상 기록 (닿기 직전 명령·판단을 남김)
+        except Exception:  # noqa: BLE001
+            pass
         self.poses = (load_yaml(cfg['poses_path']).get('poses') or {})
         self.anchor = (0.0, 0.0, 0.0)          # 추정 자세 = anchor ∘ odom  (자리 기록과 같은 틀)
         self.t0 = time.time()
@@ -1414,6 +1419,7 @@ class Runner:
 
     # ---- 기록
     def log(self, msg):
+        self._last_log = msg
         line = '%s [%6.1f s] %s' % (datetime.now().strftime('%H:%M:%S'), time.time() - self.t0, msg)
         print(line, flush=True)
         self.flog.write(line + '\n')
@@ -1454,6 +1460,11 @@ class Runner:
         return True, ''
 
     def blocked(self, v, w):
+        why = self._blocked(v, w)
+        self._last_block = (time.time(), why, round(float(v), 3), round(float(w), 3))
+        return why
+
+    def _blocked(self, v, w):
         sr = self.io.scan_raw()
         if sr is None:
             return '스캔이 안 옴'
@@ -3814,10 +3825,14 @@ class Runner:
         err = {'fwd_m': e[0], 'left_m': L['s'] * (L['want'] - abs(L['d'])), 'turn_deg': -math.degrees(L['phi'])}
         self.note_exit_geo(name)
         bad = []
-        if abs(gap - float(g.get('gap_m', 0.03))) > float(self.c['park_ok']['side_m']):
-            bad.append('간격 %.1f cm (목표 %.1f)' % (100 * gap, 100 * float(g.get('gap_m', 0.03))))
-        if abs(math.degrees(L['phi'])) > float(self.c['park_ok']['yaw_deg']):
+        PK = self.c['park_ok']
+        gmin_, gmax_ = [float(x) for x in PK.get('gap_range_m', [0.005, 0.08])]
+        if not (gmin_ <= gap <= gmax_):
+            bad.append('간격 %.1f cm (허용 %.1f~%.1f, 목표 %.1f)' % (100 * gap, 100 * gmin_, 100 * gmax_, 100 * float(g.get('gap_m', 0.03))))
+        if abs(math.degrees(L['phi'])) > float(PK['yaw_deg']):
             bad.append('면과 %.1f°' % math.degrees(L['phi']))
+        if abs(e[0]) > float(PK.get('fwd_m', 0.05)):
+            bad.append('앞뒤 %.1f cm' % (100 * e[0]))
         self.log('  옆면: 간격 %.1f cm, 면 각도 %+.1f°, 앞뒤 (odom) %+.1f cm' % (100 * gap, math.degrees(L['phi']), 100 * e[0]))
         if bad:
             # 옆면 간격은 사실 -> 다시 주차할 때 그만큼 자리를 판 쪽/바깥으로 옮긴다
@@ -4100,7 +4115,7 @@ class Runner:
         loc = [compose(inv(sp0), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
         side_c = sorted(loc, key=lambda q: abs(q[1]))[:2]          # LIMO 쪽 변의 두 모서리 (판 전체가 한쪽에 있으므로 |y| 가 작은 둘)
         exp = np.array(min(side_c, key=lambda q: q[0]))           # 그중 뒤 (LIMO 가 다가가는 쪽)
-        meas = []
+        meas, meas_legs = [], []
         for _ in range(n):
             sr = self.io.scan_raw()
             time.sleep(0.1)
@@ -4127,12 +4142,36 @@ class Runner:
                         best = (q, math.atan2(-uq[0], uq[1]))
             if best is not None:
                 meas.append(best)
+            # 다리 4 개(3 개) 직사각형: 이 장에서 다리가 보이면 그 직사각형(+ 상판 크기)으로 모서리·방향을 잰다 (리드 11/19:
+            # 끝면 방향을 끝면 직선 2~5 장으로 정하지 말 것. 실물 19:27 끝면 방향 -6.6° -> +11.0° 로 흔들려 0.90 m 에서 좌우 12.5 cm)
+            for h in gd.find_holders(F, self.spec, kind):
+                if h['reject']:
+                    continue
+                hc = np.array(compose(T, (h['center'][0], h['center'][1], 0.0))[:2])
+                rc = np.array(compose(inv(sp0), (r['center'][0], r['center'][1], 0.0))[:2])
+                if np.linalg.norm(hc - rc) > 0.15:
+                    continue
+                hy = la.wrap(h['yaw'] + T[2])
+                ry = la.wrap(r['yaw'] - sp0[2])
+                th_l = yaw_near(hy, ry, sym_of(kind)) - ry
+                cs_l = [np.asarray(q, float) for q in rect_corners(hc, ry + th_l, r['dims'])]
+                sc = sorted(cs_l, key=lambda q: abs(q[1]))[:2]
+                meas_legs.append((np.array(min(sc, key=lambda q: q[0])), float(th_l)))
+                break
         lid = None
-        if len(meas) >= max(2, n // 2):
+        if len(meas_legs) >= 2:
+            # 다리로 잰 것이 있으면 그것 (원 중심이라 비스듬히 봐도 덜 흔들리고, 방향은 다리 직사각형 = 긴 변 방향)
+            M = np.array([q for q, _ in meas_legs])
+            ml = np.median(M, axis=0)
+            vl = max(float(np.mean(np.sum((M - ml) ** 2, axis=1))), 0.008 ** 2)
+            lid = (ml, vl, float(np.median([a_ for _, a_ in meas_legs])))
+            meas = meas_legs
+        elif len(meas) >= max(2, n // 2):
             M = np.array([q for q, _ in meas])
             ml = np.median(M, axis=0)
             vl = max(float(np.mean(np.sum((M - ml) ** 2, axis=1))), 0.008 ** 2)
-            lid = (ml, vl, float(np.median([a_ for _, a_ in meas])))
+            # 방향은 끝면 직선으로 정하지 않는다 (짧은 검은 끝면을 비스듬히 보면 방향이 ±10° 흔들림): 등록 방향 그대로 (0)
+            lid = (ml, vl, 0.0)
         # 라이다 + 카메라 합치기 (리드 11/19: 스커트 없는 검은 상판은 라이다 끝점이 흔들림, 실물 좌우 -0.5 ~ +8.0 cm).
         # 카메라 값과 3 cm 넘게 다르면 라이다를 버리고, 비슷하면 측정 분산으로 가중 평균. 카메라가 못 보는 가까운 점(판 앞 0.55 m:
         # 모서리가 카메라 시야 밖)에서는 이번 접근에서 카메라로 맞춘 값(등록 위치)에 odom 오차만큼 분산을 더해 같은 규칙으로 본다.
@@ -4145,6 +4184,15 @@ class Runner:
             prior = {'m': exp.copy(), 'var': v0 + (0.03 * dd) ** 2 + 0.004 ** 2, 'th': 0.0, 'how': '카메라로 맞춘 값 + odom %.2f m' % dd}
         ref = cam or prior
         src = ''
+        # 좌우 치우침 원인 가리기용 기록 (리드 11/19 저녁: 실물 LIMO 가 줄보다 왼쪽 약 3 cm): 같은 순간 라이다·카메라가 잰 모서리와
+        # 거리 (자리 틀). 차이가 거리에 비례하면 라이다(또는 카메라) 장착 각도, 일정하면 장착 위치·다른 특징
+        try:
+            e_r = compose(inv(sp0), self.pose())
+            self.event('corner_sources', name=b, dist=round(float(-e_r[0]), 3), exp=[round(float(x), 4) for x in exp],
+                       lidar=None if lid is None else [round(float(x), 4) for x in lid[0]], lidar_n=len(meas), legs=len(meas_legs),
+                       cam=None if cam is None else [round(float(x), 4) for x in cam['m']], cam_how=None if cam is None else cam['how'])
+        except Exception:  # noqa: BLE001
+            pass
         if lid is None and ref is None:
             self.log('  모서리 보정: 앞 끝면 모서리를 못 찾음 (라이다 %d/%d 장%s) -> 등록 위치 그대로' % (
                 len(meas), n, ', 카메라: ' + self._cam_why if kind == 'holder' and self._cam_why else ''))
@@ -4190,7 +4238,12 @@ class Runner:
         # 앞 회차보다 3 cm 넘게 뛰는 값: 바로 버리지 않고 '다음 측정과 같은지' 로 가른다 (11/19 오후 15:37 실물에서 넣은 규칙을 고침)
         st_ = self.cf_state.setdefault(b, {'n': 0, 'pend': None})
         jump = float(np.linalg.norm(d))
-        if st_['n'] > 0 and jump > 0.03:
+        # 리드 11/19 저녁: 도착이 먼저 (성공 기준 간격 0.5~8 cm, 앞뒤 ±5 cm, 방향 ±5°). 고칠 양이 그 범위로 설명되면 (좌우 2.5 cm =
+        # 간격 목표 3 cm 에서 0.5 cm 까지, 앞뒤 5 cm 안) 튐으로 보지 않고 그대로 받아 이어서 간다. 넘을 때만 아래 튐/특징 차이 판정
+        PK = self.c.get('park_ok') or {}
+        lat_tol = float(PK.get('side_m_jump', 0.025))
+        out_rng = abs(d[1]) > lat_tol or abs(d[0]) > float(PK.get('fwd_m', 0.05))
+        if st_['n'] > 0 and out_rng:
             pd = st_['pend']
             if pd is not None and float(np.linalg.norm(d - pd[0])) <= 0.03 and d[1] * s < -0.015:
                 # 일정한 차이인데 판이 몸 쪽으로 더 가깝다고 나옴 -> 다른 특징일 수도 있지만 안전 쪽으로 그 값을 기준으로 받는다
@@ -4555,7 +4608,7 @@ class Runner:
             self.results.append({'stage': 'park_' + name, 'ok': None, 'dry': True})
             return True
         e = r.get('errors') or {}
-        side_ok, yaw_ok, fwd_ok = (float(self.c['park_ok'][k]) for k in ('side_m', 'yaw_deg', 'fwd_m'))
+        side_ok, yaw_ok, fwd_ok = float(self.c['park_ok'].get('side_m', 0.025)), float(self.c['park_ok']['yaw_deg']), float(self.c['park_ok']['fwd_m'])   # 예전(teach) 주차
         bad = []
         if not r.get('success'):
             bad.append('in: ' + r.get('message', ''))
