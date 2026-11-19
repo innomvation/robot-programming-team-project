@@ -3,6 +3,7 @@
 # 빌드: limo_jazzy/docker/build_image.sh (LIMO 에서). 호스트에는 아무것도 설치하지 않는다.
 ARG BASE=ros:jazzy-ros-base
 FROM ${BASE}
+ARG JOBS=4
 SHELL ["/bin/bash", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -35,7 +36,7 @@ COPY apps /opt/ts_apps
 
 # 빌드 (Orbbec 노드는 RPATH 로 src/OrbbecSDK_ROS2/orbbec_camera/SDK/lib/arm64 를 본다 -> src 를 지우지 않는다)
 RUN source /opt/ros/jazzy/setup.bash \
- && MAKEFLAGS=-j4 colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+ && MAKEFLAGS=-j${JOBS} colcon build --parallel-workers ${JOBS} --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
  && rm -rf build log
 
 RUN echo 'source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install/setup.bash' >> /root/.bashrc

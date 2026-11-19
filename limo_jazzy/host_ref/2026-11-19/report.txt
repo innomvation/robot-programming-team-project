@@ -1,0 +1,475 @@
+$ uname -a; cat /etc/nv_tegra_release; lsb_release -ds
+Linux ubuntu 5.15.148-tegra #1 SMP PREEMPT Thu Sep 18 15:08:33 PDT 2025 aarch64 aarch64 aarch64 GNU/Linux
+# R36 (release), REVISION: 4.7, GCID: 42132812, BOARD: generic, EABI: aarch64, DATE: Thu Sep 18 22:54:44 UTC 2025
+# KERNEL_VARIANT: oot
+TARGET_USERSPACE_LIB_DIR=nvidia
+TARGET_USERSPACE_LIB_DIR_PATH=usr/lib/aarch64-linux-gnu/nvidia
+Ubuntu 22.04.5 LTS
+
+$ docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}'
+physical_ai_server	robotis/physical-ai-server:1.0.0	Up 3 minutes
+physical_ai_manager	robotis/physical-ai-manager:1.0.0	Up 3 minutes
+open_manipulator	robotis/open-manipulator:5.1.4	Up 3 minutes
+
+$ docker images --format '{{.Repository}}:{{.Tag}}\t{{.Size}}'
+robotis/open-manipulator:5.1.4	5.14GB
+robotis/physical-ai-server:1.0.0	17.5GB
+robotis/physical-ai-manager:1.0.0	69.5MB
+
+$ docker system df
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          3         3         22.67GB   0B (0%)
+Containers      3         3         4.759GB   0B (0%)
+Local Volumes   0         0         0B        0B
+Build Cache     0         0         0B        0B
+
+$ df -h / /var/lib/docker; free -h; cat /proc/meminfo | head -3; nproc
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/nvme0n1p1  116G   88G   22G  81% /
+/dev/nvme0n1p1  116G   88G   22G  81% /
+               total        used        free      shared  buff/cache   available
+Mem:           7.4Gi       3.1Gi       1.9Gi        41Mi       2.4Gi       4.1Gi
+Swap:          3.7Gi          0B       3.7Gi
+MemTotal:        7802636 kB
+MemFree:         1976720 kB
+MemAvailable:    4249556 kB
+6
+
+$ timeout 6 tegrastats --interval 1000 | head -5
+11-19-2026 09:54:04 RAM 3348/7620MB (lfb 5x4MB) SWAP 0/3810MB (cached 0MB) CPU [28%@729,22%@729,17%@729,24%@729,19%@1510,22%@1510] GR3D_FREQ 0% cpu@44.406C soc2@43.437C soc0@42.343C gpu@43.437C tj@44.406C soc1@43.031C VDD_IN 5983mW/5983mW VDD_CPU_GPU_CV 1341mW/1341mW VDD_SOC 1465mW/1465mW
+11-19-2026 09:54:05 RAM 3384/7620MB (lfb 2x4MB) SWAP 0/3810MB (cached 0MB) CPU [40%@1510,18%@1510,19%@1510,27%@1510,20%@729,16%@729] GR3D_FREQ 0% cpu@44.468C soc2@43.437C soc0@42.187C gpu@43.468C tj@44.468C soc1@43.187C VDD_IN 5942mW/5963mW VDD_CPU_GPU_CV 1341mW/1341mW VDD_SOC 1465mW/1465mW
+11-19-2026 09:54:06 RAM 3414/7620MB (lfb 1x4MB) SWAP 0/3810MB (cached 0MB) CPU [12%@729,10%@729,17%@729,52%@729,7%@1510,9%@1510] GR3D_FREQ 0% cpu@44.375C soc2@43.468C soc0@42.375C gpu@43.5C tj@44.375C soc1@42.937C VDD_IN 5372mW/5766mW VDD_CPU_GPU_CV 895mW/1192mW VDD_SOC 1424mW/1451mW
+11-19-2026 09:54:07 RAM 3416/7620MB (lfb 2x4MB) SWAP 0/3810MB (cached 0MB) CPU [8%@729,10%@729,11%@729,5%@729,2%@729,2%@729] GR3D_FREQ 0% cpu@44.125C soc2@43.343C soc0@42.468C gpu@43.312C tj@44.125C soc1@43.062C VDD_IN 5096mW/5598mW VDD_CPU_GPU_CV 691mW/1067mW VDD_SOC 1424mW/1445mW
+11-19-2026 09:54:08 RAM 3346/7620MB (lfb 4x4MB) SWAP 0/3810MB (cached 0MB) CPU [13%@729,16%@729,34%@729,12%@729,11%@729,28%@729] GR3D_FREQ 0% cpu@44.156C soc2@43.375C soc0@42.25C gpu@43.375C tj@44.156C soc1@43.031C VDD_IN 5332mW/5545mW VDD_CPU_GPU_CV 854mW/1024mW VDD_SOC 1465mW/1449mW
+
+$ ls -l /dev/ttyTHS* /dev/ttyUSB* /dev/ttyACM* /dev/ydlidar* /dev/limo* /dev/video* 2>/dev/null
+crw-rw----  1 root dialout 166, 0 Nov 19 09:50 /dev/ttyACM0
+crwxrwxrwx  1 root dialout 240, 1 Oct 12 16:44 /dev/ttyTHS1
+crw-rw----  1 root dialout 240, 2 Oct 12 16:44 /dev/ttyTHS2
+crw-rw-rw-  1 root dialout 188, 0 Nov 19 09:50 /dev/ttyUSB0
+crw-rw----+ 1 root video    81, 0 Nov 19 09:50 /dev/video0
+crw-rw----+ 1 root video    81, 1 Nov 19 09:50 /dev/video1
+crw-rw----+ 1 root video    81, 2 Nov 19 09:50 /dev/video2
+crw-rw----+ 1 root video    81, 3 Nov 19 09:50 /dev/video3
+lrwxrwxrwx  1 root root         7 Nov 19 09:50 /dev/ydlidar -> ttyUSB0
+
+$ ls -l /dev/serial/by-id/ /dev/serial/by-path/ /dev/v4l/by-id/ /dev/v4l/by-path/ 2>&1
+/dev/serial/by-id/:
+total 0
+lrwxrwxrwx 1 root root 13 Nov 19 09:50 usb-ROBOTIS_OpenRB-150_8E173F32503059384C2E3120FF0A1723-if00 -> ../../ttyACM0
+lrwxrwxrwx 1 root root 13 Nov 19 09:50 usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0 -> ../../ttyUSB0
+
+/dev/serial/by-path/:
+total 0
+lrwxrwxrwx 1 root root 13 Nov 19 09:50 platform-3610000.usb-usb-0:2.3.1.3:1.0 -> ../../ttyACM0
+lrwxrwxrwx 1 root root 13 Nov 19 09:50 platform-3610000.usb-usb-0:2.4:1.0-port0 -> ../../ttyUSB0
+
+/dev/v4l/by-id/:
+total 0
+lrwxrwxrwx 1 root root 12 Nov 19 09:50 usb-Sonix_Technology_Co.__Ltd._Dabai_DC1_CC1V45200NJ-video-index0 -> ../../video0
+lrwxrwxrwx 1 root root 12 Nov 19 09:50 usb-Sonix_Technology_Co.__Ltd._Dabai_DC1_CC1V45200NJ-video-index1 -> ../../video1
+lrwxrwxrwx 1 root root 12 Nov 19 09:50 usb-Sonix_Technology_Co.__Ltd._USB_2.0_Camera_SN0001-video-index0 -> ../../video2
+lrwxrwxrwx 1 root root 12 Nov 19 09:50 usb-Sonix_Technology_Co.__Ltd._USB_2.0_Camera_SN0001-video-index1 -> ../../video3
+
+/dev/v4l/by-path/:
+total 0
+lrwxrwxrwx 1 root root 12 Nov 19 09:50 platform-3610000.usb-usb-0:2.3.1.2:1.0-video-index0 -> ../../video2
+lrwxrwxrwx 1 root root 12 Nov 19 09:50 platform-3610000.usb-usb-0:2.3.1.2:1.0-video-index1 -> ../../video3
+lrwxrwxrwx 1 root root 12 Nov 19 09:50 platform-3610000.usb-usb-0:3.2:1.0-video-index0 -> ../../video0
+lrwxrwxrwx 1 root root 12 Nov 19 09:50 platform-3610000.usb-usb-0:3.2:1.0-video-index1 -> ../../video1
+
+$ lsusb; lsusb -t
+Bus 002 Device 002: ID 0bda:0411 Realtek Semiconductor Corp. Hub
+Bus 002 Device 001: ID 1d6b:0003 Linux Foundation 3.0 root hub
+Bus 001 Device 008: ID 2bc5:0657 Orbbec 3D Technology International, Inc ORBBEC Depth Sensor
+Bus 001 Device 006: ID 2bc5:0557 Orbbec 3D Technology International, Inc Dabai DC1
+Bus 001 Device 003: ID 05e3:0610 Genesys Logic, Inc. Hub
+Bus 001 Device 009: ID 10c4:ea60 Silicon Labs CP210x UART Bridge
+Bus 001 Device 011: ID 0c76:161f JMTek, LLC. USB PnP Audio Device
+Bus 001 Device 013: ID 2f5d:2202 ROBOTIS OpenRB-150
+Bus 001 Device 012: ID 0c45:6366 Microdia Webcam Vitade AF
+Bus 001 Device 010: ID 2109:2817 VIA Labs, Inc. USB2.0 Hub             
+Bus 001 Device 007: ID 05e3:0608 Genesys Logic, Inc. Hub
+Bus 001 Device 005: ID 0484:5750 Specialix MPI7003
+Bus 001 Device 004: ID 0bda:c822 Realtek Semiconductor Corp. Bluetooth Radio 
+Bus 001 Device 002: ID 0bda:5411 Realtek Semiconductor Corp. RTS5411 Hub
+Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+/:  Bus 02.Port 1: Dev 1, Class=root_hub, Driver=tegra-xusb/4p, 10000M
+    |__ Port 1: Dev 2, If 0, Class=Hub, Driver=hub/4p, 5000M
+/:  Bus 01.Port 1: Dev 1, Class=root_hub, Driver=tegra-xusb/4p, 480M
+    |__ Port 2: Dev 2, If 0, Class=Hub, Driver=hub/4p, 480M
+        |__ Port 1: Dev 4, If 1, Class=Wireless, Driver=btusb, 12M
+        |__ Port 1: Dev 4, If 0, Class=Wireless, Driver=btusb, 12M
+        |__ Port 4: Dev 9, If 0, Class=Vendor Specific Class, Driver=cp210x, 12M
+        |__ Port 2: Dev 5, If 0, Class=Human Interface Device, Driver=usbhid, 12M
+        |__ Port 3: Dev 7, If 0, Class=Hub, Driver=hub/4p, 480M
+            |__ Port 3: Dev 11, If 3, Class=Human Interface Device, Driver=usbhid, 12M
+            |__ Port 3: Dev 11, If 1, Class=Audio, Driver=snd-usb-audio, 12M
+            |__ Port 3: Dev 11, If 2, Class=Audio, Driver=snd-usb-audio, 12M
+            |__ Port 3: Dev 11, If 0, Class=Audio, Driver=snd-usb-audio, 12M
+            |__ Port 1: Dev 10, If 0, Class=Hub, Driver=hub/4p, 480M
+                |__ Port 2: Dev 12, If 0, Class=Video, Driver=uvcvideo, 480M
+                |__ Port 2: Dev 12, If 1, Class=Video, Driver=uvcvideo, 480M
+                |__ Port 3: Dev 13, If 1, Class=CDC Data, Driver=cdc_acm, 12M
+                |__ Port 3: Dev 13, If 0, Class=Communications, Driver=cdc_acm, 12M
+    |__ Port 3: Dev 3, If 0, Class=Hub, Driver=hub/4p, 480M
+        |__ Port 2: Dev 6, If 0, Class=Video, Driver=uvcvideo, 480M
+        |__ Port 2: Dev 6, If 1, Class=Video, Driver=uvcvideo, 480M
+        |__ Port 4: Dev 8, If 0, Class=Vendor Specific Class, Driver=, 480M
+
+$ ls -l /etc/udev/rules.d/
+total 144
+-rw-r--r-- 1 root root   204 Dec 13  2024 10-nv-jetson-dm.rules
+-rw-r--r-- 1 root root 15494 Oct 23  2025 70-snap.firefox.rules
+-rw-r--r-- 1 root root 63357 Aug 14  2025 70-snap.snapd.rules
+-rw-r--r-- 1 root root   175 Dec 13  2024 91-xorg-conf-tegra.rules
+-rw-r--r-- 1 root root   777 Dec 13  2024 99-nv-l4t-usb-device-mode.rules
+-rw-r--r-- 1 root root  1448 Dec 13  2024 99-nv-l4t-usb-host-config.rules
+-rw-r--r-- 1 root root   907 Dec 13  2024 99-nv-ufs-mount.rules
+-rw-r--r-- 1 root root  1114 Dec 13  2024 99-nv-wifibt.rules
+-rw-rw-r-- 1 wego wego 14618 Jun 22  2024 99-obsensor-libusb.rules
+-rw-r--r-- 1 root root  5092 Dec 13  2024 99-tegra-devices.rules
+-rw-r--r-- 1 root root   130 Dec 13  2024 99-tegra-mmc-ra.rules
+-rw-r--r-- 1 root root    84 Oct 28 18:09 99-u2d2.rules
+-rw-r--r-- 1 root root    71 Nov 11  2025 limo-usb.rules
+-rw-r--r-- 1 root root   122 Aug 14  2025 ydlidar.rules
+
+$ ps -eo pid,etime,args | grep -E 'ros2|_node|launch|rosbridge|limo|ydlidar|camera|ekf|teleop|demo_runner|safe_move|say_node|ts_voice' | grep -v grep
+   3416       03:26 bash -c source /opt/ros/jazzy/setup.bash && ros2 run rmw_zenoh_cpp rmw_zenohd > /tmp/zenohd.log 2>&1
+   3432       03:26 /usr/bin/python3 /opt/ros/jazzy/bin/ros2 run rmw_zenoh_cpp rmw_zenohd
+   3513       03:23 bash -c source /opt/ros/jazzy/setup.bash && source /root/ros2_ws/install/setup.bash && ros2 launch open_manipulator_bringup omx_f_follower_ai.launch.py > /tmp/follower.log 2>&1
+   3565       03:22 /usr/bin/python3 /opt/ros/jazzy/bin/ros2 launch open_manipulator_bringup omx_f_follower_ai.launch.py
+   3602       03:20 /opt/ros/jazzy/lib/controller_manager/ros2_control_node --ros-args --params-file /tmp/launch_params_d8_5buua --params-file /root/ros2_ws/install/open_manipulator_bringup/share/open_manipulator_bringup/config/omx_f_follower_ai/hardware_controller_manager.yaml -r /arm_controller/joint_trajectory:=/leader/joint_trajectory
+   3603       03:20 /usr/bin/python3 /opt/ros/jazzy/lib/controller_manager/spawner arm_controller joint_state_broadcaster --ros-args --params-file /tmp/launch_params_h1xfczu4
+   3604       03:20 /opt/ros/jazzy/lib/robot_state_publisher/robot_state_publisher --ros-args --params-file /tmp/launch_params_ifx786b4
+   4105       03:11 /usr/libexec/at-spi-bus-launcher
+   4708       03:07 /usr/bin/python3 /opt/ros/jazzy/bin/ros2 run rosbridge_server rosbridge_websocket --ros-args -r __node:=rosbridge_websocket_9092 --params-file /tmp/rb9092_params.yaml
+   4710       03:07 /usr/bin/python3 /opt/ros/jazzy/bin/ros2 run rosapi rosapi_node --ros-args -r __node:=rosapi_9092 --params-file /tmp/rb9092_params.yaml
+   4726       03:07 python3 /opt/ros/jazzy/lib/rosbridge_server/rosbridge_websocket --ros-args -r __node:=rosbridge_websocket_9092 --params-file /tmp/rb9092_params.yaml
+   4727       03:07 python3 /opt/ros/jazzy/lib/rosapi/rosapi_node --ros-args -r __node:=rosapi_9092 --params-file /tmp/rb9092_params.yaml
+   7335       01:09 /usr/bin/python3 -c from ros2cli.daemon.daemonize import main; main() --name ros2-daemon --ros-domain-id 0 --rmw-implementation rmw_fastrtps_cpp
+   9328       00:28 /opt/venv/bin/python -u /root/ts_vision/scripts/wrist_vision_node.py
+
+$ crontab -l
+@reboot sleep 20; nohup /home/wego/wrist_cam_keep.sh >/dev/null 2>&1 &
+@reboot sleep 40; /bin/bash /home/wego/ts_sim/scripts/limo_boot.sh >> /home/wego/ts_boot.log 2>&1
+
+$ systemctl --user list-unit-files --state=enabled --no-pager; systemctl list-unit-files --state=enabled --no-pager | grep -i -E 'ros|wego|limo|teleop|dashboard|docker'
+UNIT FILE                                    STATE   VENDOR PRESET
+ubuntu-report.path                           enabled enabled
+gnome-keyring.service                        enabled enabled
+org.freedesktop.IBus.session.GNOME.service   enabled enabled
+pipewire-media-session.service               enabled enabled
+pipewire.service                             enabled enabled
+pulseaudio.service                           enabled enabled
+session-migration.service                    enabled enabled
+tracker-miner-fs-3.service                   enabled enabled
+xdg-desktop-portal-rewrite-launchers.service enabled enabled
+dirmngr.socket                               enabled enabled
+gpg-agent-browser.socket                     enabled enabled
+gpg-agent-extra.socket                       enabled enabled
+gpg-agent-ssh.socket                         enabled enabled
+gpg-agent.socket                             enabled enabled
+pipewire.socket                              enabled enabled
+pk-debconf-helper.socket                     enabled enabled
+pulseaudio.socket                            enabled enabled
+speech-dispatcher.socket                     enabled enabled
+
+18 unit files listed.
+docker.service                          enabled enabled
+docker.socket                           enabled enabled
+
+$ ls -la ~/.config/autostart /etc/xdg/autostart 2>/dev/null
+/etc/xdg/autostart:
+total 220
+drwxr-xr-x 2 root root  4096 Nov 11 16:21 .
+drwxr-xr-x 8 root root  4096 Aug 14  2025 ..
+-rw-r--r-- 1 root root   193 Mar 26  2022 at-spi-dbus-bus.desktop
+-rw-r--r-- 1 root root   227 Mar 23  2022 geoclue-demo-agent.desktop
+-rw-r--r-- 1 root root   357 Feb  2  2023 gnome-initial-setup-copy-worker.desktop
+-rw-r--r-- 1 root root   454 Feb  2  2023 gnome-initial-setup-first-login.desktop
+-rw-r--r-- 1 root root   485 Jun 21  2022 gnome-keyring-pkcs11.desktop
+-rw-r--r-- 1 root root   478 Jun 21  2022 gnome-keyring-secrets.desktop
+-rw-r--r-- 1 root root   445 Jun 21  2022 gnome-keyring-ssh.desktop
+-rw-r--r-- 1 root root   177 Oct 21  2022 gnome-shell-overrides-migration.desktop
+-rw-r--r-- 1 root root   177 Oct 23 01:53 gnome-shell-overrides-migration.desktop.dpkg-new
+-rw-r--r-- 1 root root   200 Jul 20  2022 gnome-software-service.desktop
+-rw-r--r-- 1 root root   226 Jan 22  2022 im-launch.desktop
+-rw-r--r-- 1 root root   350 Mar  8  2022 nm-applet.desktop
+-rw-r--r-- 1 root root  1846 Dec 13  2024 nvbackground.desktop
+-rwxr-xr-x 1 root root  2229 Dec 13  2024 nvbackground.sh
+-rwxr-xr-x 1 root root  1492 Dec 13  2024 nvl4t-readme.sh
+-rw-r--r-- 1 root root  1799 Dec 13  2024 nvpmodel_indicator.desktop
+-rw-r--r-- 1 root root   389 Mar 17  2022 onboard-autostart.desktop
+-rw-r--r-- 1 root root   315 May 19  2022 orca-autostart.desktop
+-rw-r--r-- 1 root root   379 May 20  2022 org.gnome.DejaDup.Monitor.desktop
+-rw-r--r-- 1 root root   470 Jul  6  2022 org.gnome.Evolution-alarm-notify.desktop
+-rw-r--r-- 1 root root   470 Feb 19  2026 org.gnome.Evolution-alarm-notify.desktop.dpkg-new
+-rw-r--r-- 1 root root   299 Apr 30  2022 org.gnome.SettingsDaemon.A11ySettings.desktop
+-rw-r--r-- 1 root root   294 Apr 30  2022 org.gnome.SettingsDaemon.Color.desktop
+-rw-r--r-- 1 root root   292 Apr 30  2022 org.gnome.SettingsDaemon.Datetime.desktop
+-rw-r--r-- 1 root root   246 Mar 19  2022 org.gnome.SettingsDaemon.DiskUtilityNotify.desktop
+-rw-r--r-- 1 root root   314 Apr 30  2022 org.gnome.SettingsDaemon.Housekeeping.desktop
+-rw-r--r-- 1 root root   303 Apr 30  2022 org.gnome.SettingsDaemon.Keyboard.desktop
+-rw-r--r-- 1 root root   301 Apr 30  2022 org.gnome.SettingsDaemon.MediaKeys.desktop
+-rw-r--r-- 1 root root   294 Apr 30  2022 org.gnome.SettingsDaemon.Power.desktop
+-rw-r--r-- 1 root root   313 Apr 30  2022 org.gnome.SettingsDaemon.PrintNotifications.desktop
+-rw-r--r-- 1 root root   293 Apr 30  2022 org.gnome.SettingsDaemon.Rfkill.desktop
+-rw-r--r-- 1 root root   313 Apr 30  2022 org.gnome.SettingsDaemon.ScreensaverProxy.desktop
+-rw-r--r-- 1 root root   292 Apr 30  2022 org.gnome.SettingsDaemon.Sharing.desktop
+-rw-r--r-- 1 root root   291 Apr 30  2022 org.gnome.SettingsDaemon.Smartcard.desktop
+-rw-r--r-- 1 root root   298 Apr 30  2022 org.gnome.SettingsDaemon.Sound.desktop
+-rw-r--r-- 1 root root   301 Apr 30  2022 org.gnome.SettingsDaemon.UsbProtection.desktop
+-rw-r--r-- 1 root root   298 Apr 30  2022 org.gnome.SettingsDaemon.Wacom.desktop
+-rw-r--r-- 1 root root   289 Apr 30  2022 org.gnome.SettingsDaemon.Wwan.desktop
+-rw-r--r-- 1 root root   291 Apr 30  2022 org.gnome.SettingsDaemon.XSettings.desktop
+-rw-r--r-- 1 root root   369 Feb 21  2022 print-applet.desktop
+-rw-r--r-- 1 root root  5330 Sep  7  2022 pulseaudio.desktop
+-rw-r--r-- 1 root root   228 Dec  1  2022 snap-userd-autostart.desktop
+-rw-r--r-- 1 root root   191 Feb 25  2022 spice-vdagent.desktop
+-rw-r--r-- 1 root root   191 Sep  2 03:27 spice-vdagent.desktop.dpkg-new
+-rw-r--r-- 1 root root   445 Mar 22  2022 tracker-miner-fs-3.desktop
+-rw-r--r-- 1 root root  4057 Feb 28  2023 ubuntu-advantage-notification.desktop
+-rw-r--r-- 1 root root   153 Mar 15  2022 ubuntu-report-on-upgrade.desktop
+-rw-r--r-- 1 root root 11025 Feb 28  2023 update-notifier.desktop
+-rw-r--r-- 1 root root   303 Mar 25  2022 user-dirs-update-gtk.desktop
+-rw-r--r-- 1 root root   250 Mar 25  2022 xdg-user-dirs.desktop
+
+$ grep -l -i -E 'ros2|teleop|wego' ~/.config/autostart/* /etc/systemd/system/*.service ~/.config/systemd/user/*.service /etc/rc.local 2>/dev/null
+
+$ grep -n -E 'ros|ROS_|wego|limo' ~/.bashrc ~/.profile
+/home/wego/.bashrc:130:# export PATH="/home/wego/miniconda3/bin:$PATH"  # commented out by conda initialize
+/home/wego/.bashrc:134:__conda_setup="$('/home/wego/miniconda3/bin/conda' 'shell.bash' 'hook' 2> /dev/null)"
+/home/wego/.bashrc:138:    if [ -f "/home/wego/miniconda3/etc/profile.d/conda.sh" ]; then
+/home/wego/.bashrc:139:        . "/home/wego/miniconda3/etc/profile.d/conda.sh"
+/home/wego/.bashrc:141:        export PATH="/home/wego/miniconda3/bin:$PATH"
+/home/wego/.bashrc:150:source /opt/ros/humble/setup.bash
+/home/wego/.bashrc:151:source ~/wego_ws/install/setup.bash
+/home/wego/.bashrc:152:export ROS_LOCALHOST_ONLY=1
+/home/wego/.bashrc:154:export LD_LIBRARY_PATH=/opt/ros/humble/lib:/usr/lib/aarch64-linux-gnu:$LD_LIBRARY_PATH
+/home/wego/.bashrc:157:export PYTHONPATH=/home/wego/miniconda3/envs/dl_env/lib/python3.10/site-packages:$PYTHONPATH
+/home/wego/.bashrc:173:    echo "ROS_DOMAIN_ID: $ROS_DOMAIN_ID"
+/home/wego/.bashrc:179:    echo "ROS_DOMAIN_ID: $ROS_DOMAIN_ID"
+/home/wego/.bashrc:185:    echo "ROS_DOMAIN_ID: $ROS_DOMAIN_ID"
+
+$ cat /proc/asound/cards; aplay -l; ls -l /dev/snd /dev/snd/by-id 2>&1; getent group audio; id
+ 0 [Device         ]: USB-Audio - USB PnP Audio Device
+                      USB PnP Audio Device at usb-3610000.usb-2.3.3, full speed
+ 1 [HDA            ]: tegra-hda - NVIDIA Jetson Orin NX HDA
+                      NVIDIA Jetson Orin NX HDA at 0x3518000 irq 120
+ 2 [APE            ]: tegra-ape - NVIDIA Jetson Orin NX APE
+                      NVIDIA-NVIDIAJetsonOrinNXEngineeringReferenceDeveloperKit-NotSpecified-Jetson
+**** List of PLAYBACK Hardware Devices ****
+card 0: Device [USB PnP Audio Device], device 0: USB Audio [USB Audio]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 1: HDA [NVIDIA Jetson Orin NX HDA], device 3: HDMI 0 [HDMI 0]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 1: HDA [NVIDIA Jetson Orin NX HDA], device 7: HDMI 1 [HDMI 1]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 1: HDA [NVIDIA Jetson Orin NX HDA], device 8: HDMI 2 [HDMI 2]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 1: HDA [NVIDIA Jetson Orin NX HDA], device 9: HDMI 3 [HDMI 3]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 0: tegra-dlink-0 XBAR-ADMAIF1-0 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 1: tegra-dlink-1 XBAR-ADMAIF2-1 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 2: tegra-dlink-2 XBAR-ADMAIF3-2 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 3: tegra-dlink-3 XBAR-ADMAIF4-3 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 4: tegra-dlink-4 XBAR-ADMAIF5-4 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 5: tegra-dlink-5 XBAR-ADMAIF6-5 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 6: tegra-dlink-6 XBAR-ADMAIF7-6 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 7: tegra-dlink-7 XBAR-ADMAIF8-7 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 8: tegra-dlink-8 XBAR-ADMAIF9-8 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 9: tegra-dlink-9 XBAR-ADMAIF10-9 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 10: tegra-dlink-10 XBAR-ADMAIF11-10 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 11: tegra-dlink-11 XBAR-ADMAIF12-11 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 12: tegra-dlink-12 XBAR-ADMAIF13-12 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 13: tegra-dlink-13 XBAR-ADMAIF14-13 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 14: tegra-dlink-14 XBAR-ADMAIF15-14 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 15: tegra-dlink-15 XBAR-ADMAIF16-15 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 16: tegra-dlink-16 XBAR-ADMAIF17-16 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 17: tegra-dlink-17 XBAR-ADMAIF18-17 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 18: tegra-dlink-18 XBAR-ADMAIF19-18 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+card 2: APE [NVIDIA Jetson Orin NX APE], device 19: tegra-dlink-19 XBAR-ADMAIF20-19 []
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+/dev/snd:
+total 0
+drwxr-xr-x  2 root root       60 Oct 12 16:44 by-id
+drwxr-xr-x  2 root root      100 Nov 19 09:50 by-path
+crw-rw----+ 1 root audio 116,  4 Oct 12 16:44 controlC0
+crw-rw----+ 1 root audio 116,  9 Nov 19 09:50 controlC1
+crw-rw----+ 1 root audio 116, 52 Nov 19 09:50 controlC2
+crw-rw----+ 1 root audio 116,  3 Oct 12 16:44 pcmC0D0c
+crw-rw----+ 1 root audio 116,  2 Nov 19 09:50 pcmC0D0p
+crw-rw----+ 1 root audio 116,  5 Oct 12 16:44 pcmC1D3p
+crw-rw----+ 1 root audio 116,  6 Nov 19 09:50 pcmC1D7p
+crw-rw----+ 1 root audio 116,  7 Nov 19 09:50 pcmC1D8p
+crw-rw----+ 1 root audio 116,  8 Nov 19 09:50 pcmC1D9p
+crw-rw----+ 1 root audio 116, 11 Nov 19 09:50 pcmC2D0c
+crw-rw----+ 1 root audio 116, 10 Nov 19 09:50 pcmC2D0p
+crw-rw----+ 1 root audio 116, 31 Nov 19 09:50 pcmC2D10c
+crw-rw----+ 1 root audio 116, 30 Nov 19 09:50 pcmC2D10p
+crw-rw----+ 1 root audio 116, 35 Nov 19 09:50 pcmC2D11c
+crw-rw----+ 1 root audio 116, 34 Nov 19 09:50 pcmC2D11p
+crw-rw----+ 1 root audio 116, 37 Nov 19 09:50 pcmC2D12c
+crw-rw----+ 1 root audio 116, 36 Nov 19 09:50 pcmC2D12p
+crw-rw----+ 1 root audio 116, 39 Nov 19 09:50 pcmC2D13c
+crw-rw----+ 1 root audio 116, 38 Nov 19 09:50 pcmC2D13p
+crw-rw----+ 1 root audio 116, 41 Nov 19 09:50 pcmC2D14c
+crw-rw----+ 1 root audio 116, 40 Nov 19 09:50 pcmC2D14p
+crw-rw----+ 1 root audio 116, 43 Nov 19 09:50 pcmC2D15c
+crw-rw----+ 1 root audio 116, 42 Nov 19 09:50 pcmC2D15p
+crw-rw----+ 1 root audio 116, 45 Nov 19 09:50 pcmC2D16c
+crw-rw----+ 1 root audio 116, 44 Nov 19 09:50 pcmC2D16p
+crw-rw----+ 1 root audio 116, 47 Nov 19 09:50 pcmC2D17c
+crw-rw----+ 1 root audio 116, 46 Nov 19 09:50 pcmC2D17p
+crw-rw----+ 1 root audio 116, 49 Nov 19 09:50 pcmC2D18c
+crw-rw----+ 1 root audio 116, 48 Nov 19 09:50 pcmC2D18p
+crw-rw----+ 1 root audio 116, 51 Nov 19 09:50 pcmC2D19c
+crw-rw----+ 1 root audio 116, 50 Nov 19 09:50 pcmC2D19p
+crw-rw----+ 1 root audio 116, 13 Nov 19 09:50 pcmC2D1c
+crw-rw----+ 1 root audio 116, 12 Nov 19 09:50 pcmC2D1p
+crw-rw----+ 1 root audio 116, 15 Nov 19 09:50 pcmC2D2c
+crw-rw----+ 1 root audio 116, 14 Nov 19 09:50 pcmC2D2p
+crw-rw----+ 1 root audio 116, 17 Nov 19 09:50 pcmC2D3c
+crw-rw----+ 1 root audio 116, 16 Nov 19 09:50 pcmC2D3p
+crw-rw----+ 1 root audio 116, 19 Nov 19 09:50 pcmC2D4c
+crw-rw----+ 1 root audio 116, 18 Nov 19 09:50 pcmC2D4p
+crw-rw----+ 1 root audio 116, 21 Nov 19 09:50 pcmC2D5c
+crw-rw----+ 1 root audio 116, 20 Nov 19 09:50 pcmC2D5p
+crw-rw----+ 1 root audio 116, 23 Nov 19 09:50 pcmC2D6c
+crw-rw----+ 1 root audio 116, 22 Nov 19 09:50 pcmC2D6p
+crw-rw----+ 1 root audio 116, 25 Nov 19 09:50 pcmC2D7c
+crw-rw----+ 1 root audio 116, 24 Nov 19 09:50 pcmC2D7p
+crw-rw----+ 1 root audio 116, 27 Nov 19 09:50 pcmC2D8c
+crw-rw----+ 1 root audio 116, 26 Nov 19 09:50 pcmC2D8p
+crw-rw----+ 1 root audio 116, 29 Nov 19 09:50 pcmC2D9c
+crw-rw----+ 1 root audio 116, 28 Nov 19 09:50 pcmC2D9p
+crw-rw----+ 1 root audio 116, 33 Oct 12 16:44 timer
+
+/dev/snd/by-id:
+total 0
+lrwxrwxrwx 1 root root 12 Oct 12 16:44 usb-0c76_USB_PnP_Audio_Device-00 -> ../controlC0
+audio:x:29:pulse,wego
+uid=1000(wego) gid=1000(wego) groups=1000(wego),4(adm),24(cdrom),27(sudo),29(audio),30(dip),44(video),46(plugdev),104(render),116(i2c),120(lpadmin),135(gdm),136(sambashare),994(docker),996(weston-launch),999(gpio),1002(jtop)
+
+$ pgrep -a -f 'pulseaudio|pipewire|wireplumber'
+3951 /usr/bin/pipewire
+3952 /usr/bin/pipewire-media-session
+3953 /usr/bin/pulseaudio --daemonize=no --log-target=journal
+10196 timeout 15 bash -c pgrep -a -f 'pulseaudio|pipewire|wireplumber'
+
+$ ls ~/wego_ws/src; ls ~ 
+OrbbecSDK_ROS2
+dataset
+dl_ros2_application
+dl_ros2_msgs
+lift_ctr
+limo_ros2
+limo_ros2_application
+navigation2
+robot_localization
+wego
+wego_2d_nav
+wego_msgs
+ydlidar_ros2_driver
+C:Users권혁신
+Desktop
+Documents
+Downloads
+Log
+Miniconda3-latest-Linux-aarch64.sh
+Music
+Pictures
+Public
+Templates
+Videos
+demos_export
+dl_dep
+full_run.sh
+iso-work
+limo_ros2_start_shortcut
+maps
+mem_watch.log
+miniconda3
+mjpeg_server.py
+mjpeg_server.py.bak_1117
+omx_container_start.log
+omx_cyclo_prep
+omx_tools
+open_manipulator
+package-lock.json
+pai_pull.log
+physical_ai_tools
+plate_pick_bags.tar
+plate_pick_export
+snap
+table_setting_ws
+tegra_1112.log
+tegra_1113.log
+tegra_1113b.log
+ts_aruco
+ts_backup
+ts_boot.log
+ts_demo
+ts_models
+ts_sense
+ts_sim
+ts_sim_new
+ts_vision_src
+ts_vision_teach
+ts_voice.bak_1118_1706
+ts_ws
+wego_ws
+wrist_cam_fix.sh
+wrist_cam_keep.sh
+wrist_cam_pub.py
+
+$ dpkg -l | grep -E 'ros-humble-(robot-localization|rosbridge|navigation2|orbbec|ydlidar|teleop)' | awk '{print $2, $3}'
+ros-humble-navigation2 1.1.19-1jammy.20251018.043235
+ros-humble-teleop-twist-joy 2.4.8-1jammy.20251010.143844
+ros-humble-teleop-twist-keyboard 2.4.1-1jammy.20251010.082351
+

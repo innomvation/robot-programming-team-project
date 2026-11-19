@@ -1,35 +1,45 @@
-# limo-jazzy-port: robot_localization EKF (바퀴 /odom + /imu -> /odometry/filtered 30 Hz, odom -> base_link TF).
-# ⚠️ LIMO 에서 복사 필요: wego teleop_launch.py 가 쓰는 EKF 설정 파일을 아직 못 읽었다 (LIMO 꺼짐).
-#    아래는 robot_localization 기본 예(ekf.yaml)를 LIMO 에 맞춘 표준값 + 실측 주기(30 Hz)다.
-#    LIMO 를 켜면 tools/capture_host_reference.sh 가 원본을 가져오고, 그 값으로 이 파일을 덮어쓴다 (docs/setup/limo_jazzy_port.md 3단계).
-# 같은 구조를 시뮬에서 쓴 것: feature/semantic-map-1118 ts_webots_sim/config/semmap/ekf.yaml
-ekf_filter_node:
+# limo-jazzy-port: 호스트 wego robot_localization/params/limo_ekf.yaml 내용 그대로 (2026-11-19 host_ref). 노드 이름도 호스트와 같은 ekf_filter_node_odom.
+# For parameter descriptions, please refer to the template parameter files for each node.
+
+ekf_filter_node_odom:
   ros__parameters:
-    frequency: 30.0              # 실측 /odometry/filtered 30 Hz (wego teleop_launch.py, 11/18)
-    sensor_timeout: 0.1
+    frequency: 30.0
+    sensor_timeout: 0.2
     two_d_mode: true
-    publish_tf: true             # odom -> base_link 는 EKF 가 낸다 (limo_base 는 pub_odom_tf false)
-    map_frame: map
+    transform_time_offset: 0.0
+    transform_timeout: 0.2
+    print_diagnostics: true
+    debug: false
+
+    # map_frame: map
     odom_frame: odom
     base_link_frame: base_link
     world_frame: odom
-    # 바퀴: 앞 속도만 (4륜 차동은 돌 때 미끄러져 바퀴 회전값이 틀림 -> 방향은 IMU)
-    odom0: /odom
-    odom0_config: [false, false, false,
-                   false, false, false,
-                   true,  true,  false,
-                   false, false, false,
-                   false, false, false]
-    odom0_differential: false
+
+    odom0: odom
+    odom0_config: [true, true, false,
+                  false, false, true,
+                  true,  true,  false,
+                  false, false, true,
+                  false, false, false]
     odom0_queue_size: 10
-    # IMU: yaw·yaw 속도 (limo_base 가 내는 /imu 는 중력 포함, 방향 공분산 1e-6)
-    imu0: /imu
+    odom0_differential: true
+    odom0_relative: true
+
+    imu0: imu
     imu0_config: [false, false, false,
                   false, false, true,
                   false, false, false,
-                  false, false, true,
-                  false, false, false]
-    imu0_relative: true
+                  true,  true,  true,
+                  true,  true, false]
     imu0_differential: false
+    imu0_relative: true
+    imu0_queue_size: 10
     imu0_remove_gravitational_acceleration: true
-    imu0_queue_size: 20
+
+    use_control: false
+
+    process_noise_covariance: [1e-3, 1e-3, 1e-3, 0.3, 0.3, 1e-3, 0.5, 0.5, 0.1, 0.3, 0.3, 1e-3, 0.3, 0.3, 0.3]
+
+    initial_estimate_covariance: [1e-9, 1e-9, 1e-9, 1.0, 1.0, 1e-9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+

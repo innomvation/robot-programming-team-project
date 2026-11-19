@@ -72,8 +72,8 @@ LIMO 판에는 `base_footprint`, `depth_camera_link`, gazebo 플러그인이 없
 |---|---|---|
 | `/limo/limo_base` | `/odom` (odom→base_link, TF 는 안 냄) · `/imu` (imu_link) · `/limo_status` · `/cmd_vel` 받음 | 소스 (토픽은 절대 이름) + 실측 |
 | `/ydlidar_ros2_driver_node` | `/scan` laser_link, ±110°, 10 Hz | `config/ydlidar_limo.yaml` — **포트·baud·sample_rate·reversion/inverted 는 LIMO 에서 복사 필요** |
-| `/camera/camera` (dabai.launch.py) | `/camera/color/image_raw`, `/camera/depth/image_raw` (색에 맞춤), `/camera/depth_registered/points` | 해상도·fps 는 실측값으로 넣음. **wego 가 쓰는 orbbec launch·인자 확인 필요** (DaBai DC1 은 README 표에 없고 udev 규칙에만 있음) |
-| `/ekf_filter_node` | `/odometry/filtered` 30 Hz + odom→base_link | `config/ekf.yaml` = 표준값 + 30 Hz. **LIMO 에서 복사 필요** |
+| `/camera/camera` (`astra_stereo_u3.launch.py`, 호스트와 같게 인자 없음) | `/camera/color/image_raw` 640x480@30, `/camera/depth/image_raw` 640x400@30 (등록 안 함), `/camera/depth/points` | 11/19 호스트 원본 확인 (SUMMARY.md). 점구름은 `camera_pointcloud:=false` 로 끈다 (10절) |
+| `/ekf_filter_node_odom` | `/odometry/filtered` 30 Hz + odom→base_link | `config/ekf.yaml` = 호스트 `limo_ekf.yaml` 그대로 (11/19) |
 | `/limo/robot_state_publisher` + `/limo/joint_state_publisher` | base_link·laser_link·imu_link·바퀴. 토픽은 `/limo/joint_states`·`/limo/robot_description` (팔의 `/joint_states`·`/robot_description` 과 안 겹치게, 11-19) | LIMO URDF |
 | 카메라 받침 정적 TF 3개 | base_link→camera_mount→camera_rotate→camera_link | 프레임 이름은 wego `camera_tilt_launch.py` 와 같음, **값은 시뮬 값 — 확인 필요** |
 | `/rosbridge_websocket` | 포트 9091 | 호스트 본체 rosbridge 와 같은 포트 |
@@ -141,7 +141,7 @@ bash limo_jazzy.sh check 15           # 아래 체크리스트 자동 점검
 `limo_jazzy.sh check 15 --arm` 이 1~5 를 자동으로 PASS/FAIL 로 찍는다. 기준은 호스트 실측값.
 1. `/scan`: 8~12 Hz, frame `laser_link`, 각도 −110°~+110°, 빔 248±3, 빈 빔 0.0. **그리고 눈으로**: 손을 로봇 앞·왼쪽에 대고 RViz(데스크탑 `~/limo_viz` 방식) 에서 같은 방향에 보이는지 (reversion/inverted 가 틀리면 거울상 → 장애물 정지가 엉뚱한 쪽을 봄).
 2. `/odom` 40~60 Hz, `/imu` 80~120 Hz, `/odometry/filtered` 25~35 Hz (frame odom). 바퀴 띄운 채 `/cmd_vel` 0.05 m/s 를 1 s 만 → odom 이 늘었다 멈추는지.
-3. 카메라: `/camera/color/image_raw`·`/camera/depth/image_raw` 20~35 Hz, frame `camera_color_optical_frame`, `/camera/depth_registered/points` 나옴, `camera_info` 의 fx≈490.9·cx≈317.5·cy≈217.4 (호스트 값).
+3. 카메라: `/camera/color/image_raw`·`/camera/depth/image_raw`(등록 안 함이라 frame 은 depth 쪽) 20~35 Hz, 색 frame `camera_color_optical_frame`, `/camera/depth/points`(점구름을 껐으면 없음) 나옴, `camera_info` 의 fx≈490.9·cx≈317.5·cy≈217.4 (호스트 값).
 4. TF 하나: 뿌리 프레임이 `odom` 하나, base_link·laser_link·imu_link·camera_link·camera_color_optical_frame 이 모두 이어짐.
 5. 팔과 같은 그래프: 같은 도메인에서 `/joint_states` 에 joint1..5·gripper 가 보이고 **바퀴 관절은 안 섞이고**(바퀴는 `/limo/joint_states`), **팔 데몬 `/ts/arm/status` 가 2 Hz 넘게 보이고**(통신 설정을 바꿔도 팔이 보이는지), `arm_tf:=true` 로 켰을 때 `link1`·`end_effector_link` 뿌리도 `odom`.
    (`bash limo_jazzy.sh up arm_tf:=true`; 팔 데몬 `arm_daemon.sh status` 의 `rmw`·`domain` 과 같아야 함)
@@ -171,9 +171,9 @@ source /opt/ros/humble/setup.bash && source ~/wego_ws/install/setup.bash && ros2
 
 ## 7. 남은 "확인 필요"
 - wego teleop_launch.py 의 실제 구성 (어떤 노드를 켜는지, `viz:=true` 가 무엇인지, 카메라 launch·인자, rosbridge 를 같이 켜는지).
-- 바퀴 직렬 포트 이름 (`ttyTHS1` 추정), 라이다 모델·설정, EKF 설정, 카메라 받침 TF 값.
+- (11/19 해결: 바퀴·라이다·EKF·받침 TF 는 호스트 원본 값으로 채움, 10절)
 - 팔 컨테이너의 IPC 설정 (`ipc host` 면 `IPC_HOST=1` + 공유 메모리 사용 가능).
-- DaBai DC1 이 v1.5.8 `dabai.launch.py` 로 잡히는지 (호스트도 같은 판이므로 아마 됨).
+- 호스트와 같은 `astra_stereo_u3.launch.py` (v1.5.8) 가 컨테이너에서 DaBai DC1 을 잡는지 (실물).
 
 ## 8. 위험
 - **호스트 Humble 스크립트:** 실행기·safe_move·음성도 `ts_apps` 컨테이너로 옮긴다 (9절). 센서만 옮기고 이것들을 호스트에 두면 Humble↔Jazzy 가 섞이므로 **센서와 같은 날 같이 옮긴다.**
@@ -325,6 +325,19 @@ bash limo_jazzy.sh load 30                                           # 팔 YOLO 
 - **wrist 사진 복사:** 실행기의 `wrist_files()` 는 `docker exec physical_ai_server` 를 부른다. 컨테이너 안에는 docker 가 없어 "복사 실패" 로 남고 진행은 계속된다 (로그 사진만 빠짐). docker 소켓을 넘기면 컨테이너가 호스트 전체를 쥐므로 넘기지 않는다 → 손목 노드가 사진을 공유 폴더에 쓰게 하는 쪽을 팔 세션과 정한다 (확인 필요).
 - **팔 컨테이너 SUBNET 노출** (9-5 제안 전까지).
 - **실물 처음:** 컨테이너 안 실행기의 실제 라이다·카메라 주기, 소리 카드, 부하는 LIMO 에서 처음 본다. 바닥 주행은 바퀴를 띄운 시험 뒤에 리드 입회로.
+
+## 10. 2단계 반영 (2026-11-19, 데스크탑만, 원본 `limo_jazzy/host_ref/2026-11-19/SUMMARY.md`)
+**반영한 것:** 바퀴 `ttylimo`(udev)=ttyTHS1·460800 (`LIMO_BASE_DEV` 기본 그대로) / 라이다 230400·sample_rate 4·reversion false·**inverted true**·intensity true·±110°·10 Hz, 장치는 by-id / EKF 이름 `ekf_filter_node_odom` + 호스트 yaml 그대로 / 카메라 `astra_stereo_u3` 기본값 / 받침 TF (0.2,0.1,0.06)→(0,0,0)→(0.03,-0.05,0).
+
+**자동 시작 점검:** crontab 은 `@reboot` +20 s `wrist_cam_keep.sh`, +40 s `limo_boot.sh` (끝에서 `~/limo_jazzy/docker/limo_jazzy.sh boot`) → 경로·순서 맞음 (`boot` 가 호스트 센서가 장치를 잡고 있으면 물러남, `~/ts_noauto` 로 막음). 단 **`wrist_cam_keep.sh` 가 손목 `/dev/video2`, 본체 `video0/1/3` 으로 박혀 있다** — 번호는 부팅마다 바뀐다(11/18 은 video0). `limo_jazzy/tools/wrist_cam_keep.sh` 가 by-id 로 찾는 수정판 → 팔 세션이 호스트 것과 바꾸기. `limo_boot.sh` 는 이미 by-id. 우리 컨테이너에는 `/dev/video*` 를 안 넘긴다.
+**소리:** USB PnP Audio Device = card 0 (`/dev/snd/by-id/usb-0c76_USB_PnP_Audio_Device-00`). ts_voice 는 번호가 아닌 카드 **이름**으로 찾으므로 번호가 바뀌어도 됨. pipewire/pulseaudio 사용자 서비스가 켜져 있어 카드를 잡고 있을 수 있음 → "장치 사용 중" 이 나면 먼저 의심.
+
+**메모리 (7.4 GiB 중 가용 4.1, swap 3.7):** 호스트 지금 3.1 GiB 사용(팔 컨테이너 3개 + 손목 YOLO). 예상(추정, 실측 아님): 센서 컨테이너 0.6~1.0 GiB (Orbbec 점구름 포함이 큼) + `ts_apps` 0.3~0.5 GiB → 가용 약 2.5~3 GiB 남음. 호스트 wego teleop 을 끄고 옮기므로 그 몫(약 0.5~1 GiB)은 되돌아온다. 줄이는 순서:
+1. `camera_pointcloud:=false` (limo_jazzy.sh up 뒤에 인자로, 또는 점구름을 안 쓰면 항상) 2. 색 점구름은 그대로 두고 깊이만 끄지는 않음(호스트 기본과 달라짐) 3. 이미지 토픽 구독자 없을 때 카메라 `camera:=false` 4. 빌드 중에는 팔 시험을 쉰다. 기준: 남은 메모리 1 GB 위 (9-8 `load 30` 으로 실측).
+**디스크 (22 GB 여유, 이미지 약 3 GB):** 빌드 전후에 `CLEAN=1 bash docker/build_image.sh` 가 빌드 캐시·매달린 이미지를 지운다 (팔 이미지 3개는 안 건드림). 직접: `docker builder prune -f`, `docker image prune -f`, `df -h /`. 빌드 중 캐시로 일시적으로 +3~5 GB (추정) → 여유 10 GB 밑이면 멈춤.
+**빌드 부하 줄이기 (팔 시험 중):** `LOW=1 bash docker/build_image.sh` = 병렬 2 (`make -j2`·`colcon --parallel-workers 2`) + 클라이언트 `nice -n 19`/`ionice -c3`. 컴파일은 dockerd 쪽에서 돌아 nice 가 직접 닿지 않으므로 줄이는 효과는 JOBS 쪽이 크다 (더 줄이려면 `JOBS_LOW=1`).
+
+**실물에서만 확인 (teleop 꺼져 못 잰 것):** `/scan` 실제 빔 수·주기 (계산 추정 약 245빔/±110°, 11/6 실측은 248빔) 와 `inverted:=true` 방향(앞뒤·좌우가 시뮬/호스트와 같은지) / 노드 이름·param dump·QoS·camera_info / TF 그림 (imu_link 0 vs −0.1 어느 쪽이 이기나) / 카메라 점구름 토픽 이름(`/camera/depth/points` 추정)과 깊이 frame / 컨테이너 실제 메모리 / pipewire 의 소리 카드 점유.
 
 ## 파일
 | 경로 | 내용 |

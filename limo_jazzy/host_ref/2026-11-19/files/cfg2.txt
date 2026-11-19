@@ -1,0 +1,360 @@
+######## /home/wego/wego_ws/src/wego/launch/teleop_launch.py
+import launch
+
+from launch import LaunchDescription
+
+from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
+from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument
+from launch.substitutions import PathJoinSubstitution, LaunchConfiguration, TextSubstitution, PythonExpression
+
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.conditions import IfCondition
+
+from ament_index_python.packages import get_package_share_directory
+import os
+
+def generate_launch_description():
+    wego_share_dir = get_package_share_directory('wego')
+    rviz_config_path = os.path.join(wego_share_dir, 'rviz', 'display.rviz')
+
+    degree = LaunchConfiguration('degree')
+    degree_launch_arg = DeclareLaunchArgument(
+        'degree',
+        default_value='0.0'
+    )
+
+    viz_launch_arg = DeclareLaunchArgument(
+        'viz',
+        default_value='false'
+    )
+
+    return launch.LaunchDescription([
+        degree_launch_arg,
+        viz_launch_arg,
+
+        IncludeLaunchDescription(
+            PathJoinSubstitution([FindPackageShare('limo_description'), 'launch', 'load_urdf.launch.py'])
+        ),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource([
+                PathJoinSubstitution([
+                    FindPackageShare('wego'),
+                    'launch', 
+                    'camera_tilt_launch.py'
+                    ])
+            ]),
+            launch_arguments={
+                'degree': degree
+            }.items()
+        ),
+        IncludeLaunchDescription(
+            PathJoinSubstitution([FindPackageShare('limo_base'), 'launch', 'limo_base.launch.py'])
+        ),
+        IncludeLaunchDescription(
+            PathJoinSubstitution([FindPackageShare('orbbec_camera'), 'launch', 'astra_stereo_u3.launch.py'])
+        ),
+        IncludeLaunchDescription(
+            PathJoinSubstitution([FindPackageShare('ydlidar_ros2_driver'), 'launch', 'ydlidar.launch.py'])
+        ),
+        IncludeLaunchDescription(
+            PathJoinSubstitution([FindPackageShare('robot_localization'), 'launch', 'limo_ekf_launch.py'])
+        ),
+
+        Node(
+            package='rviz2',
+            executable='rviz2',
+            name='rviz2',
+            output='screen',
+            condition=IfCondition(LaunchConfiguration('viz')),
+            arguments=['-d', rviz_config_path]
+        )
+  ])######## /home/wego/wego_ws/src/wego/launch/camera_tilt_launch.py
+import launch
+
+from launch import LaunchDescription
+from launch_ros.actions import Node
+
+from launch.actions import DeclareLaunchArgument
+
+from launch.substitutions import LaunchConfiguration
+
+def generate_launch_description():
+     degree = LaunchConfiguration('degree')
+
+     degree_launch_arg = DeclareLaunchArgument(
+          'degree',
+          default_value='0.0'
+     )
+
+     return launch.LaunchDescription([
+          degree_launch_arg,
+          Node(
+               package='tf2_ros',
+               executable='static_transform_publisher',
+               name='base_link_to_camera_mount',
+               arguments = ['--x', '0.2', 
+                            '--y', '0.1',
+                            '--z', '0.06', 
+                            '--yaw', '0', 
+                            '--pitch', '0', 
+                            '--roll', '0', 
+                            '--frame-id', 'base_link', 
+                            '--child-frame-id', 'camera_mount']
+          ),
+          Node(
+               package='tf2_ros',
+               executable='static_transform_publisher',
+               name='camera_mount_to_roate',
+               arguments = ['--x', '0.00', 
+                            '--y', '0.00',
+                            '--z', '0.00', 
+                            '--yaw', '0', 
+                            '--pitch', degree, 
+                            '--roll', '0', 
+                            '--frame-id', 'camera_mount', 
+                            '--child-frame-id', 'camera_rotate']
+          ),
+          Node(
+               package='tf2_ros',
+               executable='static_transform_publisher',
+               name='rotate_to_camera_link',
+               arguments = ['--x', '0.03', 
+                            '--y', '-0.05',
+                            '--z', '0.00', 
+                            '--yaw', '0', 
+                            '--pitch', '0', 
+                            '--roll', '0', 
+                            '--frame-id', 'camera_rotate', 
+                            '--child-frame-id', 'camera_link']
+          )
+     ]) ######## /home/wego/wego_ws/src/ydlidar_ros2_driver/params/ydlidar.yaml
+ydlidar_ros2_driver_node:
+  ros__parameters:
+    port: /dev/ydlidar
+    frame_id: laser_link
+    ignore_array: ""
+    baudrate: 230400
+    lidar_type: 1
+    device_type: 0
+    sample_rate: 4
+    abnormal_check_count: 4
+    fixed_resolution: false
+    reversion: false
+    inverted: true
+    auto_reconnect: true
+    isSingleChannel: false
+    intensity: true
+    support_motor_dtr: true
+    angle_max: 110.0
+    angle_min: -110.0
+    range_max: 64.0
+    range_min: 0.01
+    frequency: 10.0
+    invalid_range_is_inf: false
+######## /home/wego/wego_ws/src/limo_ros2/limo_base/launch/limo_base.launch.py
+import os
+import launch
+import launch_ros
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    # use_sim_time_arg = DeclareLaunchArgument('use_sim_time', default_value='false',
+    #                                          description='Use simulation clock if true')
+
+    port_name_arg = DeclareLaunchArgument('port_name', default_value='ttylimo',
+                                         description='usb bus name, e.g. ttyUSB0')
+    odom_frame_arg = DeclareLaunchArgument('odom_frame', default_value='odom',
+                                           description='Odometry frame id')
+    base_link_frame_arg = DeclareLaunchArgument('base_frame', default_value='base_link',
+                                                description='Base link frame id')
+    odom_topic_arg = DeclareLaunchArgument('odom_topic_name', default_value='odom',
+                                           description='Odometry topic name')
+    odom_tf_arg = DeclareLaunchArgument('pub_odom_tf', default_value='False',
+                                           description='Odometry topic name')
+
+    # is_scout_mini_arg = DeclareLaunchArgument('is_scout_mini', default_value='false',
+    #                                       description='Scout mini model')
+    # is_omni_wheel_arg = DeclareLaunchArgument('is_omni_wheel', default_value='false',
+    #                                       description='Scout mini omni-wheel model')
+
+    # simulated_robot_arg = DeclareLaunchArgument('simulated_robot', default_value='false',
+    #                                                description='Whether running with simulator')
+    sim_control_rate_arg = DeclareLaunchArgument('control_rate', default_value='50',
+                                                 description='Simulation control loop update rate')
+    
+    limo_base_node = launch_ros.actions.Node(
+        package='limo_base',
+        executable='limo_base',  #foxy executable='limo_base',
+        output='screen',
+        emulate_tty=True,
+        parameters=[{
+                # 'use_sim_time': launch.substitutions.LaunchConfiguration('use_sim_time'),
+                'port_name': launch.substitutions.LaunchConfiguration('port_name'),                
+                'odom_frame': launch.substitutions.LaunchConfiguration('odom_frame'),
+                'base_frame': launch.substitutions.LaunchConfiguration('base_frame'),
+                'odom_topic_name': launch.substitutions.LaunchConfiguration('odom_topic_name'),
+                'pub_odom_tf': launch.substitutions.LaunchConfiguration('pub_odom_tf'),
+                'control_rate': launch.substitutions.LaunchConfiguration('control_rate'),
+        }],
+        namespace='limo'
+    )
+
+    return LaunchDescription([
+        # use_sim_time_arg,
+        port_name_arg,        
+        odom_frame_arg,
+        base_link_frame_arg,
+        odom_topic_arg,
+        odom_tf_arg,
+        # is_scout_mini_arg,
+        # is_omni_wheel_arg,
+        # simulated_robot_arg,
+        sim_control_rate_arg,
+        limo_base_node
+    ])
+######## /home/wego/wego_ws/src/limo_ros2/limo_base/launch/open_ydlidar_launch.py
+#!/usr/bin/python3
+# Copyright 2020, EAIBOT
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from ament_index_python.packages import get_package_share_directory
+
+from launch import LaunchDescription
+from launch_ros.actions import LifecycleNode
+from launch_ros.actions import Node
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration
+from launch.actions import LogInfo
+
+import lifecycle_msgs.msg
+import os
+
+
+def generate_launch_description():
+    share_dir = get_package_share_directory('limo_bringup')
+    parameter_file = LaunchConfiguration('params_file')
+    name = 'ydlidar_ros2_driver_node'
+
+    params_declare = DeclareLaunchArgument(
+        'params_file',
+        default_value=os.path.join(share_dir, 'param', 'ydlidar.yaml'),
+        description='FPath to the ROS2 parameters file to use.')
+
+    driver_node = LifecycleNode(
+        package='ydlidar_ros2_driver',
+        name='ydlidar_ros2_driver_node',
+        executable='ydlidar_ros2_driver_node',
+        output='screen',
+        emulate_tty=True,
+        parameters=[parameter_file],
+        namespace='/',
+    )
+    tf2_node = Node(
+        package='tf2_ros',
+        name='static_transform_publisher',
+        executable='static_transform_publisher',
+        arguments=[
+            '0', '0', '0.02', '0', '0', '0', '1', 'base_link', 'laser_frame'
+        ],
+    )
+
+    return LaunchDescription([
+        params_declare,
+        driver_node,
+        tf2_node,
+    ])
+######## /home/wego/wego_ws/src/limo_ros2/limo_base/launch/start_limo.launch.py
+# import os
+# import launch
+# import launch_ros
+
+# from ament_index_python.packages import get_package_share_directory
+# from launch import LaunchDescription
+# from launch.actions import DeclareLaunchArgument, ExecuteProcess
+# from launch.substitutions import LaunchConfiguration
+# from launch_ros.actions import Node
+
+# import lifecycle_msgs.msg
+
+# def generate_launch_description():
+#     limo_node=Node()
+#     ydlidar_node=Node()
+#     tf_node=Node()
+
+#     return LaunchDescription(
+#         limo_node,
+#         ydlidar_node,
+#         tf_node,
+#     )
+######## bashes
+/home/wego/limo_ros2_start_shortcut/setup.bash
+
+/home/wego/limo_ros2_start_shortcut/bashes:
+Log
+dl_track_application.sh
+lane_detection.sh
+lidar_mapping.sh
+lidar_navigation_diff.sh
+limo_bringup_without_tf.sh
+save_map.sh
+save_tensorflow_picture.sh
+save_yolo_picture.sh
+take_a_picture.sh
+tf_to_trt.sh
+yolo_labeling.sh
+yolo_to_trt.sh
+
+/home/wego/limo_ros2_start_shortcut/bashes/Log:
+OrbbecSDK.log.txt
+#!/bin/bash
+
+sudo chmod -R 777 ./*
+
+sudo chmod -R 777 ~/wego_ws/*
+
+# echo "rosclean purge -y" >> ~/.bashrc
+
+source ~/.bashrc
+
+# cp -r ./desktop/* ~/Desktop#!/bin/bash
+export ROS_LOCALHOST_ONLY=1
+
+echo ""
+echo "================================================"
+echo "same as ros2 launch wego teleop_launch.py"
+echo "================================================"
+sleep 1
+
+source /opt/ros/humble/setup.bash
+source /home/wego/wego_ws/install/setup.bash
+ros2 launch wego teleop_launch.py
+exit######## ekf files
+/home/wego/wego_ws/src/robot_localization/launch/ekf.launch.py
+/home/wego/wego_ws/src/robot_localization/launch/dual_ekf_navsat_example.launch.py
+/home/wego/wego_ws/src/robot_localization/launch/limo_ekf_launch.py
+/home/wego/wego_ws/src/robot_localization/doc/migrating_from_robot_pose_ekf.rst
+/home/wego/wego_ws/src/robot_localization/test/test_ekf_localization_node_bag2.yaml
+/home/wego/wego_ws/src/robot_localization/test/test_ekf_localization_node_bag1.launch.py
+/home/wego/wego_ws/src/robot_localization/test/test_ekf_localization_node_bag3.yaml
+/home/wego/wego_ws/src/robot_localization/test/test_ekf_localization_node_bag2.launch.py
+/home/wego/wego_ws/src/robot_localization/test/test_ekf_localization_node_bag3.sh
+/home/wego/wego_ws/src/robot_localization/test/test_ekf_localization_node_bag1.yaml
+ls: cannot access '/home/wego/limo_jazzy': No such file or directory
+2926 /bin/bash /home/wego/wrist_cam_keep.sh

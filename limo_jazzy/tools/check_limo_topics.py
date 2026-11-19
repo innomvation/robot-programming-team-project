@@ -32,9 +32,9 @@ EXPECT = [
     ('/imu', Imu, 80.0, 120.0, 'imu_link'),
     ('/odometry/filtered', Odometry, 25.0, 35.0, 'odom'),
     ('/camera/color/image_raw', Image, 20.0, 35.0, 'camera_color_optical_frame'),
-    ('/camera/depth/image_raw', Image, 20.0, 35.0, 'camera_color_optical_frame'),
+    ('/camera/depth/image_raw', Image, 20.0, 35.0, None),
     ('/camera/color/camera_info', CameraInfo, 20.0, 35.0, None),
-    ('/camera/depth_registered/points', PointCloud2, 5.0, 35.0, None),
+    ('/camera/depth/points', PointCloud2, 5.0, 35.0, None),
 ]
 SCAN_ANGLE = math.radians(110.0)   # ±110°
 SCAN_BEAMS = 248

@@ -17,9 +17,10 @@
 #
 # 설정 파일 (있으면 읽음): ~/limo_jazzy/limo_jazzy.env   예)
 #   LIMO_BASE_DEV=/dev/ttyTHS1
-#   LIMO_LIDAR_DEV=/dev/serial/by-id/usb-Silicon_Labs_CP2102_...-if00-port0     # 번호(/dev/ttyUSB0) 대신 by-id
+#   LIMO_LIDAR_DEV=/dev/serial/by-id/usb-Silicon_Labs_CP2102_..._0001-if00-port0     # 번호(/dev/ttyUSB0) 대신 by-id (호스트 실측 11/19)
+#   (바퀴: 호스트 udev 이름 /dev/ttylimo -> ttyTHS1 과 같은 장치. 기본값 그대로 두면 됨)
 # 환경 변수:
-#   LIMO_BASE_DEV   바퀴 직렬 장치 (기본 /dev/ttyTHS1, 확인 필요)
+#   LIMO_BASE_DEV   바퀴 직렬 장치 (기본 /dev/ttyTHS1 = 호스트 udev ttylimo 의 실제 장치, 460800 은 소스 고정)
 #   LIMO_LIDAR_DEV  라이다 장치 (기본 /dev/ydlidar). /dev/ttyUSB* 번호는 거부 -> /dev/serial/by-id/...
 #   DEV_MODE        devices(기본) | privileged(모든 /dev, 카메라가 안 잡힐 때만)
 #   ROS_DOMAIN_ID   기본 0 (팔 드라이버와 같게, 11/18 실물)    RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp

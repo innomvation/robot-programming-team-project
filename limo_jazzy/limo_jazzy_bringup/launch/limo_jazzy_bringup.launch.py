@@ -3,13 +3,13 @@
 목표는 호스트에서 잰 것과 **같은 노드 이름·토픽·frame_id·주기**:
   /limo/limo_base                -> /odom 50 Hz (odom->base_link), /imu 100 Hz (imu_link), /limo_status, <- /cmd_vel
   /ydlidar_ros2_driver_node      -> /scan 10 Hz BEST_EFFORT, laser_link, ±110°
-  /camera/camera (Orbbec DaBai)  -> /camera/color/image_raw, /camera/depth/image_raw (색에 맞춤), depth_registered/points
-  /ekf_filter_node               -> /odometry/filtered 30 Hz + odom->base_link TF
+  /camera/camera (astra_stereo_u3) -> /camera/color/image_raw, /camera/depth/image_raw, depth/points (registration 끔, 호스트 기본)
+  /ekf_filter_node_odom          -> /odometry/filtered 30 Hz + odom->base_link TF
   /limo/robot_state_publisher    -> base_link, laser_link, imu_link, 바퀴 (LIMO 에서 쓰던 URDF 그대로)
                                     관절·URDF 토픽은 /limo/joint_states·/limo/robot_description (팔의 /joint_states·/robot_description 과 안 겹치게).
                                     /tf·/tf_static 은 팔과 같은 것을 쓴다 (프레임 이름이 안 겹침: LIMO base_link.. / 팔 world·link0..7)
   /rosbridge_websocket           -> 포트 9091 (호스트 본체용 rosbridge 와 같은 포트)
-"확인 필요" 표시는 LIMO 호스트의 wego 원본을 읽고 맞춰야 하는 값 (docs/setup/limo_jazzy_port.md).
+값은 2026-11-19 호스트 원본 기준 (limo_jazzy/host_ref/2026-11-19/SUMMARY.md). 실물에서만 확인되는 것은 docs/setup/limo_jazzy_port.md 7절.
 
 예:
   ros2 launch limo_jazzy_bringup limo_jazzy_bringup.launch.py
@@ -36,11 +36,13 @@ def generate_launch_description():
     LC = LaunchConfiguration
     args = [
         DeclareLaunchArgument('base', default_value='true', description='limo_base (바퀴·IMU 직렬)'),
-        # limo_base 는 "/dev/" + port_name 을 열고, 이름에 "tty" 가 있어야 연다. 확인 필요: wego 가 주는 값 (Orin Nano UART = ttyTHS1 로 추정)
-        DeclareLaunchArgument('base_port', default_value='ttyTHS1', description='/dev 아래 이름'),
+        # limo_base 는 "/dev/" + port_name 을 열고, 이름에 "tty" 가 있어야 연다. 호스트: port_name=ttylimo (udev -> ttyTHS1, 460800 은 소스 고정). 컨테이너에는 ttyTHS1 로 넘김
+        DeclareLaunchArgument('base_port', default_value='ttyTHS1', description='/dev 아래 이름 (호스트 udev ttylimo 와 같은 장치)'),
         DeclareLaunchArgument('lidar', default_value='true'),
         DeclareLaunchArgument('lidar_params', default_value=os.path.join(share, 'config', 'ydlidar_limo.yaml')),
         DeclareLaunchArgument('camera', default_value='true'),
+        # 메모리 절약: false 면 카메라 점구름(색 포함)을 끈다 (호스트 기본은 켬). 이미지 토픽은 그대로
+        DeclareLaunchArgument('camera_pointcloud', default_value='true'),
         DeclareLaunchArgument('ekf', default_value='true'),
         DeclareLaunchArgument('ekf_params', default_value=os.path.join(share, 'config', 'ekf.yaml')),
         DeclareLaunchArgument('rsp', default_value='true', description='robot_state_publisher'),
@@ -78,34 +80,26 @@ def generate_launch_description():
         respawn=True, respawn_delay=3.0,
     )
 
-    # 3) Orbbec DaBai (OrbbecSDK_ROS2 v1.5.8 = LIMO 와 같은 판, dabai.launch.py -> /camera/camera).
-    #    실측: 색 640x480 rgb8 ~30 Hz, 깊이는 하드웨어로 색에 맞춤(frame = camera_color_optical_frame), IR 640x400.
-    #    확인 필요: wego 가 쓰는 orbbec launch 파일·인자 (DaBai DC1 인지, 해상도·fps·point cloud 설정).
+    # 3) Orbbec: 호스트 teleop_launch.py 와 같은 astra_stereo_u3.launch.py, 인자 없이 기본값 (호스트도 인자 없음):
+    #    색 640x480@30 MJPG, 깊이 640x400@30, depth_registration=false, camera_name=camera. 점구름만 camera_pointcloud 로 끌 수 있다.
     camera = GroupAction(condition=IfCondition(LC('camera')), actions=[
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(PathJoinSubstitution(
-                [FindPackageShare('orbbec_camera'), 'launch', 'dabai.launch.py'])),
+                [FindPackageShare('orbbec_camera'), 'launch', 'astra_stereo_u3.launch.py'])),
             launch_arguments={
-                'camera_name': 'camera',
-                'depth_registration': 'true',
-                'enable_point_cloud': 'true',
-                'enable_colored_point_cloud': 'true',
-                'color_width': '640', 'color_height': '480', 'color_fps': '30',
-                # 깊이 원본 640x400 -> 색에 맞추면 640x480 으로 나옴 (실측 /camera/depth/image_raw 640x480). 확인 필요
-                'depth_width': '640', 'depth_height': '400', 'depth_fps': '30',
-                'ir_width': '640', 'ir_height': '400', 'ir_fps': '30',
+                'enable_point_cloud': LC('camera_pointcloud'),
+                'enable_colored_point_cloud': LC('camera_pointcloud'),
             }.items(),
         ),
     ])
 
     # 4) 카메라 받침 TF: 호스트 wego camera_tilt_launch.py (degree:=0) 와 같은 프레임 이름.
-    #    값은 webots_ros2_limo 커밋 68d4fc0 주석의 "로봇 자체 값" camera_link = (0.2, 0.1, 0.06) 만 알고 마디별 값은 모른다
-    #    -> 지금은 시뮬에서 쓴 값. 확인 필요: LIMO 에서 camera_tilt_launch.py 를 읽고 그대로 옮긴다.
+    #    호스트 camera_tilt_launch.py 값 그대로 (degree 기본 0 -> rotate 는 0).
     camera_tf = GroupAction(condition=IfCondition(LC('camera_tf')), actions=[
         Node(package='tf2_ros', executable='static_transform_publisher', name=name, output='log',
              arguments=['--x', x, '--y', y, '--z', z, '--frame-id', parent, '--child-frame-id', child])
         for name, x, y, z, parent, child in [
-            ('base_link_to_camera_mount', '0.066', '0.065', '0.03', 'base_link', 'camera_mount'),
+            ('base_link_to_camera_mount', '0.2', '0.1', '0.06', 'base_link', 'camera_mount'),
             ('camera_mount_to_roate', '0.0', '0.0', '0.0', 'camera_mount', 'camera_rotate'),
             ('rotate_to_camera_link', '0.03', '-0.05', '0.0', 'camera_rotate', 'camera_link'),
         ]
@@ -120,7 +114,7 @@ def generate_launch_description():
 
     # 6) EKF
     ekf = Node(
-        package='robot_localization', executable='ekf_node', name='ekf_filter_node', output='screen',
+        package='robot_localization', executable='ekf_node', name='ekf_filter_node_odom', output='screen',
         condition=IfCondition(LC('ekf')), parameters=[LC('ekf_params')],
     )
 
