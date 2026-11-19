@@ -10,7 +10,7 @@
 #   demo.sh dry  [--items ...]    DRY: 계획만 로그 (바퀴·팔·음성 안 보냄), 앞에서 돈다. 예: --items plate,cup
 #   demo.sh live [--steps ...]    실제 실행 (뒤에서 돈다). 예: demo.sh live --steps holder   (식기함 주차만)
 #   demo.sh serve [--live]        리모컨 앱 주문(/ts/order "1번 테이블 1명")을 기다렸다가 실행, 상태는 /ts/demo/status (뒤에서 돈다)
-#   demo.sh goto                  목표 대기: 가구로 위치 맞춤 + map->odom TF, /ts/nav/goal (PoseStamped, map|odom) 을 받으면 Nav2 로 (뒤에서 돈다)
+#   demo.sh goto                  (예비) 목표 대기: /ts/nav/goal 을 받으면 Nav2 로. 기본은 표준 RViz 2D Goal Pose(/goal_pose) -> Nav2 (ts_localizer·ts_nav_bridge 늘 켜짐)
 #   demo.sh stop                  /ts/demo/stop + Ctrl-C 신호 -> 바퀴 0, 팔 stop
 #   demo.sh log                   마지막 실행 출력 따라 보기
 set +u

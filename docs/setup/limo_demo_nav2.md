@@ -60,7 +60,8 @@ Nav2: planner(NavFn) + controller(MPPI) -> cmd_vel_nav -> collision_monitor -> /
   그래서 다리 사이를 지나갈 수 있는 곳으로 보면 안 되므로, 등록한 가구 직사각형 전체를 StaticLayer 로 막힌 칸으로 넣는다. 정해진 맵(`geom.use_map`)이면 시작부터 들어간다.
 - Nav2 목표는 가구 앞 대기점(`#pre`, 자리 뒤 `look_m` 1.15~1.35 m 의 같은 줄, 판 끝까지 약 0.45 m 넘게)까지만이다. 그 안쪽은 실행기가 한다.
   goal checker 6 cm·0.25 rad, progress checker 15 s 에 15 cm, inflation 0.40 m 은 이 거리에 맞춘 값이다 (대기점이 inflation 안이지만 막힌 칸은 아님).
-- Nav2 가 바퀴에 바로 보내지 않는다. 실행기가 안 돌면 바퀴도 안 움직인다. 시간 기준 주행은 없다 (Nav2 명령이 0.3 s 넘게 오래되면 0).
+- Nav2 가 바퀴에 바로 보내지 않는다. 시간 기준 주행은 없다 (Nav2 명령이 0.3 s 넘게 오래되면 0).
+  (11/19 밤부터: map->odom·센서 다리·바퀴 문은 늘 켠 ts_localizer·ts_nav_bridge 가 맡는다. 아래 '표준 Nav2 구조')
 
 ## 바꾼 파일
 
@@ -136,6 +137,77 @@ LIMO 에는 이번에 접속하지 않았다. 아래는 Jazzy 컨테이너(`~/rp
 - **Nav2 가 안 떠 있으면** 실행기가 `server_wait_s`(30 s) 뒤 중단한다 (legacy 로 몰래 바꾸지 않음).
 - **시계**: Nav2 는 LIMO 시계를 쓴다 (use_sim_time false). 실행기와 Nav2 가 같은 컴퓨터라 시각 차이는 없다.
 
+## 표준 Nav2 구조 (11/19 밤, 리드: "Jazzy Nav2 에서 원래 되는 기능은 LIMO 에서도 그대로")
+
+결론: map->odom·센서 다리·바퀴 문을 실행기 밖의 **늘 켠 노드 두 개**로 옮겼다. 그래서 실행기가 꺼져 있어도 RViz 의 Nav2 기능
+(Nav2 Goal, Nav2 패널 출발·일시정지·취소·waypoint, 2D Pose Estimate, 2D Goal Pose, costmap·plan 표시)이 그대로 된다.
+예전(목표 대기 모드 `demo.sh goto` + `/ts/nav/goal`)은 실행기가 켜져 있어야만 map->odom 이 나와서 Nav2 가 목표를 거절했다. 그 길은 **예비**로 남긴다.
+
+```
+부팅 (limo_jazzy.sh boot): 센서(arm_tf:=true) -> ts_localizer + ts_nav_bridge -> Nav2 -> 음성 -> 앱 rosbridge 9093
+
+ts_localizer (nav2/ts_localizer.py, 위치 추정 = AMCL 자리)
+  in : /odometry/filtered, /scan, /initialpose(RViz 2D Pose Estimate), /ts/localizer/correction·furniture(실행기), /ts/nav2/self_mask
+  out: /tf map->odom 20 Hz (+0.2 s 미래 시각), /ts/localizer/map_to_odom (PoseStamped 2 Hz, 앱용), /ts/localizer/state, /ts/nav2/furniture_map
+ts_nav_bridge (nav2/ts_nav_bridge.py)
+  /scan -> /ts/nav2/scan (쥔 물체 가림 제거), 깊이 -> /ts/nav2/depth_points 5 Hz, footprint
+  /ts/nav2/cmd_vel (collision_monitor 출력) -> [문] -> /cmd_vel   실행기가 주행 중이면 문을 닫고 실행기가 보냄
+Nav2 (nav2_demo.launch.py): /goal_pose·navigate_to_pose·navigate_through_poses·follow_waypoints (표준 입구 그대로)
+실행기 (demo_runner.py): 시작할 때 ts_localizer 값을 anchor 로 받고, 가구로 고친 anchor 를 /ts/localizer/correction 으로 넘김.
+  사람이 2D Pose Estimate 로 맞추면 그 값을 따라감 (LocLink, scripts/nav2_client.py)
+```
+
+### 왜 이렇게 했나 (근거)
+- **map->odom 은 위치 추정 노드 하나가 늘 낸다.** REP-105 는 map->odom 을 위치 추정 부품이 낸다고 정한다 (출처 6). Nav2 에서 그 자리는 AMCL 이다.
+  우리는 정적 지도가 없어서 AMCL 대신, 실행기의 가구 기반 위치 맞추기(`Runner.motion_track`: 길이를 그대로 잰 변·모서리·다리, 등록 위치 0.3 m·15° 안, 한 장이면 절반만)를
+  같은 규칙으로 꺼냈다. 가구 하나만 보이면 그 가구가 옮겨졌을 수 있어서, 실행기가 이번에 확인한 가구이거나 고칠 양이 10 cm·5° 안일 때만 쓴다.
+- **20 Hz, 0.2 s 미래 시각.** Nav2 AMCL 은 map->odom 을 `transform_tolerance`(기본 1.0 s) 만큼 미래 시각으로 낸다. 파라미터 설명은
+  "Time with which to post-date the transform that is published, to indicate that this transform is valid into the future" 이다 (출처 14).
+  그러면 odom->base_link 가 조금 늦어도 map->base_link 를 찾을 수 있다. 우리는 20 Hz 로 내므로 0.2 s 면 충분하다.
+- **값이 튀지 않게.** 가구로 고친 값은 초당 0.10 m·6° 까지만 따라간다. 0.30 m·15° 넘게 바뀌면(2D Pose Estimate 등) 바로 바꾼다.
+  REP-105 도 map 틀은 끊길 수 있다고 한다. 큰 변화 뒤의 길은 BT 가 1 Hz 로 다시 계산하므로(`RateController hz=1.0`) 1 s 안에 새 길이 된다.
+- **/goal_pose 는 Nav2 기본 동작이다.** Jazzy `NavigateToPoseNavigator` 는 `goal_pose` 토픽을 구독해서 "topic-based goal published from rviz" 를 받는다 (출처 15, 소스 navigate_to_pose.cpp 49~52행).
+- **waypoint.** Nav2 패널의 waypoint 모드는 `follow_waypoints`(waypoint_follower)를, Nav Through Poses 모드는 `navigate_through_poses` 를 쓴다.
+  그래서 둘 다 켰다 (nav2_bringup 기본 설정 그대로, 출처 2). through-poses BT 는 기본 트리에서 Spin 만 뺐다.
+- **회복 BT 에 Spin 이 없다.** 가구 옆에서 제자리로 크게 돌면 몸이나 쥔 물체가 가구를 친다 (11/18 식기함을 쓰러뜨림). 그래서 회복은 지역 costmap 지우기, 3 s 기다리기, 0.15 m 후진만 쓴다.
+  11/19 20:27 실물에서 제자리 회전이 많았던 것은 Spin 때문이 아니다. RotationShim(길 방향과 45° 넘게 다르면 먼저 돎)과 MPPI 가 돌았고, 'Failed to make progress' 7 번 뒤 그 회복을 되풀이했기 때문이다.
+- **바퀴 문(ts_nav_bridge).** Nav2 가 바퀴에 바로 보내지 않는 원칙은 그대로다. 문은 실행기와 같은 규칙으로 막는다: 팔 busy·팔 상태 안 옴, 명령 호를 따라 0.25 m 안의 라이다 점, 명령이 0.3 s 넘게 오래됨, `/ts/demo/stop`(Nav2 목표를 모두 취소함).
+  문은 Nav2 명령이 올 때만 /cmd_vel 을 낸다. 그래서 safe_move 같은 다른 명령과 다투지 않는다.
+
+### 11/19 20:27 실물 실패에서 고친 것
+| nav2.log 에 나온 것 | 원인 | 고친 것 |
+|---|---|---|
+| `Extrapolation Error` 136 번 (요청 시각 852.445 고정, 첫 map->odom 852.878) | map->odom 이 실행기가 목표를 받은 뒤에야 나오기 시작했다. 그래서 목표 시각의 TF 가 없었다. 고정 시각으로 찾는 곳은 확인 필요 | ts_localizer 가 부팅 때부터 늘 낸다. 가짜 세상 시험에서 0 번 (아래) |
+| `Inconsistent configuration in collision checking` | costmap 은 footprint(사각)인데 MPPI CostCritic 은 `consider_footprint: false`(원). Jazzy cost_critic.cpp 는 둘이 다르면 경고한다 | `consider_footprint: true` 로 몸 모양을 하나로 |
+| `Control loop missed its desired rate` 91 번 (5.4~19 Hz) | MPPI batch 1000·50 단계가 Jetson 에서 무겁다. 실행기 파이썬도 같이 돌았다 | batch 600, 40 단계 (2.0 s 앞), 20 Hz 유지 |
+| local_costmap `static costmap layer, no map received` | 가구 판(/ts/nav2/furniture_map)을 실행기만 냈다 | ts_localizer 가 늘 낸다 (가구가 없으면 빈 판). 층은 남긴다: MPPI 는 지역 costmap 만 보므로 빼면 라이다에 안 보이는 검은 스커트에 다가간다 |
+
+### 데스크탑 RViz 직접 연결 (Tailscale)
+- `bash ~/limo_viz/start.sh` 는 도메인 53, `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_STATIC_PEERS=<LIMO Tailscale IP>`, Fast DDS XML(`nav2/rviz/fastdds_desktop_peers.xml`)로 켜고 `limo_nav2.rviz` 를 연다.
+  예전 9091 중계는 `start.sh relay` 로 남겼다.
+- `ROS_STATIC_PEERS` 는 Jazzy 공식 기능이다. 세미콜론으로 주소를 나열하고, 다른 컴퓨터끼리는 어느 한쪽에만 있어도 서로 찾는다. 다만 상대가 `OFF` 이면 안 된다 (출처 16).
+  LIMO 쪽에도 `TS_STATIC_PEERS`(limo_jazzy.env)로 데스크탑 IP 를 넣었다.
+- **고정 피어만 주면 LIMO 노드가 4 개만 보였다.** Fast DDS 는 포트 없는 초기 피어에는 participant ID 0 ~ `maxInitialPeersRange`-1 에만 알린다 (출처 17).
+  기본값은 4 이다 (Fast DDS 2.14 `TransportInterface.h` 의 `s_maximumInitialPeersRange = 4`). LIMO 에는 프로세스가 40 개 가까이 있다.
+  그래서 데스크탑 XML 에서 64 로 올렸다. 그 뒤 노드 40 개·토픽 138 개가 다 보였다 (11/19 실측). Discovery Server 는 쓰지 않았다: LIMO 의 모든 참여자(팔 컨테이너 포함)를 서버 클라이언트로 바꿔야 하기 때문이다.
+- 영상: RViz Image 디스플레이의 Transport Hint 를 `compressed` 로 둬서 `/camera/color/image_raw/compressed` 만 받는다.
+- 앱(9093)에는 /tf 를 열지 않고 `/ts/localizer/map_to_odom`(2 Hz + 바뀔 때)만 연다. 표준 `tf2_web_republisher` 는 ROS 1 패키지이고 Jazzy 판은 확인 필요다.
+  그래서 메시지 하나짜리 작은 토픽을 골랐다. 앱이 필요한 것은 map->odom 하나뿐이기도 하다.
+
+### 보안: 데스크탑이 /cmd_vel 을 보낼 수 있게 됨
+- 직접 연결하면 도메인 53 에 붙은 누구나(데스크탑 RViz 포함) `/cmd_vel` 을 낼 수 있다. limo_base 는 `/cmd_vel` 을 그대로 바퀴로 보낸다.
+  Nav2 출력은 collision_monitor 와 ts_nav_bridge 문을 지나지만, RViz 의 teleop 패널이나 `ros2 topic pub /cmd_vel` 은 이 문을 지나지 않는다.
+- 지금 막고 있는 것: Tailscale 안(사설망)에서만, 도메인 53 에서만 된다. 데스크탑 쪽은 LOCALHOST + 고정 피어라 같은 와이파이의 다른 PC 와는 섞이지 않는다.
+  우리 RViz 설정에는 teleop 패널이 없다.
+- 근본 해결(남은 일): limo_base 입력을 `/cmd_vel` 대신 문 뒤 토픽(예: `/ts/base/cmd_vel`)으로 remap 하고, ts_nav_bridge·실행기·safe_move 만 그 토픽을 내게 한다.
+  센서 launch 와 실행기·safe_move 를 같이 바꿔야 해서 이번에는 하지 않았다.
+
+### 시험 (데스크탑, 가짜 세상)
+- `python3 test_nav2_scene.py nav2`: ts_localizer·ts_nav_bridge·Nav2 를 `use_sim_time:=true` 로 같이 띄운다. 결과는 도착(오차 5.2 cm), 몸 최소 간격 0.204 m, `Extrapolation` 0 번, `Inconsistent` 0 번, 주기 놓침 0 번.
+  같은 장면을 예전 구조(35e0250)로 돌리면 오차 3.6 cm, 73.7 s 이고, 이번 구조는 107.7 s 다. MPPI 를 가볍게 한 만큼 느리다.
+  실물에서 잰 주기를 보고 batch 를 다시 정한다.
+- `demo_runner.py run --fake --items plate` (ROS 없는 가짜 세상): 예전 구조와 결과가 같다 (둘 다 seed 1 에서 실패, LocLink 는 ROS 노드가 없으면 안 생김).
+
 ## 출처
 
 1. Nav2 문서, *Model Predictive Path Integral Controller* (Jazzy): https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/controller_plugins/mppi_controller/configuring_mppic/ — "measured to run at 100+ Hz on a modest Intel processor (4th gen i5)", batch "1000 @ 50 Hz or 2000 @ 30 Hz", `model_dt` = 제어 주기, motion_model DiffDrive/Omni/Ackermann.
@@ -151,3 +223,7 @@ LIMO 에는 이번에 접속하지 않았다. 아래는 Jazzy 컨테이너(`~/rp
 11. D. Fox, W. Burgard, S. Thrun, "The dynamic window approach to collision avoidance," IEEE Robotics & Automation Magazine, 1997.
 12. ros-navigation/navigation2 이슈 #4380: https://github.com/ros-navigation/navigation2/issues/4380 — Jetson Orin Nano (JetPack 6) 에서 MPPI 바이너리 동작, Eigen 판 Jetson Orin 50~60 Hz·코어 약 60 %.
 13. Nav2 문서, *Rotation Shim Controller*: https://docs.nav2.org/configuration/packages/configuring-rotation-shim-controller.html 와 튜토리얼 https://docs.nav2.org/tutorials/docs/using_shim_controller.html — 로봇 방향과 길 방향이 `angular_dist_threshold`(기본 0.785 rad) 넘게 다르면 제자리에서 돈 뒤 주 컨트롤러로 넘김.
+14. navigation2 jazzy `nav2_amcl/src/amcl_node.cpp`: https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_amcl/src/amcl_node.cpp — `transform_tolerance` 기본 1.0, "Time with which to post-date the transform that is published, to indicate that this transform is valid into the future", `transform_expiration = stamp + transform_tolerance_`.
+15. Nav2 API, *NavigateToPoseNavigator* (Jazzy): https://api.nav2.org/nav2-jazzy/html/classnav2__bt__navigator_1_1NavigateToPoseNavigator.html — `goal_sub_`, `onGoalPoseReceived` "topic-based goal published from rviz". 소스 `nav2_bt_navigator/src/navigators/navigate_to_pose.cpp` (jazzy) 의 `create_subscription<PoseStamped>("goal_pose", ...)`.
+16. ROS 2 Jazzy 문서, *Improved Dynamic Discovery*: https://docs.ros.org/en/jazzy/Tutorials/Advanced/Improved-Dynamic-Discovery.html (원문 https://github.com/ros2/ros2_documentation/blob/jazzy/source/Tutorials/Advanced/Improved-Dynamic-Discovery.rst) — `ROS_STATIC_PEERS` "semicolon (;) separated list of addresses", 다른 컴퓨터 표에서 한쪽만 고정 피어여도 연결.
+17. Fast DDS 문서, *SIMPLE Discovery Settings*: https://fast-dds.docs.eprosima.com/en/latest/fastdds/discovery/simple.html — 포트 없는 초기 피어는 "every port ranging from participantID zero to the maxInitialPeersRange", *Configuring Initial Peers* (Wi-Fi): https://fast-dds.docs.eprosima.com/en/latest/fastdds/use_cases/wifi/initial_peers.html. 기본값 4 = Fast DDS 2.14.6 헤더 `fastdds/rtps/transport/TransportInterface.h`.

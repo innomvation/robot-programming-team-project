@@ -2,7 +2,7 @@
 """시험 전용: 가짜 세상(test_demo_fake.FakeIO)을 ROS 로 내보내 Nav2 가 실물처럼 돌게 한다 (nav.backend: nav2 + --fake 일 때 nav2_client 가 띄움).
 
   /clock (가짜 세상 시계 = 배속, Nav2 는 use_sim_time:=true), /odometry/filtered + odom->base_link TF (일부러 틀린 가짜 odom),
-  base_link->laser_link·camera_color_optical_frame 정적 TF, /scan (참 자세에서 ray_scan, laser_link), 본체 깊이 영상(io.depth_frame).
+  base_link->laser_link·camera_color_optical_frame 정적 TF, /scan (참 자세에서 ray_scan, laser_link), 본체 깊이 영상(io.depth_frame, 실물과 같은 depth_topic·depth_info_topic).
   바퀴: Nav2 명령은 실행기(nav2_client)가 안전 검사 뒤 io.send 로 FakeIO 에 준다 (실물과 같은 길).
 실행기 RosIO 처럼 io.d = {'scan': (t, LaserScan), 'depth': (t, Image), 'K': K} 를 채운다 (nav2_client 가 같은 방식으로 읽음).
 """
@@ -20,7 +20,7 @@ class FakeRosWorld:
         from rosgraph_msgs.msg import Clock
         from tf2_msgs.msg import TFMessage
         from nav_msgs.msg import Odometry
-        from sensor_msgs.msg import LaserScan, Image
+        from sensor_msgs.msg import LaserScan, Image, CameraInfo
         from geometry_msgs.msg import TransformStamped
         import test_demo_fake as tdf
         self.rclpy, self.tdf, self.io, self.c = rclpy, tdf, io, cfg
@@ -34,6 +34,10 @@ class FakeRosWorld:
         self.tfs_pub = self.node.create_publisher(TFMessage, '/tf_static', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.odom_pub = self.node.create_publisher(Odometry, cfg['pose_topic'], 10)
         self.scan_pub = self.node.create_publisher(LaserScan, '/scan', qos_profile_sensor_data)
+        # 깊이 영상도 ROS 로 (ts_nav_bridge 가 /ts/nav2/depth_points 로 바꿈. 실물 limo_jazzy 카메라와 같은 토픽)
+        self.CameraInfo = CameraInfo
+        self.depth_pub = self.node.create_publisher(Image, cfg['depth_topic'], qos_profile_sensor_data)
+        self.info_pub = self.node.create_publisher(CameraInfo, cfg['depth_info_topic'], qos_profile_sensor_data)
         io.d = {'scan': None, 'depth': None, 'K': None}
         self._static()
         self.ex = SingleThreadedExecutor()
@@ -110,6 +114,11 @@ class FakeRosWorld:
                     im.height, im.width, im.encoding, im.step = z.shape[0], z.shape[1], '16UC1', 2 * z.shape[1]
                     im.data = np.ascontiguousarray(z, np.uint16).tobytes()
                     io.d['depth'], io.d['K'] = (t, im), list(K)
+                    ci = self.CameraInfo()
+                    ci.header = im.header
+                    ci.height, ci.width, ci.k = im.height, im.width, [float(x) for x in K]
+                    self.depth_pub.publish(im)
+                    self.info_pub.publish(ci)
             k += 1
             self.T.sleep(0.01)
 
@@ -120,6 +129,8 @@ class FakeRosWorld:
         link = getattr(self.io, '_nav2_link', None)
         if link is not None:
             link.close()
-            link.th.join(timeout=1.0)
+        loc = getattr(self.io, '_loc_link', None)
+        if loc is not None:
+            loc.close()
         self.th.join(timeout=1.0)
         self.rclpy.try_shutdown()

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """실행기 <-> Nav2 연결 (설정 nav.backend: nav2 일 때만). 실행기는 목표 자세만 정하고, 길·장애물 피하기·막혔을 때 다른 길은 Nav2 가 한다.
 
-실행기가 Nav2 에 주는 것 (모두 실행기가 이미 아는 것):
-  - map->odom TF 20 Hz: 실행기 추정 자세 = anchor ∘ odom 의 anchor (가구로 고칠 때마다 바뀜). REP-105 의 '위치 추정이 map->odom 을 낸다'.
-  - /ts/nav2/scan: /scan 에서 쥔 물체가 가린 각도(lidar_mask)·carry_self_r 안을 뺀 것 (안 빼면 쥔 물체가 몸 위 장애물이 됨).
-  - /ts/nav2/depth_points: 본체 깊이 영상을 8 칸마다 뽑은 점구름 (optical 틀). 라이다 높이 아래 의자 다리를 costmap 에 넣는다.
-  - /ts/nav2/furniture_map: 등록한 식기함·식탁 윤곽 OccupancyGrid (map 틀, 등록이 바뀔 때만). 검은 스커트는 비스듬하면 라이다에 안 보임.
+표준 Nav2 구조 (11/19 밤, docs/setup/limo_demo_nav2.md 'ts_localizer'): map->odom·센서 다리·바퀴 문은 늘 켜 둔 노드가 맡는다.
+  - nav2/ts_localizer.py : map->odom TF 를 내는 유일한 노드 (/initialpose, 가구로 위치 고치기, /ts/nav2/furniture_map).
+  - nav2/ts_nav_bridge.py: /ts/nav2/scan·/ts/nav2/depth_points·footprint, /ts/nav2/cmd_vel -> /cmd_vel 문 (실행기가 안 돌 때).
+실행기가 이 노드들에 주는 것 (LocLink, 모두 실행기가 이미 아는 것):
+  - /ts/localizer/correction: 가구로 고친 anchor (= map->odom). 위치 추정 노드가 이 값을 낸다.
+  - /ts/localizer/furniture: 등록 가구 (위치 추정 노드가 costmap 윤곽·위치 고치기에 씀).
+  - /ts/nav2/self_mask: 쥔 물체 가림 각도·carry 여부·주행 중인지 (10 Hz, 생존 신호 겸).
+  실행기는 /ts/localizer/state 의 사람이 맞춘 값(2D Pose Estimate)·혼자 고친 값을 자기 anchor 로 따라간다.
 Nav2 가 실행기에 주는 것:
   - /ts/nav2/cmd_vel (collision_monitor 출력): 실행기 주행 고리(20 Hz)가 멈춤 요청·팔 busy·라이다 0.25 m 정지(가는 호를 따라)를 검사한 뒤
     io.send 로 /cmd_vel. Nav2 는 바퀴에 바로 보내지 않는다. 시간 기준 주행 없음 (명령은 0.3 s 넘게 오래되면 0).
@@ -22,6 +25,120 @@ import numpy as np
 
 def backend(cfg):
     return str(os.environ.get('TS_NAV_BACKEND') or (cfg.get('nav') or {}).get('backend') or 'legacy').lower()
+
+
+def make_loc(rn):
+    """위치 추정 노드와 실행기 anchor 를 잇는 LocLink (ROS 노드가 있을 때만: 실물 RosIO, 가짜 세상 FakeRosWorld). backend 와 상관없음."""
+    node = getattr(rn.io, 'lo', None) or getattr(getattr(rn.io, 'ros', None), 'node', None)
+    if node is None:
+        return None
+    link = getattr(rn.io, '_loc_link', None)
+    if link is None:
+        link = LocLink(node, rn.c)
+        rn.io._loc_link = link
+    link.bind(rn)
+    return link
+
+
+class LocLink:
+    def __init__(self, node, cfg):
+        import json as _json
+        from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+        from std_msgs.msg import String
+        self.J, self.S, self.c = _json, String, cfg
+        self.rn = None
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        self.corr_pub = node.create_publisher(String, '/ts/localizer/correction', 10)
+        self.furn_pub = node.create_publisher(String, '/ts/localizer/furniture', latched)
+        self.mask_pub = node.create_publisher(String, '/ts/nav2/self_mask', 10)
+        self.state, self.seen_seq, self.sent, self._fsig = None, None, None, None
+        import time as _t
+        self.T = _t
+        node.create_subscription(String, '/ts/localizer/state', self._on_state, 10)
+        self.running = True
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def bind(self, rn):
+        self.T = sys.modules[type(rn).__module__].time
+        self._fsig = None
+        self.sent = tuple(float(x) for x in rn.anchor)   # 처음 anchor (0,0,0) 를 노드에 밀어 넣지 않게: 실행기가 바꾼 값만 보낸다
+        st = self.state
+        self.seen_seq = st[1].get('seq') if st else None  # 실행기가 뜨기 전 값은 adopt() 로만 받는다
+        self.rn = rn
+
+    def _on_state(self, m):
+        try:
+            d = self.J.loads(m.data)
+        except ValueError:
+            return
+        self.state = (self.T.time(), d)
+
+    def fresh(self):
+        """위치 추정 노드가 살아 있으면 그 map->odom (x, y, yaw), 아니면 None."""
+        st = self.state
+        if st is None or self.T.time() - st[0] > 2.0:
+            return None
+        return (float(st[1]['x']), float(st[1]['y']), float(st[1]['yaw']))
+
+    def adopt(self):
+        """실행기 시작 때: 위치 추정 노드 값을 실행기 anchor 로 (부팅부터 이어 온 위치)."""
+        a = self.fresh()
+        if a is None:
+            return False
+        self.rn.anchor = a
+        self.sent = a
+        self.seen_seq = self.state[1].get('seq')
+        return True
+
+    def _loop(self):
+        k = 0
+        while self.running:
+            try:
+                rn = self.rn
+                if rn is not None:
+                    st = self.state
+                    if st is not None and st[1].get('seq') != self.seen_seq:
+                        self.seen_seq = st[1].get('seq')
+                        if st[1].get('source') in ('initialpose', 'furniture'):     # 사람이 맞춤 / 실행기가 쉴 때 노드가 혼자 고침
+                            a = (float(st[1]['x']), float(st[1]['y']), float(st[1]['yaw']))
+                            if self.sent is None or max(abs(a[0] - self.sent[0]), abs(a[1] - self.sent[1]), abs(a[2] - self.sent[2])) > 1e-4:
+                                rn.anchor = a
+                                self.sent = a
+                                if st[1].get('source') == 'initialpose':
+                                    rn.log('위치 추정 노드: 2D Pose Estimate 로 위치를 맞춤 -> anchor (%.2f, %.2f, %.0f°)' % (a[0], a[1], math.degrees(a[2])))
+                    a = tuple(float(x) for x in rn.anchor)
+                    if a != self.sent:
+                        self.sent = a
+                        self.corr_pub.publish(self.S(data=self.J.dumps({'x': a[0], 'y': a[1], 'yaw': a[2]})))
+                    if k % 2 == 0:
+                        nav = getattr(rn, 'nav2', None)
+                        drive = bool(getattr(nav, 'driving', False))
+                        self.mask_pub.publish(self.S(data=self.J.dumps({
+                            'active': (rn.st or {}).get('state') == 'running' or bool(getattr(rn, 'driving', False)),
+                            'nav2_drive': drive, 'carrying': bool(rn.carrying), 'carry_self_r': float(self.c.get('carry_self_r', 0.24)),
+                            'carry_extra_m': float(self.c.get('carry_extra_m', 0.08)), 'lidar_mask': [list(map(float, q)) for q in rn.lidar_mask]})))
+                    if k % 10 == 0:
+                        self.push_furniture()
+            except Exception as e:  # noqa: BLE001  (끝낼 때·메시지 하나 실패는 고리를 안 멈춤)
+                if self.running and self.rn is not None and k % 100 == 0:
+                    self.rn.log('  [위치 추정 연결] 오류: %s' % e)
+            k += 1
+            self.T.sleep(0.05)
+
+    def push_furniture(self):
+        """등록 가구 -> 위치 추정 노드 (바뀔 때만, transient local 이라 늦게 뜬 노드도 받음)."""
+        rn = self.rn
+        reg = rn.reg if (rn.geo_on() and rn.reg) else {}
+        fl = [{'key': k, 'kind': v.get('kind', 'table' if k.startswith('table') else k), 'center': [float(v['center'][0]), float(v['center'][1])],
+               'yaw': float(v['yaw']), 'dims': [float(x) for x in v['dims']], 'verified': bool(v.get('verified'))} for k, v in sorted(reg.items())]
+        sig = self.J.dumps(fl, sort_keys=True)
+        if sig == self._fsig:
+            return
+        self._fsig = sig
+        self.furn_pub.publish(self.S(data=sig))
+
+    def close(self):
+        self.running = False
 
 
 def make(rn):
@@ -44,42 +161,29 @@ def make(rn):
 class Nav2Link:
     def __init__(self, node, io, cfg):
         from rclpy.action import ActionClient
-        from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, qos_profile_sensor_data
         from nav2_msgs.action import NavigateToPose
-        from geometry_msgs.msg import Twist, TransformStamped, PoseStamped, Polygon, Point32
-        from sensor_msgs.msg import LaserScan, PointCloud2, PointField
-        from nav_msgs.msg import OccupancyGrid, Path
-        from tf2_msgs.msg import TFMessage
-        self.M = dict(NavigateToPose=NavigateToPose, TransformStamped=TransformStamped, PoseStamped=PoseStamped, LaserScan=LaserScan,
-                      PointCloud2=PointCloud2, PointField=PointField, OccupancyGrid=OccupancyGrid, Polygon=Polygon, Point32=Point32)
+        from geometry_msgs.msg import Twist, PoseStamped
+        from nav_msgs.msg import Path
+        self.M = dict(NavigateToPose=NavigateToPose, PoseStamped=PoseStamped)
         self.node, self.io, self.c = node, io, cfg
         self.n = dict(cfg.get('nav') or {})
         self.rn = None
         import time as _t
         self.T = _t                               # bind() 에서 실행기 모듈의 time 으로 (가짜 세상 배속)
-        self.tf_pub = node.create_publisher(TFMessage, '/tf', 50)
-        self.scan_pub = node.create_publisher(LaserScan, '/ts/nav2/scan', qos_profile_sensor_data)
-        self.cloud_pub = node.create_publisher(PointCloud2, '/ts/nav2/depth_points', qos_profile_sensor_data)
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
-        self.fmap_pub = node.create_publisher(OccupancyGrid, '/ts/nav2/furniture_map', latched)
-        self.fp_pubs = [node.create_publisher(Polygon, t, 10) for t in ('/local_costmap/footprint', '/global_costmap/footprint')]
+        # map->odom·/ts/nav2/scan·depth_points·furniture_map·footprint 는 늘 켠 노드(ts_localizer, ts_nav_bridge)가 낸다 (LocLink 가 알려 줌)
+        self.driving = False                      # drive() 안: ts_nav_bridge 는 문을 닫고 실행기가 안전 검사 뒤 직접 /cmd_vel
         self.cmd = (0.0, 0.0, -1.0)
         node.create_subscription(Twist, '/ts/nav2/cmd_vel', self._on_cmd, 10)
         self.plan = []
         node.create_subscription(Path, '/plan', self._on_plan, 5)
         self.ac = ActionClient(node, NavigateToPose, 'navigate_to_pose')
-        self._scan_seen = self._depth_seen = None
-        self._fmap_sig, self._fp_carry = None, None
         self.running = True
-        self.th = threading.Thread(target=self._loop, daemon=True)
-        self.th.start()
 
     # ---- 시계·자세 (가짜 세상은 시계 배속: 실행기 모듈의 time 을 같이 쓴다)
     def bind(self, rn):
         self.rn = rn
         self.dr = sys.modules[type(rn).__module__]
         self.T = self.dr.time
-        self.publish_furniture(force=True)
 
     def _stamp(self, t=None):
         from builtin_interfaces.msg import Time
@@ -94,121 +198,13 @@ class Nav2Link:
         self.plan = [(p.pose.position.x, p.pose.position.y) for p in m.poses[::10]] + \
                     ([(m.poses[-1].pose.position.x, m.poses[-1].pose.position.y)] if m.poses else [])
 
-    # ---- 실행기 -> Nav2 (배경 고리)
-    def _loop(self):
-        k = 0
-        while self.running:
-            try:
-                if self.rn is not None:
-                    self._pub_tf()
-                    if k % 2 == 0:
-                        self._pub_scan()
-                    if k % 4 == 0:
-                        self._pub_depth()
-                    if k % 20 == 0:
-                        self.publish_furniture()
-                        self._pub_footprint()
-            except Exception as e:  # noqa: BLE001  (끝낼 때·메시지 하나 실패는 고리를 안 멈춤)
-                if self.running and self.rn is not None and k % 100 == 0:
-                    self.rn.log('  [nav2] 내보내기 오류: %s' % e)
-            k += 1
-            self.T.sleep(0.05)
-
-    def _pub_tf(self):
-        from tf2_msgs.msg import TFMessage
-        a = self.rn.anchor
-        t = self.M['TransformStamped']()
-        t.header.stamp = self._stamp(self.T.time() + 0.1)     # AMCL 처럼 조금 미래 시각 (transform_tolerance)
-        t.header.frame_id, t.child_frame_id = 'map', 'odom'
-        t.transform.translation.x, t.transform.translation.y = float(a[0]), float(a[1])
-        t.transform.rotation.z, t.transform.rotation.w = math.sin(a[2] / 2), math.cos(a[2] / 2)
-        self.tf_pub.publish(TFMessage(transforms=[t]))
-
-    def _pub_scan(self):
-        s = (getattr(self.io, 'd', None) or {}).get('scan')
-        if s is None or s[1] is self._scan_seen:
-            return
-        self._scan_seen = m = s[1]
-        r = np.asarray(m.ranges, np.float32).copy()
-        a = m.angle_min + m.angle_increment * np.arange(len(r))
-        rn = self.rn
-        if rn.carrying:
-            r[r <= float(self.c.get('carry_self_r', 0.24))] = np.inf
-        for a0, a1 in list(rn.lidar_mask):
-            r[(a >= math.radians(a0)) & (a <= math.radians(a1))] = np.inf
-        o = self.M['LaserScan']()
-        o.header = m.header
-        o.angle_min, o.angle_max, o.angle_increment = m.angle_min, m.angle_max, m.angle_increment
-        o.time_increment, o.scan_time, o.range_min, o.range_max = m.time_increment, m.scan_time, m.range_min, m.range_max
-        o.ranges = r.tolist()
-        self.scan_pub.publish(o)
-
-    def _pub_depth(self):
-        d = getattr(self.io, 'd', None) or {}
-        dm, K = d.get('depth'), d.get('K')
-        if dm is None or K is None or dm[1] is self._depth_seen:
-            return
-        self._depth_seen = m = dm[1]
-        z = np.frombuffer(bytes(m.data), dtype=np.uint16).reshape(m.height, m.width)
-        st = int(self.n.get('depth_step', 8))
-        zz = z[::st, ::st].astype(np.float32) / 1000.0
-        v, u = np.mgrid[0:m.height:st, 0:m.width:st]
-        ok = (zz > 0.15) & (zz < float(self.n.get('depth_max_m', 2.5)))
-        zz, u, v = zz[ok], u[ok].astype(np.float32), v[ok].astype(np.float32)
-        P = np.stack([(u - K[2]) / K[0] * zz, (v - K[5]) / K[4] * zz, zz], axis=1).astype(np.float32)
-        F = self.M['PointField']
-        c = self.M['PointCloud2']()
-        c.header = m.header
-        c.height, c.width = 1, len(P)
-        c.fields = [F(name=n, offset=4 * i, datatype=F.FLOAT32, count=1) for i, n in enumerate('xyz')]
-        c.is_bigendian, c.point_step, c.row_step, c.is_dense = False, 12, 12 * len(P), True
-        c.data = P.tobytes()
-        self.cloud_pub.publish(c)
-
     def publish_furniture(self, force=False):
-        """등록 가구 윤곽 -> OccupancyGrid (map 틀). 등록이 바뀔 때만 (transient local 이라 늦게 뜬 Nav2 도 받음)."""
-        rn = self.rn
-        rects = rn.geo_rects() if (rn.geo_on() and rn.reg) else []
-        sig = tuple((round(float(c[0]), 3), round(float(c[1]), 3), round(float(y), 3), tuple(map(float, dm))) for c, y, dm in rects)
-        if sig == self._fmap_sig and not force:
-            return
-        self._fmap_sig = sig
-        res = 0.05
-        pad = float(self.n.get('furniture_pad_m', 0.0))
-        if rects:
-            C = np.array([c for c, _, _ in rects], float)
-            lo, hi = C.min(axis=0) - 1.5, C.max(axis=0) + 1.5
-        else:
-            p = rn.anchor
-            lo, hi = np.array(p[:2]) - 1.0, np.array(p[:2]) + 1.0
-        nx, ny = int(math.ceil((hi[0] - lo[0]) / res)), int(math.ceil((hi[1] - lo[1]) / res))
-        gx, gy = np.meshgrid(lo[0] + (np.arange(nx) + 0.5) * res, lo[1] + (np.arange(ny) + 0.5) * res)   # [y, x]
-        occ = np.zeros((ny, nx), bool)
-        for c, y, dm in rects:
-            dx, dy = gx - c[0], gy - c[1]
-            lx, ly = np.cos(y) * dx + np.sin(y) * dy, -np.sin(y) * dx + np.cos(y) * dy
-            occ |= (np.abs(lx) <= dm[0] / 2 + pad) & (np.abs(ly) <= dm[1] / 2 + pad)
-        g = self.M['OccupancyGrid']()
-        g.header.frame_id = 'map'
-        g.header.stamp = self._stamp()
-        g.info.resolution = res
-        g.info.width, g.info.height = nx, ny
-        g.info.origin.position.x, g.info.origin.position.y = float(lo[0]), float(lo[1])
-        g.info.origin.orientation.w = 1.0
-        g.data = np.where(occ, 100, 0).astype(np.int8).ravel().tolist()
-        self.fmap_pub.publish(g)
-
-    def _pub_footprint(self):
-        """쥐고 있으면 몸 밖으로 나온 만큼 (carry_extra_m) 큰 footprint (costmap 의 footprint 토픽)."""
-        rn = self.rn
-        if rn.carrying == self._fp_carry:
-            return
-        self._fp_carry = rn.carrying
-        ex = float(self.c.get('carry_extra_m', 0.08)) if rn.carrying else 0.0
-        hx, hy = float(self.c['body_front_m']) + ex, 0.11 + ex
-        P = self.M['Polygon'](points=[self.M['Point32'](x=sx * hx, y=sy * hy, z=0.0) for sx, sy in ((1, 1), (1, -1), (-1, -1), (-1, 1))])
-        for p in self.fp_pubs:
-            p.publish(P)
+        """등록 가구 윤곽은 위치 추정 노드(ts_localizer)가 /ts/nav2/furniture_map 으로 낸다. 실행기는 LocLink 로 등록만 넘긴다."""
+        loc = getattr(self.rn, 'loc', None)
+        if loc is not None:
+            if force:
+                loc._fsig = None
+            loc.push_furniture()
 
     # ---- 실행기 안전 검사 (Nav2 와 따로): 라이다(+가구 모델) 점이 지금 명령의 호를 따라 obstacle_m 안에서 몸에 닿으면 정지
     def guard(self, v, w):
@@ -355,6 +351,7 @@ class Nav2Link:
         prog = {'t': T.time(), 'd': math.hypot(g3[0] - p_[0], g3[1] - p_[1]), 'yaw': p_[2]}
         nst = {'loop': 0, 'cmd': 0, 'sent': 0, 'stop': 0}   # 고리 수, Nav2 명령 있던 수, 보낸 수, 실행기 정지 수 (끝날 때 로그)
         done = False
+        self.driving = True                    # ts_nav_bridge 문 닫힘 (이 고리가 안전 검사 뒤 직접 보냄)
         try:
             while True:
                 rn.check_stop()
@@ -435,6 +432,7 @@ class Nav2Link:
                     rn.pub_scene()
                 T.sleep(0.05)
         finally:
+            self.driving = False
             rn.io.send(0.0, 0.0)
             if not done:
                 try:

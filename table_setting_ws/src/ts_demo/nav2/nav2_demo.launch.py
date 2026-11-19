@@ -1,12 +1,15 @@
-"""ts_demo Nav2 (Jazzy): 지도 서버·AMCL 없이 controller·planner·behavior·bt_navigator·collision_monitor 만 띄운다.
+"""ts_demo Nav2 (Jazzy): 지도 서버·AMCL 없이 controller·planner·behavior·bt_navigator·waypoint_follower·collision_monitor 를 띄운다.
 
   ros2 launch ~/ts_demo/nav2/nav2_demo.launch.py                     # LIMO (ts_apps 컨테이너, 실행기와 같은 도메인)
   ros2 launch nav2_demo.launch.py use_sim_time:=true                 # 데스크탑 가짜 세상 (fake_ros_world.py 가 /clock)
   ros2 launch nav2_demo.launch.py use_composition:=false             # 노드를 따로 (디버그)
 
-- map->odom 은 실행기(nav2_client.py)가 가구로 고친 자세로 낸다. 실행기가 뜨기 전에는 costmap 이 TF 를 기다린다.
+- map->odom 은 위치 추정 노드 ts_localizer.py 가 늘 낸다 (AMCL 자리, 부팅 때 Nav2 보다 먼저 켬: limo_jazzy.sh loc-up).
+- 표준 입구 그대로: /goal_pose (RViz 2D Goal Pose, bt_navigator NavigateToPoseNavigator 가 받음), navigate_to_pose·
+  navigate_through_poses·follow_waypoints 액션 (RViz Nav2 Goal·Nav2 패널), /initialpose 는 ts_localizer 가 받음.
 - 메모리: 기본은 한 프로세스(component_container_isolated)에 모두 넣는다 (Nav2 bringup 의 use_composition 과 같은 방식).
-- 바퀴로는 바로 안 보낸다: controller cmd_vel -> cmd_vel_nav -> collision_monitor -> /ts/nav2/cmd_vel -> 실행기 안전 검사 -> /cmd_vel.
+- 바퀴로는 바로 안 보낸다: controller cmd_vel -> cmd_vel_nav -> collision_monitor -> /ts/nav2/cmd_vel -> ts_nav_bridge 문(또는 실행기가
+  주행 중이면 실행기) 안전 검사 -> /cmd_vel.
 """
 import os
 import tempfile
@@ -24,6 +27,7 @@ NODES = [  # (패키지, 플러그인, 이름, 실행 파일, cmd_vel 을 cmd_ve
     ('nav2_planner', 'nav2_planner::PlannerServer', 'planner_server', 'planner_server', False),
     ('nav2_behaviors', 'behavior_server::BehaviorServer', 'behavior_server', 'behavior_server', True),
     ('nav2_bt_navigator', 'nav2_bt_navigator::BtNavigator', 'bt_navigator', 'bt_navigator', False),
+    ('nav2_waypoint_follower', 'nav2_waypoint_follower::WaypointFollower', 'waypoint_follower', 'waypoint_follower', False),
     ('nav2_collision_monitor', 'nav2_collision_monitor::CollisionMonitor', 'collision_monitor', 'collision_monitor', False),
 ]
 
@@ -41,6 +45,7 @@ def _params(params_file, use_sim_time):
                 walk(v)
     walk(d)
     d['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml'] = os.path.join(HERE, 'bt', 'navigate_demo.xml')
+    d['bt_navigator']['ros__parameters']['default_nav_through_poses_bt_xml'] = os.path.join(HERE, 'bt', 'navigate_through_poses_demo.xml')
     fd, path = tempfile.mkstemp(prefix='ts_nav2_', suffix='.yaml')
     with os.fdopen(fd, 'w') as f:
         yaml.safe_dump(d, f)

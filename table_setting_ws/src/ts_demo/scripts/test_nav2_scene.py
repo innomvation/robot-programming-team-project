@@ -2,7 +2,7 @@
 """11/19 실물 실패 장면 재현 (20261119_151842_live): 가는 길 앞에 사무용 의자 (다리 5개), 오른쪽은 비어 있음.
 
   python3 test_nav2_scene.py legacy          # 예전 지역 지도 길 고르기 (geo_drive)
-  python3 test_nav2_scene.py nav2            # Nav2 (이 스크립트가 nav2_demo.launch.py use_sim_time:=true 를 같이 띄움)
+  python3 test_nav2_scene.py nav2            # Nav2 (이 스크립트가 ts_localizer·ts_nav_bridge·nav2_demo.launch.py 를 use_sim_time:=true 로 같이 띄움)
   SCENE_OUT=결과.json  FAKE_SPEED=2 (시계 배속)
 
 장면 (map 틀 = 출발 자리, x = 출발 방향):
@@ -121,8 +121,18 @@ def main():
     Q = np.vstack([P[P[:, 2] < 0.45][:, :2], tab])
     logdir = tempfile.mkdtemp(prefix='ts_nav2_scene_')
     nav = None
+    side = []
     if a.backend == 'nav2':
         env = dict(os.environ)
+        # 실물과 같은 구조: 위치 추정 노드·Nav2 다리를 Nav2 보다 먼저 (limo_jazzy.sh boot 순서). 가짜 세상 설정(임시 자리 기록 등)을 그대로 넘긴다
+        cfg.setdefault('localizer', {})['state_path'] = os.path.join(logdir, 'localizer_state.yaml')
+        cfg_path = os.path.join(logdir, 'cfg.yaml')
+        dr.save_yaml(cfg_path, cfg)
+        for nm in ('ts_localizer', 'ts_nav_bridge'):
+            side.append(subprocess.Popen([sys.executable, '-u', os.path.join(HERE, '..', 'nav2', nm + '.py'), '--config', cfg_path,
+                                          '--ros-args', '-p', 'use_sim_time:=true'],
+                                         env=env, stdout=open(os.path.join(logdir, nm + '.log'), 'w'), stderr=subprocess.STDOUT,
+                                         start_new_session=True))
         nav = subprocess.Popen(['ros2', 'launch', os.path.join(HERE, '..', 'nav2', 'nav2_demo.launch.py'), 'use_sim_time:=true'],
                                env=env, stdout=open(os.path.join(logdir, 'nav2.log'), 'w'), stderr=subprocess.STDOUT, start_new_session=True)
     rn = dr.Runner(cfg, lcfg, io, True, logdir)
@@ -162,6 +172,8 @@ def main():
     if out:
         with open(out, 'w') as f:
             json.dump(dict(res, trace=trace[::5]), f, ensure_ascii=False)
+    for sp in side:
+        os.killpg(sp.pid, signal.SIGINT)
     if nav is not None:
         os.killpg(nav.pid, signal.SIGINT)
         try:

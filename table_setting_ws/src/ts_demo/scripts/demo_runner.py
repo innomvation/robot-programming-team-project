@@ -1135,7 +1135,7 @@ class RosIO:
         self.lo.create_subscription(Image, cfg['depth_topic'], lambda m: self.d.__setitem__('depth', (time.time(), m)), qos_profile_sensor_data)
         self.lo.create_subscription(CameraInfo, cfg['depth_info_topic'], lambda m: self.d.__setitem__('K', list(m.k)), qos_profile_sensor_data)
         self.d['orders'] = []
-        self.d['goals'] = []                              # 목표 대기 모드 (goto): /ts/nav/goal PoseStamped (map 또는 odom 틀)
+        self.d['goals'] = []                              # (예비) 목표 대기 모드 goto: /ts/nav/goal PoseStamped. 기본은 표준 /goal_pose (Nav2 bt_navigator)
         from geometry_msgs.msg import PoseStamped
         self.lo.create_subscription(PoseStamped, '/ts/nav/goal', self._on_goal, 10)
         self.d['assigns'] = []
@@ -1465,6 +1465,7 @@ class Runner:
             if k_ in self.spec and isinstance(v_, dict):
                 self.spec[k_].update({kk: v_[kk] for kk in ('legs', 'size', 'board_z') if v_.get(kk)})
         self.nav2 = nav2_client.make(self)     # nav.backend: nav2 일 때만 (아니면 None = 예전 지역 지도 길 고르기)
+        self.loc = nav2_client.make_loc(self)  # 위치 추정 노드(ts_localizer) 연결: map->odom 은 그 노드가 냄 (실행기는 anchor 를 넘기고 따라감)
         if hasattr(self.io, 'markers'):
             threading.Thread(target=self.marker_loop, daemon=True).start()
 
@@ -1875,6 +1876,11 @@ class Runner:
             time.sleep(0.05)
 
     def set_anchor(self, name):
+        if name == self.c['start'] and self.loc is not None and self.loc.adopt():
+            # 위치 추정 노드가 부팅 때부터 이어 온 위치 (출발 자리 가정 또는 2D Pose Estimate·가구로 고친 값). 실행기는 그 값에서 시작
+            a = self.anchor
+            self.log('위치 추정 노드(ts_localizer) 값으로 시작: map->odom (%.2f, %.2f, %.0f°)' % (a[0], a[1], math.degrees(a[2])))
+            return True
         o = self.io.odom_pose()
         if o is None or name not in self.poses:
             return False
@@ -5629,7 +5635,8 @@ class Runner:
         return ok
 
     def goto_loop(self):
-        """목표 대기 모드 (리드 11/19 저녁, RViz 에서 클릭해 보내기): 가구로 위치를 맞추고 (map->odom TF 는 Nav2 다리가 계속 냄)
+        """(예비, 11/19 밤부터 기본은 표준 Nav2: RViz 2D Goal Pose -> /goal_pose, Nav2 Goal·패널 -> 액션, ts_localizer·ts_nav_bridge 가 늘 켜짐)
+        목표 대기 모드 (리드 11/19 저녁, RViz 에서 클릭해 보내기): 가구로 위치를 맞추고 (map->odom TF 는 ts_localizer 가 냄)
         /ts/nav/goal (PoseStamped, frame map 또는 odom) 을 받으면 그리로 간다 (nav.backend nav2 = Nav2 NavigateToPose).
         새 목표가 오면 앞 목표를 취소하고 바꾼다. /ts/demo/stop 이면 멈추고 다시 기다린다. 안전 규칙 그대로 (몸-가구 1.2 cm, 막힘 정지,
         Nav2 진행 없음 30 s). Ctrl-C 로 끝."""
@@ -5643,7 +5650,9 @@ class Runner:
             self.geo_load()
         if any(v.get('from_map') for v in self.reg.values()):
             self.start_localize()
-        if not any(v.get('verified') for v in self.reg.values()) or not self.pose_known:
+        if (not any(v.get('verified') for v in self.reg.values()) or not self.pose_known) and self.loc is not None and self.loc.fresh():
+            self.log('가구로 위치를 못 맞춤 -> 위치 추정 노드 값 그대로 (RViz 2D Pose Estimate 로 맞출 수 있음)')
+        elif not any(v.get('verified') for v in self.reg.values()) or not self.pose_known:
             # 위치 맞추기가 안 됨 (보이는 가구 0 개 등): map = odom 으로 시작 (리드 11/19 저녁). 가구가 보이면 그때 고침
             self.anchor = (0.0, 0.0, 0.0)
             self.log('!! 위치 모름: 보이는 가구로 위치를 못 맞춤 -> map = odom (단위 변환) 으로 시작. 가구가 보이면 고침')
@@ -6199,7 +6208,7 @@ def main():
     sv.add_argument('--live', action='store_true', help='바퀴·팔·음성 명령을 실제로 보냄 (없으면 DRY)')
     sv.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_ORDER 로 주문)')
     sub.add_parser('check')
-    gt = sub.add_parser('goto', help='목표 대기: /ts/nav/goal (PoseStamped) 을 받으면 그리로 (Nav2). 위치는 가구로 맞춤')
+    gt = sub.add_parser('goto', help='(예비) 목표 대기: /ts/nav/goal (PoseStamped) 을 받으면 그리로 (Nav2). 기본은 표준 /goal_pose')
     gt.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_GOALS="x,y,deg;..." 로 목표)')
     mp = sub.add_parser('map', help='맵 만들기·보기 (읽기만): save = 지금 보이는 가구를 맵 파일로, show = 보기')
     mp.add_argument('what', choices=['save', 'show'])
