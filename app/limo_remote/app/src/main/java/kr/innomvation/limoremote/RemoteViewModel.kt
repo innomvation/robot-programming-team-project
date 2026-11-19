@@ -52,6 +52,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val _fetch = MutableStateFlow<FetchStatus?>(null)      // 이 앱이 보낸 요청의 마지막 상태
     val fetch: StateFlow<FetchStatus?> = _fetch
     private var myReq = ""
+    private var myCmd = ""
     private val _armMarks = MutableStateFlow<List<Mark>>(emptyList())   // 식기 도형 (팔 세션)
     val armMarks: StateFlow<List<Mark>> = _armMarks
 
@@ -112,7 +113,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         bridge.subscribe(Topics.FETCH_STATUS, Topics.STRING) { m ->
             val st = FetchStatus.parse(m.optString("data")) ?: return@subscribe
             // 내 요청 상태만 (다시 붙은 뒤 myReq 가 비어 있으면 일하는 중인 것은 보여 줌)
-            if (st.req == myReq || (myReq.isEmpty() && st.busy)) _fetch.value = st
+            // 실행기 상태에는 cmd 가 없을 수 있음 → 내가 보낸 요청의 cmd 를 씀 (scan 거절이 '배달'로 보이지 않게)
+            if (st.req == myReq) _fetch.value = st.copy(cmd = myCmd.ifEmpty { st.cmd })
+            else if (myReq.isEmpty() && st.busy) _fetch.value = st
         }
         bridge.subscribe(Topics.FURNITURE_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _locMarks.value = RosMsg.markers(m) }
         bridge.subscribe(Topics.ARM_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _armMarks.value = RosMsg.markers(m) }
@@ -147,7 +150,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private fun sendFetch(o: JSONObject, what: String, cmd: String, obj: String, table: Int?) {
         val req = o.getString("req")
         val ok = bridge.publish(Topics.FETCH, JSONObject().put("data", o.toString()))
-        if (ok) { myReq = req; _fetch.value = FetchStatus(req, cmd, "sent", "", "", obj, table) }
+        if (ok) { myReq = req; myCmd = cmd; _fetch.value = FetchStatus(req, cmd, "sent", "", "", obj, table) }
         _notice.value = if (ok) "${now()} 보냄: $what" else "못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 
