@@ -6,7 +6,8 @@
   액션  /navigate_to_pose (nav2_msgs/NavigateToPose, feedback 에 남은 거리), /ts/park_along_side (ts_interfaces/ParkAlongSide),
         /ts/align_to_station, /ts/find_object, /ts/pick_object, /ts/place_object
   서비스 /ts/fold_arm, /ts/carry_arm (std_srvs/Trigger), /ts/check_setting (ts_interfaces/CheckSetting),
-        /global_costmap/clear_entirely_global_costmap, /local_costmap/clear_entirely_local_costmap (nav2_msgs/ClearEntireCostmap)
+        /global_costmap/clear_entirely_global_costmap, /local_costmap/clear_entirely_local_costmap (nav2_msgs/ClearEntireCostmap),
+        /ts/relocalize (std_srvs/Trigger, 위치 다시 맞추기 + 가구 다시 찾기. MOTION 줄을 남긴다)
   토픽  /ts/gripper_holding (std_msgs/Bool, 가짜 그리퍼 쥠 판정, 10 Hz), /ts/mock_battery (std_msgs/Float32, MOCK_BATTERY 일 때)
 
 환경 변수 (시간 N 은 모두 "가짜 시간" 초. 실제로는 N × MOCK_TIME 초):
@@ -199,6 +200,8 @@ class Mock(Node):
         if not ONLY or 'clear' in ONLY:
             for n in ('/global_costmap/clear_entirely_global_costmap', '/local_costmap/clear_entirely_local_costmap'):
                 self.create_service(ClearEntireCostmap, n, lambda q, r, n=n: self.clear(n, r), callback_group=self.cb)
+        if not ONLY or 'relocalize' in ONLY:
+            self.create_service(Trigger, '/ts/relocalize', lambda q, r: self.relocalize(r), callback_group=self.cb)
         self.grip_pub = self.create_publisher(Bool, '/ts/gripper_holding', 10)
         self.create_timer(0.1, lambda: self.grip_pub.publish(Bool(data=bool(self.holding))), callback_group=self.cb)
         self.batt_low = None
@@ -226,6 +229,15 @@ class Mock(Node):
         if self.batt_low and self.nav_count >= self.batt_low[0]:
             v = self.batt_low[1]
         self.batt_pub.publish(Float32(data=v))
+
+    def relocalize(self, res):
+        gid = next(_ids)
+        self.motion('시작', 'reloc', gid)
+        time.sleep(1.0 * SCALE)
+        self.at = 'other'          # 제자리 회전으로 위치를 다시 맞춤 (도착 기록은 지움)
+        res.success, res.message = True, '위치·가구 다시 찾음 (가짜)'
+        self.motion('정지', 'reloc', gid, '(성공)')
+        return res
 
     def clear(self, name, res):
         self.get_logger().info(f'CLEAR {name}')
