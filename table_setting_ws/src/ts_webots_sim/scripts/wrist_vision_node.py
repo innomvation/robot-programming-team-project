@@ -891,10 +891,13 @@ class Vision(Node):
         sp, max_move, gmin = float(req.get('speed', 0.5)), float(req.get('max_move', 0.03)), float(T.get('grip_held_min', 0.30))
         self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')               # 모델을 먼저 올림
         self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
-        go = vr.overview_go('%s_go' % rid, ov['q'], list(self.arm['q']), speed=sp)
-        self.traj_pub.publish(String(data=json.dumps(go)))
-        ovq = go['waypoints'][-1]['q']
-        self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
+        ovq = [round(float(v), 4) for v in ov['q']]
+        if max(abs(x - y) for x, y in zip(self.arm['q'], ovq)) > 0.08:
+            go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ov['q'], list(self.arm['q']), speed=sp)
+            self.traj_pub.publish(String(data=json.dumps(go)))
+            ovq = go['waypoints'][-1]['q']
+            self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
+        # 이미 전체 보기 자세면 움직이지 않고 그 자리에서 찍는다 (11/20: 같은 자리로 다시 보내니 접은 모양으로 당겼다 나와 그 사이에 LIMO 몸통을 찍음)
         tries = []; dxy_fix = [0.0, 0.0]
         for k in range(int(req.get('tries', 3))):
             dxy, info = self.overview_locate(ov, ref_px, obj, rid, k)
