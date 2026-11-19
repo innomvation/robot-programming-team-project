@@ -115,7 +115,7 @@ async def main(a):
                                              'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15]})
                 await br.wait_reach(rid, START, 40)
                 print('시작 자세 도착', flush=True)
-            lowered = False
+            lowered = False; gripped = False; lowered_done_close = False
             for k in range(a.cycles):
                 s = br.status
                 state = list(s['q']) + [s['g']]
@@ -130,7 +130,11 @@ async def main(a):
                                                               '  (12번 자름 %.2f)' % cmd[29][1] if cmd[29][1] < J2_MIN else ''), flush=True)
                 if a.dry:
                     break
-                if abs(g_end - s['g']) > 0.05:
+                # 그리퍼는 열기/닫기 두 가지로 (11/20 실물: 정책 닫기 명령이 0.53 → 0.11 → 0.35~0.40 으로 덜 닫혀 컵을 못 쥠.
+                # 11/13 녹화에서 컵이 손가락을 막아 명령도 0.4 근처로 남은 것을 배운 것으로 본다). 한 번 닫기 시작하면 끝까지 닫고 유지
+                if gripped:
+                    g_end = -0.14
+                if abs(g_end - s['g']) > 0.05 or (gripped and s['g'] > 0.0 and not lowered_done_close):
                     closing = g_end < s['g'] - 0.15
                     if closing and a.dz > 0 and s['g'] > 0.45 and not lowered:   # 그리퍼가 아직 열려 있을 때 한 번만 (11/20: 닫기 명령이 세 번 연달아 와서 4.5 cm 내려감)
                         lowered = True
@@ -143,6 +147,8 @@ async def main(a):
                             print('   쥐기 전에 %.1f cm 내림' % (a.dz * 100), flush=True)
                         except ValueError as e:
                             print('   내리기 자세를 못 만듦 (%s) → 그대로 쥠' % e, flush=True)
+                    if closing:
+                        gripped = True; g_end = -0.14; lowered_done_close = True
                     wps[-1]['g'] = round(min(max(g_end, -0.14), 0.70), 3)
                 rid = 'act_c%d' % k
                 await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 5, 'chain': True,
