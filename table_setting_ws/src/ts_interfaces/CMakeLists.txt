@@ -11,6 +11,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/PickObject.action"
   "action/PlaceObject.action"
   "action/AlignToStation.action"
+  "action/ParkAlongSide.action"
   "srv/CheckSetting.srv"
   DEPENDENCIES geometry_msgs action_msgs
 )
