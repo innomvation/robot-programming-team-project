@@ -3,6 +3,8 @@ package kr.innomvation.limoremote
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -55,11 +57,12 @@ import kotlin.math.sin
 
 /**
  * 위에서 본 지도 (출발 자리 home 기준 odom 좌표, 위쪽 = +x 앞, 왼쪽 = +y). LIMO·지나온 길·라이다 점·식기함/식탁·갈 곳을 그린다.
- * 보이는 범위는 LIMO·물체·지나온 길이 다 들어가게 저절로 맞춘다 (최소 3 m).
+ * LIMO 가 늘 한가운데. 보이는 범위는 물체·지나온 길이 다 들어가게 저절로 맞춘다 (최소 3 m).
  */
 private val GOAL = Color(0xFFB98CFF)   // 지금 가는 곳 (점선 끝). 식기함 색과 헷갈리지 않게 따로
 private val PLAN = Color(0xFF3DDC97)   // 이동 경로 /plan (RViz Path 처럼 초록)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, scene: Scene, live: Boolean,
             assign: String = "", canAssign: Boolean = false, onAssign: (String, Int) -> Unit = { _, _ -> },
@@ -117,8 +120,9 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 plan.forEach { add(it.x, it.y) }
                 val pad = 0.5
                 var minX = xs.min() - pad; var maxX = xs.max() + pad; var minY = ys.min() - pad; var maxY = ys.max() + pad
-                val spanX = max(maxX - minX, 3.0); val spanY = max(maxY - minY, 3.0)
-                val cx = (minX + maxX) / 2; val cy = (minY + maxY) / 2
+                // LIMO 가 있으면 LIMO 를 한가운데에 두고, 물체·경로가 다 들어가게 양쪽을 같은 폭으로 넓힘 (리드 11/19)
+                val cx = pose?.x ?: ((minX + maxX) / 2); val cy = pose?.y ?: ((minY + maxY) / 2)
+                val spanX = max(2 * max(maxX - cx, cx - minX), 3.0); val spanY = max(2 * max(maxY - cy, cy - minY), 3.0)
                 // 화면 세로 = 세계 x, 가로 = 세계 y
                 val scale = min(size.height / spanX, size.width / spanY).toFloat()
                 view.set(cx, cy, scale, size.width, size.height)
@@ -267,7 +271,8 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 Text("LIMO 자세(/odometry/filtered)가 아직 안 옵니다", Modifier.align(Alignment.Center).padding(16.dp),
                     color = cs.onSurfaceVariant, fontSize = 13.sp)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 항목이 많아 좁은 폰에서 넘치면 다음 줄로 (글자가 세로로 깨지지 않게)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Legend(Palette.Running, "LIMO"); Legend(Palette.Accent, "식기함"); Legend(Palette.Ok, "식탁")
             Legend(GOAL, "목적지"); Legend(PLAN, "경로"); Legend(scanC, "라이다")
         }
