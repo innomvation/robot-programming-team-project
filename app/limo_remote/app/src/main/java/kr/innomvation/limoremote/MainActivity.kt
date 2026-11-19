@@ -115,6 +115,13 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val mapToOdom by vm.mapToOdom.collectAsState()
     val locMarks by vm.locMarks.collectAsState()
     val goal by vm.goal.collectAsState()
+    val objects by vm.objects.collectAsState()
+    val photo by vm.photo.collectAsState()
+    val fetch by vm.fetch.collectAsState()
+    val fetchCard: @Composable () -> Unit = {
+        FetchCard(objects, photo, fetch, connected, scene.objects.filter { it.kind == "table" }.mapNotNull { it.number }.distinct().sorted(),
+            onScan = vm::requestScan, onFetch = vm::requestFetch)
+    }
     val map: @Composable () -> Unit = {
         // 자세·지나온 길은 odom 기준 → 실행기 지도(home 기준)에 맞춰 바꿔 그림
         MapCard(pose?.let(frame::apply), trail.map(frame::apply), scene, live = connected && nowMs - poseAt < 2000,
@@ -136,13 +143,14 @@ fun RemoteScreen(vm: RemoteViewModel) {
                         StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
                         OrderCard(connected, scene.objects.filter { it.kind == "table" }) { t, p -> vm.sendOrder(t, p) }
                     }
-                    Pane(Modifier.weight(1f)) { map(); SayCard(say) }
+                    Pane(Modifier.weight(1f)) { map(); fetchCard(); SayCard(say) }
                 }
             } else {
                 Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
                     map()
                     OrderCard(connected, scene.objects.filter { it.kind == "table" }) { t, p -> vm.sendOrder(t, p) }
+                    fetchCard()
                     SayCard(say)
                 }
             }

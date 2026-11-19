@@ -45,6 +45,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val locMarks: StateFlow<List<Mark>> = _locMarks
     private val _goal = MutableStateFlow<Pose2?>(null)   // 앱이 보낸 목표 (map 기준). 닿거나 취소하면 지움
     val goal: StateFlow<Pose2?> = _goal
+    private val _objects = MutableStateFlow(ArmObjects())          // 식기함 물체 목록
+    val objects: StateFlow<ArmObjects> = _objects
+    private val _photo = MutableStateFlow<Pair<String, ByteArray>?>(null)   // (사진 이름, jpeg)
+    val photo: StateFlow<Pair<String, ByteArray>?> = _photo
+    private val _fetch = MutableStateFlow<FetchStatus?>(null)      // 이 앱이 보낸 요청의 마지막 상태
+    val fetch: StateFlow<FetchStatus?> = _fetch
+    private var myReq = ""
     private val _armMarks = MutableStateFlow<List<Mark>>(emptyList())   // 식기 도형 (팔 세션)
     val armMarks: StateFlow<List<Mark>> = _armMarks
 
@@ -63,6 +70,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         bridge.advertise(Topics.STOP, Topics.EMPTY)
         bridge.advertise(Topics.ASSIGN, Topics.STRING)
         bridge.advertise(Topics.GOAL_POSE, Topics.POSE_STAMPED)
+        bridge.advertise(Topics.FETCH, Topics.STRING)
         bridge.advertise(Topics.INITIAL_POSE, Topics.POSE_COV_STAMPED)
         bridge.subscribe(Topics.STATUS, Topics.STRING) { m ->
             val st = DemoStatus.parse(m.optString("data"))
@@ -99,6 +107,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
         // RViz 와 같은 그림: 표시용 도형(실행기 2 Hz)·이동 경로. 둘 다 0.5 초에 한 번만 받는다
         bridge.subscribe(Topics.MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _marks.value = RosMsg.markers(m) }
+        bridge.subscribe(Topics.ARM_OBJECTS, Topics.STRING, throttleMs = 500) { m -> ArmObjects.parse(m.optString("data"))?.let { _objects.value = it } }
+        bridge.subscribe(Topics.SCAN_PHOTO, Topics.COMPRESSED, throttleMs = 1000) { m -> Photo.bytes(m)?.let { _photo.value = it } }
+        bridge.subscribe(Topics.FETCH_STATUS, Topics.STRING) { m ->
+            val st = FetchStatus.parse(m.optString("data")) ?: return@subscribe
+            // 내 요청 상태만 (다시 붙은 뒤 myReq 가 비어 있으면 일하는 중인 것은 보여 줌)
+            if (st.req == myReq || (myReq.isEmpty() && st.busy)) _fetch.value = st
+        }
         bridge.subscribe(Topics.FURNITURE_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _locMarks.value = RosMsg.markers(m) }
         bridge.subscribe(Topics.ARM_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _armMarks.value = RosMsg.markers(m) }
         bridge.subscribe(Topics.MAP_TO_ODOM, Topics.POSE_STAMPED, throttleMs = 200) { m ->
@@ -118,6 +133,22 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val ok = bridge.publish(Topics.ORDER, JSONObject().put("data", text))
         if (ok) _trail.value = emptyList()      // 새 주문부터 지나온 길을 새로 그림
         _notice.value = if (ok) "${now()} 주문 보냄: $text" else "주문 못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    private fun newReq() = "app-" + java.util.UUID.randomUUID().toString().take(8)
+
+    /** 새로 찍기: 실행기가 팔에 넘겨 식기함을 한 장 찍음 (약 15 s). 목록·사진이 새로 바뀜 */
+    fun requestScan() = sendFetch(FetchStatus.scanReq(newReq()), "새로 찍기", "scan", "", null)
+
+    /** 배달: 그 물체를 집어 그 테이블에 놓음 (실행기: 팔 get → 주행 → 놓기) */
+    fun requestFetch(obj: ArmObject, table: Int) =
+        sendFetch(FetchStatus.fetchReq(newReq(), obj.id, table), "${obj.name}(${obj.id}) → ${table}번 테이블", "fetch", obj.id, table)
+
+    private fun sendFetch(o: JSONObject, what: String, cmd: String, obj: String, table: Int?) {
+        val req = o.getString("req")
+        val ok = bridge.publish(Topics.FETCH, JSONObject().put("data", o.toString()))
+        if (ok) { myReq = req; _fetch.value = FetchStatus(req, cmd, "sent", "", "", obj, table) }
+        _notice.value = if (ok) "${now()} 보냄: $what" else "못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 
     /** 지도에서 고른 목표(앱 지도 = home 기준)를 map 으로 바꿔 /goal_pose 로 보냄 */

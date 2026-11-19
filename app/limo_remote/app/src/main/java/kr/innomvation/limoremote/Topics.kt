@@ -18,6 +18,11 @@ object Topics {
     const val FURNITURE_MARKERS = "/ts/localizer/furniture_markers"   // MarkerArray  위치 추정 노드가 아는 가구 (실행기 꺼져도 1 Hz)
     const val GOAL_POSE = "/goal_pose"          // geometry_msgs/PoseStamped (frame map)  Nav2 목표 (RViz 2D Goal Pose 와 같음)
     const val INITIAL_POSE = "/initialpose"     // geometry_msgs/PoseWithCovarianceStamped (frame map)  위치 맞추기 (RViz 2D Pose Estimate)
+    const val ARM_OBJECTS = "/ts/arm/objects"       // String JSON  팔이 식기함 사진에서 본 물체 (Fetch.kt)
+    const val SCAN_PHOTO = "/ts/arm/scan_photo"     // CompressedImage  마지막 식기함 사진 (latched, 1 s 에 한 번만 받음)
+    const val FETCH = "/ts/fetch"                   // String JSON  새로 찍기·배달 요청 (앱 → 실행기)
+    const val FETCH_STATUS = "/ts/fetch/status"     // String JSON  요청 진행 (실행기 → 앱)
+    const val COMPRESSED = "sensor_msgs/CompressedImage"
     const val MAP_TO_ODOM = "/ts/localizer/map_to_odom"   // geometry_msgs/PoseStamped (frame map) = TF map→odom, 2 Hz. map 틀 경로를 odom 으로
     const val PLAN = "/plan"                    // nav_msgs/Path  RViz 와 같은 이동 경로
 

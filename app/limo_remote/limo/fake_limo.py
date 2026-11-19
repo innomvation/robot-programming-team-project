@@ -21,7 +21,7 @@ import rclpy.executors
 from nav_msgs.msg import Odometry, Path
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from rclpy.node import Node
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import LaserScan, CompressedImage
 from std_msgs.msg import Empty, String
 
 if os.environ.get('ROS_AUTOMATIC_DISCOVERY_RANGE') != 'LOCALHOST' or os.environ.get('ROS_DOMAIN_ID', '0') == '0':
@@ -52,6 +52,19 @@ TABLE_SPOTS = {'tA': (2.9, -0.5, 0.0), 'tB': (2.9, 1.15, 0.0), 'tAB': (2.9, 0.12
 ITEMS = ['plate', 'cup', 'spoon', 'chopsticks']
 PLAN = [(it, st) for it in ITEMS for st in ['holder', 'pick', 'table', 'place']] + [('', 'home')]
 SPEED, TURN = 0.35, 1.2               # m/s, rad/s
+# 물체 골라 배달 (/ts/fetch): 11/19 21:10 실물 scan (팔 세션 ~/limo_logs/scan_1119) 을 그대로 흉내 냄. 좌표는 예시
+PHOTO_FILE = os.environ.get('FAKE_PHOTO', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_scan_overview.jpg'))
+ARM_OBJECTS = [
+    {'id': 'paper_cup#1', 'kind': 'paper_cup', 'name': '종이컵', 'conf': 0.75, 'box_px': [98, 208, 239, 362],
+     'reach': {'ok': True, 'along_x_m': 0.0}, 'xyz': [1.55, 1.30, 0.09]},
+    {'id': 'paper_cup#4', 'kind': 'paper_cup', 'name': '종이컵', 'conf': 0.63, 'box_px': [489, 2, 599, 136],
+     'reach': {'ok': False, 'along_x_m': 0.48}, 'xyz': [1.85, 1.20, 0.09]},
+    {'id': 'plate#1', 'kind': 'plate', 'name': '접시', 'conf': 0.86, 'box_px': [327, 172, 530, 358],
+     'reach': {'ok': True, 'along_x_m': 0.0}, 'xyz': [1.70, 1.35, 0.02]},
+    {'id': 'plate#2', 'kind': 'plate', 'name': '접시', 'conf': 0.70, 'box_px': [279, 18, 448, 156],
+     'reach': {'ok': True, 'along_x_m': 0.0}, 'xyz': [1.72, 1.45, 0.02]},
+]
+FETCH_STAGES = [('to_holder', 2.0), ('pick', 2.5), ('to_table', 2.0), ('place', 2.0)]
 
 
 def rect_segments(o):
@@ -98,6 +111,19 @@ class FakeLimo(Node):
         self.p_plan = self.create_publisher(Path, '/plan', 10)
         self.p_m2o = self.create_publisher(PoseStamped, '/ts/localizer/map_to_odom', 10)
         self.nav = None                             # Nav2 목표 (map = home 기준 x, y, yaw)
+        # 물체 골라 배달
+        from rclpy.qos import QoSProfile, DurabilityPolicy
+        self.p_objs = self.create_publisher(String, '/ts/arm/objects', 10)
+        self.p_photo = self.create_publisher(CompressedImage, '/ts/arm/scan_photo', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.p_fetch = self.create_publisher(String, '/ts/fetch/status', 10)
+        self.create_subscription(String, '/ts/fetch', self.on_fetch, 10)
+        self.photo_name, self.scanned = '', False   # 처음엔 사진 없음 ('새로 찍기' 뒤에 생김). FAKE_SCANNED=1 이면 처음부터
+        self.objs = [dict(o, state='seen', where='holder') for o in ARM_OBJECTS]
+        self.job, self.job_t, self.job_tail = None, 0.0, 0.0
+        if os.environ.get('FAKE_SCANNED') == '1':
+            self.publish_photo()
+        self.create_timer(0.5, self.tick_objects)
+        self.create_timer(0.1, self.tick_fetch)
         self.create_timer(0.5, self.tick_nav_topics)
         self.assign = os.environ.get('FAKE_ASSIGN', 'default')
         if self.assign == 'fixed':          # 미리 정해진 지도 (리드 확정 기본): tA=1번, tB=2번, 안내 띠 없음
@@ -171,6 +197,106 @@ class FakeLimo(Node):
     def table_id(self, n):
         return next((o['id'] for o in OBJECTS if o['kind'] == 'table' and o['number'] == n), None)
 
+    def publish_photo(self):
+        import time
+        self.photo_name, self.scanned = 'scan_%s_overview.jpg' % time.strftime('%H%M%S'), True
+        im = CompressedImage()
+        im.header.stamp, im.header.frame_id = self.get_clock().now().to_msg(), self.photo_name
+        im.format = 'jpeg'
+        with open(PHOTO_FILE, 'rb') as f:
+            im.data = f.read()
+        self.p_photo.publish(im)
+
+    def tick_objects(self):
+        import time
+        if not self.scanned:
+            return
+        objs = [dict(o, photo=self.photo_name, age_s=1.0) for o in self.objs]
+        self.p_objs.publish(String(data=json.dumps({'t': time.time(), 'frame': 'odom', 'photo': self.photo_name, 'objects': objs}, ensure_ascii=False)))
+
+    def fetch_status(self, state, stage='', reason=''):
+        j = self.job
+        d = {'req': j['req'], 'cmd': j['cmd'], 'state': state, 'stage': stage, 'reason': reason}
+        if j['cmd'] == 'fetch':
+            d.update(object=j.get('object', ''), table=j.get('table'))
+        j['last'] = d
+        self.p_fetch.publish(String(data=json.dumps(d, ensure_ascii=False)))
+
+    def on_fetch(self, m):
+        try:
+            r = json.loads(m.data)
+        except ValueError:
+            return
+        r.setdefault('cmd', 'fetch')
+        self.get_logger().info('fetch %s' % json.dumps(r, ensure_ascii=False))
+        busy = self.job is not None and self.job.get('last', {}).get('state') in ('accepted', 'running')
+        prev, self.job = self.job, dict(r)
+        reason = ''
+        if busy or self.state == 'running' or self.nav:
+            reason = '다른 일을 하는 중'
+        elif r['cmd'] == 'fetch':
+            o = next((o for o in self.objs if o['id'] == r.get('object') and o['state'] == 'seen' and o['where'] == 'holder'), None)
+            if o is None:
+                reason = '그 물체가 식기함에 없음'
+            elif not o['reach']['ok']:
+                reason = '팔이 안 닿음 (옆으로 %.2f m)' % o['reach']['along_x_m']
+            elif o['kind'] == 'plate':
+                reason = '접시는 쥐기 자세를 아직 안 가르침'
+            elif not any(t.get('number') == r.get('table') for t in OBJECTS if t['kind'] == 'table'):
+                reason = '%s번 테이블이 없음' % r.get('table')
+        elif r['cmd'] != 'scan':
+            reason = '모르는 cmd'
+        if reason:
+            self.fetch_status('rejected', reason=reason)
+            self.job_tail = 10.0
+            if busy:
+                self.job = prev                        # 하던 일은 계속
+            return
+        self.fetch_status('accepted')
+        self.job['stages'] = [('scan', 3.0)] if r['cmd'] == 'scan' else list(FETCH_STAGES)
+        self.job_t, self.job_tail = 0.0, 0.0
+
+    def tick_fetch(self):
+        j = self.job
+        if j is None:
+            return
+        last = j.get('last', {}).get('state')
+        if last in ('done', 'failed', 'rejected'):     # 끝난 뒤 10 s 동안 1 Hz 로 마지막 상태
+            self.job_tail -= 0.1
+            if self.job_tail <= 0:
+                self.job = None
+            elif abs(self.job_tail - round(self.job_tail)) < 0.05:
+                self.p_fetch.publish(String(data=json.dumps(j['last'], ensure_ascii=False)))
+            return
+        if getattr(self, 'fetch_abort', False):        # 비상 정지 = 배달도 멈춤
+            self.fetch_abort = False
+            self.fetch_status('failed', j['stages'][0][0] if j.get('stages') else '', '비상 정지')
+            self.job_tail = 10.0
+            return
+        st, dur = j['stages'][0]
+        prev_t = self.job_t
+        self.job_t += 0.1
+        if int(prev_t) != int(self.job_t) or prev_t == 0.0:
+            self.fetch_status('running', st)            # 일하는 동안 1 Hz
+        if self.job_t >= dur:
+            if st == 'scan':
+                self.publish_photo()
+            if st == 'pick':
+                for o in self.objs:
+                    if o['id'] == j['object']:
+                        o.update(state='held', where='gripper')
+            if st == 'place':
+                for o in self.objs:
+                    if o['id'] == j['object']:
+                        o.update(state='placed', where='table%s' % j['table'])
+            j['stages'].pop(0)
+            self.job_t = 0.0
+            if not j['stages']:
+                self.fetch_status('done')
+                nm = next((o['name'] for o in self.objs if o['id'] == j.get('object')), '물체')
+                self.speak('%s을 %s번 테이블에 놓았습니다' % (nm, j['table']) if j['cmd'] == 'fetch' else '식기함을 찍었습니다')
+                self.job_tail = 10.0
+
     def on_goal(self, m):
         q = m.pose.orientation
         self.nav = (m.pose.position.x, m.pose.position.y, 2 * math.atan2(q.z, q.w))
@@ -205,6 +331,8 @@ class FakeLimo(Node):
 
     def on_stop(self, _):
         self.nav = None                             # 정지는 Nav2 목표도 취소 (LIMO ts_nav_bridge 와 같게)
+        if self.job is not None and self.job.get('last', {}).get('state') in ('accepted', 'running'):
+            self.fetch_abort = True
         self.stops = getattr(self, 'stops', 0) + 1
         self.get_logger().info('stop received %d' % self.stops)     # 연결 시험이 몇 번 닿았는지 센다
         if self.state != 'stopped':
