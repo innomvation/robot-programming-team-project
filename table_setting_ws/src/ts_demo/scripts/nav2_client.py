@@ -373,8 +373,11 @@ class Nav2Link:
                     raise dr.Abort('막힘이 안 풀림: Nav2 이동이 %.0f s 안에 안 끝남' % timeout)
                 p_ = rn.pose()
                 d_ = math.hypot(g3[0] - p_[0], g3[1] - p_[1])
-                if d_ < prog['d'] - 0.05 or abs(dr.la.wrap(p_[2] - prog['yaw'])) > math.radians(10):
-                    prog = {'t': T.time(), 'd': d_, 'yaw': p_[2]}
+                # 진행 = 목표까지 거리가 5 cm 넘게 줄어든 것만 (11/19 20:27 goto: Nav2 회복 동작의 제자리 회전을 '방향 10°' 로 진행으로 쳐서
+                # 180 s 를 다 씀). 목표 0.25 m 안 (마지막 방향 맞추기) 에서만 방향 10° 변화도 진행
+                turn_prog = d_ < 0.25 and abs(dr.la.wrap(p_[2] - prog['yaw'])) > math.radians(10)
+                if d_ < prog['d'] - 0.05 or turn_prog:
+                    prog = {'t': T.time(), 'd': min(d_, prog['d']), 'yaw': p_[2]}
                 elif T.time() - prog['t'] > float(self.n.get('no_progress_s', 30.0)):
                     raise dr.Abort('막힘이 안 풀림: Nav2 가 %.0f s 동안 진행 없음 (목표까지 %.2f m, 제자리걸음)' % (
                         T.time() - prog['t'], d_))

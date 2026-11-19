@@ -55,7 +55,7 @@ overlap: {enabled: true}       # 동작 겹치기 (팔 feature/arm-daemon d5b2d3
 nav:                           # 가는 길·장애물 피하기 (11/19 리드: 직접 짠 길 고르기 대신 Nav2). 목표 자세·주차는 그대로 실행기
   backend: legacy              # legacy = 예전 지역 지도 길 고르기 (geo_drive) | nav2 = Nav2 NavigateToPose (nav2/nav2_demo.launch.py 를 먼저 띄움)
   timeout_s: 180               # Nav2 이동 하나 제한 (넘으면 취소 -> 막힘)
-  no_progress_s: 30            # 11/19: 이 시간 동안 목표까지 5 cm 도, 방향 10° 도 진행 없으면 취소 -> 막힘 (19:47 실물 2 분 제자리걸음)
+  no_progress_s: 30            # 11/19: 이 시간 동안 목표까지 거리가 5 cm 넘게 안 줄면 취소 -> 막힘 (목표 0.25 m 안에서는 방향 10° 도 진행)
   server_wait_s: 30            # Nav2 가 아직 활성화 중이면 이 안에서 다시 (LIMO 는 Nav2 를 실행기보다 먼저 띄움)
   depth_step: 8                # 깊이 영상 8 칸마다 점 하나 (640x480 -> 최대 4800 점, 5 Hz)
   depth_max_m: 2.5
