@@ -3338,8 +3338,9 @@ class Runner:
             if nums:
                 ent['number'], ent['fixed_number'] = nums[0], True
                 ent['absorbed'] = nums[1:]
-                low = min(inner, key=lambda kv: kv[1].get('number') or 99)[1]
-                ent['low_half'] = [round(float(x), 4) for x in low['center']]        # 작은 번호 식탁 쪽 (자리를 이쪽 반에)
+                if inner:                    # 안에 등록 식탁이 없으면 (이동 중 처음 본 붙은 판 등) 작은 번호 쪽을 모름 -> low_half 없이 (11/19 20:27 goto 크래시)
+                    low = min(inner, key=lambda kv: kv[1].get('number') or 99)[1]
+                    ent['low_half'] = [round(float(x), 4) for x in low['center']]    # 작은 번호 식탁 쪽 (자리를 이쪽 반에)
             self.log('  식탁 두 개가 붙어 하나로 보임 -> 합쳐진 식탁 %.2f x %.2f (번호 %s, 없어진 번호 %s)' % (
                 ent['dims'][0], ent['dims'][1], ent.get('number'), ent.get('absorbed')))
             self.event('merged_table', center=ent['center'], dims=ent['dims'], number=ent.get('number'), absorbed=ent.get('absorbed'))
@@ -5674,6 +5675,9 @@ class Runner:
                         self.geo_look(n=3, quiet=True)
                     except Abort:
                         pass
+                    except Exception as e_:  # noqa: BLE001  (가구 판별·등록 오류로 목표 대기가 죽지 않게)
+                        self.log('  !! 가구 확인 중 오류 (무시하고 계속): %r' % e_)
+                        self.event('goto_error', where='look', err=repr(e_))
                     t_look = time.time()
                 time.sleep(0.1)
                 continue
@@ -5688,6 +5692,10 @@ class Runner:
                 self.geo_drive(goal, final_yaw=True)
                 self.log('  목표 도착')
                 self.event('goto_done', ok=True)
+            except (ValueError, KeyError, IndexError, TypeError, ZeroDivisionError) as e:
+                self.halt()                                  # 이동 중 판별·등록 코드 오류: 멈추고 다음 목표를 기다림 (루프는 살림)
+                self.log('  !! 이동 중 오류 (정지, 다음 목표 기다림): %r' % e)
+                self.event('goto_error', where='drive', err=repr(e))
             except Abort as e:
                 self.halt()
                 if '새 목표' in str(e):
