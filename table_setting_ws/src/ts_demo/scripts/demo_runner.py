@@ -346,18 +346,55 @@ def shift_entry(ent, dx):
     return out
 
 
-def depth_obstacle(z, K, cfg, step=4):
-    """본체 깊이로 진행 방향 장애물. 반환 이유 문자열 또는 None.
-    (a) 통로(|y| < corridor) 안, 앞면에서 depth_obstacle_m 안, 바닥 위 2~40 cm 점이 많으면 막힘.
-    (b) 검은 판은 깊이가 아예 안 나온다 (11/18 실측: 판 앞면·윗면 유효 0 %). 그래서 지평선 근처(카메라 높이 = 판 높이) 가운데 칸이
-        대부분 비어 있으면 '검은 물체 또는 너무 가까움' 으로 보고 멈춘다. 바닥은 지평선 아래라 이 칸에 안 들어온다."""
+def depth_holes(z, K, cfg, near_pts=None):
+    """지평선 근처 가운데 칸의 빈칸(깊이 0) 가운데 '가까운 검은 물체' 로 설명해야 하는 비율과 설명.
+    빈칸이 생기는 까닭은 둘: (1) 검은 면 (11/18: 판 앞면·윗면 유효 0 %), (2) 밝은 바닥을 비스듬히 볼 때 반사가 안 옴
+    (11/19 실물 출발 자리: 0.8~2 m 콘크리트 바닥 줄 82 % 가 0, 라이다 앞은 비어 있었음).
+    바닥 기하로 (2) 를 가린다: 같은 열에서 빈칸 아래(가까운 쪽)로 처음 나오는 유효 점의 거리가 X 이면, 바닥에 선 물체가 그 빈칸에
+    있으려면 X 보다 멀어야 한다 (더 가까우면 그 아래 줄의 빛을 가렸을 것). 그래서 X 가 검사 거리(앞면 + depth_obstacle_m)보다
+    멀면 그 빈칸은 지금 막을 물체가 아니다 (바닥 반사이거나 먼 물체). 아래에 유효 점이 없으면(너무 가까움) 설명 안 됨.
+    바닥에 닿지 않는 검은 판(종이컵 다리 위 상판, 카메라 높이 근처)은 이 논리로 못 가리므로, 라이다·가구 모델 점이 통로 안
+    검사 거리 안에 있으면 예전처럼 모든 빈칸을 센다 (빈칸 + 가까운 점 = 검은 물체). 반환 (비율, 설명 문자열)."""
     fx, cx, fy, cy = K[0], K[2], K[4], K[5]
     c = cfg
-    r0, r1 = int(cy - c['depth_hole_rows'][0]), int(cy + c['depth_hole_rows'][1])
-    c0, c1 = int(cx - c['depth_hole_cols']), int(cx + c['depth_hole_cols'])
-    win = z[max(0, r0):r1, max(0, c0):c1]
-    if win.size and (win == 0).mean() > c['depth_hole_frac']:
-        return '깊이 카메라 앞 가운데가 %.0f%% 비어 있음 (검은 물체 또는 너무 가까움)' % (100 * (win == 0).mean())
+    H = z.shape[0]
+    r0, r1 = max(0, int(cy - c['depth_hole_rows'][0])), int(cy + c['depth_hole_rows'][1])
+    c0, c1 = max(0, int(cx - c['depth_hole_cols'])), int(cx + c['depth_hole_cols'])
+    win = z[r0:r1, c0:c1]
+    if not win.size:
+        return 0.0, ''
+    hole = win == 0
+    near_x = float(c['body_front_m']) + float(c['depth_obstacle_m'])
+    if near_pts is not None and len(near_pts):
+        P = np.asarray(near_pts, float).reshape(-1, 2)
+        half = float(c['corridor_half_m']) + 0.03      # 통로 안, 검사 거리 안의 점만 (그보다 먼 의자·사람은 아직 막을 물체가 아님)
+        m = (P[:, 0] > c['body_front_m'] - 0.02) & (P[:, 0] < near_x) & (np.abs(P[:, 1]) < half)
+        if m.sum() >= 2:
+            return float(hole.mean()), '라이다·가구 점이 앞 %.2f m 에 있음' % (float(P[m][:, 0].min()) - c['body_front_m'])
+    sub = z[r0:, c0:c1]
+    val = sub > 0
+    val2 = val.copy()
+    val2[:-1] &= val[1:]                            # 두 줄 이어서 유효한 점만 (튀는 점 하나는 안 믿음)
+    rows = np.arange(sub.shape[0])[:, None]
+    idx = np.where(val2, rows, H)
+    nxt = np.minimum.accumulate(idx[::-1], axis=0)[::-1]   # 각 칸에서 아래쪽(같은 열)으로 처음 나오는 유효 줄
+    has = nxt < sub.shape[0]
+    zb = np.take_along_axis(sub, np.where(has, nxt, 0), axis=0).astype(np.float64) / 1000.0
+    far = has & (float(c['cam_xyz'][0]) + zb > near_x)
+    unexpl = hole & ~far[:win.shape[0]]
+    return float(unexpl.mean()), '아래 바닥으로 설명 안 되는 빈칸 (바닥 반사 %.0f%% 는 뺌)' % (100 * float((hole & far[:win.shape[0]]).mean()))
+
+
+def depth_obstacle(z, K, cfg, step=4, near_pts=None):
+    """본체 깊이로 진행 방향 장애물. 반환 이유 문자열 또는 None.
+    (a) 통로(|y| < corridor) 안, 앞면에서 depth_obstacle_m 안, 바닥 위 2~40 cm 점이 많으면 막힘.
+    (b) 검은 판은 깊이가 아예 안 나온다. 지평선 근처 가운데 칸의 빈칸 중 바닥 기하로 설명 안 되는 것이 depth_hole_frac 넘게
+        많으면 '검은 물체 또는 너무 가까움' 으로 보고 멈춘다 (depth_holes). near_pts = 라이다·가구 모델 점 (base_link xy)."""
+    fx, cx, fy, cy = K[0], K[2], K[4], K[5]
+    c = cfg
+    frac, why = depth_holes(z, K, cfg, near_pts)
+    if frac > c['depth_hole_frac']:
+        return '깊이 카메라 앞 가운데가 %.0f%% 비어 있음 (검은 물체 또는 너무 가까움: %s)' % (100 * frac, why)
     zz = z[::step, ::step].astype(np.float64) / 1000.0
     v, u = np.mgrid[0:z.shape[0]:step, 0:z.shape[1]:step]
     ok = zz > 0.1
@@ -1234,7 +1271,7 @@ class Runner:
             f = self.io.depth_frame()
             if f is None:
                 return '깊이 카메라가 안 옴 (빠른 주행에는 라이다 + 깊이 둘 다 필요)'
-            why = depth_obstacle(f[0], f[1], c)
+            why = depth_obstacle(f[0], f[1], c, near_pts=pts)
             if why:
                 return why
         if abs(v) > 1e-4:

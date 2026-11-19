@@ -419,6 +419,88 @@ def ray_scan(W, pose, origin=(0.103, 0.0), fov=FOV, inc=INC, rmax=8.0, noise=0.0
     return list(r)
 
 
+FAKE_K = [489.76, 0, 324.6, 0, 489.76, 210.8, 0, 0, 1]   # 실물 본체 카메라 camera_info (11/17 snap depth_info.json)
+CAM_H = 0.189                   # 카메라 높이 (바닥 위). 실물 깊이 바닥 맞춤 (11/17 snap 2장 + 11/19 출발 자리, 0.42~0.82 m):
+CAM_PITCH_DEG = 3.0             #   기울기 없음으로 계산한 바닥 높이 = -0.129 + 0.053 Z -> 아래로 3.0°, 높이 0.189. 실행기는 기울기 없음 가정
+                                #   (floor_z -0.105 는 0.4~0.6 m 에서 이 둘이 상쇄된 값이라 가까운 검사에서는 맞음)
+TOP_H = 0.162                   # 식기함·식탁 윗면 높이
+
+
+def furn_boxes(W):
+    """깊이 그리기용 가구 상자 [(가운데, 방향, 치수, 아래 높이, 위 높이, 검은가)]. W['style'] 이 'noskirt' 인 식기함은
+    검은 상판(12~16.2 cm)만 상자이고 다리는 W['legs'] 의 종이컵 (11/19 실물: 스커트 없음)."""
+    out = []
+    for key, dims in (('holder', HOLDER_TRUE), ('table', TABLE_TRUE), ('table2', TABLE_TRUE)):
+        if key not in W:
+            continue
+        c, y = W[key]
+        lo = 0.12 if (key == 'holder' and W.get('style') == 'noskirt') else 0.0
+        out.append((np.asarray(c, float), float(y), dims, lo, TOP_H, True))
+    return out
+
+
+def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG):
+    """본체 깊이 한 장 (mm uint16 480x640, 실물 K). 바닥·가구 상자·다리(원기둥)를 광선으로 그린다.
+    검은 면 = 0 (11/18 실측). 바닥: 0.42 m 안은 0 (실물 아래 줄 80 줄은 늘 0), floor='bright' 면 0.8~2.6 m 바닥의 85 % 가 0
+    (11/19 실물 출발 자리: 밝은 콘크리트 바닥을 비스듬히 보면 반사가 안 옴). step 칸마다 그리고 늘림 (빠르게)."""
+    fx, cx, fy, cy = FAKE_K[0], FAKE_K[2], FAKE_K[4], FAKE_K[5]
+    vv, uu = np.mgrid[0:480:step, 0:640:step].astype(np.float64)
+    vv += (step - 1) / 2.0
+    uu += (step - 1) / 2.0
+    fwd, left, up = np.ones_like(uu), -(uu - cx) / fx, -(vv - cy) / fy
+    th = math.radians(CAM_PITCH_DEG)
+    fwd, up = fwd * math.cos(th) + up * math.sin(th), up * math.cos(th) - math.sin(th)   # 아래로 기울임 (광학 z 성분 1 = 깊이)
+    ca, sa = math.cos(pose[2]), math.sin(pose[2])
+    o = dr.compose(pose, (0.23, 0.02, 0.0))
+    dx, dy = fwd * ca - left * sa, fwd * sa + left * ca
+    Z = np.full(uu.shape, np.inf)
+    black = np.zeros(uu.shape, bool)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        tf = np.where(up < -1e-9, -CAM_H / up, np.inf)
+    Z = np.minimum(Z, tf)
+    isfloor = np.isfinite(tf)
+    for c, y, dims, lo, hi, blk in furn_boxes(W):
+        cu, su = math.cos(y), math.sin(y)
+        px, py = (o[0] - c[0]) * cu + (o[1] - c[1]) * su, -(o[0] - c[0]) * su + (o[1] - c[1]) * cu
+        qx, qy = dx * cu + dy * su, -dx * su + dy * cu
+        with np.errstate(divide='ignore', invalid='ignore'):
+            t1x, t2x = (-dims[0] / 2 - px) / qx, (dims[0] / 2 - px) / qx
+            t1y, t2y = (-dims[1] / 2 - py) / qy, (dims[1] / 2 - py) / qy
+        tin = np.maximum(np.minimum(t1x, t2x), np.minimum(t1y, t2y))
+        tout = np.minimum(np.maximum(t1x, t2x), np.maximum(t1y, t2y))
+        ok = (tout > np.maximum(tin, 0.0))
+        tin = np.maximum(tin, 0.0)
+        h_in = CAM_H + up * tin
+        with np.errstate(divide='ignore', invalid='ignore'):
+            t_top = np.where(up < 0, (hi - CAM_H) / up, np.inf)     # 위에서 윗면으로 내려옴
+        hit = np.where(ok & (h_in >= lo) & (h_in <= hi), tin,
+                       np.where(ok & (h_in > hi) & (t_top >= tin) & (t_top <= tout), t_top, np.inf))
+        closer = hit < Z
+        Z = np.where(closer, hit, Z)
+        black = np.where(closer, blk, black)
+        isfloor &= ~closer
+    for L, rad, hgt in [(L, r, 0.45) for L, r in W.get('legs', [])] + [(L, r, 0.9) for L, r in people_legs(W, t, pose)]:
+        oc = np.array([o[0] - L[0], o[1] - L[1]])
+        a2 = dx * dx + dy * dy
+        b = dx * oc[0] + dy * oc[1]
+        cc = oc @ oc - rad ** 2
+        disc = b * b - a2 * cc
+        with np.errstate(invalid='ignore'):
+            tc = (-b - np.sqrt(np.where(disc > 0, disc, 0))) / a2
+        hc = CAM_H + up * tc
+        hit = np.where((disc > 0) & (tc > 0) & (hc >= 0) & (hc <= hgt), tc, np.inf)
+        closer = hit < Z
+        Z = np.where(closer, hit, Z)
+        black &= ~closer
+        isfloor &= ~closer
+    zero = black | ~np.isfinite(Z) | (Z > 4.0)
+    zero |= isfloor & (Z < 0.42)
+    if floor == 'bright':
+        zero |= isfloor & (Z > 0.8) & (Z < 2.6) & (rng.uniform(size=Z.shape) < 0.85)
+    out = np.where(zero, 0, np.clip(Z * 1000.0 + rng.normal(0, 3, Z.shape), 1, 65535)).astype(np.uint16)
+    return np.repeat(np.repeat(out, step, axis=0), step, axis=1)
+
+
 class Scan:
     def __init__(self, ranges):
         self.ranges = ranges
@@ -649,8 +731,13 @@ class FakeIO:
     def judge(self, det):
         self.J.judge(self.W, self.last_scan_pose, det, getattr(self, 'last_scan_t', None))
 
-    def depth_frame(self):     # 장애물 없는 먼 벽 (깊이 장애물 판단 자체는 실물 사진으로 따로 시험)
-        return np.full((480, 640), 3000, np.uint16), [489.76, 0, 324.6, 0, 489.76, 210.8, 0, 0, 1]
+    def depth_frame(self):
+        # FAKE_DEPTH 없으면 장애물 없는 먼 벽 (예전 회귀 시험과 같음). normal / bright 면 바닥·가구·다리를 그린다
+        # (bright = 0.8~2.6 m 밝은 바닥 깊이 0, 11/19 실물). 장면별 판단 시험은 test_demo_fake.py depth
+        mode = os.environ.get('FAKE_DEPTH', '')
+        if not mode:
+            return np.full((480, 640), 3000, np.uint16), list(FAKE_K)
+        return render_depth(self.W, self.true, time.time(), floor=mode), list(FAKE_K)
 
     def color(self):           # 컬러는 흉내 안 냄 (밝기 검사는 건너뜀)
         return None
@@ -934,5 +1021,63 @@ def bench(n, seed=100):
     return s
 
 
+DEPTH_SCENES = [
+    # (이름, 기대 (True = 멈춰야), 바닥, {가구: (가운데, 방향°)}, 설명). LIMO 는 (0, 0) 에서 +x 를 봄, 앞면 x = 0.161
+    ('live_1119_bright_floor', False, 'bright', {'table': ((2.42, 0.11), 98), 'holder': ((0.87, 1.01), 99)},
+     '11/19 실물 출발 자리 재현: 앞 2.4 m 식탁, 왼쪽 식기함, 밝은 바닥 0.8~2.6 m 깊이 0'),
+    ('bright_floor_empty', False, 'bright', {}, '빈 바닥 (밝은 바닥 깊이 0)'),
+    ('bright_floor_table_1m', False, 'bright', {'table': ((1.30, 0.0), 0)}, '앞 면까지 0.81 m 식탁 (검사 거리 0.6 m 밖)'),
+    ('skirt_front_0.40', True, 'normal', {'holder': ((0.161 + 0.40 + 0.195, 0.0), 90)}, '검은 스커트 정면 0.40 m'),
+    ('skirt_front_0.40_bright', True, 'bright', {'holder': ((0.161 + 0.40 + 0.195, 0.0), 90)}, '검은 스커트 정면 0.40 m + 밝은 바닥'),
+    ('skirt_front_0.25_bright', True, 'bright', {'table': ((0.161 + 0.25 + 0.3255, 0.0), 0)}, '검은 식탁 스커트 정면 0.25 m + 밝은 바닥'),
+    ('skirt_graze_15deg_bright', True, 'bright', {'holder': ((0.161 + 0.45 + 0.30, 0.10), 15)},
+     '검은 스커트 긴 변이 진행 방향과 15° (라이다 반사 거의 없음) 0.45 m + 밝은 바닥'),
+    ('skirt_too_close_0.10', True, 'bright', {'holder': ((0.161 + 0.10 + 0.195, 0.0), 90)}, '검은 스커트 0.10 m (깊이 최소 거리 안)'),
+    # 라이다가 검은 스커트를 하나도 못 본 경우 (이 검사를 둔 까닭): 깊이만으로 멈춰야 함
+    ('skirt_front_0.40_bright_nolidar', True, 'bright', {'holder': ((0.161 + 0.40 + 0.195, 0.0), 90)}, '스커트 0.40 m, 라이다 못 봄'),
+    ('skirt_front_0.55_bright_nolidar', True, 'bright', {'holder': ((0.161 + 0.55 + 0.195, 0.0), 90)}, '스커트 0.55 m, 라이다 못 봄'),
+    ('skirt_graze_15deg_bright_nolidar', True, 'bright', {'holder': ((0.161 + 0.45 + 0.30, 0.10), 15)}, '비스듬한 스커트 0.45 m, 라이다 못 봄'),
+    ('skirt_too_close_0.10_nolidar', True, 'normal', {'holder': ((0.161 + 0.10 + 0.195, 0.0), 90)}, '스커트 0.10 m, 라이다 못 봄'),
+]
+
+
+def depth_scenes(verbose=True):
+    """깊이 '검은 물체' 검사 장면 시험 (주행 없음): 장면마다 깊이를 그리고 라이다를 쏴서 dr.depth_obstacle 이 기대대로 멈추나.
+    예전 규칙(빈칸 비율만)도 같이 적는다."""
+    cfg = dr.load_yaml(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'demo_runner.yaml'))
+    cfg['lidar_x'] = 0.103
+    rng = np.random.default_rng(7)
+    fx, cx, fy, cy = FAKE_K[0], FAKE_K[2], FAKE_K[4], FAKE_K[5]
+    res = []
+    for name, expect, floor, furn, note in DEPTH_SCENES:
+        W = {'legs': [], 'people': []}
+        far = {'holder': ((30.0, 30.0), 0), 'table': ((30.0, 35.0), 0), 'table2': ((30.0, 40.0), 0)}
+        for k in ('holder', 'table', 'table2'):
+            c, yd = furn.get(k, far[k])
+            W[k] = (np.array(c, float), math.radians(yd))
+        pose = (0.0, 0.0, 0.0)
+        z = render_depth(W, pose, 0.0, floor=floor, rng=rng)
+        r = np.asarray(ray_scan(W, pose, rng=rng, t=0.0))
+        a = -math.radians(FOV) + math.radians(INC) * np.arange(len(r))
+        ok = (r > 0.05) & (r < 3.0)
+        P = np.stack([0.103 + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+        if name.endswith('_nolidar'):
+            P = np.zeros((0, 2))
+        why = dr.depth_obstacle(z, FAKE_K, cfg, near_pts=P)
+        win = z[int(cy - cfg['depth_hole_rows'][0]):int(cy + cfg['depth_hole_rows'][1]), int(cx - cfg['depth_hole_cols']):int(cx + cfg['depth_hole_cols'])]
+        old = float((win == 0).mean()) > float(cfg['depth_hole_frac'])
+        new = why is not None
+        res.append({'scene': name, 'expect_stop': expect, 'stop': new, 'pass': new == expect, 'old_rule_stop': old,
+                    'hole_frac': round(float((win == 0).mean()), 2), 'why': why, 'note': note})
+        if verbose:
+            print('%-28s %s  기대 %-4s 결과 %-4s (예전 규칙 %-4s, 빈칸 %2.0f%%)  %s' % (
+                name, '통과' if new == expect else '실패', '멈춤' if expect else '지남', '멈춤' if new else '지남',
+                '멈춤' if old else '지남', 100 * float((win == 0).mean()), why or ''))
+    return res
+
+
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'depth':
+    R = depth_scenes()
+    sys.exit(0 if all(x['pass'] for x in R) else 1)
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'bench':
     bench(int(sys.argv[2]) if len(sys.argv) > 2 else 500)
