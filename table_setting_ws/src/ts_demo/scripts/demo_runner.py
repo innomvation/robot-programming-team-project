@@ -1230,6 +1230,7 @@ class Runner:
         self.exit_need = {}                    # 자리별: 판 옆에서 빠져 회전해도 되는 앞으로 갈 거리 (주차 때 잼)
         self.layout = []                       # 놓은 물건별 계산 기록
         self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
+        self.cf_state = {}                     # 자리별 이번 주차의 모서리 보정 (받은 수, 뛴 값) - 앞 회차보다 3 cm 넘게 뛰면 버림
         self.cam_ref = {}                      # 자리별 카메라로 맞춘 모서리 (그때 자세, 분산 m²): 카메라가 못 보는 가까운 점에서 라이다 거르기
         self.st_learn = {}                     # 자리별 (앞뒤, 좌우) 보정: 판 옆에서 잰 간격 - 목표, 집기 보정 한계 밖 (다시 주차할 때)
         self.last_arm = {}
@@ -3111,6 +3112,7 @@ class Runner:
             return sp_, compose(sp_, (-look_m, 0.0, 0.0))
         sp, pre = lane()
         self.at_board = False
+        self.cf_state.pop(b, None)                 # 주차마다 처음부터 (첫 보정은 크게 고쳐도 됨)
         if b in self.bad_seats:
             self.say('check')
             return self._fail_park(name, '들어갈 줄이 다른 가구에 막힘 (가구 사이가 좁은 배치) -> 가구를 0.8 m 넘게 띄워 주세요', t)
@@ -3486,10 +3488,25 @@ class Runner:
                 m = ref['m'] + w * (ml - ref['m'])
                 th = thl if ref['th'] is None or cam is None else (w * thl + (1 - w) * ref['th'])
                 src = '라이다 %.0f%% + %s (%.1f cm 차)' % (100 * w, ref['how'], 100 * dl)
-        if cam is not None:
-            self.cam_ref[b] = (self.pose(), cam['var'] if lid is None else min(cam['var'], lid[1]))
         meas = meas or [None] * 2
         d = m - exp
+        # 앞 회차보다 3 cm 넘게 뛰는 값은 버림 (리드 11/19 오후, 실물 15:37: 줄 맞추기 좌우 2.3 cm 까지 맞춘 뒤 판 앞 0.55 m 에서
+        # 모서리 보정이 +5.6 ~ +7.2 cm 로 뜀 -> 줄 오차 -8.2 ~ -8.9 cm 로 두 번 물러남). 이번 주차에서 한 번 맞춘 뒤에는 고칠 양이
+        # 작아야 한다 (가구는 안 움직이고 자세는 이미 맞춤). 단 뛴 값이 두 번 이어서 서로 2 cm 안이면 진짜로 보고 받는다.
+        st_ = self.cf_state.setdefault(b, {'n': 0, 'pend': None})
+        jump = float(np.linalg.norm(d))
+        if st_['n'] > 0 and jump > 0.03:
+            pd = st_['pend']
+            if pd is None or float(np.linalg.norm(d - pd)) > 0.02:
+                st_['pend'] = d.copy()
+                self.log('  모서리 보정 %s: 고칠 양 %.1f cm 가 앞 회차보다 3 cm 넘게 뜀 (%s) -> 버림' % (b, 100 * jump, src))
+                self.event('corner_fix_jump', name=b, dx=float(d[0]), dy=float(d[1]))
+                return None
+            self.log('  모서리 보정 %s: 뛴 값이 두 번 이어서 같음 (%.1f cm) -> 받음' % (b, 100 * jump))
+        st_['n'] += 1
+        st_['pend'] = None
+        if cam is not None:
+            self.cam_ref[b] = (self.pose(), cam['var'] if lid is None else min(cam['var'], lid[1]))
         if r.get('from_map'):
             # 정해진 맵 가구 (크기·방향을 맵에서 앎): 틀린 것은 가구가 아니라 LIMO 자세 -> LIMO 자세를 고친다.
             # (11/19 재현 씨앗 208: 예전처럼 가구를 옮기면 LIMO 자세 오차를 따라 가구 등록이 15 cm 씩 밀려, 지도에 남은 진짜 판과 모델이
