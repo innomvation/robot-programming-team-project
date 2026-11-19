@@ -202,6 +202,9 @@ global_costmap:
       global_frame: map                 # 실행기가 map->odom 을 낸다
       robot_base_frame: base_link
       transform_tolerance: 0.3
+      # map->odom 은 실행기가 떠야 나온다. 기본 60 s 안에 안 오면 활성화 실패 -> lifecycle_manager 가 bringup 을 통째로 멈춘다
+      # (11/19 LIMO: Nav2 를 먼저 켜고 65 s 뒤 실행기 -> planner 이후 inactive 로 남음). 실행기가 켜질 때까지 기다리게 1시간
+      initial_transform_timeout: 3600.0
       rolling_window: true              # 정적 지도 없음. GPS 튜토리얼 nav2_no_map_params.yaml 과 같은 방식
       width: 10
       height: 10

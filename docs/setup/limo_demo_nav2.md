@@ -121,6 +121,9 @@ LIMO 에는 이번에 접속하지 않았다. 아래는 Jazzy 컨테이너(`~/rp
 1. 이미지에 `ros-jazzy-navigation2`·`ros-jazzy-nav2-bringup` 이 들어갔는지 확인 (다른 에이전트 작업). 이 설정은 그 밖에 `nav2_rotation_shim_controller`·`nav2_mppi_controller`·`nav2_collision_monitor` 를 쓴다 (모두 navigation2 메타 패키지 안).
 2. `deploy_demo.sh` 로 `~/ts_demo/nav2/`·`nav2_client.py` 를 복사. `demo_runner.yaml` 의 `nav.backend` 는 legacy 그대로 두고, 시험할 때만 `nav2` 로 바꾼다 (또는 `TS_NAV_BACKEND=nav2`).
 3. ts_apps 컨테이너에서 `ros2 launch ~/ts_demo/nav2/nav2_demo.launch.py` → `ros2 lifecycle get /bt_navigator` 가 active 인지, 켜는 시간·`top` CPU·`free -m` 을 적는다. 실행기가 아직 안 떠서 costmap 이 map->odom 을 기다리는 경고는 정상이다.
+   다만 기본값(`initial_transform_timeout` 60 s)이면 그 안에 실행기가 안 뜰 때 global_costmap 활성화가 실패하고 lifecycle_manager 가 bringup 을 멈춘다
+   (11/19 LIMO 실측: 켠 뒤 65 s 에 실행기 → planner·behavior·bt_navigator·collision_monitor 가 inactive 로 남음). 그래서 global_costmap 에 3600 s 를 넣었다.
+   데스크탑 확인: map->odom 을 75 s 늦게 내도 나온 지 0.4 s 안에 전부 active.
 4. 바퀴 안 움직이는 확인: 실행기를 DRY 로 띄우면 Nav2 를 쓰지 않는다 (예전 drive_to). 그래서 실물 첫 시험은 들어 올린 상태 대신, 넓은 곳에서 `--steps holder --items plate` 한 번, 사람이 비상 정지(`/ts/demo/stop`)를 들고.
 5. 그다음 의자 장면(오늘 실패한 것)을 실물로: 식기함 가는 길 앞에 사무용 의자, 오른쪽 비움.
 
