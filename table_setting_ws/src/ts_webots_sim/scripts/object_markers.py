@@ -13,7 +13,7 @@
 본 물체 (state seen, where holder):
   전체 보기 자세(overview_ref.json 의 q 에서 0.08 rad 안)에서 찍은 사진의 YOLO 상자만 쓴다. 상자 가운데(렌즈 왜곡 뺌) →
   overview_ref.json map_u (화면 → 손끝 x, y 복소수 1차식, 두 컵 쥐기 자세로 맞춤) 로 바닥 평면 x, y. 다른 자세의 사진은 이 식이 안 맞아 버린다.
-  마커는 lifetime 3 s (WV_MARKER_TTL, 지금 보이는 것만), objects 목록에는 TRACK_KEEP_S (120 s) 동안 남는다 (앱에서 고를 수 있게).
+  마커는 lifetime 3 s (WV_MARKER_TTL, 지금 보이는 것만), objects 목록에는 TRACK_KEEP_S (600 s) 동안 남는다 (앱에서 고를 수 있게).
 
 id 붙이기 (같은 물체 = 같은 id):
   ① 같은 종류의 기존 물체가 odom 에서 3 cm (WV_TRACK_SAME) 안 → 같은 물체.
@@ -47,7 +47,7 @@ SCAN = os.environ.get('WV_MARKER_SCAN', 'loaded')
 SAME = float(os.environ.get('WV_TRACK_SAME', 0.03))
 PLATE_CUP = float(os.environ.get('WV_PLATE_CUP', 0.045))     # 이 안의 컵 검출은 접시로 본다
 REPARK = float(os.environ.get('WV_TRACK_REPARK', 0.10))
-TRACK_KEEP_S = float(os.environ.get('WV_TRACK_KEEP_S', 120.0))
+TRACK_KEEP_S = float(os.environ.get('WV_TRACK_KEEP_S', 600.0))   # 11/19 실물: 120 s 면 집기·놓기 한 번(약 90 s) 뒤 다른 물체가 목록에서 빠짐
 CUP_H, CUP_D = 0.092, 0.07          # environment.yaml cups.E1_height (실측 11-02), 엎은 컵 아래(입구) 지름 7 cm (메인 요청 값)
 GRIP_BELOW_TOP = 0.018              # 쥐는 높이: 컵 윗면에서 손끝까지 (cups.grip_h_top 0.082 = 윗면 1 cm 아래 + 손끝 여유, 추정)
 KIND = {'cup': 'paper_cup', 'plate': 'plate', 'spoon': 'spoon', 'chopsticks': 'chopsticks'}   # 노드 물체 이름 → id 앞부분
