@@ -151,6 +151,13 @@ def layout_type(W):
     return 'ㄱ자' if ang > 60 else '흩어짐'
 
 
+def set_noskirt(W):
+    """식기함을 스커트 없는 검은 상판(12~16.2 cm) + 흰 종이컵 다리 4개로 (라이다 끝점 흔들림은 ray_scan)."""
+    c, y = W['holder']
+    W['style'] = 'noskirt'
+    W['cups'] = [(np.asarray(q, float), 0.029) for q in dr.rect_corners(c, y, (0.497, 0.312))]
+
+
 def live1119_world():
     """11/19 실물 배치 (출발 자리 home = 원점, +x 앞): 식기함 가운데 (0.87, 1.01) 긴 변 +99° (LIMO 왼쪽 앞 1.3 m),
     1번 식탁 (2.41, 0.16) +98° (앞 2.4 m). 15:09 실행이 등록한 값. 2번 식탁은 기록에 없어 시야 밖 (4.0, 1.6) 에 둠.
@@ -159,6 +166,8 @@ def live1119_world():
          'table2': (np.array([4.0, 1.6]), math.radians(0.0))}
     st = [float(v) for v in os.environ.get('FAKE_START', '0,0,0').split(',')]
     W.update(ok=True, why='', legs=[], people=[], start=(st[0], st[1], math.radians(st[2])), desks=[])
+    if os.environ.get('FAKE_HOLDER') == 'noskirt':   # 11/19 실물: 스커트 없이 검은 상판 + 종이컵 다리 4개 (다리 간격 0.497 x 0.312)
+        set_noskirt(W)
     W['type'] = layout_type(W)
     return W
 
@@ -379,7 +388,7 @@ def world_segments(W):
     for key, dims in (('holder', HOLDER_TRUE), ('table', TABLE_TRUE), ('table2', TABLE_TRUE)):
         c, y = W[key]
         p = dr.rect_corners(c, y, dims)
-        segs += [(p[i], p[(i + 1) % 4], True) for i in range(4)]
+        segs += [(p[i], p[(i + 1) % 4], True, key) for i in range(4)]
     return segs
 
 
@@ -400,7 +409,9 @@ def ray_scan(W, pose, origin=(0.103, 0.0), fov=FOV, inc=INC, rmax=8.0, noise=0.0
         t = -b - np.sqrt(np.where(hit, disc, 0))
         ok = hit & (t > 0)
         r[ok] = np.minimum(r[ok], t[ok])
-    for A, B, black in world_segments(W):
+    jit = W.get('style') == 'noskirt'
+    jit_hit = np.zeros(n, bool)
+    for A, B, black, key in world_segments(W):
         e = B - A
         den = d[:, 0] * e[1] - d[:, 1] * e[0]
         w = A - O
@@ -409,8 +420,21 @@ def ray_scan(W, pose, origin=(0.103, 0.0), fov=FOV, inc=INC, rmax=8.0, noise=0.0
             sgm = (w[0] * d[:, 1] - w[1] * d[:, 0]) / den
         ok = (np.abs(den) > 1e-9) & (t > 0) & (sgm >= 0) & (sgm <= 1)
         hit_r = np.where(ok, t, np.inf)
+        if jit and key == 'holder':
+            # 스커트 없는 검은 상판 (11/19 실물 15:09): 라이다가 4 cm 두께 상판 모서리를 스쳐 끝점이 흔들림 ->
+            # 스캔마다 면 양 끝을 무작위로 못 잼 + 거리 흔들림 6 mm
+            # 흔들림은 비스듬히 볼수록 큼 (정면이면 거의 없음): 면 가운데를 보는 입사각으로 0 ~ 10 cm x (1 - cos)
+            Ls = float(np.linalg.norm(e))
+            mid = (A + B) / 2 - O
+            k_ = 1.0 - abs(float(mid @ np.array([-e[1], e[0]]))) / (Ls * max(1e-9, float(np.linalg.norm(mid))))
+            e0, e1 = rng.uniform(0, 0.10 * k_ + 0.01, 2)
+            cut = ok & ((sgm * Ls < e0) | ((1 - sgm) * Ls < e1))
+            hit_r = np.where(ok, hit_r + rng.normal(0, 0.006, n), hit_r)
+        else:
+            cut = np.zeros(n, bool)
         closer = hit_r < r
         r = np.where(closer, hit_r, r)
+        jit_hit = np.where(closer, cut, jit_hit)
         if black:      # 검은 면: 비스듬하면 반사가 안 옴. 단 빔은 막힘 -> 그 빔은 '못 잼'(0)
             nrm = np.array([-e[1], e[0]]) / np.linalg.norm(e)
             cosi = np.abs(d @ nrm)
@@ -420,7 +444,7 @@ def ray_scan(W, pose, origin=(0.103, 0.0), fov=FOV, inc=INC, rmax=8.0, noise=0.0
             dropped = np.where(closer, cosi < cmin, dropped)
         else:
             dropped = np.where(closer, False, dropped)
-    r = np.where(dropped, -1.0, r)
+    r = np.where(dropped | jit_hit, -1.0, r)
     r = r + rng.normal(0, noise, n)
     r[r > rmax] = np.inf
     blocked = r < 0
@@ -453,7 +477,7 @@ def furn_boxes(W):
     return out
 
 
-def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG):
+def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG, want_gray=False):
     """본체 깊이 한 장 (mm uint16 480x640, 실물 K). 바닥·가구 상자·다리(원기둥)를 광선으로 그린다.
     검은 면 = 0 (11/18 실측). 바닥: 0.42 m 안은 0 (실물 아래 줄 80 줄은 늘 0), floor='bright' 면 0.8~2.6 m 바닥의 85 % 가 0
     (11/19 실물 출발 자리: 밝은 콘크리트 바닥을 비스듬히 보면 반사가 안 옴). step 칸마다 그리고 늘림 (빠르게)."""
@@ -473,6 +497,7 @@ def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG):
         tf = np.where(up < -1e-9, -CAM_H / up, np.inf)
     Z = np.minimum(Z, tf)
     isfloor = np.isfinite(tf)
+    gray = np.where(isfloor, 170.0, 120.0)          # 밝은 콘크리트 바닥 170, 먼 배경 120 (회색 0~255)
     for c, y, dims, lo, hi, blk in furn_boxes(W):
         cu, su = math.cos(y), math.sin(y)
         px, py = (o[0] - c[0]) * cu + (o[1] - c[1]) * su, -(o[0] - c[0]) * su + (o[1] - c[1]) * cu
@@ -492,8 +517,11 @@ def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG):
         closer = hit < Z
         Z = np.where(closer, hit, Z)
         black = np.where(closer, blk, black)
+        gray = np.where(closer, 35.0 if blk else 150.0, gray)
         isfloor &= ~closer
-    for L, rad, hgt in [(L, r, 0.45) for L, r in W.get('legs', [])] + [(L, r, 0.9) for L, r in people_legs(W, t, pose)]:
+    cyl = [(L, r, 0.45, 90.0) for L, r in W.get('legs', [])] + [(L, r, 0.9, 90.0) for L, r in people_legs(W, t, pose)]
+    cyl += [(L, r, 0.12, 230.0) for L, r in W.get('cups', [])]       # 스커트 없는 식기함의 흰 종이컵 다리 (깊이 잘 나옴)
+    for L, rad, hgt, gv in cyl:
         oc = np.array([o[0] - L[0], o[1] - L[1]])
         a2 = dx * dx + dy * dy
         b = dx * oc[0] + dy * oc[1]
@@ -506,13 +534,18 @@ def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG):
         closer = hit < Z
         Z = np.where(closer, hit, Z)
         black &= ~closer
+        gray = np.where(closer, gv, gray)
         isfloor &= ~closer
     zero = black | ~np.isfinite(Z) | (Z > 4.0)
     zero |= isfloor & (Z < 0.42)
     if floor == 'bright':
         zero |= isfloor & (Z > 0.8) & (Z < 2.6) & (rng.uniform(size=Z.shape) < 0.85)
     out = np.where(zero, 0, np.clip(Z * 1000.0 + rng.normal(0, 3, Z.shape), 1, 65535)).astype(np.uint16)
-    return np.repeat(np.repeat(out, step, axis=0), step, axis=1)
+    out = np.repeat(np.repeat(out, step, axis=0), step, axis=1)
+    if not want_gray:
+        return out
+    g = np.clip(gray + rng.normal(0, 4, gray.shape), 0, 255).astype(np.uint8)
+    return out, np.repeat(np.repeat(g, step, axis=0), step, axis=1)
 
 
 class Scan:
@@ -753,8 +786,12 @@ class FakeIO:
             return np.full((480, 640), 3000, np.uint16), list(FAKE_K)
         return render_depth(self.W, self.true, time.time(), floor=mode), list(FAKE_K)
 
-    def color(self):           # 컬러는 흉내 안 냄 (밝기 검사는 건너뜀)
-        return None
+    def color(self):           # FAKE_DEPTH 일 때만 회색 그림 (깊이와 같은 광선), 아니면 흉내 안 냄 (밝기 검사는 건너뜀)
+        mode = os.environ.get('FAKE_DEPTH', '')
+        if not mode:
+            return None
+        g = render_depth(self.W, self.true, time.time(), floor=mode, want_gray=True)[1]
+        return np.repeat(g[:, :, None], 3, axis=2)
 
     def arm_traj(self, req):
         self.arm = {'busy': False, 'ros_run_id': req['id'], 'q': req['waypoints'][-1]['q']}
@@ -1052,6 +1089,12 @@ DEPTH_SCENES = [
     ('skirt_front_0.55_bright_nolidar', True, 'bright', {'holder': ((0.161 + 0.55 + 0.195, 0.0), 90)}, '스커트 0.55 m, 라이다 못 봄'),
     ('skirt_graze_15deg_bright_nolidar', True, 'bright', {'holder': ((0.161 + 0.45 + 0.30, 0.10), 15)}, '비스듬한 스커트 0.45 m, 라이다 못 봄'),
     ('skirt_too_close_0.10_nolidar', True, 'normal', {'holder': ((0.161 + 0.10 + 0.195, 0.0), 90)}, '스커트 0.10 m, 라이다 못 봄'),
+    # 스커트 없는 검은 상판 + 종이컵 다리 (11/19 실물 15:09). _sidewall = 주차 계획대로 판 옆을 나란히 가는 중 (side_wall 왼쪽 0.14)
+    ('noskirt_alongside_gap3_sidewall', False, 'normal', {'holder': ((0.161 + 0.20, 0.14 + 0.195), 0), 'noskirt': 1},
+     '판 옆 간격 3 cm 로 나란히 (계획대로): 지나가야 함'),
+    ('noskirt_intrude_5cm_sidewall', True, 'normal', {'holder': ((0.161 + 0.20, 0.09 + 0.195), 0), 'noskirt': 1},
+     '판이 몸 안쪽으로 2 cm 들어옴 (닿음): 멈춰야 함'),
+    ('noskirt_ahead_0.30', True, 'normal', {'holder': ((0.161 + 0.30 + 0.295, 0.0), 0), 'noskirt': 1}, '판 끝면이 앞 0.30 m'),
 ]
 
 
@@ -1067,8 +1110,10 @@ def depth_scenes(verbose=True):
         W = {'legs': [], 'people': []}
         far = {'holder': ((30.0, 30.0), 0), 'table': ((30.0, 35.0), 0), 'table2': ((30.0, 40.0), 0)}
         for k in ('holder', 'table', 'table2'):
-            c, yd = furn.get(k, far[k])
+            c, yd = furn.get(k, far[k])  # noqa
             W[k] = (np.array(c, float), math.radians(yd))
+        if furn.get('noskirt'):
+            set_noskirt(W)
         pose = (0.0, 0.0, 0.0)
         z = render_depth(W, pose, 0.0, floor=floor, rng=rng)
         r = np.asarray(ray_scan(W, pose, rng=rng, t=0.0))
@@ -1077,7 +1122,10 @@ def depth_scenes(verbose=True):
         P = np.stack([0.103 + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
         if name.endswith('_nolidar'):
             P = np.zeros((0, 2))
-        why = dr.depth_obstacle(z, FAKE_K, cfg, near_pts=P)
+        sw = (1.0, 0.14) if name.endswith('_sidewall') else None
+        if sw is not None:      # 실행기 blocked() 와 같이 라이다 점도 판 면 바깥은 뺌
+            P = P[~(P[:, 1] * sw[0] > max(0.115, sw[1] - 0.025))]
+        why = dr.depth_obstacle(z, FAKE_K, cfg, near_pts=P, side_wall=sw)
         win = z[int(cy - cfg['depth_hole_rows'][0]):int(cy + cfg['depth_hole_rows'][1]), int(cx - cfg['depth_hole_cols']):int(cx + cfg['depth_hole_cols'])]
         old = float((win == 0).mean()) > float(cfg['depth_hole_frac'])
         new = why is not None

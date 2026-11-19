@@ -346,7 +346,7 @@ def shift_entry(ent, dx):
     return out
 
 
-def depth_holes(z, K, cfg, near_pts=None):
+def depth_holes(z, K, cfg, near_pts=None, side_wall=None, reach=None):
     """지평선 근처 가운데 칸의 빈칸(깊이 0) 가운데 '가까운 검은 물체' 로 설명해야 하는 비율과 설명.
     빈칸이 생기는 까닭은 둘: (1) 검은 면 (11/18: 판 앞면·윗면 유효 0 %), (2) 밝은 바닥을 비스듬히 볼 때 반사가 안 옴
     (11/19 실물 출발 자리: 0.8~2 m 콘크리트 바닥 줄 82 % 가 0, 라이다 앞은 비어 있었음).
@@ -364,11 +364,27 @@ def depth_holes(z, K, cfg, near_pts=None):
     if not win.size:
         return 0.0, ''
     hole = win == 0
-    near_x = float(c['body_front_m']) + float(c['depth_obstacle_m'])
+    near_x = float(c['body_front_m']) + (float(c['depth_obstacle_m']) if reach is None else min(float(c['depth_obstacle_m']), reach))
+    use = np.ones(win.shape[1], bool)
+    ylim = None
+    if side_wall is not None:
+        # 계획대로 판 옆을 간격 3 cm 로 나란히 갈 때 (11/19 실물 15:09 주차 마지막에 깊이 정지로 중단): 그 판(검은 상판)은 통로 경계에
+        # 걸려 화면 한쪽을 채운다. 몸이 지나갈 곳(그 쪽 몸 반폭 0.115 안)이 검사 거리에서 비치는 열까지만 보고, 그 바깥 열·점은 뺀다.
+        # 몸에 실제로 닿을 것(0.115 안)은 그대로 막는다.
+        sw, dist = side_wall
+        ylim = max(0.115, dist - 0.025)
+        Zn = max(0.2, near_x - float(c['cam_xyz'][0]))
+        yy = float(c['cam_xyz'][1]) - (np.arange(c0, c0 + win.shape[1]) - cx) / fx * Zn
+        use = ~(yy * sw > ylim)
+        if not use.any():
+            return 0.0, ''
+    hole = hole[:, use]
     if near_pts is not None and len(near_pts):
         P = np.asarray(near_pts, float).reshape(-1, 2)
         half = float(c['corridor_half_m']) + 0.03      # 통로 안, 검사 거리 안의 점만 (그보다 먼 의자·사람은 아직 막을 물체가 아님)
         m = (P[:, 0] > c['body_front_m'] - 0.02) & (P[:, 0] < near_x) & (np.abs(P[:, 1]) < half)
+        if ylim is not None:
+            m &= ~(P[:, 1] * side_wall[0] > ylim)
         if m.sum() >= 2:
             return float(hole.mean()), '라이다·가구 점이 앞 %.2f m 에 있음' % (float(P[m][:, 0].min()) - c['body_front_m'])
     sub = z[r0:, c0:c1]
@@ -381,18 +397,21 @@ def depth_holes(z, K, cfg, near_pts=None):
     has = nxt < sub.shape[0]
     zb = np.take_along_axis(sub, np.where(has, nxt, 0), axis=0).astype(np.float64) / 1000.0
     far = has & (float(c['cam_xyz'][0]) + zb > near_x)
-    unexpl = hole & ~far[:win.shape[0]]
-    return float(unexpl.mean()), '아래 바닥으로 설명 안 되는 빈칸 (바닥 반사 %.0f%% 는 뺌)' % (100 * float((hole & far[:win.shape[0]]).mean()))
+    far = far[:win.shape[0]][:, use]
+    unexpl = hole & ~far
+    return float(unexpl.mean()), '아래 바닥으로 설명 안 되는 빈칸 (바닥 반사 %.0f%% 는 뺌)' % (100 * float((hole & far).mean()))
 
 
-def depth_obstacle(z, K, cfg, step=4, near_pts=None):
+def depth_obstacle(z, K, cfg, step=4, near_pts=None, side_wall=None, reach=None):
     """본체 깊이로 진행 방향 장애물. 반환 이유 문자열 또는 None.
     (a) 통로(|y| < corridor) 안, 앞면에서 depth_obstacle_m 안, 바닥 위 2~40 cm 점이 많으면 막힘.
     (b) 검은 판은 깊이가 아예 안 나온다. 지평선 근처 가운데 칸의 빈칸 중 바닥 기하로 설명 안 되는 것이 depth_hole_frac 넘게
         많으면 '검은 물체 또는 너무 가까움' 으로 보고 멈춘다 (depth_holes). near_pts = 라이다·가구 모델 점 (base_link xy)."""
     fx, cx, fy, cy = K[0], K[2], K[4], K[5]
     c = cfg
-    frac, why = depth_holes(z, K, cfg, near_pts)
+    # reach = 남은 직진 거리 + 정지 여유 (알면): 계획한 이동이 닿지 않는 곳은 안 본다 (라이다 검사와 같은 규칙, 11/19 재현 씨앗 88).
+    # 판 앞 점으로 비스듬히 다가갈 때 그 너머 판 모서리를 '앞 물체' 로 보던 것 (가짜 세상 스커트 없는 식기함 6 번 중 2 번 중단)
+    frac, why = depth_holes(z, K, cfg, near_pts, side_wall, reach)
     if frac > c['depth_hole_frac']:
         return '깊이 카메라 앞 가운데가 %.0f%% 비어 있음 (검은 물체 또는 너무 가까움: %s)' % (100 * frac, why)
     zz = z[::step, ::step].astype(np.float64) / 1000.0
@@ -402,8 +421,15 @@ def depth_obstacle(z, K, cfg, step=4, near_pts=None):
     x0, y0, h0 = c['cam_xyz']
     xb, yb, hb = x0 + zz, y0 - (u - cx) / fx * zz, h0 - (v - cy) / fy * zz
     fl = float(c['floor_z'])
-    m = ((xb > c['body_front_m']) & (xb < c['body_front_m'] + c['depth_obstacle_m']) & (np.abs(yb) < c['corridor_half_m'])
+    look = float(c['depth_obstacle_m']) if reach is None else min(float(c['depth_obstacle_m']), reach)
+    m = ((xb > c['body_front_m']) & (xb < c['body_front_m'] + look) & (np.abs(yb) < c['corridor_half_m'])
          & (hb > fl + 0.02) & (hb < fl + 0.40))
+    if side_wall is not None:
+        # 판 옆을 간격 3 cm 로 나란히 갈 때 (주차 계획대로): 그 판 면은 통로(±0.13) 경계에 걸린다 -> 라이다 검사와 같은 규칙으로
+        # 그 면 바깥(몸 반폭 0.11 + 0.5 cm 밖) 점은 뺀다. 몸에 실제로 닿을 점(0.115 안)은 그대로 막는다 (11/19 실물 15:09: 계획대로
+        # 판 앞으로 가는데 상판 점 2097 개로 정지 -> 중단)
+        sw, dist = side_wall
+        m &= ~(yb * sw > max(0.115, dist - 0.025))
     if m.sum() >= int(c['depth_obstacle_px']):
         return '깊이: 앞 %.2f m 에 물체 (점 %d)' % (float(np.min(xb[m])) - c['body_front_m'], int(m.sum()))
     return None
@@ -416,6 +442,36 @@ def project(K, cfg, x, y, h):
     if Z < 0.1:
         return None
     return K[0] * (-(y - y0)) / Z + K[2], K[4] * (-(h - h0)) / Z + K[5]
+
+
+def depth_cloud(z, K, cfg, step=2, zmax=1.6, want_fit=False):
+    """깊이 -> base_link 점 (x, y, 바닥 위 높이). 바닥 높이는 사진마다 맞춘다: 실물 카메라는 TF(기울기 없음)와 달리 아래로 약 3°
+    기울어 있어 (11/17·11/19 바닥 맞춤: 기울기 없음으로 계산한 높이 = -0.129 + 0.053 Z), 아래쪽 바닥 점으로 h = a + b Z 를 맞춰 뺀다.
+    반환 (x, y, h, 바닥 맞춤 성공 여부)."""
+    fx, cx, fy, cy = K[0], K[2], K[4], K[5]
+    zz = z[::step, ::step].astype(np.float64) / 1000.0
+    v, u = np.mgrid[0:z.shape[0]:step, 0:z.shape[1]:step]
+    ok = (zz > 0.15) & (zz < zmax)
+    zz, u, v = zz[ok], u[ok], v[ok]
+    x0, y0, h0 = cfg['cam_xyz']
+    xb, yb, hr = x0 + zz, y0 - (u - cx) / fx * zz, h0 - (v - cy) / fy * zz
+    a, b, fit = float(cfg['floor_z']), 0.0, False
+    m = (v > cy + 40) & (zz < 1.2)
+    if m.sum() > 200:
+        Z, H = zz[m], hr[m]
+        keep = np.abs(H - a) < 0.05
+        for _ in range(3):
+            if keep.sum() < 150:
+                break
+            A = np.stack([np.ones(int(keep.sum())), Z[keep]], axis=1)
+            a, b = np.linalg.lstsq(A, H[keep], rcond=None)[0]
+            keep = np.abs(H - (a + b * Z)) < 0.015
+        fit = keep.sum() >= 150
+        if not fit:
+            a, b = float(cfg['floor_z']), 0.0
+    if want_fit:
+        return xb, yb, hr - (a + b * zz), fit, (a, b)
+    return xb, yb, hr - (a + b * zz), fit
 
 
 # ---------------------------------------------------------------- ROS 입출력
@@ -1174,6 +1230,7 @@ class Runner:
         self.exit_need = {}                    # 자리별: 판 옆에서 빠져 회전해도 되는 앞으로 갈 거리 (주차 때 잼)
         self.layout = []                       # 놓은 물건별 계산 기록
         self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
+        self.cam_ref = {}                      # 자리별 카메라로 맞춘 모서리 (그때 자세, 분산 m²): 카메라가 못 보는 가까운 점에서 라이다 거르기
         self.st_learn = {}                     # 자리별 (앞뒤, 좌우) 보정: 판 옆에서 잰 간격 - 목표, 집기 보정 한계 밖 (다시 주차할 때)
         self.last_arm = {}
         self.pending_arm = None                # 동작 겹치기: clear 뒤 먼저 떠난 팔 요청 (rid, stage, 시각)
@@ -1272,7 +1329,8 @@ class Runner:
             f = self.io.depth_frame()
             if f is None:
                 return '깊이 카메라가 안 옴 (빠른 주행에는 라이다 + 깊이 둘 다 필요)'
-            why = depth_obstacle(f[0], f[1], c, near_pts=pts)
+            rch = None if self._move_left is None else max(0.0, self._move_left) + float(c.get('stop_margin_m', 0.06))
+            why = depth_obstacle(f[0], f[1], c, near_pts=pts, side_wall=self.side_wall, reach=rch)
             if why:
                 return why
         if abs(v) > 1e-4:
@@ -3192,6 +3250,140 @@ class Runner:
         finally:
             self.c['pos_tol_m'], self.c['yaw_tol_deg'] = old
 
+    def cam_corner(self, name, sp0, r, s, n=4):
+        """본체 깊이·컬러로 식기함 판의 LIMO 쪽 앞 모서리 (자리 틀 sp0 의 xy) 를 잰다 (리드 11/19: 라이다만으로 재지 말고 카메라와 합침).
+        스커트 없는 식기함 = 검은 상판(깊이 거의 0) + 흰 종이컵 다리 4개 (깊이 잘 나옴):
+          - 상판 높이(11.5~17 cm) 점이 30 개 넘으면 상판 앞 끝면·옆 끝을 그 점으로 직접.
+          - 아니면 다리(2~11 cm) 덩어리마다 원 중심 -> LIMO 쪽 다리 둘로 긴 변 방향, 가까운 다리 + 판이 다리보다 나온 양
+            ((판 - 다리 간격)/2, 등록 치수 size·legs) = 모서리.
+          - 컬러: 그 모서리를 화면에 비춰, 그 높이 띠에서 검은 상판 / 밝은 바닥·배경이 갈리는 열과 3 cm 안에서 맞는지 확인.
+        반환 {'m': (2,), 'var': m², 'th': rad 또는 None, 'how', 'n'} 또는 None (안 보임·확인 실패, 이유는 self._cam_why)."""
+        self._cam_why = ''
+        hs = self.spec['holder']
+        Lb, Wb = [float(v) for v in hs['size']]
+        Ll, Wl = [float(v) for v in (hs.get('legs') or (Lb, Wb))]
+        rleg = float(hs.get('leg_r', 0.029))
+        outs = []
+        for _ in range(n):
+            f = self.io.depth_frame()
+            time.sleep(0.1)
+            if f is None:
+                continue
+            z, K = f
+            xb, yb, h, fit = depth_cloud(z, K, self.c)
+            p = self.pose()
+            T = compose(inv(sp0), p)                      # base -> 자리 틀
+            ct, st_ = math.cos(T[2]), math.sin(T[2])
+            X, Y = T[0] + ct * xb - st_ * yb, T[1] + st_ * xb + ct * yb
+            # 등록 판 둘레 10 cm 안 점만
+            c_, y_ = r['center'], r['yaw']
+            cc = compose(inv(sp0), (c_[0], c_[1], y_))
+            u_ = np.array([math.cos(cc[2]), math.sin(cc[2])])
+            dX, dY = X - cc[0], Y - cc[1]
+            la_, lb_ = dX * u_[0] + dY * u_[1], -dX * u_[1] + dY * u_[0]
+            inn = (np.abs(la_) < r['dims'][0] / 2 + 0.10) & (np.abs(lb_) < r['dims'][1] / 2 + 0.10)
+            cam = np.array(compose(T, (float(self.c['cam_xyz'][0]), float(self.c['cam_xyz'][1]), 0.0))[:2])
+            board = inn & (h > 0.115) & (h < 0.17)
+            legs = inn & (h > 0.02) & (h < 0.11)
+            if board.sum() >= 30:
+                ay = np.abs(Y[board])
+                m = np.array([float(np.percentile(X[board], 5)), s * float(np.percentile(ay, 5))])
+                outs.append((m, None, 'board'))
+                continue
+            if legs.sum() < 15:
+                continue
+            P = np.stack([X[legs], Y[legs]], axis=1)
+            # 다리 덩어리: 3 cm 격자 이웃으로 묶기
+            key = np.floor(P / 0.03).astype(int)
+            lab = -np.ones(len(P), int)
+            cells = {}
+            for i, k in enumerate(map(tuple, key)):
+                cells.setdefault(k, []).append(i)
+            nl = 0
+            for k0 in cells:
+                if lab[cells[k0][0]] >= 0:
+                    continue
+                stack = [k0]
+                while stack:
+                    k = stack.pop()
+                    if k not in cells or lab[cells[k][0]] >= 0:
+                        continue
+                    for i in cells[k]:
+                        lab[i] = nl
+                    stack += [(k[0] + a, k[1] + b) for a in (-1, 0, 1) for b in (-1, 0, 1)]
+                nl += 1
+            C = []
+            for L in range(nl):
+                q = P[lab == L]
+                if len(q) < 8 or np.ptp(q[:, 0]) > 0.10 or np.ptp(q[:, 1]) > 0.10:
+                    continue
+                C.append(gd.circle_center(q, rleg, cam))
+            if not C:
+                continue
+            C = np.array(C)
+            # 등록 위치로 다리 4 개 자리를 예상해 짝짓는다 (가까운 다리가 카메라 시야 밖이면 먼 다리만 보임 -> 그걸 가까운 다리로
+            # 오인하면 모서리가 50 cm 틀림, 가짜 세상 판 앞 0.55 m)
+            ex_c = [np.array(q) for q in rect_corners((cc[0], cc[1]), cc[2], (Ll, Wl))]
+            # LIMO 쪽 (|y| 작은) 두 다리, 그 중 x 가 작은 것 = 가까운 다리
+            ex_side = sorted(sorted(ex_c, key=lambda q: abs(q[1]))[:2], key=lambda q: q[0])
+            uu = (ex_side[1] - ex_side[0]) / np.linalg.norm(ex_side[1] - ex_side[0])
+            got = {}
+            for k_, q in enumerate(ex_side):
+                dd = np.linalg.norm(C - q, axis=1)
+                if dd.min() < 0.08:
+                    got[k_] = C[int(np.argmin(dd))]
+            if not got:
+                continue
+            th = None
+            if 0 in got and 1 in got and abs(np.linalg.norm(got[1] - got[0]) - Ll) < 0.04:
+                uu = (got[1] - got[0]) / np.linalg.norm(got[1] - got[0])
+                th = math.atan2(uu[1], uu[0])
+            nL = np.array([-uu[1], uu[0]])
+            if nL[1] * s > 0:                               # LIMO 쪽 (자리 틀 y = 0 쪽) 을 향하게
+                nL = -nL
+            ms = [q - uu * ((Lb - Ll) / 2 + k_ * Ll) + nL * (Wb - Wl) / 2 for k_, q in got.items()]
+            m = np.mean(ms, axis=0)
+            outs.append((m, th, 'legs'))
+        if len(outs) < 2:
+            self._cam_why = '깊이로 판·다리를 못 봄 (%d/%d 장)' % (len(outs), n)
+            return None
+        M = np.array([o[0] for o in outs])
+        m = np.median(M, axis=0)
+        var = max(float(np.mean(np.sum((M - m) ** 2, axis=1))), 0.008 ** 2)
+        ths = [o[1] for o in outs if o[1] is not None]
+        th = float(np.median(ths)) if ths else None
+        how = outs[-1][2]
+        # 컬러 확인: 모서리(판 높이 0.14)를 화면에 비추고, 그 높이 띠에서 검은 판이 끝나는 열을 찾음
+        img = self.io.color()
+        conf = None
+        if img is not None:
+            g = img.mean(axis=2) if img.ndim == 3 else img
+            f = self.io.depth_frame()
+            K = f[1] if f is not None else None
+            p = self.pose()
+            qb = compose(inv(p), compose(sp0, (float(m[0]), float(m[1]), 0.0)))
+            uv = project(K, self.c, qb[0], qb[1], float(self.c['floor_z']) + 0.14) if K is not None else None
+            if uv is not None and 0 <= uv[0] < g.shape[1]:
+                Zc = qb[0] - float(self.c['cam_xyz'][0])
+                v0 = int(np.clip(uv[1], 0, g.shape[0] - 1))
+                band = g[max(0, v0 - 12):v0 + 12]
+                dark = (band < float(self.c.get('dark_max', 90))).mean(axis=0)
+                u0 = int(uv[0])
+                w = int(min(120, 0.08 * K[0] / max(Zc, 0.1)))
+                lo_, hi_ = max(1, u0 - w), min(g.shape[1] - 1, u0 + w)
+                # 판은 LIMO 쪽이 아닌 쪽 (s=+1 왼쪽 -> 화면 왼쪽, 작은 u) 에 있다: 판 쪽 열은 어둡고 반대는 밝음
+                cols = [u for u in range(lo_, hi_) if (dark[u - 1] > 0.5) != (dark[u] > 0.5)]
+                if cols:
+                    ut = min(cols, key=lambda u: abs(u - uv[0]))
+                    dy = abs(ut - uv[0]) * Zc / K[0]
+                    conf = dy <= 0.03
+                    if not conf:
+                        self._cam_why = '컬러 검은 상판 끝이 깊이 모서리와 %.1f cm 다름' % (100 * dy)
+                        return None
+        if conf is None:
+            var *= 4.0                                      # 컬러로 확인 못 함: 덜 믿음
+        return {'m': m, 'var': var, 'th': th, 'how': how + ('+컬러' if conf else ''), 'n': len(outs)}
+
     def corner_fix(self, name, n=5):
         """줄 맞추는 곳에서 판 앞 끝면(정면으로 보임)의 LIMO 쪽 끝 = 자리 쪽 변의 모서리를 재서, 등록 위치로 계산한 모서리와 다른 만큼
         (자리 틀 앞뒤 dx, 좌우 dy) 을 낸다. 식탁은 65/61 중 어느 변인지 안 가려 가운데가 2 cm 틀릴 수 있어서 (가짜 세상 간격 4.9 cm)."""
@@ -3235,11 +3427,52 @@ class Runner:
                         best = (q, math.atan2(-uq[0], uq[1]))
             if best is not None:
                 meas.append(best)
-        if len(meas) < max(2, n // 2):
-            self.log('  모서리 보정: 앞 끝면 모서리를 못 찾음 (%d/%d 장) -> 등록 위치 그대로' % (len(meas), n))
+        lid = None
+        if len(meas) >= max(2, n // 2):
+            M = np.array([q for q, _ in meas])
+            ml = np.median(M, axis=0)
+            vl = max(float(np.mean(np.sum((M - ml) ** 2, axis=1))), 0.008 ** 2)
+            lid = (ml, vl, float(np.median([a_ for _, a_ in meas])))
+        # 라이다 + 카메라 합치기 (리드 11/19: 스커트 없는 검은 상판은 라이다 끝점이 흔들림, 실물 좌우 -0.5 ~ +8.0 cm).
+        # 카메라 값과 3 cm 넘게 다르면 라이다를 버리고, 비슷하면 측정 분산으로 가중 평균. 카메라가 못 보는 가까운 점(판 앞 0.55 m:
+        # 모서리가 카메라 시야 밖)에서는 이번 접근에서 카메라로 맞춘 값(등록 위치)에 odom 오차만큼 분산을 더해 같은 규칙으로 본다.
+        cam = self.cam_corner(name, sp0, r, s) if kind == 'holder' else None
+        prior = None
+        if cam is None and kind == 'holder' and b in self.cam_ref:
+            p0, v0 = self.cam_ref[b]
+            pc = self.pose()
+            dd = math.hypot(pc[0] - p0[0], pc[1] - p0[1])
+            prior = {'m': exp.copy(), 'var': v0 + (0.03 * dd) ** 2 + 0.004 ** 2, 'th': 0.0, 'how': '카메라로 맞춘 값 + odom %.2f m' % dd}
+        ref = cam or prior
+        src = ''
+        if lid is None and ref is None:
+            self.log('  모서리 보정: 앞 끝면 모서리를 못 찾음 (라이다 %d/%d 장%s) -> 등록 위치 그대로' % (
+                len(meas), n, ', 카메라: ' + self._cam_why if kind == 'holder' and self._cam_why else ''))
             return None
-        m = np.median([q for q, _ in meas], axis=0)
-        th = float(np.median([a_ for _, a_ in meas]))
+        if lid is None:
+            if cam is None:
+                return None                                  # 라이다도 카메라도 이번에 못 봄 (예전 값만 있음)
+            m, th, src = cam['m'], (cam['th'] if cam['th'] is not None else 0.0), '카메라만 (%s)' % cam['how']
+        elif ref is None:
+            m, th, src = lid[0], lid[2], '라이다'
+        else:
+            ml, vl, thl = lid
+            dl = float(np.linalg.norm(ml - ref['m']))
+            if dl > 0.03:
+                m = ref['m']
+                th = ref['th'] if ref['th'] is not None else thl
+                src = '라이다 버림 (카메라 %s 와 %.1f cm 다름)' % (ref['how'], 100 * dl)
+                if cam is None:
+                    self.log('  모서리 보정 %s: %s -> 등록 위치 그대로' % (b, src))
+                    return None
+            else:
+                w = ref['var'] / (ref['var'] + vl)          # 라이다 가중
+                m = ref['m'] + w * (ml - ref['m'])
+                th = thl if ref['th'] is None or cam is None else (w * thl + (1 - w) * ref['th'])
+                src = '라이다 %.0f%% + %s (%.1f cm 차)' % (100 * w, ref['how'], 100 * dl)
+        if cam is not None:
+            self.cam_ref[b] = (self.pose(), cam['var'] if lid is None else min(cam['var'], lid[1]))
+        meas = meas or [None] * 2
         d = m - exp
         if r.get('from_map'):
             # 정해진 맵 가구 (크기·방향을 맵에서 앎): 틀린 것은 가구가 아니라 LIMO 자세 -> LIMO 자세를 고친다.
@@ -3260,8 +3493,8 @@ class Runner:
             self.unc_set(0.015, 0.7)
             r['confirmed'] = True
             r['verified'] = True
-            self.log('  모서리 보정 %s: 앞 끝면 모서리가 계산보다 앞뒤 %+.1f cm, 좌우 %+.1f cm, 끝면 방향 %+.1f° (%d 장) -> LIMO 자세 고침 (맵 가구)' % (
-                b, 100 * d[0], 100 * d[1], math.degrees(th), len(meas)))
+            self.log('  모서리 보정 %s: 앞 끝면 모서리가 계산보다 앞뒤 %+.1f cm, 좌우 %+.1f cm, 끝면 방향 %+.1f° (%d 장, %s) -> LIMO 자세 고침 (맵 가구)' % (
+                b, 100 * d[0], 100 * d[1], math.degrees(th), len(meas), src))
             self.event('corner_fix', name=b, dx=float(d[0]), dy=float(d[1]), dth_deg=math.degrees(th), n=len(meas), robot=True)
             return d
         # 가까이서 잰 모서리가 먼 데서 등록한 위치보다 정확하다 -> 등록한 가구 자체를 고친다 (모서리를 축으로 돌리고 옮김).
@@ -3277,11 +3510,56 @@ class Runner:
             r['face'] = round(float(la.wrap(r['face'] + th)), 5)
         r['confirmed'] = True                  # 가까이서 모서리까지 맞음 = 이 가구가 맞다
         self.reg[key] = r
-        self.log('  모서리 보정 %s: 앞 끝면 모서리가 계산보다 앞뒤 %+.1f cm, 좌우 %+.1f cm, 끝면 방향 %+.1f° (%d 장) -> 등록 위치 고침' % (
-            b, 100 * d[0], 100 * d[1], math.degrees(th), len(meas)))
+        self.log('  모서리 보정 %s: 앞 끝면 모서리가 계산보다 앞뒤 %+.1f cm, 좌우 %+.1f cm, 끝면 방향 %+.1f° (%d 장, %s) -> 등록 위치 고침' % (
+            b, 100 * d[0], 100 * d[1], math.degrees(th), len(meas), src))
         self.geo_apply(quiet=True)
         self.event('corner_fix', name=b, dx=float(d[0]), dy=float(d[1]), dth_deg=math.degrees(th), n=len(meas))
         return d
+
+    def cam_far_end(self, name, exp_x, s_, n=3):
+        """판 옆을 따라 들어가는 중 (자리 0.15 m 앞): 컬러 사진에서 검은 상판 옆면의 먼 끝 (LIMO 앞쪽 모서리) 을 잰다.
+        옆면은 화면 그쪽 가장자리에서 가운데 쪽으로 멀어지며, 가장 가운데 쪽 검은 열 = 먼 모서리. 옆면 좌우 거리는 라이다 옆면
+        (side_line, 가까운 부분은 정면이라 정확) -> x = 카메라 x + (옆면 y - 카메라 y) / tan(방위). 판 높이 띠의 줄은 깊이로 맞춘 바닥으로.
+        반환 base x 측정 목록 (스커트 없는 상판은 라이다 끝점이 흔들려 front_fix 가 0/6 장)."""
+        L = self.side_line(name, n=3)
+        if L is None:
+            return []
+        yf = s_ * abs(float(L['d']))
+        x0, y0, h0 = [float(v) for v in self.c['cam_xyz']]
+        out = []
+        for _ in range(n):
+            f = self.io.depth_frame()
+            img = self.io.color()
+            if f is None or img is None:
+                break
+            z, K = f
+            fx, cx, fy, cy = K[0], K[2], K[4], K[5]
+            _, _, _, ok_, (a, b) = depth_cloud(z, K, self.c, want_fit=True)
+            g = img.mean(axis=2) if img.ndim == 3 else img
+            Zc = max(0.08, exp_x - x0)
+            rows = [int(cy - fy * ((hh + a + b * Zc) - h0) / Zc) for hh in (0.155, 0.125)]
+            r0, r1 = max(0, min(rows)), min(g.shape[0], max(rows) + 1)
+            if r1 - r0 < 3:
+                continue
+            dark = (g[r0:r1] < float(self.c.get('dark_max', 90))).mean(axis=0)
+            W_ = g.shape[1]
+            cols = range(0, int(cx)) if s_ > 0 else range(W_ - 1, int(cx), -1)      # 그쪽 가장자리 -> 가운데
+            u_end, seen = None, False
+            for u in cols:
+                if dark[u] >= 0.6:
+                    seen, u_end = True, u
+                elif seen and dark[u] < 0.4:
+                    break
+            if u_end is None:
+                continue
+            t = -(u_end - cx) / fx                        # base y/x 방향 기울기
+            if t * s_ <= 0.05:
+                continue
+            xe = x0 + (yf - y0) / t
+            if abs(xe - exp_x) < 0.12:
+                out.append(float(xe))
+            time.sleep(0.1)
+        return out
 
     def front_fix(self, name, n=6):
         """판 옆을 따라 들어가는 중: 옆면의 먼 쪽 끝 (LIMO 앞쪽 모서리) 을 라이다로 재서, 등록 가구의 그 모서리와 앞뒤로 다른 만큼 고친다.
@@ -3323,9 +3601,23 @@ class Runner:
                 best = q
             if best is not None:
                 meas.append(best[0])
+        # 카메라와 합치기 (리드 11/19): 컬러 사진의 검은 상판 옆면 먼 끝. 라이다와 3 cm 넘게 다르면 라이다를 버리고, 비슷하면 평균
+        cm = self.cam_far_end(name, float(exp[0]), s_) if self.kind_of(name) == 'holder' else []
+        src = '라이다'
         if len(meas) < max(2, n // 2):
-            self.log('  옆면 앞 끝을 못 잼 (%d/%d 장) -> 앞뒤는 odom' % (len(meas), n))
-            return False
+            if len(cm) < 2:
+                self.log('  옆면 앞 끝을 못 잼 (라이다 %d/%d 장, 카메라 %d 장) -> 앞뒤는 odom' % (len(meas), n, len(cm)))
+                return False
+            meas, src = cm, '카메라만 (라이다 %d/%d 장)' % (len(meas), n)
+        elif len(cm) >= 2:
+            ml, mc = float(np.median(meas)), float(np.median(cm))
+            vl = max(float(np.var(meas)), 0.006 ** 2)
+            vc = max(float(np.var(cm)), 0.006 ** 2)
+            if abs(ml - mc) > 0.03:
+                meas, src = cm, '라이다 버림 (카메라와 %.1f cm 다름)' % (100 * abs(ml - mc))
+            else:
+                w = vc / (vc + vl)
+                meas, src = [mc + w * (ml - mc)], '라이다 %.0f%% + 카메라' % (100 * w)
         d = float(np.median(meas)) - float(exp[0])
         if abs(d) < 0.003:
             return True
@@ -3334,11 +3626,12 @@ class Runner:
             self.log('  옆면 앞 끝이 등록과 %+.0f cm 다름 (다른 판이 붙었을 수 있음) -> 앞뒤는 odom' % (100 * d))
             self.event('front_fix_skip', name=b, d=d)
             return False
-        if r.get('from_map'):
-            # 맵 가구는 변 길이를 앎: 먼 끝이 d 만큼 멀게 보이면 LIMO 가 d 만큼 뒤에 있는 것 -> LIMO 자세를 앞뒤로 고침
+        if r.get('from_map') or self.kind_of(name) == 'holder':
+            # 맵 가구·식기함(크기 60x40 고정)은 변 길이를 앎: 먼 끝이 d 만큼 멀게 보이면 LIMO 가 d 만큼 뒤에 있는 것 -> LIMO 자세를 앞뒤로 고침
+            # (예전: 식기함도 변 길이를 d 만큼 바꿔 가운데가 d/2 만 고쳐짐)
             P = self.pose()
             self.set_anchor_pose((P[0] - h[0] * d, P[1] - h[1] * d, P[2]))
-            self.log('  옆면 앞 끝: 맵보다 앞뒤 %+.1f cm (%d 장) -> LIMO 자세 앞뒤 고침 (맵 가구)' % (100 * d, len(meas)))
+            self.log('  옆면 앞 끝: 등록보다 앞뒤 %+.1f cm (%d 장, %s) -> LIMO 자세 앞뒤 고침 (크기를 아는 가구)' % (100 * d, len(meas), src))
             self.event('front_fix', name=b, d=d, n=len(meas), robot=True)
             return False          # 자리는 그대로 (sp 다시 계산 필요 없음)
         # 가까운 쪽 모서리는 그대로, 먼 쪽 끝을 d 만큼: 변 가운데 d/2, 그 변 길이 + d
@@ -3349,7 +3642,7 @@ class Runner:
         c_new = np.asarray(r['center'], float) + h * d / 2
         r['center'] = [round(float(c_new[0]), 4), round(float(c_new[1]), 4)]
         r['dims'] = dims
-        self.log('  옆면 앞 끝: 등록보다 앞뒤 %+.1f cm (%d 장) -> 변 길이 %.3f m 로 고침, 자리 다시 계산' % (100 * d, len(meas), dims[k]))
+        self.log('  옆면 앞 끝: 등록보다 앞뒤 %+.1f cm (%d 장, %s) -> 변 길이 %.3f m 로 고침, 자리 다시 계산' % (100 * d, len(meas), src, dims[k]))
         self.event('front_fix', name=b, d=d, n=len(meas), length=dims[k])
         self.geo_apply(quiet=True)
         return True
