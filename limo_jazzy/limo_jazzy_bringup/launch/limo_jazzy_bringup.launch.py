@@ -47,11 +47,11 @@ def generate_launch_description():
         DeclareLaunchArgument('ekf_params', default_value=os.path.join(share, 'config', 'ekf.yaml')),
         DeclareLaunchArgument('rsp', default_value='true', description='robot_state_publisher'),
         DeclareLaunchArgument('camera_tf', default_value='true', description='base_link->camera_mount->camera_rotate->camera_link'),
-        DeclareLaunchArgument('arm_tf', default_value='false', description='base_link->world (OMX-F 뿌리). 확인 필요: 장착 위치'),
+        DeclareLaunchArgument('arm_tf', default_value='true', description='base_link->world (OMX-F 뿌리)로 팔 TF 를 한 나무로. 확인 필요: 장착 위치 (arm_z 0.06 m 는 시뮬 추정값)'),
         # base_link 기준 팔 뿌리 위치. 시뮬 LimoOmx.proto armMount (0, 0, 0.06) — 높이는 추정. 확인 필요: 실물 줄자
         DeclareLaunchArgument('arm_x', default_value='0.0'),
         DeclareLaunchArgument('arm_y', default_value='0.0'),
-        DeclareLaunchArgument('arm_z', default_value='0.06'),
+        DeclareLaunchArgument('arm_z', default_value='0.06'),   # 확인 필요: 시뮬레이션 추정값 (실측 전)
         DeclareLaunchArgument('rosbridge', default_value='true'),
         DeclareLaunchArgument('rosbridge_port', default_value='9091'),
     ]

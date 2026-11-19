@@ -4,14 +4,15 @@
 # rosbridge_server 2.7.1 (Jazzy) 은 보내기(topics_pub_glob)와 받기(topics_sub_glob)를 따로 막는다
 #   (rosbridge_library capabilities/publish.py·advertise.py = pub, subscribe.py = sub, rosbridge_websocket 의 glob 합치기).
 #  - 받기: 빈 값 = 검사 안 함 (RViz 중계가 /scan·/odometry/filtered·/tf·/tf_static·/robot_description·압축 영상·/plan 등을 받음)
-#  - 보내기: 우리 명령 토픽만. /cmd_vel·/ts/arm/* 은 막힌다 (실행기는 rosbridge 가 아니라 ROS 로 직접 씀)
+#  - 보내기: 우리 명령 토픽 + 표준 Nav2 입구 /goal_pose (목표, bt_navigator 가 받음)·/initialpose (위치 맞추기, ts_localizer 가 받음).
+#    /cmd_vel·/ts/arm/* 은 막힌다 (실행기는 rosbridge 가 아니라 ROS 로 직접 씀). /ts/nav/goal 은 예비 (실행기 goto 모드)
 #  - topics_glob(옛 설정)은 비워 둔다: 값이 있으면 보내기·받기 목록 양쪽에 합쳐진다
 #  - 서비스·액션·파라미터: 아무것과도 안 맞는 이름 하나 = 모두 막음 (9093 과 같은 방식)
 /**:
   ros__parameters:
     port: 9091
     topics_glob: ""
-    topics_pub_glob: "['/ts/nav/goal', '/ts/order', '/ts/demo/stop', '/ts/demo/assign', '/ts/say']"
+    topics_pub_glob: "['/goal_pose', '/initialpose', '/ts/nav/goal', '/ts/order', '/ts/demo/stop', '/ts/demo/assign', '/ts/say']"
     topics_sub_glob: ""
     services_glob: "['/ts/rb9091_denied_all']"
     actions_glob: "['/ts/rb9091_denied_all']"

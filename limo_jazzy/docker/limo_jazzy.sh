@@ -8,13 +8,16 @@
 #         rb-up | rb-down | rb-log [줄]   센서 rosbridge 9091 (up 이 같이 켬). 허용 목록 limo_jazzy_bringup/config/rosbridge_9091.yaml
 # 프로그램: apps-create | apps-remove | apps-status
 #         voice-up | voice-down | voice-log [줄]
-#         app-bridge-up | app-bridge-down | app-bridge-log [줄]   휴대폰 리모컨 앱 전용 rosbridge 9093 (허용 목록만, apps/rosbridge_app.launch.py)
+#         app-bridge-up | app-bridge-down | app-bridge-log [줄]   휴대폰 리모컨 앱 전용 rosbridge 9093 (허용 목록 apps/rosbridge_app.yaml)
+#         loc-up | loc-down | loc-log [줄]    위치 추정 ts_localizer (map->odom, /initialpose) + Nav2 다리 ts_nav_bridge (늘 켬)
+#         nav2-up | nav2-down | nav2-log [줄] Nav2 (~/ts_demo/nav2/nav2_demo.launch.py, /goal_pose·Nav2 패널 표준 입구)
 #         demo <demo.sh 인자...>     예: demo check / demo dry --items plate / demo live --steps holder / demo stop / demo log
 #         move turn <도> | move drive <m> [속도] [self_r]     (safe_move, 닫힌 고리 + 장애물 정지)
 # 점검:   host-ros      호스트에 남은 ROS 프로그램 (0 개여야 끝 상태)
 #         ros-env       지금 통신 설정과 팔 드라이버 설정 비교
 #         load [초]     CPU·메모리 (docker stats, tegrastats, free)
-#         boot          부팅 자동 시작용 (limo_boot.sh 끝에서 부름): 호스트 센서가 장치를 안 잡았을 때만 센서 -> 음성 -> 앱 rosbridge 순서로 켬
+#         boot          부팅 자동 시작용 (limo_boot.sh 끝에서 부름): 호스트 센서가 장치를 안 잡았을 때만
+#                       센서(arm_tf:=true) -> 위치 추정 -> Nav2 -> 음성 -> 앱 rosbridge 순서로 켬 (실행기는 사람이 켬)
 #
 # 설정 파일 (있으면 읽음): ~/limo_jazzy/limo_jazzy.env   예)
 #   LIMO_BASE_DEV=/dev/ttyTHS1
@@ -26,6 +29,9 @@
 #   LIMO_LIDAR_DEV  라이다 장치 (기본 /dev/ydlidar). /dev/ttyUSB* 번호는 거부 -> /dev/serial/by-id/...
 #   DEV_MODE        devices(기본) | privileged(모든 /dev, 카메라가 안 잡힐 때만)
 #   TS_ROS_DOMAIN_ID 기본 0 (팔과 같게). 우리 두 컨테이너의 ROS_DOMAIN_ID. 팀 전용 번호로 바꿀 때 env 에 한 줄 (문서 12절)
+#   TS_STATIC_PEERS  데스크탑 RViz 직접 연결 (Tailscale IP, ';' 로 여럿). 우리 컨테이너 모든 프로세스에 ROS_STATIC_PEERS 로 넣는다 (문서 13절).
+#                    예) TS_STATIC_PEERS=100.96.240.111   비우면 안 넣음
+#   BOOT_UP_ARGS     boot 가 센서 launch 에 주는 인자 (기본 'arm_tf:=true': base_link->world 로 팔 TF 를 한 나무로. 팔 높이 0.06 m 확인 필요)
 #   RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp
 #   NET_SCOPE       subnet(기본, **임시**) | lo
 #                   subnet = SUBNET + UDPv4 (팔 rb9092·손목 노드와 같은 값). 같은 와이파이의 다른 LIMO(도메인 0 기본)와 토픽이 섞여
@@ -58,6 +64,7 @@ DOMAIN=${TS_ROS_DOMAIN_ID:-0}
 RMW=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
 RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}
 FDDS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
+PEERS=${TS_STATIC_PEERS:-}       # 데스크탑 Tailscale IP (ROS_STATIC_PEERS, Jazzy 공식 'Improved Dynamic Discovery')
 NET_SCOPE=${NET_SCOPE:-subnet}   # 임시 (위 설명)
 DDS_XML_HOST=$HERE/fastdds_localhost_udp.xml          # 호스트 파일 (컨테이너에 읽기 전용으로 연결)
 DDS_XML=/etc/limo_jazzy/fastdds_localhost_udp.xml      # 컨테이너 안 경로
@@ -67,6 +74,9 @@ TS_VOICE_SRC=${TS_VOICE_SRC:-$HOME/table_setting_ws/src/ts_voice}
 TS_VOICE_DIR=${TS_VOICE_DIR:-$HOME/.local/share/ts_voice}
 TS_VOICE_CARDS=${TS_VOICE_CARDS:-GeneralPlus,USB PnP Audio Device}
 APP_PORT=${APP_PORT:-9093}
+APP_YAML=$HERE/../apps/rosbridge_app.yaml
+TS_DEMO_DIR=${TS_DEMO_DIR:-$HOME/ts_demo}
+BOOT_UP_ARGS=${BOOT_UP_ARGS:-arm_tf:=true}
 RB_PORT=${RB_PORT:-9091}
 RB_YAML=$HERE/../limo_jazzy_bringup/config/rosbridge_9091.yaml
 SRC='source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install/setup.bash'
@@ -77,13 +87,14 @@ ROSENV=(-e ROS_DOMAIN_ID="$DOMAIN" -e RMW_IMPLEMENTATION="$RMW" -e ROS_AUTOMATIC
         -e FASTDDS_BUILTIN_TRANSPORTS="$FDDS")
 # 빈 값으로 넣으면 Fast DDS 가 "XMLPARSER Error realpath failed" 를 찍는다 -> lo 일 때만 넣는다
 [ -n "$XMLV" ] && ROSENV+=(-e FASTRTPS_DEFAULT_PROFILES_FILE="$XMLV")
+[ -n "$PEERS" ] && ROSENV+=(-e ROS_STATIC_PEERS="$PEERS")
 XMLMNT=(-v "$DDS_XML_HOST:/etc/limo_jazzy/fastdds_localhost_udp.xml:ro")
 
 # ts_apps 안에서 명령 (LOCAL=1 이면 이 컴퓨터에서 같은 환경으로)
 in_apps() {
   if [ "${LOCAL:-0}" = 1 ]; then
     env ROS_DOMAIN_ID="$DOMAIN" RMW_IMPLEMENTATION="$RMW" ROS_AUTOMATIC_DISCOVERY_RANGE="$RANGE" \
-        FASTDDS_BUILTIN_TRANSPORTS="$FDDS" ${XMLV:+FASTRTPS_DEFAULT_PROFILES_FILE="$XMLV"} TS_APPS_DIR="$HERE/../apps" PYTHONPATH="$TS_VOICE_SRC:${PYTHONPATH:-}" bash -c "unset ROS_LOCALHOST_ONLY; $1"
+        FASTDDS_BUILTIN_TRANSPORTS="$FDDS" ${XMLV:+FASTRTPS_DEFAULT_PROFILES_FILE="$XMLV"} ${PEERS:+ROS_STATIC_PEERS="$PEERS"} TS_APPS_DIR="$HERE/../apps" PYTHONPATH="$TS_VOICE_SRC:${PYTHONPATH:-}" bash -c "unset ROS_LOCALHOST_ONLY; $1"
   else
     docker start "$APPS" >/dev/null || { say "$APPS 컨테이너 없음 -> apps-create"; return 2; }
     docker exec -i "${ROSENV[@]}" -e TS_APPS_DIR=/opt/ts_apps "$APPS" bash -c "unset ROS_LOCALHOST_ONLY; $1"
@@ -284,11 +295,13 @@ case "${1:-status}" in
   voice-log)
     in_apps "tail -n ${2:-40} /tmp/ts_voice.log" ;;
   app-bridge-up)
-    # 휴대폰 리모컨 앱 전용 rosbridge. 허용 목록(보내기 /ts/order·/ts/demo/stop, 받기 상태·말·지도·자세·라이다) 밖은 모두 막힘
+    # 휴대폰 리모컨 앱 전용 rosbridge. 허용 목록(apps/rosbridge_app.yaml) 밖은 모두 막힘
     in_apps "p=\$(cat /tmp/ts_app_bridge.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "이미 켜져 있음 (포트 $APP_PORT)"; exit 0; }
     port_busy "$APP_PORT" && { say "포트 $APP_PORT 를 이미 누가 씀 -> 확인 뒤 PID 로 끈다"; ss -ltnp 2>/dev/null | grep ":$APP_PORT "; exit 3; }
+    # 허용 목록 = apps/rosbridge_app.yaml (호스트 파일을 컨테이너 /tmp 에 넣어 --params-file). 이미지 다시 빌드 없이 down -> up 으로 바뀜
+    docker cp "$APP_YAML" "$APPS:/tmp/rosbridge_app.yaml" >/dev/null || { say "$APP_YAML 을 컨테이너에 못 넣음"; exit 2; }
     in_apps "source /opt/ros/jazzy/setup.bash; [ -f \$HOME/limo_jazzy_ws/deps_env.sh ] && source \$HOME/limo_jazzy_ws/deps_env.sh
-      setsid nohup env --default-signal=INT ros2 launch \$TS_APPS_DIR/rosbridge_app.launch.py port:=$APP_PORT > /tmp/ts_app_bridge.log 2>&1 < /dev/null & echo \$! > /tmp/ts_app_bridge.pid
+      setsid nohup env --default-signal=INT ros2 run rosbridge_server rosbridge_websocket --ros-args -r __node:=rosbridge_app --params-file /tmp/rosbridge_app.yaml -p port:=$APP_PORT > /tmp/ts_app_bridge.log 2>&1 < /dev/null & echo \$! > /tmp/ts_app_bridge.pid
       for i in \$(seq 30); do grep -q 'started on port' /tmp/ts_app_bridge.log && break; sleep 0.5; done; tail -n 3 /tmp/ts_app_bridge.log"
     app_bridge_ok && say "앱 rosbridge $APP_PORT 켜짐" || { say "앱 rosbridge $APP_PORT 응답 없음 -> app-bridge-log"; exit 2; } ;;
   app-bridge-down)
@@ -298,6 +311,35 @@ case "${1:-status}" in
       kill -KILL -- -$p 2>/dev/null; rm -f /tmp/ts_app_bridge.pid; echo SIGKILL' ;;
   app-bridge-log)
     in_apps "tail -n ${2:-40} /tmp/ts_app_bridge.log" ;;
+  loc-up)
+    # 위치 추정 노드 + Nav2 다리 (늘 켬). 코드 = ~/ts_demo/nav2 (deploy_demo.sh), 설정 = ~/ts_demo/config/demo_runner.yaml
+    for nm in ts_localizer ts_nav_bridge; do
+      in_apps "p=\$(cat /tmp/$nm.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null && { echo '$nm 이미 켜져 있음'; exit 0; }
+        source /opt/ros/jazzy/setup.bash; export TS_NAV_DIR=$TS_DEMO_DIR/nav
+        setsid nohup env --default-signal=INT python3 -u $TS_DEMO_DIR/nav2/$nm.py --config $TS_DEMO_DIR/config/demo_runner.yaml > /tmp/$nm.log 2>&1 < /dev/null & echo \$! > /tmp/$nm.pid
+        sleep 3; kill -0 \$(cat /tmp/$nm.pid) 2>/dev/null && echo '$nm 켜짐' || { echo '$nm 안 켜짐:'; tail -n 15 /tmp/$nm.log; exit 2; }" || exit 2
+    done ;;
+  loc-down)
+    for nm in ts_nav_bridge ts_localizer; do
+      in_apps "p=\$(cat /tmp/$nm.pid 2>/dev/null); [ -z \"\$p\" ] && { echo '$nm 꺼져 있음'; exit 0; }
+        kill -INT -- -\$p 2>/dev/null; for i in \$(seq 20); do kill -0 -- -\$p 2>/dev/null || { rm -f /tmp/$nm.pid; echo '$nm 꺼짐'; exit 0; }; sleep 0.25; done
+        kill -TERM -- -\$p 2>/dev/null; rm -f /tmp/$nm.pid; echo '$nm SIGTERM'"
+    done ;;
+  loc-log)
+    in_apps "tail -n ${2:-30} /tmp/ts_localizer.log; echo ----; tail -n ${2:-30} /tmp/ts_nav_bridge.log" ;;
+  nav2-up)
+    # Nav2 (표준 입구 /goal_pose·navigate_to_pose·navigate_through_poses·follow_waypoints). 위치 추정 노드가 먼저 켜져 있어야 활성화가 바로 끝남
+    in_apps "p=\$(cat /tmp/ts_nav2.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "Nav2 이미 켜져 있음"; exit 0; }
+    in_apps "source /opt/ros/jazzy/setup.bash
+      setsid nohup env --default-signal=INT ros2 launch $TS_DEMO_DIR/nav2/nav2_demo.launch.py > /tmp/ts_nav2.log 2>&1 < /dev/null & echo \$! > /tmp/ts_nav2.pid
+      for i in \$(seq 60); do grep -q 'Managed nodes are active' /tmp/ts_nav2.log && break; sleep 1; done
+      grep -q 'Managed nodes are active' /tmp/ts_nav2.log && echo 'Nav2 활성화 끝' || { echo 'Nav2 가 60 s 안에 활성화 안 됨 (nav2-log)'; exit 2; }" ;;
+  nav2-down)
+    in_apps 'p=$(cat /tmp/ts_nav2.pid 2>/dev/null); [ -z "$p" ] && { echo "Nav2 꺼져 있음"; exit 0; }
+      kill -INT -- -$p 2>/dev/null; for i in $(seq 30); do kill -0 -- -$p 2>/dev/null || { rm -f /tmp/ts_nav2.pid; echo "Nav2 꺼짐"; exit 0; }; sleep 0.5; done
+      kill -TERM -- -$p 2>/dev/null; sleep 3; kill -0 -- -$p 2>/dev/null && kill -KILL -- -$p 2>/dev/null; rm -f /tmp/ts_nav2.pid; echo "Nav2 SIGTERM/SIGKILL"' ;;
+  nav2-log)
+    in_apps "tail -n ${2:-40} /tmp/ts_nav2.log" ;;
   demo)
     shift
     D=$HOME/ts_demo
@@ -312,18 +354,26 @@ case "${1:-status}" in
 
   # ---------------------------------------------------------------- 부팅·부하
   boot)
-    # limo_boot.sh (팔) 가 끝난 뒤 부른다: 팔 -> 센서 -> 음성. 실행기(바퀴를 움직이는 것)는 자동으로 켜지 않는다.
+    # limo_boot.sh (팔) 가 끝난 뒤 부른다: 팔 -> 센서 -> 위치 추정 -> Nav2 -> 음성 -> 앱 rosbridge.
+    # 실행기(바퀴를 스스로 움직이는 것)는 자동으로 켜지 않는다. Nav2 는 목표를 받을 때만 움직인다 (RViz·앱이 보낼 때).
     [ -f "$HOME/ts_noauto" ] && { say "~/ts_noauto 가 있어 켜지 않음"; exit 0; }
     for _ in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
     sleep "${BOOT_SETTLE_S:-20}"     # 호스트 자동 시작(teleop 등)이 있으면 그것이 먼저 뜰 시간을 준 뒤 본다
     pids=$(host_pids)
     if [ -n "$pids" ]; then say "호스트 센서 프로세스가 장치를 잡고 있음 ($pids) -> 컨테이너를 켜지 않음 (호스트 자동 시작을 먼저 끈다, 문서 9-6)"; exit 3; fi
     docker inspect "$NAME" >/dev/null 2>&1 || bash "$SELF" create || exit 2
-    bash "$SELF" up || exit 2
+    # shellcheck disable=SC2086
+    bash "$SELF" up $BOOT_UP_ARGS || exit 2
     docker inspect "$APPS" >/dev/null 2>&1 || bash "$SELF" apps-create || exit 2
-    docker start "$APPS" >/dev/null && bash "$SELF" voice-up
+    docker start "$APPS" >/dev/null || exit 2
+    nav_ok=1
+    if [ -f "$TS_DEMO_DIR/nav2/ts_localizer.py" ]; then
+      bash "$SELF" loc-up || { nav_ok=0; say "위치 추정을 못 켬 -> Nav2 도 안 켬 (loc-log)"; }
+      [ $nav_ok = 1 ] && { bash "$SELF" nav2-up || { nav_ok=0; say "Nav2 를 못 켬 (nav2-log). 센서·음성·앱은 그대로"; }; }
+    else nav_ok=0; say "$TS_DEMO_DIR/nav2/ts_localizer.py 없음 (deploy_demo.sh 먼저) -> 위치 추정·Nav2 안 켬"; fi
+    bash "$SELF" voice-up
     bash "$SELF" app-bridge-up || say "앱 rosbridge 를 못 켬 (센서·음성은 그대로). app-bridge-log 확인"
-    say "boot 끝 (센서 + 음성 + 앱 rosbridge $APP_PORT). 실행기는 사람이 demo.sh 로 켠다" ;;
+    say "boot 끝 (센서 + $([ $nav_ok = 1 ] && echo '위치 추정 + Nav2 + ')음성 + 앱 rosbridge $APP_PORT). 실행기는 사람이 demo.sh 로 켠다" ;;
   load)
     s=${2:-10}
     say "부하 ${s} s (팔 YOLO + Orbbec + 컨테이너들이 다 켜진 상태에서 잰다)"
@@ -331,5 +381,5 @@ case "${1:-status}" in
     free -m | head -2
     if command -v tegrastats >/dev/null; then timeout "$s" tegrastats --interval 1000 | tail -n 3; else top -b -n 2 -d "$s" | grep -E '^(%Cpu|MiB)' | tail -n 3; fi
     top -b -n 1 -o %CPU | sed -n 7,17p ;;
-  *) sed -n 2,32p "$0"; exit 1 ;;
+  *) sed -n 2,40p "$0"; exit 1 ;;
 esac

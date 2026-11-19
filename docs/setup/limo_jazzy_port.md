@@ -433,6 +433,64 @@ bash limo_jazzy.sh load 30                                           # 팔 YOLO 
 → **1순위 53, 2순위 47** (둘 다 0~101 안이고 위 목록과 안 겹침). 같은 수업 다른 팀이 쓰는 번호는 확인 필요 (수업 공지·조교에게 물어보기).
 이 번호를 쓰면 같은 와이파이의 다른 LIMO 와 섞이지 않으므로, 11절의 SUBNET 임시 설정의 안전 문제(남의 `/cmd_vel`)도 같이 풀린다. lo 제한(`NET_SCOPE=lo`)은 그다음에 더한다.
 
+## 13. 표준 Nav2 상시 실행, 데스크탑 직접 연결, 9093 허용 목록 yaml (2026-11-19 밤)
+
+결론: 부팅 순서를 **센서(arm_tf:=true) → 위치 추정(ts_localizer + ts_nav_bridge) → Nav2 → 음성 → 앱 rosbridge 9093** 로 바꿨다.
+그래서 실행기가 꺼져 있어도 RViz 의 Nav2 기능이 그대로 된다. 구조와 근거는 실행기 저장소 `docs/setup/limo_demo_nav2.md` '표준 Nav2 구조'(브랜치 `feature/limo-std-nav2`)에 있다.
+
+### 13-1. 바뀐 것 (이 저장소)
+- `limo_jazzy.sh`: `loc-up|loc-down|loc-log`, `nav2-up|nav2-down|nav2-log` 를 새로 넣었다. `boot` 순서도 바꿨다. `TS_STATIC_PEERS` 는 데스크탑 Tailscale IP 로, 우리 컨테이너 모든 프로세스에 `ROS_STATIC_PEERS` 로 들어간다.
+  `BOOT_UP_ARGS` 의 기본값은 `arm_tf:=true` 다.
+- 팔 TF: 재부팅하면 센서가 `arm_tf` 없이 떠서 팔 TF 가 'world' 뿌리로 따로 떨어졌다. 그래서 boot 기본을 `arm_tf:=true` 로 하고, launch 기본값도 true 로 바꿨다 (다음 이미지부터).
+  **팔 높이 `arm_z` 0.06 m 는 시뮬레이션 추정값이라 확인 필요** (실물 줄자).
+- 9091 보내기 허용 목록에 `/goal_pose`(Nav2 목표)·`/initialpose`(위치 맞추기)를 더했다. `/ts/nav/goal` 은 예비로 남겼다.
+- 9093: 허용 목록을 `apps/rosbridge_app.yaml` 하나로 뺐다. `app-bridge-up` 이 그 파일을 컨테이너에 넣어 `--params-file` 로 켠다. 그래서 이미지를 다시 빌드하지 않고 `app-bridge-down` → `app-bridge-up` 만으로 바뀐다.
+  받기 목록에는 `/ts/demo/markers`, `/plan`, `/ts/arm/object_markers`, `/ts/localizer/map_to_odom` 을 더했다. 보내기 목록은 그대로다. `/tf`·`/tf_static` 은 넣지 않았다 (와이파이·JSON 부담).
+
+### 13-2. 배포 순서 (LIMO, 하나로 묶어서. 끊기면 되돌림)
+시작 조건: 실행기가 안 돌 때 (앱 연결이 몇 초 끊긴다). 바퀴는 움직이지 않는다.
+
+1. 백업: `ssh wego@LIMO 'cd ~ && tar czf ~/backup_std_nav2_$(date +%m%d_%H%M).tgz limo_jazzy/docker limo_jazzy/apps limo_jazzy/limo_jazzy_bringup/config limo_jazzy/limo_jazzy.env ts_demo/scripts ts_demo/nav2 ts_demo/config'`
+2. 코드 넣기
+   - 데스크탑 `rpt-demo` `feature/limo-std-nav2` 에서 `bash table_setting_ws/src/ts_demo/scripts/deploy_demo.sh` 를 실행한다 (~/ts_demo).
+   - 이 저장소의 `docker/limo_jazzy.sh`, `limo_jazzy_bringup/config/rosbridge_9091.yaml`, `apps/rosbridge_app.yaml`, `apps/rosbridge_app.launch.py` 를 `~/limo_jazzy/` 같은 자리에 복사한다.
+3. `~/limo_jazzy/limo_jazzy.env` 에 `TS_STATIC_PEERS=<데스크탑 Tailscale IP>` 한 줄을 넣는다.
+4. 우리 프로세스만 PID 로 끈다 (팔 컨테이너는 그대로).
+   - `demo stop` (goto 등 실행기), 손으로 켠 Nav2 (`/tmp/ts_nav2.pid` 또는 그 launch PID 묶음)
+   - `app-bridge-down`, `voice-down`, `down` (센서와 9091)
+5. `BOOT_SETTLE_S=0 bash ~/limo_jazzy/docker/limo_jazzy.sh boot`: 재부팅 없이 부팅 순서를 그대로 확인한다.
+6. 확인
+   - `loc-log`: 'ts_localizer: map->odom 20 Hz' 와 '시작: ... 출발 자리'
+   - `nav2-log`: 'Managed nodes are active'
+   - `check`: 토픽과 9093
+   - 데스크탑 `source ~/limo_viz/env.sh && ros2 topic hz /tf`
+7. 되돌리기 (어느 단계에서든 실패하면)
+   - 우리 프로세스를 4번처럼 끈다.
+   - `tar xzf ~/backup_std_nav2_*.tgz -C ~`
+   - `BOOT_SETTLE_S=0 bash ~/limo_jazzy/docker/limo_jazzy.sh boot` (이전 판 순서 = 센서 → 음성 → 앱). 이전 판의 Nav2·goto 는 손으로 켠다 (`demo goto`, `ros2 launch ~/ts_demo/nav2/nav2_demo.launch.py`).
+- 연결이 끊겨도 LIMO 가 다시 켜지면(재부팅·배터리 교체) `boot` 는 그때 `~/limo_jazzy` 에 있는 판으로 켠다. 그래서 2번을 반쯤 하다 끊기면 7번으로 되돌린 뒤 다시 한다.
+
+### 13-3. 데스크탑 직접 연결
+- `bash ~/limo_viz/start.sh` 가 직접 연결이다. `start.sh relay` 는 예비 9091 중계다.
+  설정 원본은 실행기 저장소 `ts_demo/nav2/rviz/`(`limo_nav2.rviz`, `fastdds_desktop_peers.xml`)에 있다.
+- 왜 XML 이 필요한가: Fast DDS 는 포트 없는 초기 피어에는 participant ID 0~3 (기본 `maxInitialPeersRange` 4)에만 알린다. 그래서 고정 피어만 주면 LIMO 의 먼저 뜬 4 개만 보였다 (11/19 실측).
+
+### 13-4. 실물 적용 결과 (11/19 20:50~20:58, 바퀴 안 움직임)
+- 백업 `~/backup_std_nav2_1119_2050.tgz` 를 만들고 13-2 순서대로 넣었다. `BOOT_SETTLE_S=0 boot` 는 20:51:28 에 시작해 20:52:11 에 끝났다 (43 s).
+  - 센서(arm_tf:=true, 9091 새 허용 목록) → ts_localizer·ts_nav_bridge → Nav2 'Managed nodes are active' → 음성 → 9093 순서였다.
+  - 음성은 'GeneralPlus' 카드를 못 찾아 plughw:0,0 으로 켜졌다. 이번 변경과 상관없지만 확인 필요.
+- TF 는 map→base_link→world→link5(팔)이 한 나무로 이어진다. 데스크탑에서 확인했다.
+- 0 m 목표 (데스크탑에서 `/goal_pose`, 지금 자리, ts_nav_bridge 문을 닫은 채): 받음(상태 2) +0.08 s, 길 2 점 +0.09 s, 'Reached the goal!' + 'Goal succeeded'(상태 4) +0.12 s.
+  /cmd_vel 은 0 개였다. 25 s 동안 `Extrapolation` 0 번.
+- 9093 `/rosbridge_app` 파라미터를 읽어 확인했다: 받기 9 개(새 4 개 포함), 보내기 3 개(그대로).
+- 부하 (팔 YOLO·카메라 포함 전부 켠 상태, `load 5`): CPU 6 코어 각 62~75 %, RAM 4.3/7.6 GB 사용, 가용 3.0 GB.
+  - ts_apps 93 % CPU·419 MB: Nav2 컨테이너 47 %·129 MB, ts_nav_bridge 24 %·164 MB, ts_localizer 18 %·175 MB, 음성·9093
+  - limo_jazzy 152 %·520 MB
+- 데스크탑 직접 연결 (도메인 53, 고정 피어 + maxInitialPeersRange 64): 노드 51 개, 토픽 161 개가 보인다.
+  - Tailscale 이 직접 연결이 안 되고 DERP(tok) 중계다 (`tailscale ping` 70 ms).
+  - 카메라 없이: /odometry/filtered 30 Hz·지연 중앙 0.05 s, /scan 10 Hz·0.14 s, map→odom 20 Hz.
+  - 압축 영상을 같이 받으면 모두 1.1~1.5 s 로 밀리고 /scan 이 2.5 Hz 로 떨어진다. 그래서 RViz 의 몸통 카메라는 기본으로 꺼 두었다.
+
 ## 파일
 | 경로 | 내용 |
 |---|---|
