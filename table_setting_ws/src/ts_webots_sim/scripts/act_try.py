@@ -115,7 +115,7 @@ async def main(a):
                                              'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15]})
                 await br.wait_reach(rid, START, 40)
                 print('시작 자세 도착', flush=True)
-            lowered = False; gripped = False; lowered_done_close = False
+            lowered = False; gripped = False; lowered_done_close = False; fixed = False
             for k in range(a.cycles):
                 s = br.status
                 state = list(s['q']) + [s['g']]
@@ -132,6 +132,19 @@ async def main(a):
                     break
                 # 그리퍼는 열기/닫기 두 가지로 (11/20 실물: 정책 닫기 명령이 0.53 → 0.11 → 0.35~0.40 으로 덜 닫혀 컵을 못 쥠.
                 # 11/13 녹화에서 컵이 손가락을 막아 명령도 0.4 근처로 남은 것을 배운 것으로 본다). 한 번 닫기 시작하면 끝까지 닫고 유지
+                if a.stop_at_grasp and g_end < s['g'] - 0.15 and not gripped:
+                    # 쥐기 직전 멈춤 (11/20 리드: 그 자세에서 손으로 고쳐 보정을 구한다): 이 묶음의 팔 움직임만 하고 그리퍼는 닫지 않는다 →
+                    # 멈춤 두 번 = 데몬이 접지 않고 그 자리 유지 (traj_fold_pause_s 안의 두 번째 stop)
+                    rid = 'act_pre_grasp'
+                    await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 10, 'chain': True,
+                                                 'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
+                    await br.wait_reach(rid, wps[-1]['q'], 25)
+                    for _ in range(2):
+                        await br.send({'op': 'publish', 'topic': '/ts/arm/stop', 'msg': {}}); await asyncio.sleep(0.15)
+                    await asyncio.sleep(1.0)
+                    q = br.status['q']; x, y, z = omx_ik.fk(q)
+                    print('쥐기 직전에서 멈춤 (그 자리 유지): q %s, 손끝 (%.3f, %.3f) 높이 %.3f m' % ([round(v, 4) for v in q], x, y, z + 0.145), flush=True)
+                    return
                 if gripped:
                     g_end = -0.14
                 if abs(g_end - s['g']) > 0.05 or (gripped and s['g'] > 0.0 and not lowered_done_close):
@@ -147,6 +160,12 @@ async def main(a):
                             print('   쥐기 전에 %.1f cm 내림' % (a.dz * 100), flush=True)
                         except ValueError as e:
                             print('   내리기 자세를 못 만듦 (%s) → 그대로 쥠' % e, flush=True)
+                    if closing and (a.fix_j1 or a.fix_q5) and not fixed:
+                        # 리드가 손으로 고친 쥐기 보정 (11/20 실물 첫 번째 컵: joint1 −0.086, 손목 굴림 −0.425 rad, 높이는 그대로)
+                        fixed = True
+                        qf = list(wps[-1]['q']); qf[0] += a.fix_j1; qf[4] += a.fix_q5
+                        wps.append({'q': [round(v, 4) for v in clamp(qf)], 't': 1.0, 'tag': 'act_fix'})
+                        print('   쥐기 보정: joint1 %+.3f, 손목 %+.3f rad' % (a.fix_j1, a.fix_q5), flush=True)
                     if closing:
                         gripped = True; g_end = -0.14; lowered_done_close = True
                     wps[-1]['g'] = round(min(max(g_end, -0.14), 0.70), 3)
@@ -164,6 +183,9 @@ async def main(a):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(); p.add_argument('--obj', default='cup', choices=['cup', 'spoon', 'chopsticks', 'plate'])
     p.add_argument('--dz', type=float, default=0.015, help='쥐기 직전 손끝을 수직으로 내리는 양 m (0 이면 안 내림)')
+    p.add_argument('--fix-j1', type=float, default=0.0, help='쥐기 직전 joint1 보정 rad (리드가 손으로 고친 값)')
+    p.add_argument('--fix-q5', type=float, default=0.0, help='쥐기 직전 손목 굴림 보정 rad')
+    p.add_argument('--stop-at-grasp', action='store_true', help='정책이 처음 닫으려 할 때 닫지 않고 그 자리에서 멈춤 (손으로 고쳐 보정 구하기)')
     p.add_argument('--cycles', type=int, default=8); p.add_argument('--speed', type=float, default=0.5); p.add_argument('--dry', action='store_true')
     a = p.parse_args()
     try:
