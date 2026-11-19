@@ -390,6 +390,19 @@ def _rect_cand(F, kind, dims, center, yaw, how, sides, spec):
             'sides': sides, 'reject': why}
 
 
+def _corner_has_known_side(f, kinds):
+    """모서리 특징: 두 끝이 진짜 끝인(exact) 변 중 하나라도 어느 종류의 상판 변 길이 ± tol 과 맞나."""
+    sd = f['sides']
+    for k_ in ('a', 'b'):
+        L, exact = sd[k_]
+        if not exact:
+            continue
+        for kind, (dims, tol) in kinds.items():
+            if any(abs(L - d) <= tol for d in dims):
+                return True
+    return False
+
+
 def find_rects(F, spec=None):
     """곧은 옆면(스커트) 직사각형 윤곽으로 식기함·식탁을 판별한다.
     직선 조각 -> 직각으로 만나는 두 조각(모서리) 또는 두 끝이 진짜 끝인 한 조각 -> 변 길이를 등록 치수(± tol)와 맞춘다.
@@ -502,6 +515,11 @@ def find_rects(F, spec=None):
         ok = [c for c in f['cands'] if c['reject'] is None]
         ks = sorted({c['kind'] for c in ok})
         if f['how'] == 'end':        # 한 끝 후보는 늘 '애매' (등록 위치 확인용으로만)
+            f['kind'] = 'ambiguous' if ok else None
+        elif f['how'] == 'corner' and not _corner_has_known_side(f, kinds):
+            # 모서리 두 변이 다 잘린 변(최소 길이) 이거나 어느 기대 길이(상판·다리 간격 ± tol) 와도 안 맞으면 새로 등록하지 않는다.
+            # 애매로 두어 등록 위치 확인·다른 각도에서 다시 보기에만 씀 (11/19 20:04 실물: 두 변 0.22·0.337 '최소' 모서리를 식기함으로
+            # 등록해 2.8 m 떨어진 선반·의자 쪽으로 감)
             f['kind'] = 'ambiguous' if ok else None
         elif len(ks) == 1:           # 한 종류만: 허용 오차(tol) 안에 드는 것만
             ok = [c for c in ok if c['strict']]
