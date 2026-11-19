@@ -1201,6 +1201,7 @@ class Runner:
         self._track_t = 0.0
         self.pend = []                         # 아직 못 가린 윤곽 (애매·최소 길이) [(세상 xy, 시각)] -> 찾을 때 다가가 다른 변을 봄
         self.visited = []
+        self.visited_vp = []                   # 가 본 '보는 자리' (같은 각도로 또 보지 않게)
         self.assign = {}                       # 식탁 번호 지정 {"table1": "tA"} (앱 /ts/demo/assign)
         self.numbering = 'none'                # 식탁 번호 붙은 방식: none | auto (LIMO 기준 가까운 순) | app (앱 지정) | app+auto
         self.auto_ref = None                   # 자동 번호 기준 자세 (시작 자리, 또는 {"auto": true} 받은 순간)
@@ -2085,15 +2086,27 @@ class Runner:
         self._dets.append((p, det))
         self.map_update(sr, force=True)
         F = det['features']
+        R_view = float((self.c['geom'].get('look_m') or {}).get('holder', 1.15))
+
+        def face_views(f):
+            # 본 면마다 그 면을 정면으로 보는 자리 (면 가운데에서 바깥 법선으로 R_view): 검은 면은 정면 가까이 봐야 두 끝이 다 보여
+            # 길이를 잰다 (11/19 실물: 비스듬히 본 모서리 두 변이 다 '최소 길이' -> 애매). 짧은 변 40 을 정면으로 보면 식기함으로 갈린다
+            out = []
+            for li in f['lines']:
+                ln = F['lines'][li]
+                n_in = ln['n'] if float(ln['n'] @ (ln['c'] - F['sensor'])) > 0 else -ln['n']
+                v = (ln['p0'] + ln['p1']) / 2 - n_in * R_view
+                out.append((np.array(compose(p, (v[0], v[1], 0.0))[:2]), float(ln['len'])))
+            return out
         for f in det['feats']:          # 아직 못 가린 윤곽: 애매한 것 가운데, 길이를 다 못 잰 변의 안쪽 -> 찾을 때 다가가 다른 변을 본다
             if f['how'] == 'partial' and f['sides']['a'][0] >= 0.3:
                 ln = F['lines'][f['lines'][0]]
                 n_in = ln['n'] if float(ln['n'] @ (ln['c'] - F['sensor'])) > 0 else -ln['n']
                 q = (ln['p0'] + ln['p1']) / 2 + n_in * 0.25
-                self.pend.append((np.array(compose(p, (q[0], q[1], 0.0))[:2]), time.time()))
+                self.pend.append((np.array(compose(p, (q[0], q[1], 0.0))[:2]), time.time(), face_views(f)))
             elif f['kind'] == 'ambiguous' and f['how'] != 'end':
                 for cd in f['ok'][:1]:
-                    self.pend.append((np.array(compose(p, (cd['center'][0], cd['center'][1], 0.0))[:2]), time.time()))
+                    self.pend.append((np.array(compose(p, (cd['center'][0], cd['center'][1], 0.0))[:2]), time.time(), face_views(f)))
         del self.pend[:-60]
         out = []
         G = self.c['geom']
@@ -2213,7 +2226,7 @@ class Runner:
                 if hows == ['end']:
                     continue           # 한 끝 후보만으로는 새로 등록하지 않음
                 if kind == 'table' and 'holder' not in self.reg:
-                    self.pend.append((np.asarray(c, float), time.time()))
+                    self.pend.append((np.asarray(c, float), time.time(), []))
                     if not quiet:
                         self.log('  식탁 윤곽 보임 (%.2f, %.2f) - 식기함을 먼저 등록해야 몇 번 식탁인지 정함' % (c[0], c[1]))
                     continue
@@ -2808,15 +2821,17 @@ class Runner:
         G = self.c['geom']
         p = self.pose()
         cand = []
-        for q, t in self.pend:
+        for q, t, views in self.pend:
             if any(np.linalg.norm(q - np.asarray(v['center'])) < 0.9 for v in self.reg.values()):
                 continue
-            if any(np.linalg.norm(q - w) < 0.6 for w in self.visited):
+            if sum(np.linalg.norm(q - w) < 0.6 for w in self.visited) >= 2:     # 한 윤곽은 두 번까지 (두 면을 하나씩 정면으로)
                 continue
-            cand.append(q)
+            cand.append((q, views))
         if not cand or self.grid is None:
             return False
-        q = min(cand, key=lambda c: float(np.linalg.norm(c - np.array(p[:2]))))
+        q, views = min(cand, key=lambda c: float(np.linalg.norm(c[0] - np.array(p[:2]))))
+        # 같은 윤곽의 다른 기록들이 낸 정면 자리도 모음 (스캔마다 본 면이 다를 수 있음)
+        views = [v for qq, _t, vs in self.pend if np.linalg.norm(qq - q) < 0.3 for v in vs]
         self.visited.append(q)
         from scipy.ndimage import distance_transform_edt
         occ = self.grid.occupied() | rect_mask(self.grid.v.shape, self.grid.o, self.grid.res, self.geo_rects())
@@ -2824,19 +2839,44 @@ class Runner:
         n = occ.shape[0]
         v0 = np.array(p[:2]) - q
         b0 = math.atan2(v0[1], v0[0])
+        d0 = float(np.linalg.norm(v0))
+        clear = float(G.get('clear_rot_m', 0.25)) + 0.05
+
+        def usable(vp):
+            # 이미 가 본 보는 자리·지금 자리(0.3 m 안)는 같은 각도로 또 보는 것이라 안 씀
+            if np.linalg.norm(vp - np.array(p[:2])) < 0.3 or any(np.linalg.norm(vp - w) < 0.35 for w in self.visited_vp):
+                return False
+            c = np.clip(np.floor((vp - self.grid.o) / self.grid.res).astype(int), 0, n - 1)
+            return dist[c[0], c[1]] >= clear
         best = None
-        for db in (math.radians(45), -math.radians(45), 0.0):
-            for R in (float(G.get('view_m', 1.3)), 1.0, 1.6):
-                vp = q + R * np.array([math.cos(b0 + db), math.sin(b0 + db)])
-                c = np.clip(np.floor((vp - self.grid.o) / self.grid.res).astype(int), 0, n - 1)
-                if dist[c[0], c[1]] >= float(G.get('clear_rot_m', 0.25)) + 0.05:
-                    cost = float(np.linalg.norm(vp - np.array(p[:2])))
-                    if best is None or cost < best[0]:
-                        best = (cost, vp)
-                    break
+        # 1) 본 면을 정면으로 보는 자리. 보인 길이가 식기함 짧은 변(40 + tol) 보다 길면 긴 변(60 ~ 식탁 61, 정면으로 봐도 애매)이라
+        #    짧은 변일 수 있는 면을 먼저, 그 안에서는 가까운 것부터
+        hs = self.spec['holder']
+        short = min(float(x) for x in hs['size']) + float(hs.get('tol_m', 0.03))
+        for vp, seen in views:
+            if usable(vp):
+                # 같은 면(보는 자리 0.4 m 안)을 다른 스캔에서 더 길게 봤으면 그 길이로 (한 장에서는 짧은 변처럼 보여도 긴 변일 수 있음)
+                face_max = max(sn for v2, sn in views if np.linalg.norm(v2 - vp) < 0.4)
+                cost = (face_max > short, float(np.linalg.norm(vp - np.array(p[:2]))))
+                if best is None or cost < best[0]:
+                    best = (cost, vp)
+        # 2) 면을 모르면 둘레에서. 11/19 실물: 예전에는 '지금 방향(db 0)·같은 거리' 후보가 이동 0.02 m 로 가장 싸게 뽑혀
+        #    같은 각도로 다시 봤다 -> 보는 방향이 바뀌는 ±45°·±90° 만, 같은 방향은 지금보다 확실히 가까울 때(0.7 배)만
+        if best is None:
+            for db in (math.radians(45), -math.radians(45), math.radians(90), -math.radians(90), 0.0):
+                for R in (float(G.get('view_m', 1.3)), 1.0, 1.6):
+                    if db == 0.0 and R > 0.7 * d0:
+                        continue
+                    vp = q + R * np.array([math.cos(b0 + db), math.sin(b0 + db)])
+                    if usable(vp):
+                        cost = float(np.linalg.norm(vp - np.array(p[:2])))
+                        if best is None or cost < best[0]:
+                            best = (cost, vp)
+                        break
         if best is None:
             return False
         vp = best[1]
+        self.visited_vp.append(vp)
         yaw = math.atan2(q[1] - vp[1], q[0] - vp[0])
         self.log('  못 가린 윤곽 (%.2f, %.2f) -> 옆 (%.2f, %.2f) 에서 다른 변을 봄' % (q[0], q[1], vp[0], vp[1]))
         self.event('visit_pending', target=q.tolist(), view=vp.tolist())

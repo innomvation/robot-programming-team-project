@@ -151,11 +151,25 @@ def layout_type(W):
     return 'ㄱ자' if ang > 60 else '흩어짐'
 
 
+def live1119_world():
+    """11/19 실물 배치 (출발 자리 home = 원점, +x 앞): 식기함 가운데 (0.87, 1.01) 긴 변 +99° (LIMO 왼쪽 앞 1.3 m),
+    1번 식탁 (2.41, 0.16) +98° (앞 2.4 m). 15:09 실행이 등록한 값. 2번 식탁은 기록에 없어 시야 밖 (4.0, 1.6) 에 둠.
+    FAKE_START=x,y,deg 로 출발 자세를 바꿈 (손으로 옮긴 출발 등)."""
+    W = {'holder': (np.array([0.87, 1.01]), math.radians(99.0)), 'table': (np.array([2.41, 0.16]), math.radians(98.0)),
+         'table2': (np.array([4.0, 1.6]), math.radians(0.0))}
+    st = [float(v) for v in os.environ.get('FAKE_START', '0,0,0').split(',')]
+    W.update(ok=True, why='', legs=[], people=[], start=(st[0], st[1], math.radians(st[2])), desks=[])
+    W['type'] = layout_type(W)
+    return W
+
+
 def make_world(rng, mode=None):
     """무작위 배치 하나 (벽 없음, 4 x 5 m 바닥). 식기함·식탁 2개 아무 위치·방향 (0~360°), 출발도 무작위.
     mode 'ok' = 리드 최소 조건을 맞춘 배치만, 'bad' = 못 맞춘 배치만 (불가능 배치 시험), 'scenario' = 예전 시뮬 배치 ±0.3 m.
     의자: 식탁마다 자리 아닌 두 변 앞. 책상 1개 (바닥 밖 가장자리 근처, 다리만). 사람 3명 (다리 2개) 이 왔다 갔다."""
     mode = mode or os.environ.get('FAKE_LAYOUT', 'ok')
+    if os.environ.get('FAKE_SCENE') == 'live1119':
+        return live1119_world()
     for _ in range(20000):
         W = {}
         if mode == 'scenario':
