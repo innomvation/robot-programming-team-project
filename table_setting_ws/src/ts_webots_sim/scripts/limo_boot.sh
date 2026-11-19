@@ -6,6 +6,7 @@
 #   /ts/arm/* 를 못 본다. 같은 컴퓨터 안의 센서·앱 컨테이너와는 계속 통한다 (메인 세션 데스크탑 시험). 바깥 길은 rosbridge 9092 (TCP) 만.
 #   바꾸려면 TS_DISCOVERY=SUBNET bash limo_boot.sh
 # 이미 켜져 있는 것은 건너뛴다 → 손으로 다시 돌려도 된다:  bash ~/ts_sim/scripts/limo_boot.sh
+# 팔 쪽만 (센서·앱 컨테이너 limo_jazzy.sh boot 는 건너뜀, 메인이 Nav2 등을 쓰는 중일 때):  bash ~/ts_sim/scripts/limo_boot.sh arm
 # 등록 (LIMO 에서 한 번):  bash ~/ts_sim/scripts/limo_boot.sh install   → crontab 에 @reboot 한 줄 (지우기: uninstall)
 # 자동 실행을 잠깐 막기:  touch ~/ts_noauto   (다시 켜기: 그 파일을 지움)
 # 하지 않는 것: 본체 센서·주행·음성 (원래 켜던 방식대로), apt/dpkg, wego_ws 수정. 팔은 켜지기만 하고 움직이지 않는다 (드라이버가 지금 자세를 잡고 있을 뿐).
@@ -68,6 +69,7 @@ say "===== 팔 쪽 끝"
 }
 
 arm_up || say "팔 쪽 일부가 안 켜짐 (위 줄) → 센서·앱 컨테이너는 그래도 켠다"
+if [ "${1:-up}" = arm ]; then say "===== 끝 (arm: 센서·앱 컨테이너는 건너뜀)"; exit 0; fi
 J=$HOME/limo_jazzy/docker/limo_jazzy.sh
 if [ -f "$J" ]; then say "센서·앱 컨테이너: limo_jazzy.sh boot"; bash "$J" boot; say "limo_jazzy.sh boot 끝 (종료 코드 $?)"
 else say "$J 없음 → 센서·앱 컨테이너는 켜지 않음 (Jazzy 이전 전)"; fi
