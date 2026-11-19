@@ -10,6 +10,7 @@
 #   demo.sh dry  [--items ...]    DRY: 계획만 로그 (바퀴·팔·음성 안 보냄), 앞에서 돈다. 예: --items plate,cup
 #   demo.sh live [--steps ...]    실제 실행 (뒤에서 돈다). 예: demo.sh live --steps holder   (식기함 주차만)
 #   demo.sh serve [--live]        리모컨 앱 주문(/ts/order "1번 테이블 1명")을 기다렸다가 실행, 상태는 /ts/demo/status (뒤에서 돈다)
+#   demo.sh goto                  목표 대기: 가구로 위치 맞춤 + map->odom TF, /ts/nav/goal (PoseStamped, map|odom) 을 받으면 Nav2 로 (뒤에서 돈다)
 #   demo.sh stop                  /ts/demo/stop + Ctrl-C 신호 -> 바퀴 0, 팔 stop
 #   demo.sh log                   마지막 실행 출력 따라 보기
 set +u
@@ -36,6 +37,10 @@ case "$cmd" in
     if [ -f $PID ] && kill -0 "$(cat $PID)" 2>/dev/null; then echo "이미 실행 중 (pid $(cat $PID))"; exit 1; fi
     setsid nohup $PY run --live "$@" > $OUT 2>&1 &
     echo $! > $PID; echo "시작 pid $! (로그 $OUT, 멈춤: $0 stop)" ;;
+  goto)
+    if [ -f $PID ] && kill -0 "$(cat $PID)" 2>/dev/null; then echo "이미 실행 중 (pid $(cat $PID))"; exit 1; fi
+    setsid nohup $PY goto "$@" > $OUT 2>&1 &
+    echo $! > $PID; echo "목표 대기 pid $! (/ts/nav/goal PoseStamped frame map|odom -> Nav2, 로그 $OUT, 멈춤: $0 stop)" ;;
   serve)
     if [ -f $PID ] && kill -0 "$(cat $PID)" 2>/dev/null; then echo "이미 실행 중 (pid $(cat $PID))"; exit 1; fi
     setsid nohup $PY serve "$@" > $OUT 2>&1 &
@@ -46,5 +51,5 @@ case "$cmd" in
     timeout 5 ros2 topic pub --times 5 -r 10 /cmd_vel geometry_msgs/msg/Twist '{}' >/dev/null 2>&1
     echo "멈춤 보냄" ;;
   log) exec tail -n 50 -f $OUT ;;
-  *) sed -n 2,16p "$0"; exit 1 ;;
+  *) sed -n 2,17p "$0"; exit 1 ;;
 esac

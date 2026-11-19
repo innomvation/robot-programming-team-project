@@ -5642,6 +5642,11 @@ class Runner:
             self.geo_load()
         if any(v.get('from_map') for v in self.reg.values()):
             self.start_localize()
+        if not any(v.get('verified') for v in self.reg.values()) or not self.pose_known:
+            # 위치 맞추기가 안 됨 (보이는 가구 0 개 등): map = odom 으로 시작 (리드 11/19 저녁). 가구가 보이면 그때 고침
+            self.anchor = (0.0, 0.0, 0.0)
+            self.log('!! 위치 모름: 보이는 가구로 위치를 못 맞춤 -> map = odom (단위 변환) 으로 시작. 가구가 보이면 고침')
+            self.event('goto_unlocalized')
         self.log('== 목표 대기 (goto): /ts/nav/goal (PoseStamped, frame map|odom) 을 기다림. 멈춤 /ts/demo/stop, 끝 Ctrl-C. 이동: %s' % (
             'Nav2' if self.nav2 is not None else '실행기 길 고르기 (nav.backend legacy)'))
         pending = [None]
