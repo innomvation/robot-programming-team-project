@@ -39,8 +39,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _marks = MutableStateFlow<List<Mark>>(emptyList())   // RViz 표시용 도형 (odom 틀)
     val marks: StateFlow<List<Mark>> = _marks
-    private val _plan = MutableStateFlow<List<Pose2>>(emptyList())    // RViz 이동 경로 /plan (odom 틀)
-    val plan: StateFlow<List<Pose2>> = _plan
+    private val _plan = MutableStateFlow<Pair<String, List<Pose2>>>("map" to emptyList())   // RViz 이동 경로 /plan (틀 이름, 점들)
+    val plan: StateFlow<Pair<String, List<Pose2>>> = _plan
+    private val _mapToOdom = MutableStateFlow<Frame2?>(null)   // TF map→odom (위치 추정 노드)
+    val mapToOdom: StateFlow<Frame2?> = _mapToOdom
     private val _armMarks = MutableStateFlow<List<Mark>>(emptyList())   // 식기 도형 (팔 세션)
     val armMarks: StateFlow<List<Mark>> = _armMarks
 
@@ -86,7 +88,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         // RViz 와 같은 그림: 표시용 도형(실행기 2 Hz)·이동 경로. 둘 다 0.5 초에 한 번만 받는다
         bridge.subscribe(Topics.MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _marks.value = RosMsg.markers(m) }
         bridge.subscribe(Topics.ARM_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _armMarks.value = RosMsg.markers(m) }
-        bridge.subscribe(Topics.PLAN, Topics.PATH, throttleMs = 500) { m -> _plan.value = RosMsg.path(m) }
+        bridge.subscribe(Topics.MAP_TO_ODOM, Topics.POSE_STAMPED, throttleMs = 200) { m ->
+            RosMsg.poseStamped(m)?.let { _mapToOdom.value = Frame2(it.x, it.y, it.yaw) }
+        }
+        bridge.subscribe(Topics.PLAN, Topics.PATH, throttleMs = 500) { m -> _plan.value = RosMsg.frameId(m) to RosMsg.path(m) }
         if (host.isNotBlank()) bridge.connect(host, port)
     }
 

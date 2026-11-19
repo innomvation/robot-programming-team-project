@@ -23,6 +23,18 @@ class MarkersTest {
         assertEquals(2.5, moved.x, 1e-9)
     }
 
+    @Test fun framesToOdom() {
+        // odom 의 map 기준 자세 = (1, 0, 90°): map 원점은 odom 에서 (0, 1) 쯤이 아니라 거꾸로 계산
+        val tf = Frame2(1.0, 0.0, Math.PI / 2)
+        val f = RosMsg.toOdom("map", tf, null)!!
+        val p = tf.apply(f.apply(Pose2(2.0, 3.0, 0.0)))     // map → odom → 다시 map 이면 제자리
+        assertEquals(2.0, p.x, 1e-9); assertEquals(3.0, p.y, 1e-9)
+        val body = RosMsg.toOdom("base_link", null, Pose2(1.0, 1.0, 0.0))!!
+        assertEquals(1.5, body.apply(Pose2(0.5, 0.0, 0.0)).x, 1e-9)
+        assertEquals(null, RosMsg.toOdom("base_link", null, null))
+        assertEquals("map", RosMsg.frameId(JSONObject("""{"header":{"frame_id":"/map"}}""")))
+    }
+
     @Test fun pathThinnedKeepsEnd() {
         val poses = (0 until 1000).joinToString(",") { """{"pose":{"position":{"x":${it * 0.01},"y":0},"orientation":{"w":1}}}""" }
         val p = RosMsg.path(JSONObject("""{"header":{"frame_id":"odom"},"poses":[$poses]}"""))

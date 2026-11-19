@@ -85,6 +85,12 @@ data class Frame2(val dx: Double = 0.0, val dy: Double = 0.0, val dyaw: Double =
         return Pose2(dx + c * p.x - s * p.y, dy + s * p.x + c * p.y, p.yaw + dyaw)
     }
 
+    /** 거꾸로 (A 기준 B 의 자세 → B 기준 A 의 자세) */
+    fun inverse(): Frame2 {
+        val c = cos(dyaw); val s = sin(dyaw)
+        return Frame2(-(c * dx + s * dy), -(-s * dx + c * dy), -dyaw)
+    }
+
     companion object {
         /** home 기준 자세 h 와 odom 기준 자세 o 가 같은 순간의 LIMO 일 때 */
         fun between(o: Pose2, h: Pose2): Frame2 {
@@ -97,7 +103,8 @@ data class Frame2(val dx: Double = 0.0, val dy: Double = 0.0, val dyaw: Double =
 
 /** RViz 표시용 도형 하나 (평면으로 본 것). type: cube·cylinder·sphere·arrow·text. 색은 0~1. */
 data class Mark(val ns: String, val type: String, val x: Double, val y: Double, val yaw: Double,
-                val sx: Double, val sy: Double, val r: Float, val g: Float, val b: Float, val a: Float, val text: String = "") {
+                val sx: Double, val sy: Double, val r: Float, val g: Float, val b: Float, val a: Float, val text: String = "",
+                val frame: String = "odom") {
     fun moved(f: Frame2): Mark { val p = f.apply(Pose2(x, y, yaw)); return copy(x = p.x, y = p.y, yaw = p.yaw) }
 }
 
@@ -126,9 +133,23 @@ object RosMsg {
             out += Mark(m.optString("ns"), type, pos.optDouble("x"), pos.optDouble("y"), yawOf(pose.optJSONObject("orientation")),
                 sc?.optDouble("x", 0.05) ?: 0.05, sc?.optDouble("y", 0.05) ?: 0.05,
                 (c?.optDouble("r", 1.0) ?: 1.0).toFloat(), (c?.optDouble("g", 1.0) ?: 1.0).toFloat(),
-                (c?.optDouble("b", 1.0) ?: 1.0).toFloat(), (c?.optDouble("a", 1.0) ?: 1.0).toFloat(), m.optString("text"))
+                (c?.optDouble("b", 1.0) ?: 1.0).toFloat(), (c?.optDouble("a", 1.0) ?: 1.0).toFloat(), m.optString("text"),
+                frame = m.optJSONObject("header")?.optString("frame_id")?.trimStart('/')?.ifEmpty { null } ?: "odom")
         }
         return out
+    }
+
+    /** 메시지의 header.frame_id (앞 '/' 뗌, 없으면 odom) */
+    fun frameId(msg: JSONObject): String = msg.optJSONObject("header")?.optString("frame_id")?.trimStart('/')?.ifEmpty { null } ?: "odom"
+
+    /**
+     * 틀 이름 → odom 으로 바꾸는 변환. odom 그대로, map 은 TF map→odom 의 거꾸로 (/ts/localizer/map_to_odom 이 오면, 안 오면 map = odom),
+     * 그 밖(base_link·팔 링크 등 몸 기준)은 지금 LIMO 자세로 근사. 모르면 null (안 그림).
+     */
+    fun toOdom(frame: String, mapToOdom: Frame2?, pose: Pose2?): Frame2? = when (frame) {
+        "odom" -> Frame2()
+        "map" -> mapToOdom?.inverse() ?: Frame2()
+        else -> pose?.let { Frame2(it.x, it.y, it.yaw) }
     }
 
     /** nav_msgs/Path → 점들 (많으면 300 개 안으로 솎음) */
@@ -146,6 +167,13 @@ object RosMsg {
         if (arr.length() > 0 && (arr.length() - 1) % step != 0)
             arr.optJSONObject(arr.length() - 1)?.optJSONObject("pose")?.optJSONObject("position")?.let { out += Pose2(it.optDouble("x"), it.optDouble("y"), 0.0) }
         return out
+    }
+
+    /** geometry_msgs/PoseStamped → 평면 자세 */
+    fun poseStamped(ps: JSONObject): Pose2? {
+        val p = ps.optJSONObject("pose") ?: return null
+        val pos = p.optJSONObject("position") ?: return null
+        return Pose2(pos.optDouble("x"), pos.optDouble("y"), yawOf(p.optJSONObject("orientation")))
     }
 
     /** nav_msgs/Odometry → 평면 자세 */

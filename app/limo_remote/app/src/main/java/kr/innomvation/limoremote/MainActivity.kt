@@ -113,12 +113,14 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val marks by vm.marks.collectAsState()
     val plan by vm.plan.collectAsState()
     val armMarks by vm.armMarks.collectAsState()
+    val mapToOdom by vm.mapToOdom.collectAsState()
     val map: @Composable () -> Unit = {
         // 자세·지나온 길은 odom 기준 → 실행기 지도(home 기준)에 맞춰 바꿔 그림
         MapCard(pose?.let(frame::apply), trail.map(frame::apply), scan, scene, live = connected && nowMs - poseAt < 2000,
             assign = status?.tableAssign ?: "", canAssign = connected,
             onAssign = vm::assignOne, onAssignAll = vm::assignAll, onAuto = vm::assignAuto,
-            marks = (marks + armMarks).map { it.moved(frame) }, plan = plan.map(frame::apply))
+            marks = (marks + armMarks).mapNotNull { mk -> RosMsg.toOdom(mk.frame, mapToOdom, pose)?.let { mk.moved(it).moved(frame) } },
+            plan = RosMsg.toOdom(plan.first, mapToOdom, pose)?.let { f -> plan.second.map { frame.apply(f.apply(it)) } } ?: emptyList())
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
