@@ -3664,9 +3664,12 @@ class Runner:
         except NoPath as e:
             return self._fail_park(name, str(e), t)
         self.tm_move = time.time() - t                 # 단계별 시간: 줄 맞추는 곳까지 이동
+        # 1) 줄 맞추는 곳: 판 앞 끝면 모서리로 '줄(lane)' 기준만 잰다. 예전처럼 4~9 cm 를 회전 -> 짧은 직진 -> 회전으로 옆으로
+        #    옮기려 하지 않는다: 차동 구동(옆으로 못 감)은 짧은 거리 옆 이동에 큰 회전 두 번이 들고, 회전 오차·늦음이 그대로 좌우·각도
+        #    오차가 되어 부호를 바꿔 가며 진동했다 (11/19 18:59 Nav2 실물: 좌우 -8.8 -> +3.2 -> -4.5 -> +5.5 cm, 각도 ±6°, 모서리 값은 0.3 cm 안).
+        #    좌우는 아래 2) 3) 에서 앞으로 가며 방향으로 고친다 (follow_line).
         ok = False
-        tol_side, tol_yaw, tol_fwd = 0.025, 2.0, 0.05      # 여기서는 대강 (1~2 cm 좌우는 제자리 회전·직진으로 못 고침 -> 아래 판 앞 두 점에서 방향으로 고침)
-        for k in range(4):
+        for k in range(3):
             if kind not in self.geo_look(n=4, quiet=True):
                 if not self.live:
                     self.log('  [DRY] 줄 맞추는 곳에서 %s 윤곽 확인 예정' % gd.NAME[kind])
@@ -3676,23 +3679,36 @@ class Runner:
                 if not rr.get('verified'):
                     rr['gone_checked'] = True        # 다음 시도 전에 맵 위치를 버리고 찾는다 (go_station)
                     return self._fail_park(name, '줄 맞추는 곳에서 %s 윤곽이 안 보임' % gd.NAME[kind], t)
-                # 이번 실행에서 이미 확인한 가구: 끝면이 의자 등에 가려 안 보여도 등록 위치로 들어간다 (판 앞에서 모서리로 다시 잼)
                 self.log('  줄 맞추는 곳에서 끝면이 안 보임 (가려짐?) -> 확인한 등록 위치로 계속, 판 앞에서 모서리로 다시 잼')
             self.track_hint()
-            if k < 3:
-                self.corner_fix(name)
+            self.corner_fix(name)
             sp, pre = lane()
             e = compose(inv(pre), self.pose())
-            self.log('  줄 맞추기 %d: 줄에서 앞뒤 %+.1f cm, 좌우 %+.1f cm, %+.1f°' % (k + 1, 100 * e[0], 100 * e[1], math.degrees(e[2])))
-            if abs(e[1]) <= tol_side and abs(math.degrees(e[2])) <= tol_yaw and abs(e[0]) <= tol_fwd:
-                ok = True
-                break
-            if math.hypot(e[0], e[1]) > 0.3:
-                self.geo_drive(pre, near_to=sp)          # 크게 어긋남 (등록 위치가 고쳐짐): 지도 길로
-            else:
-                self.fine_move(pre, sp)
+            self.log('  줄 맞추는 곳 %d: 줄에서 앞뒤 %+.1f cm, 좌우 %+.1f cm, %+.1f°' % (k + 1, 100 * e[0], 100 * e[1], math.degrees(e[2])))
+            if math.hypot(e[0], e[1]) > 0.3 or abs(math.degrees(e[2])) > 60:
+                self.geo_drive(pre, near_to=sp)          # 크게 어긋남 (등록 위치가 고쳐짐): 지도 길로 다시 가서 다시 잼
+                continue
+            ok = True
+            break
         if not ok:
-            return self._fail_park(name, '줄 맞추기가 4 번 안에 안 됨', t)
+            return self._fail_park(name, '줄 맞추는 곳에 3 번 안에 못 섬', t)
+        if not self.live:
+            self.results.append({'stage': 'park_' + name, 'ok': None, 'dry': True})
+            return True
+        # 2) 좌우·각도가 크면 지금 방향 그대로 뒤로 물러나 (lane.back_m) 앞으로 갈 거리를 늘린 뒤 S 자로 줄에 붙는다
+        L_ = self.c.get('lane_follow') or {}
+        if abs(e[1]) > float(L_.get('back_side_m', 0.05)) or abs(math.degrees(e[2])) > float(L_.get('back_yaw_deg', 20.0)):
+            bm = float(L_.get('back_m', 0.35))
+            p0 = self.pose()
+            self.log('  줄에서 좌우 %+.1f cm, %+.1f° 로 큼 -> 지금 방향으로 %.2f m 물러나 S 자로 다시 붙음' % (100 * e[1], math.degrees(e[2]), bm))
+            try:
+                self._guarded(self.straight_to, compose(p0, (-bm, 0.0, 0.0))[:2], p0[2], sp, True)
+            except Abort as e_:
+                if '막힘' not in str(e_):
+                    raise
+                self.log('  뒤가 막혀 물러나기 못 함 (%s) -> 그 자리에서 붙음' % e_)
+            if abs(math.degrees(e[2])) > 45:      # 줄과 크게 비스듬: 제자리에서 줄 방향 쪽으로 반만 돌고 (판 앞 넓은 곳) 앞으로 붙음
+                self._guarded(self.rotate_to, la.wrap(sp[2] + 0.5 * la.wrap(self.pose()[2] - sp[2])), sp)
         if not self.live:
             self.results.append({'stage': 'park_' + name, 'ok': None, 'dry': True})
             return True
@@ -3704,7 +3720,7 @@ class Runner:
                 # 판 끝 모서리가 통로(±0.13) 경계에 걸린다 (간격 3 cm 줄) -> 그 면 바깥 점은 장애물에서 뺌 (곧게 들어갈 때와 같은 규칙)
                 self.side_wall = (-1.0 if g.get('side', 'right') == 'right' else 1.0, 0.11 + float(g.get('gap_m', 0.03)))
                 try:
-                    self.drive_to(compose(sp, (-nm, 0.0, 0.0)), near_to=sp)
+                    self._guarded(self.follow_line, sp, -nm, sp)
                 finally:
                     self.side_wall = None
                 self._cf_jump = None
@@ -3783,7 +3799,7 @@ class Runner:
         G = self.c.get('geom') or {}
         tol_side = float(G.get('enter_side_m', 0.015))
         tol_yaw = float(G.get('enter_yaw_deg', 1.5))
-        back = float(self.c['max_reverse_m'])
+        back = max(float(self.c['max_reverse_m']), float((self.c.get('lane_follow') or {}).get('back_m', 0.35)))   # 줄 따라 다시 붙을 거리 (0.35 m 면 오차 약 1/10)
         for k in range(tries):
             Q = compose(sp, (-nm, 0.0, 0.0))
             e = compose(inv(Q), self.pose())
@@ -3792,31 +3808,72 @@ class Runner:
             self.log('  판 앞 %.2f m 에서 좌우 %+.1f cm, %+.1f° -> 줄 뒤 %.2f m 로 물러나 다시 맞춤 (%d/%d)' % (
                 nm, 100 * e[1], math.degrees(e[2]), back, k + 1, tries))
             self.event('line_fix', name=base_name(name), dy=float(e[1]), dth_deg=math.degrees(e[2]))
-            B = compose(sp, (-(nm + back), 0.0, 0.0))
+            # 지금 방향 그대로 back 만큼 물러난 뒤 줄을 따라 (follow_line, 방향으로 좌우를 고침) 다시 nm 점까지. 예전처럼 B·Q 를 향해
+            # 제자리에서 돌았다 곧게 가는 것은 짧은 거리라 큰 회전이 들어 오차가 커졌다 (비홀로노믹)
             p = self.pose()
-            h = math.atan2(p[1] - B[1], p[0] - B[0])           # 뒤가 B 를 보는 방향 (비스듬히 몇 도)
-            if abs(la.wrap(h - p[2])) > math.radians(30):
-                return sp                                     # 크게 돌아야 하면 여기서는 안 함 (판 앞이지만 길게 돌지 않음)
-            old_tol = self.c['yaw_tol_deg']
-            self.c['yaw_tol_deg'] = 0.7
             try:
-                self._guarded(self.rotate_to, h, sp)
-                self._guarded(self.straight_to, B[:2], h, sp, True)
-                p = self.pose()
-                hq = math.atan2(Q[1] - p[1], Q[0] - p[0])
-                self._guarded(self.rotate_to, hq, sp)
-                self.side_wall = (-1.0 if (self.eg(base_name(name)) or {}).get('side', 'right') == 'right' else 1.0,
-                                  0.11 + float((self.eg(base_name(name)) or {}).get('gap_m', 0.03)))
-                try:
-                    self._guarded(self.straight_to, Q[:2], hq, sp, False, 0.005)
-                finally:
-                    self.side_wall = None
-                self._guarded(self.rotate_to, sp[2], sp)
+                self._guarded(self.straight_to, compose(p, (-back, 0.0, 0.0))[:2], p[2], sp, True)
+            except Abort as e_:
+                if '막힘' not in str(e_):
+                    raise
+                self.log('  뒤가 막혀 물러나기 못 함 -> 그 자리에서 줄 따라')
+            self.side_wall = (-1.0 if (self.eg(base_name(name)) or {}).get('side', 'right') == 'right' else 1.0,
+                              0.11 + float((self.eg(base_name(name)) or {}).get('gap_m', 0.03)))
+            try:
+                self._guarded(self.follow_line, sp, -nm, sp)
             finally:
-                self.c['yaw_tol_deg'] = old_tol
+                self.side_wall = None
             if self.corner_fix(name) is not None:
                 sp = self.station_pose(name)
         return sp
+
+    def follow_line(self, sp, x_to, near_to=None):
+        """줄(자리 틀 sp 의 x 축) 을 따라 앞으로 x_to 까지 가며 좌우 오차를 방향으로 고친다 (차동 구동용, 제자리 회전 없음).
+        자리 틀에서 LIMO (x, y, th): 목표 방향 th_ref = -atan(k_y * y) (±lane.max_steer_deg), w = k_head * (th_ref - th).
+        진동하지 않는 근거: 줄 근처에서 선형화하면 y' = v th, th' = k_head (-k_y y - th) -> s^2 + k_head s + k_head k_y v = 0,
+        감쇠비 zeta = sqrt(k_head / (4 k_y v)). k_head 2.0, k_y 5.0 /m, v 0.08 m/s 면 zeta 1.12 (과감쇠 = 부호가 바뀌는 진동 없음),
+        느린 극 s = (-k_head + sqrt(k_head^2 - 4 k_head k_y v)) / 2 = -0.55 /s -> 좌우 오차가 약 0.15 m 갈 때마다 1/e. 끝 조건 = 줄 방향 앞뒤로 x_to 에 닿음 (한 번 지나감, 되풀이 없음).
+        끝에서 줄 방향과 lane.end_yaw_deg 넘게 틀리면 그 자리에서 작게 돌려 맞춘다 (판 앞, 아직 판 옆 아님)."""
+        L_ = self.c.get('lane_follow') or {}
+        k_y, k_h = float(L_.get('k_y', 5.0)), float(L_.get('k_head', 2.0))
+        steer = math.radians(float(L_.get('max_steer_deg', 15.0)))
+        c = self.c
+        t0, ok = time.time(), 0
+        try:
+            while True:
+                e = compose(inv(sp), self.pose())
+                left = x_to - e[0]
+                self._move_left = left
+                if left < 0.005:
+                    self.send(0.0, 0.0)
+                    ok += 1
+                    if ok >= 3 or not self.live:
+                        break
+                    time.sleep(0.05)
+                    continue
+                vmax, wmax = self._lims(near_to)
+                v = max(0.02, min(vmax, float(c['near_linear']), c['k_lin'] * left))
+                th_ref = -math.atan(k_y * e[1])
+                th_ref = max(-steer, min(steer, th_ref))
+                w = max(-wmax, min(wmax, k_h * la.wrap(th_ref - e[2])))
+                self.send(v, w)
+                if not self.live:
+                    self.log('  [DRY] 줄 따라 %+.2f m 예정' % left)
+                    break
+                self.motion_track()
+                if time.time() - t0 > c['step_time_s']:
+                    raise Abort('줄 따라가기 시간 초과')
+                time.sleep(0.05)
+        finally:
+            self._move_left = None
+        e = compose(inv(sp), self.pose())
+        if abs(math.degrees(e[2])) > float(L_.get('end_yaw_deg', 1.5)) and self.live:
+            old = c['yaw_tol_deg']
+            c['yaw_tol_deg'] = 0.7
+            try:
+                self.rotate_to(sp[2], near_to)
+            finally:
+                c['yaw_tol_deg'] = old
 
     def fine_move(self, goal, near_to):
         """줄 맞추기용 작은 이동: 회전 -> 직진 -> 회전을 좁은 허용치(5 mm, 0.7°)로 (drive_to 기본 2 cm·2° 로는 1~2 cm 를 못 고침).

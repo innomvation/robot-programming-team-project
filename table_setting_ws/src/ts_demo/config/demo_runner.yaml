@@ -108,6 +108,16 @@ far:                           # 멀리서 찾기 (깊이 + 라이다 다리 -> 
 # 라이다 주차 (lidar_align.py 의 LidarAlignController 그대로, 값만 덮어씀). 두 단계:
 #   lane = 자리 뒤 approach m 에서 줄 맞추기 (좌우 1 cm, 비스듬히 옮기기 허용 - 판 앞이라 안전)
 #   in   = 그 줄로 곧게 들어가기 (tol_side 1 m = 좌우는 안 고침 -> 판 옆에서 비스듬히/제자리 크게 돌지 않음). 끝나고 park_ok 넘으면 빠졌다가 다시
+lane_follow:                   # 11/19 저녁: 줄 맞추기를 차동 구동(옆으로 못 감)에 맞게 (park_geo, line_fix). 짧은 옆 이동(회전-직진-회전) 없음
+  back_side_m: 0.05            # 줄 맞추는 곳에서 좌우가 이보다 크거나
+  back_yaw_deg: 20.0           #   각도가 이보다 크면 지금 방향으로 back_m 물러나 앞으로 갈 거리를 늘린 뒤 S 자로 붙음
+  back_m: 0.35                 # (뒤 검사: 라이다·가구 모델·지역 지도, 29884a0). 판 앞 0.55 m 다시 맞추기(line_fix)도 이만큼 물러남
+  clear_rot_m: 0.30            # 판 앞에서 실패해 다시 갈 때 판에서 이만큼 떨어질 때까지 먼저 곧게 물러남 (Nav2 회전이 판에 막혀 느려지지 않게)
+  k_y: 5.0                     # 줄 따라가기 목표 방향 = -atan(k_y * 좌우). 감쇠비 sqrt(k_head / (4 k_y v)) = 1.12 (v 0.08) -> 진동 없음,
+                               #   좌우 오차가 0.15 m 갈 때마다 1/e (follow_line 설명)
+  k_head: 2.0
+  max_steer_deg: 15.0
+  end_yaw_deg: 1.5             # 따라가기 끝에서 줄과 이보다 틀리면 작게 돌려 맞춤
 lane:
   max_offset_m: 0.6
   max_offset_deg: 45.0

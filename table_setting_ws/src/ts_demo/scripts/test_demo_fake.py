@@ -818,6 +818,7 @@ class FakeIO:
     def _sim(self):
         last = time.time()
         k = 0
+        self.act = (0.0, 0.0)
         shift = os.environ.get('FAKE_SHIFT_NEAR', '')   # '판 옆에 붙어 들어가기' 시험: 식기함에 1.05 m 안으로 처음 다가가면 판을 (긴 변, 짧은 변) 만큼 옮김
         while self.running:                              #   = 실행기 등록·줄 기준이 판과 그만큼 틀린 채 판 앞에 온 경우 (11/19 16:05 실물)
             if shift and np.linalg.norm(np.array(self.true[:2]) - np.asarray(self.W['holder'][0])) < 1.05:
@@ -831,6 +832,24 @@ class FakeIO:
             now = time.time()
             dt, last = min(0.1, now - last), now
             v, w = self.cmd if now - self.cmd_t < 0.3 else (0.0, 0.0)
+            arr = os.environ.get('FAKE_ARRIVE_ERR', '')    # 줄 맞추는 곳에 Nav2 처럼 틀리게 도착 (11/19 18:59 실물: 좌우 -8.8 cm, +6.7°)
+            if arr and not getattr(self, '_arr_done', False) and v == 0 and w == 0:
+                dh = float(np.linalg.norm(np.array(self.true[:2]) - np.asarray(self.W['holder'][0])))
+                if 1.05 < dh < 1.45:
+                    dy_, dd_ = [float(x) for x in arr.split(',')]
+                    off = (0.0, dy_, math.radians(dd_))
+                    self.true, self.odom = dr.compose(self.true, off), dr.compose(self.odom, off)
+                    self._arr_done = True
+                    print('[fake] 줄 맞추는 곳에 틀리게 도착: 옆 %+.2f m, %+.1f°' % (dy_, dd_), flush=True)
+            # 실물 바퀴 늦음 (11/19 저녁 줄 맞추기 진동 재현): FAKE_LAG = 명령을 따라가는 시간상수 s, FAKE_W_DEADBAND = 제자리 회전에서
+            # 이보다 느린 각속도 명령은 안 돎 (rad/s, 실물 '느린 회전에 반응이 늦음'). 기본 0 = 예전과 같음
+            lag, db = float(os.environ.get('FAKE_LAG', '0')), float(os.environ.get('FAKE_W_DEADBAND', '0'))
+            if db and abs(v) < 1e-3 and abs(w) < db:
+                w = 0.0
+            if lag > 0:
+                a_ = min(1.0, dt / lag)
+                self.act = (self.act[0] + a_ * (v - self.act[0]), self.act[1] + a_ * (w - self.act[1]))
+                v, w = self.act
             self.true = dr.compose(self.true, (v * dt, 0.0, w * dt))
             nv, nw = 1.03 + RNG.normal(0, 0.02), 1.05 + RNG.normal(0, 0.03)
             self.odom = dr.compose(self.odom, (nv * v * dt, 0.0, nw * w * dt))
