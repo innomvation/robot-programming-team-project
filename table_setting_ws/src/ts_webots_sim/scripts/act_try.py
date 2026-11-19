@@ -101,6 +101,9 @@ def predict(pol, pre, post, img_bgr, state):
 
 async def main(a):
     pol, pre, post = load(a.obj)
+    out = os.path.expanduser('~/lerobot_runs/act_real/%s_%s' % (time.strftime('%m%d_%H%M%S'), a.obj)); os.makedirs(out, exist_ok=True)
+    log = open(os.path.join(out, 'log.jsonl'), 'a')
+    print('사진·기록:', out, flush=True)
     async with websockets.connect(URL, max_size=8 * 1024 * 1024) as ws:
         br = Bridge(ws); await br.setup()
         t0 = time.time()
@@ -120,7 +123,9 @@ async def main(a):
                 s = br.status
                 state = list(s['q']) + [s['g']]
                 img = await br.snap('act_%d' % k)
+                cv2.imwrite(os.path.join(out, '%02d.jpg' % k), img)
                 ch = predict(pol, pre, post, img, state)
+                log.write(json.dumps({'k': k, 't': time.time(), 'q': s['q'], 'g': s['g'], 'cmd_1s': [round(float(v), 4) for v in ch[29]]}) + '\n'); log.flush()
                 cmd = ch[:30]
                 wps = []
                 for i in (9, 19, 29):
@@ -177,6 +182,12 @@ async def main(a):
             await br.send({'op': 'publish', 'topic': '/ts/arm/stop', 'msg': {}}); print('Ctrl+C → 팔 멈춤 보냄'); raise
         except RuntimeError as e:
             print('멈춤:', e)
+        try:                                   # 끝 자세 사진 (쥐었는지 보기)
+            cv2.imwrite(os.path.join(out, 'end.jpg'), await br.snap('act_end'))
+            s = br.status or {}; log.write(json.dumps({'k': 'end', 'q': s.get('q'), 'g': s.get('g')}) + '\n'); log.close()
+            print('끝 사진 저장, 그리퍼 %s' % s.get('g'), flush=True)
+        except Exception as e:
+            print('끝 사진 실패: %r' % e)
         print('끝 (데몬이 hold 뒤 스스로 접음)')
 
 
