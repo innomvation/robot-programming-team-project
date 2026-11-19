@@ -1032,6 +1032,14 @@ class Vision(Node):
             return self.taught_set(req)
         if cmd == 'measure':
             return self.measure(req)
+        if cmd == 'snap':     # 손목 사진 한 장 그대로 (상자 안 그림) → 파일 + /ts/arm/wrist_photo. ACT 정책 실행기가 쓴다 (11/20)
+            with self.lock:
+                img = None if self.frame is None else self.frame.copy()
+                ft = getattr(self, 'frame_t', 0.0)
+            if img is None:
+                return {'ok': False, 'why': '사진 없음'}
+            self.save('%s.jpg' % (req.get('id') or 'snap'), img)
+            return {'ok': True, 'frame_t': ft, 'q': (self.arm or {}).get('q'), 'g': (self.arm or {}).get('g')}
         if cmd == 'taught_calib':
             return self.taught_calib(req)
         if cmd == 'grasp':

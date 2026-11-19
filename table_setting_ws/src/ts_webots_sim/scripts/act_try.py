@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""11/14 ACT 정책(손목 영상 + 관절 → 다음 관절 명령)을 실물 팔에 시험하는 데스크탑 실행기 (11/20, 리드 결정 '가': 11/13 정책 그대로 되는지 보기).
+팔 전용 rosbridge(9092)로: 손목 사진(/ts/arm/vision_req snap → /ts/arm/wrist_photo), 관절(/ts/arm/status) 을 받아 정책에 넣고,
+예측한 명령 묶음(100 개 = 3.3 s) 중 앞 1 s 만 데몬 traj 로 보낸다 (데몬 검사·안전 그대로, 실행 중 다음 것을 이어 받기 대기열로).
+- 12번(joint2) 명령은 −1.684 (모터 위치 한계 950 과 같은 값) 에서 자른다: 11/13 시범의 리더 명령은 −2.12 까지 갔지만 실제 팔은 −1.69 에서 멈췄다.
+  나머지 관절도 코드 한계 안으로 자른다.
+- 속도 0.5, 최대 --cycles 번. Ctrl+C 를 누르면 팔 멈춤을 보낸다. 끝나면 데몬이 hold 뒤 스스로 접는다 (올리고 → 돌기).
+usage (lerobot-venv, 데스크탑):
+  ~/lerobot-venv/bin/python act_try.py --obj cup --dry          팔 안 움직임: 지금 사진으로 예측만 찍음
+  ~/lerobot-venv/bin/python act_try.py --obj cup --cycles 8     시작 자세로 간 뒤 정책 실행
+"""
+import argparse, asyncio, base64, json, os, sys, time
+import numpy as np, cv2, torch, websockets
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
+import omx_ik  # noqa: E402
+
+MODELS = os.path.expanduser('~/Downloads/gdrive_1116/act_results/ACT_training_results_2026-11-14/models')
+URL = os.environ.get('ACT_WS', 'ws://100.74.196.60:9092')
+START = [0.0, -1.68, 1.67, 1.25, 0.0]          # 11/13 시범 시작 자세 평균 [0, −1.69, 1.67, 1.25, 0] 에서 12번만 한계 안쪽
+J2_MIN = -1.684
+LIM = list(omx_ik.LIMITS.values())
+
+
+def clamp(a):
+    q = [min(max(float(a[j]), LIM[j][0] + 1e-3), LIM[j][1] - 1e-3) for j in range(5)]
+    q[1] = max(q[1], J2_MIN + 1e-3)
+    return q
+
+
+class Bridge:
+    def __init__(self, ws):
+        self.ws, self.status, self.photos, self.results = ws, None, {}, {}
+
+    async def send(self, d):
+        await self.ws.send(json.dumps(d))
+
+    async def setup(self):
+        for t, ty in (('/ts/arm/status', 'std_msgs/String'), ('/ts/arm/result', 'std_msgs/String'), ('/ts/arm/wrist_photo', 'sensor_msgs/CompressedImage')):
+            await self.send({'op': 'subscribe', 'topic': t, 'type': ty})
+        for t, ty in (('/ts/arm/vision_req', 'std_msgs/String'), ('/ts/arm/traj', 'std_msgs/String'), ('/ts/arm/stop', 'std_msgs/Empty')):
+            await self.send({'op': 'advertise', 'topic': t, 'type': ty})
+        asyncio.get_event_loop().create_task(self.reader())
+
+    async def reader(self):
+        async for raw in self.ws:
+            m = json.loads(raw)
+            if m.get('op') != 'publish':
+                continue
+            t, msg = m['topic'], m['msg']
+            if t == '/ts/arm/status':
+                self.status = json.loads(msg['data'])
+            elif t == '/ts/arm/result':
+                r = json.loads(msg['data']); self.results[r.get('id')] = r
+            elif t == '/ts/arm/wrist_photo':
+                self.photos[msg['header']['frame_id']] = msg['data']
+
+    async def pub(self, topic, data):
+        await self.send({'op': 'publish', 'topic': topic, 'msg': {'data': json.dumps(data)} if data is not None else {}})
+
+    async def snap(self, sid, timeout=8.0):
+        await self.pub('/ts/arm/vision_req', {'cmd': 'snap', 'id': sid})
+        key, t0 = sid + '.jpg', time.time()
+        while key not in self.photos and time.time() - t0 < timeout:
+            await asyncio.sleep(0.02)
+        if key not in self.photos:
+            raise RuntimeError('손목 사진이 안 옴 (%s)' % sid)
+        d = self.photos.pop(key)
+        buf = base64.b64decode(d) if isinstance(d, str) else bytes(d)
+        return cv2.imdecode(np.frombuffer(buf, np.uint8), cv2.IMREAD_COLOR)
+
+    async def wait_reach(self, rid, q, timeout=20.0):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            r = self.results.get(rid)
+            if r is not None and not r.get('ok'):
+                raise RuntimeError('데몬이 %s 를 못 함: %s' % (rid, r.get('why')))
+            s = self.status or {}
+            if s.get('ros_run_id') == rid and s.get('q') and max(abs(a - b) for a, b in zip(s['q'], q)) < 0.08:
+                return
+            await asyncio.sleep(0.05)
+        raise RuntimeError('%s 도착 시간 초과' % rid)
+
+
+def load(obj):
+    from lerobot.policies.act.modeling_act import ACTPolicy
+    from lerobot.policies.factory import make_pre_post_processors
+    path = os.path.join(MODELS, obj, 'pretrained_model')
+    pol = ACTPolicy.from_pretrained(path).to('cuda').eval()
+    pre, post = make_pre_post_processors(pol.config, pretrained_path=path)
+    return pol, pre, post
+
+
+def predict(pol, pre, post, img_bgr, state):
+    im = torch.from_numpy(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)).permute(2, 0, 1).float() / 255.0
+    b = {'observation.images.wrist': im[None].cuda(), 'observation.state': torch.tensor([state], dtype=torch.float32).cuda(), 'task': ['']}
+    with torch.no_grad():
+        ch = post(pol.predict_action_chunk(pre(b)))
+    ch = ch[0] if ch.ndim == 3 else ch
+    return ch.cpu().numpy()
+
+
+async def main(a):
+    pol, pre, post = load(a.obj)
+    async with websockets.connect(URL, max_size=8 * 1024 * 1024) as ws:
+        br = Bridge(ws); await br.setup()
+        t0 = time.time()
+        while br.status is None and time.time() - t0 < 10:
+            await asyncio.sleep(0.1)
+        if br.status is None:
+            print('/ts/arm/status 안 옴'); return
+        try:
+            if not a.dry:
+                rid = 'act_start'
+                await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': [{'q': START, 'g': 0.55}], 'speed_scale': 0.5, 'end': 'hold', 'hold_s': 6, 'chain': True,
+                                             'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15]})
+                await br.wait_reach(rid, START, 40)
+                print('시작 자세 도착', flush=True)
+            for k in range(a.cycles):
+                s = br.status
+                state = list(s['q']) + [s['g']]
+                img = await br.snap('act_%d' % k)
+                ch = predict(pol, pre, post, img, state)
+                cmd = ch[:30]
+                wps = []
+                for i in (9, 19, 29):
+                    wps.append({'q': [round(v, 4) for v in clamp(cmd[i])], 't': 0.333})
+                g_end = float(cmd[29][5])
+                print('%d: 지금 %s g %.2f → 1 s 뒤 %s g %.2f%s' % (k, np.round(s['q'], 2).tolist(), s['g'], np.round(cmd[29][:5], 2).tolist(), g_end,
+                                                              '  (12번 자름 %.2f)' % cmd[29][1] if cmd[29][1] < J2_MIN else ''), flush=True)
+                if a.dry:
+                    break
+                if abs(g_end - s['g']) > 0.05:
+                    wps[-1]['g'] = round(min(max(g_end, -0.14), 0.70), 3)
+                rid = 'act_c%d' % k
+                await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 5, 'chain': True,
+                                             'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
+                await br.wait_reach(rid, wps[-1]['q'], 25)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            await br.send({'op': 'publish', 'topic': '/ts/arm/stop', 'msg': {}}); print('Ctrl+C → 팔 멈춤 보냄'); raise
+        except RuntimeError as e:
+            print('멈춤:', e)
+        print('끝 (데몬이 hold 뒤 스스로 접음)')
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(); p.add_argument('--obj', default='cup', choices=['cup', 'spoon', 'chopsticks', 'plate'])
+    p.add_argument('--cycles', type=int, default=8); p.add_argument('--speed', type=float, default=0.5); p.add_argument('--dry', action='store_true')
+    a = p.parse_args()
+    try:
+        asyncio.run(main(a))
+    except KeyboardInterrupt:
+        pass
