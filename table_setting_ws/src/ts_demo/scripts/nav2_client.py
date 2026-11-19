@@ -360,6 +360,9 @@ class Nav2Link:
                 rn.check_stop()
                 if getattr(rn, 'preempt', None) is not None and rn.preempt():
                     raise dr.Abort('새 목표가 와서 앞 목표 취소')       # 목표 대기 모드 (goto): 새 목표로 바꿈
+                if getattr(rn, 'search_kind', None) and rn.bg_found(rn.search_kind) is not None:
+                    # 찾는 중 이동하며 본 후보가 생김 (리드 11/19 저녁): Nav2 를 멈추고 그쪽을 보고 확정 (찾기가 그쪽부터 봄)
+                    raise dr.Abort('찾던 %s 후보를 이동 중에 봄 -> 멈추고 확인' % rn.search_kind)
                 ok, why = rn.arm_idle()
                 if not ok and not rn.pending_arm:
                     raise dr.Abort('주행 안 함: ' + why)

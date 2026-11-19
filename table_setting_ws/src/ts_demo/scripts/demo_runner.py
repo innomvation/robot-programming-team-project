@@ -1385,6 +1385,7 @@ class Runner:
         self.layout = []                       # 놓은 물건별 계산 기록
         self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
         self._cf_jump = None
+        self.bg_obs, self.bg_hint, self.search_kind = [], {}, None   # 이동 중 판별 (후보 모음, 종류별 대략 위치, 지금 찾는 종류)
         self.block_mem = []                    # 막았던 점 (시각, 세상 틀 점들) - 한 장 빈다고 바로 다시 가지 않게
         self._move_back = None                 # 지금 후진에서 남은 거리 (m)
         self.entry_guard = False               # 주차 들어가기 중: 옆면 간격 지키기 (side_guard)
@@ -1687,9 +1688,61 @@ class Runner:
         P = np.asarray(out, float).reshape(-1, 2)
         return P[np.hypot(P[:, 0], P[:, 1]) < rmax] if len(P) else P
 
+    def bg_detect(self):
+        """움직이는 동안에도 찾기 (리드 11/19 저녁): 라이다 장마다(10 Hz 까지) 판별해 후보를 그 순간 자세로 세상 틀에 올려 모은다.
+        이동 중 장은 왜곡(0.3 m/s 면 한 바퀴 3 cm, 빠른 회전은 끝점 각도) 이 있어 '후보 찾기·대략 위치' 에만 쓰고, 등록·주차 기준은
+        멈췄을 때 geo_look 으로 확정한다. 같은 종류 후보가 서로 다른 자세 2 곳 넘게에서 크기·위치가 맞으면 bg_hint[종류] = 대략 위치."""
+        if not self.geo_on():
+            return
+        now = time.time()
+        if now - getattr(self, '_bg_t', 0.0) < 0.1:
+            return
+        self._bg_t = now
+        sr = self.io.scan_raw()
+        if sr is None:
+            return
+        p = self.pose()
+        a, r = sr
+        det = gd.detect(float(a[0]), float(a[1] - a[0]), r, self.c['lidar_x'], self.spec)
+        for f in det['feats']:
+            if f['kind'] not in ('holder', 'table'):
+                continue
+            for cd in f['ok'][:1]:
+                w = compose(p, (cd['center'][0], cd['center'][1], cd['yaw']))
+                self.bg_obs.append((now, f['kind'], np.array(w[:2]), (round(p[0], 2), round(p[1], 2), round(p[2], 1))))
+        self.bg_obs = [o for o in self.bg_obs if now - o[0] < 20.0][-300:]
+        for kind in ('holder', 'table'):
+            O = [o for o in self.bg_obs if o[1] == kind]
+            if len(O) < 3:
+                continue
+            C = np.array([o[2] for o in O])
+            med = np.median(C, axis=0)
+            near = [o for o in O if np.linalg.norm(o[2] - med) < 0.10]
+            if len(near) >= 3 and len({o[3] for o in near}) >= 2:
+                old = self.bg_hint.get(kind)
+                self.bg_hint[kind] = (now, med)
+                if old is None or np.linalg.norm(old[1] - med) > 0.2:
+                    self.log('  (이동 중 판별) %s 후보 (%.2f, %.2f), %d 장·자세 %d 곳 -> 멈췄을 때 확정' % (
+                        gd.NAME[kind], med[0], med[1], len(near), len({o[3] for o in near})))
+                    self.event('bg_candidate', obj=kind, center=[float(med[0]), float(med[1])], n=len(near))
+
+    def bg_found(self, kind):
+        """이동 중 판별로 kind 후보가 생겼고 아직 등록 안 됨 (찾는 중 Nav2 목표를 그쪽으로 바꿀 때)."""
+        h = self.bg_hint.get(kind)
+        if h is None or time.time() - h[0] > 10.0:
+            return None
+        if any(v.get('kind') == kind and v.get('verified') and np.linalg.norm(np.asarray(v['center']) - h[1]) < 0.3 for v in self.reg.values()):
+            return None
+        return h[1]
+
     def motion_track(self):
         """움직이는 동안(0.5 s 마다) 보이는 등록 가구로 자세를 고친다 (큰 회전 뒤 odom 방향 오차가 쌓이지 않게).
         한 장이라 고칠 양의 절반만. 길이를 그대로 잰 변·모서리·다리만 쓰고(한 끝 후보는 안 씀), 등록 위치 0.3 m·15° 안만."""
+        if self.side_wall is None and not self.at_board:
+            try:
+                self.bg_detect()
+            except Exception as e_:  # noqa: BLE001  (찾기 보조라 주행을 멈추지 않음)
+                self.log('  이동 중 판별 오류: %s' % e_)
         if not (self.geo_on() and self.reg) or self.side_wall is not None or self.at_board:
             return
         if time.time() - self._track_t < 0.5:
@@ -1967,10 +2020,15 @@ class Runner:
                 raise Abort('직진 시간 초과')
             time.sleep(0.05)
 
-    def model_side(self, sw, x0, x1):
+    def model_side(self, sw, x0, x1, reg=None):
         """옆에 둔 등록 가구 직사각형(줄 맞추는 곳에서 상판 끝면으로 잰 기준) 의 LIMO 쪽 면: LIMO 틀 x0~x1 구간에서 그 쪽(sw) 으로
-        가장 가까운 거리 |y| 와 면 방향 (rad). 없으면 None."""
-        rr = self.side_rect()
+        가장 가까운 거리 |y| 와 면 방향 (rad). reg 를 주면 그 등록 가구로 (옆면 따라가기 출발점처럼 판이 아직 앞에 있을 때). 없으면 None."""
+        if reg is not None:
+            p_ = self.pose()
+            cb = compose(inv(p_), (reg['center'][0], reg['center'][1], reg['yaw']))
+            rr = ((cb[0], cb[1]), cb[2], list(reg['dims']))
+        else:
+            rr = self.side_rect()
         if rr is None:
             return None
         (cx_, cy_), yw, dm = rr
@@ -3446,7 +3504,11 @@ class Runner:
         # 힌트 (11/19 20:04 실물: 위치 모름·본 가구 0 에서 45° 씩 훑기 + 엉뚱한 보는 자리로 4 분): 맵·지난 등록 위치가 있으면
         # (지금 자세 틀이 틀렸을 수 있지만) 그쪽을 먼저 본다
         hint = None
-        for src_ in (self.reg.get(key), (self.map_hold or {}).get(key), (self.map_hold or {}).get(kind)):
+        self.search_kind = kind
+        bh = self.bg_found(kind)
+        if bh is not None:
+            hint = [float(bh[0]), float(bh[1])]          # 이동 중 판별로 이미 본 후보가 가장 좋은 힌트
+        for src_ in (() if hint is not None else (self.reg.get(key), (self.map_hold or {}).get(key), (self.map_hold or {}).get(kind))):
             if src_ is not None and src_.get('center') is not None:
                 hint = src_['center']
                 break
@@ -3460,12 +3522,30 @@ class Runner:
                 if '막힘' not in str(e_):
                     raise
         for mv in range(int(sc.get('max_moves', 3)) + 1):
+            bh = self.bg_found(kind)
+            if bh is not None and mv > 0 and self.live and self.blocked(0.0, 0.3) is None:
+                p_ = self.pose()                          # 이동 중 본 후보 쪽으로 돌아 멈춘 장으로 확정
+                try:
+                    self._guarded(self.rotate_to, math.atan2(bh[1] - p_[1], bh[0] - p_[0]), None)
+                except Abort as e_:
+                    if '막힘' not in str(e_):
+                        raise
             if found():
+                self.search_kind = None
                 self.event('geo_search', obj=key, ok=True, moves=mv, s=round(time.time() - t0, 1))
                 return True
             turned = 0.0
             if mv == 0 and self.looked is not None and len(self.looked[1]) >= 6 and np.linalg.norm(np.array(self.pose()[:2]) - self.looked[0]) < 0.15:
                 turned = 2 * math.pi          # 출발 자리 확인에서 이미 이 자리 360° 를 봄 -> 다시 돌지 않음
+            if turned < 1.0 and self.live and float(sc.get('spin_w', 0.6)) > 0:
+                r_ = self.spin_search(kind, key, hint if mv == 0 else None, float(sc.get('spin_w', 0.6)))
+                if r_ is True:
+                    self.search_kind = None
+                    self.event('geo_search', obj=key, ok=True, moves=mv, s=round(time.time() - t0, 1), how='spin')
+                    self.log('  %s 찾음 (%.1f s, 연속 회전)' % (gd.NAME[kind], time.time() - t0))
+                    return True
+                if r_ is not None:
+                    turned = 2 * math.pi      # 한 바퀴를 다 봄
             while turned < 2 * math.pi - step * 0.5 and self.live:
                 if self.blocked(0.0, 0.3):
                     self.log('  주변 %.2f m 안에 점 -> 제자리 회전 훑기 안 함' % self.c['rotate_clear_m'])
@@ -3490,11 +3570,57 @@ class Runner:
             try:
                 self.geo_drive(tgt, final_yaw=False)
             except Abort as e:
+                if '후보' in str(e):
+                    self.log('  가는 중 %s' % e)
+                    continue
                 if '막힘' not in str(e) and not isinstance(e, NoPath):
                     raise
                 self.log('  이동 못 함 (%s) -> 다른 쪽으로 다시' % e)
         self.log('!! %s 를 못 찾음' % gd.NAME[kind])
         self.event('geo_search', obj=kind, ok=False, s=round(time.time() - t0, 1))
+        self.search_kind = None
+        return False
+
+    def spin_search(self, kind, key, hint, w_abs):
+        """연속 회전 찾기 (리드 11/19 저녁: 15 s 안): 제자리에서 w_abs (0.6 rad/s) 로 돌며 매 장 판별, 그 종류 후보(애매 아님)가
+        크기 검사를 통과하면 바로 멈춰 2~3 장으로 확인 (오인식 방지 규칙은 geo_look 그대로). 기억 위치가 있으면 그쪽으로 도는 방향.
+        반환 True = 찾음, False = 한 바퀴 다 봤는데 없음, None = 못 돎 (막힘·좁음)."""
+        if self.blocked(0.0, w_abs) is not None:
+            return None
+        p0 = self.pose()
+        sgn = 1.0
+        if hint is not None:
+            sgn = 1.0 if la.wrap(math.atan2(hint[1] - p0[1], hint[0] - p0[0]) - p0[2]) >= 0 else -1.0
+        turned, last = 0.0, p0[2]
+        t0 = time.time()
+        try:
+            while turned < 2 * math.pi + math.radians(20):
+                self.check_stop()
+                self.send(0.0, sgn * w_abs)
+                time.sleep(0.05)
+                obs = self.geo_scan()
+                hit = [o for o in obs if o['kind'] == kind and not o['amb']]
+                if hit:
+                    self.halt()
+                    time.sleep(0.2)
+                    if kind in self.geo_look(n=3, quiet=True) and (self.reg.get(key) or {}).get('verified'):
+                        self.event('search_spin', obj=key, ok=True, s=round(time.time() - t0, 1), turned_deg=round(math.degrees(turned)))
+                        return True
+                p = self.pose()
+                turned += abs(la.wrap(p[2] - last))
+                last = p[2]
+                if time.time() - t0 > 30.0:
+                    break
+        except Blocked as e:
+            self.halt()
+            self.log('  연속 회전 찾기 막힘: %s' % e)
+            return None
+        finally:
+            self.halt()
+        self.event('search_spin', obj=key, ok=False, s=round(time.time() - t0, 1), turned_deg=round(math.degrees(turned)))
+        # 마지막으로 그 자리에서 확인 한 번 (돌면서 본 애매·후보로 등록될 수 있음)
+        if kind in self.geo_look(n=4, quiet=True) and (self.reg.get(key) or {}).get('verified'):
+            return True
         return False
 
     def visit_pending(self, kind):
@@ -3566,6 +3692,9 @@ class Runner:
             if not self.blocked(0.0, 0.3):            # 그 윤곽 쪽으로 돌아봄 (돌 자리가 없으면 그대로 봄: 라이다는 ±110°)
                 self._guarded(self.rotate_to, yaw, None)
         except Abort as e:
+            if '후보' in str(e):
+                self.log('  가는 중 %s' % e)
+                return True
             if not isinstance(e, NoPath) and '막힘' not in str(e):
                 raise
             self.log('  보는 자리로 못 감: %s' % e)
@@ -3906,7 +4035,7 @@ class Runner:
         ok = np.isfinite(r) & (r > 0.05) & (r < 1.2)
         P = np.stack([self.c['lidar_x'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
         reg = self.reg.get(self.reg_key_of(name))
-        ms = self.model_side(sw, -0.4, 0.6) if self.side_wall is not None else None
+        ms = self.model_side(sw, -0.4, 1.0, reg=reg) if reg is not None else None
         out = None
         Q = P[(P[:, 1] * sw > 0.05) & (P[:, 1] * sw < 0.45) & (P[:, 0] > -0.35) & (P[:, 0] < 0.75)]
         e = fit_edge(Q, side=sw, d_range=(0.08, 0.40)) if len(Q) >= 6 else None
@@ -3992,7 +4121,7 @@ class Runner:
                 e_sp = compose(inv(sp), self.pose())           # 등록 자리 틀 (odom)
                 m = self.side_measure(name, sp, sw)
                 if m is None:
-                    raise Abort('스캔이 안 옴')
+                    raise Abort('옆면도 등록 가구 면도 못 잼 (스캔 없음)')
                 gap_now = sw * m['d'] - 0.11
                 gap_corner = gap_now - float(self.c['body_front_m']) * abs(math.tan(m['phi']))   # 비스듬하면 몸 앞·뒤 모서리가 더 가까움
                 if gap_corner < gmin:
