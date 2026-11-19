@@ -4383,6 +4383,24 @@ class Runner:
         b = base_name(name)
         if not self.at_board:
             self.log('  판 옆에 들어가기 전에 실패 -> 줄 맞추는 곳부터 다시')
+            # 판 끝 바로 앞(판 앞 0.55 m 점 등)에서 실패했으면 먼저 지금 방향 그대로 곧게 물러난다. 그 자리에서 뒤의 줄 맞추는 곳으로
+            # 가라고 하면 Nav2 가 판 앞에서 제자리 회전부터 하는데, 회전이 판(등록 가구 칸)에 닿는다고 보면 RotationShim 이 회전을
+            # 안 하고 MPPI 에 넘겨 w 0.03~0.07 로 40 s 를 돌았다 (11/19 18:59 실물). 물러나서 판에서 떨어진 뒤 돈다
+            r = self.reg.get(self.reg_key_of(name))
+            if r is not None:
+                p = self.pose()
+                P = np.array([compose(p, (dx_, dy_, 0.0))[:2] for dx_ in (-0.161, 0.0, 0.161) for dy_ in (-0.11, 0.0, 0.11)])
+                d = float(rect_dist(P, r['center'], r['yaw'], r['dims']).min())
+                need = float((self.c.get('lane_follow') or {}).get('clear_rot_m', 0.30))
+                if d < need:
+                    bm = min(float((self.c.get('lane_follow') or {}).get('back_m', 0.35)), need - d + 0.10)
+                    self.log('  판에서 %.2f m -> 돌기 전에 곧게 %.2f m 물러남' % (d, bm))
+                    try:
+                        self._guarded(self.straight_to, compose(p, (-bm, 0.0, 0.0))[:2], p[2], None, True)
+                    except Abort as e_:
+                        if '막힘' not in str(e_):
+                            raise
+                        self.log('  뒤가 막혀 못 물러남: %s' % e_)
             return
         self.depart(name)
         w = self.wall_of(b)

@@ -45,7 +45,11 @@ controller_server:
       primary_controller: "nav2_mppi_controller::MPPIController"
       angular_dist_threshold: 0.785
       forward_sampling_distance: 0.5
-      rotate_to_heading_angular_vel: 0.4
+      rotate_to_heading_angular_vel: 0.6 # 0.4 -> 0.6 (= wz_max): 180° 를 5 s 에 (목표 0.7 m 를 20 s 안)
+      # 주의 (11/19 18:59 실물, Nav2 Jazzy 소스 nav2_rotation_shim_controller.cpp): 회전을 simulate_ahead_time 만큼 미리 그려 보고
+      # 발자국 비용이 max_cost_threshold(기본 LETHAL) 이상이면 NoValidControl 을 내고, computeVelocityCommands 가 그것을 잡아
+      # 이번 길의 회전을 그만두고(path_updated_ = false) MPPI 에 넘긴다 -> MPPI 가 w 0.03~0.07 로 천천히 돎. 길이 1 Hz 로 새로
+      # 오면 다시 시도. 판 끝 바로 앞에서 돌 때 생겼다 -> 실행기가 판에서 0.3 m 넘게 곧게 물러난 뒤 Nav2 에 맡긴다 (back_out)
       max_angular_accel: 1.2
       simulate_ahead_time: 1.0
       rotate_to_goal_heading: false     # 마지막 방향은 실행기
