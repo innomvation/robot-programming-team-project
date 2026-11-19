@@ -1213,6 +1213,7 @@ class Vision(Node):
         if img is None:
             return none
         self.save('%s_%d_overview.jpg' % (rid, k), img)
+        self.markers.set_photo('%s_%d_overview.jpg' % (rid, k), img)
         self.und([[0.0, 0.0]])
         f, boxes = self.feature(obj, img, 'yolo')            # 목록(/ts/arm/objects) 도 이것으로 갱신된다
         good = [b for b in boxes if b[4] >= CONF_OBJ.get(obj, CONF_MIN)]
@@ -1265,6 +1266,7 @@ class Vision(Node):
         if not m.at_overview(q):
             return {'ok': False, 'why': '전체 보기 자세에 못 섬 (관절 차이 %.3f rad)' % max(abs(a - b) for a, b in zip(q, ov['q']))}
         self.save('%s_overview.jpg' % rid, img)
+        m.set_photo('%s_overview.jpg' % rid, img)          # 앱용: 이 사진 + 상자 (objects 의 photo·box_px)
         counts = {}
         for obj in req.get('objects') or ['cup', 'plate', 'spoon', 'chopsticks']:
             if obj in MODELS:

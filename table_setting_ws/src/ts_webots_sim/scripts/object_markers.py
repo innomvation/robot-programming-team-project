@@ -3,7 +3,11 @@
 토픽 (도메인 53):
 - /ts/arm/object_markers  visualization_msgs/MarkerArray. ns = 물체 id ('paper_cup#3'), id 0 = 도형, id 1 = TEXT 라벨 (이름 + conf).
 - /ts/arm/objects         std_msgs/String JSON, 2 Hz:
-    {"t", "frame", "objects": [{"id", "kind", "name", "conf", "xyz", "state": "seen|held|placed", "where": "holder|gripper|table", "age_s"}]}
+    {"t", "frame", "photo", "objects": [{"id", "kind", "name", "conf", "xyz", "state": "seen|held|placed", "where": "holder|gripper|table", "age_s",
+                                         "photo", "box_px": [x1, y1, x2, y2], "reach"}]}
+    photo·box_px = 그 물체를 마지막으로 본 전체 보기 사진 이름과 그 사진 안의 상자 (640×480 원래 화면 px) → 앱이 사진 위에 상자를 그리고 목록과 짝짓는다.
+- /ts/arm/scan_photo      sensor_msgs/CompressedImage (jpeg), latched (TRANSIENT_LOCAL, 마지막 1장). header.frame_id = 사진 이름 (= objects 의 photo).
+    나중에 구독해도 마지막 전체 보기 사진이 온다 (/ts/arm/wrist_photo 는 저장할 때 한 번만 나간다).
 
 프레임: odom (WV_MARKER_FRAME). 휴대폰 앱이 /tf 없이 바로 그리게 노드 안에서 바꿔 낸다.
   계산은 팔 좌표(omx_ik: LIMO 몸체 기준점, x 앞, y 왼쪽, z 위) = base_link 에서 한다 — 센서 컨테이너 arm_tf 가 base_link → world(팔 뿌리)를
@@ -36,6 +40,8 @@ import os
 import threading
 import time
 
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import String
 from visualization_msgs.msg import Marker, MarkerArray
 
@@ -71,6 +77,8 @@ class ObjectMarkers:
         self.n = node; self.teach_dir = teach_dir; self.models = list(models); self.conf_obj = dict(conf_obj)
         self.pub = node.create_publisher(MarkerArray, '/ts/arm/object_markers', 10)
         self.obj_pub = node.create_publisher(String, '/ts/arm/objects', 10)
+        self.photo_pub = node.create_publisher(CompressedImage, '/ts/arm/scan_photo', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.photo = None             # 지금 검출에 쓰는 전체 보기 사진 이름 (set_photo)
         self.ov = None; self.surface_z = None
         self.tracks = {}              # id → {'id','obj','conf','odom':(x,y,z,yaw),'frame','state','where','t','miss','base':(x,y)}
         self.counter = {}             # 종류 → 마지막 번호
@@ -156,6 +164,16 @@ class ObjectMarkers:
         ang_s = b[5] if len(b) > 5 else (0.0 if (b[2] - b[0]) >= (b[3] - b[1]) else math.pi / 2)
         return x, y, math.atan2(a.imag, a.real) - ang_s
 
+    def set_photo(self, name, img):
+        """전체 보기 사진 한 장을 '지금 사진' 으로 정하고 /ts/arm/scan_photo 로 낸다 (이어지는 on_detect 의 상자가 이 사진 기준)."""
+        import cv2
+        self.photo = name
+        ok, buf = cv2.imencode('.jpg', img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        if ok:
+            m = CompressedImage(format='jpeg', data=buf.tobytes()); m.header.frame_id = name
+            m.header.stamp = self.n.get_clock().now().to_msg()
+            self.photo_pub.publish(m)
+
     # ---- 손목 노드가 YOLO 를 돌릴 때마다 부른다
     def on_detect(self, obj, boxes, q):
         if obj not in SHAPE or not self.at_overview(q):
@@ -174,7 +192,7 @@ class ObjectMarkers:
                 cups_on_plate += 1
                 continue
             fr, ox, oy, oz, oyaw = self.to_frame(w[0], w[1], self.surface_z + SHAPE[obj][1][2] / 2, w[2])
-            dets.append({'conf': b[4], 'odom': (ox, oy, oz, oyaw), 'frame': fr, 'base': (w[0], w[1])})
+            dets.append({'conf': b[4], 'odom': (ox, oy, oz, oyaw), 'frame': fr, 'base': (w[0], w[1]), 'box': [round(float(v), 1) for v in b[:4]]})
         self.recent[obj] = [(now, d['base'][0], d['base'][1], d['conf']) for d in dets]
         with self.lock:
             if obj == 'plate':                       # 먼저 컵으로 올라간 접시 자리 → 컵 목록에서 뺀다
@@ -196,7 +214,8 @@ class ObjectMarkers:
                     k = KIND[obj]; self.counter[k] = self.counter.get(k, 0) + 1
                     tid = '%s#%d' % (k, self.counter[k])
                     self.tracks[tid] = {'id': tid, 'obj': obj}
-                self.tracks[tid].update(conf=d['conf'], odom=d['odom'], frame=d['frame'], base=d['base'], state='seen', where='holder', t=now, miss=0)
+                self.tracks[tid].update(conf=d['conf'], odom=d['odom'], frame=d['frame'], base=d['base'], state='seen', where='holder', t=now, miss=0,
+                                        box=d['box'], photo=self.photo)
                 if obj == 'cup' and hasattr(self.n, 'reach_info'):     # 찍은 순간 주차 자리 기준 (LIMO 가 움직이면 다시 scan)
                     try:
                         ri = self.n.reach_info(*d['base'])
@@ -317,8 +336,10 @@ class ObjectMarkers:
                      'state': t['state'], 'where': t.get('where'), 'age_s': round(now - t['t'], 1)}
                 if t.get('reach') is not None:
                     o['reach'] = t['reach']
+                if t.get('state') == 'seen' and t.get('box'):
+                    o['photo'], o['box_px'] = t.get('photo'), t['box']
                 out.append(o)
-        self.obj_pub.publish(String(data=json.dumps({'t': round(now, 3), 'frame': FRAME, 'objects': out}, ensure_ascii=False)))
+        self.obj_pub.publish(String(data=json.dumps({'t': round(now, 3), 'frame': FRAME, 'photo': self.photo, 'objects': out}, ensure_ascii=False)))
 
     def scan_loop(self):
         """팔이 전체 보기 자세에 멈춰 있고 노드가 놀 때만 찍는다. 팔은 움직이지 않는다."""
