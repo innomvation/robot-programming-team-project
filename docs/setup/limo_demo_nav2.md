@@ -211,6 +211,10 @@ Nav2 (nav2_demo.launch.py): /goal_pose·navigate_to_pose·navigate_through_poses
   실물에서 잰 주기를 보고 batch 를 다시 정한다.
 - `demo_runner.py run --fake --items plate` (ROS 없는 가짜 세상): 예전 구조와 결과가 같다 (둘 다 seed 1 에서 실패, LocLink 는 ROS 노드가 없으면 안 생김).
 
+## 식기함 자리 (11/19 밤)
+식기함 자리는 `holder` 하나다 (예전 `holder_plate`·`holder_cup` 없음). 위치는 옆면 위 앞뒤 위치 s 이고, 처음에는 옆면 가운데로 Nav2 가 출발점까지 데려가고 실행기가 park_side 로 붙는다.
+옮겨 서기(팔 reach 만큼 s 바꾸기)는 판 옆에서 실행기가 직접 짧게 움직이므로 Nav2 를 쓰지 않는다. 자세한 흐름은 `limo_demo_runner.md` "식기함 자리 하나".
+
 ## 출처
 
 1. Nav2 문서, *Model Predictive Path Integral Controller* (Jazzy): https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/controller_plugins/mppi_controller/configuring_mppic/ — "measured to run at 100+ Hz on a modest Intel processor (4th gen i5)", batch "1000 @ 50 Hz or 2000 @ 30 Hz", `model_dt` = 제어 주기, motion_model DiffDrive/Omni/Ackermann.

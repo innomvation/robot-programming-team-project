@@ -4,7 +4,7 @@
 #   demo.sh detect [--n 10]       지금 라이다로 식기함·식탁을 크기(직사각형 윤곽)로 판별, 등록되면 주차 자리 계산 (읽기만, 파일 안 씀)
 #   demo.sh map save|show         맵 만들기 (읽기만): 지금 보이는 식기함·식탁을 맵 파일로 (출발 자리 pose home 먼저), 맵 보기
 #   demo.sh refl [--reset]        검은 스커트 반사 재기 (읽기만, 재질이 바뀌면): 가구 앞 자리를 바꿔 3~5 번 -> geom.table.refl 맞춘 값
-#   demo.sh pose NAME             지금 자세를 자리 NAME 으로 기록 (읽기만)       예: home, holder_plate, table1_seat1, via_table
+#   demo.sh pose NAME             지금 자세를 자리 NAME 으로 기록 (읽기만)       예: home, holder, table1_seat1, via_table
 #   demo.sh teach NAME            (선택, 예전 방식) 지금 보이는 다리를 라이다 자리 NAME 으로 기록. 크기로 찾기(geom.enabled)면 안 써도 됨
 #   demo.sh legs                  지금 라이다 다리 후보 (읽기만)
 #   demo.sh dry  [--items ...]    DRY: 계획만 로그 (바퀴·팔·음성 안 보냄), 앞에서 돈다. 예: --items plate,cup

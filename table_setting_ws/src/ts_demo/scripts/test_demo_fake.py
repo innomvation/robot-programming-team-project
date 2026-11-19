@@ -4,6 +4,9 @@
   python3 demo_runner.py run --fake [--items plate,cup,spoon,chopsticks] [--steps ...]
   FAKE_SPEED=4 (시계 배속)  FAKE_SEED=1 (배치·출발·잡음)  FAKE_FAIL=pick:cup,place:spoon (그 물건 첫 시도를 일부러 실패)
   FAKE_OUT=결과.json (끝나면 요약을 씀)
+  FAKE_CUPS=0.10:0.24,-0.05:0.48  식기함 위 종이컵 (판 가운데 기준 면 따라 앞뒤 m : 간격 3 cm 로 섰을 때 LIMO 가운데에서 옆 m).
+                                  없으면 물건마다 하나 (FAKE_OBJ_OFF 앞뒤, 옆 0.24). 팔 scan·reach·get object_id 를 흉내 (feature/arm-daemon 6338775)
+  FAKE_TAUGHT_X=0.0 (가르친 쥐기 자리의 LIMO 앞 x)  FAKE_ARM_REACH=0.05 (그 앞뒤 허용)  FAKE_REACH_Y=0.30 (닿는 옆 거리)
   python3 test_demo_fake.py bench N    # 판별기만: 무작위 배치·자세 N 장 -> 판별 성공률·오판 표 (주행 없음)
 
 세상 (시뮬 environment.yaml scenario 와 같은 배치, 원점 = 식기함 판의 벽 반대쪽 변 가운데, x = 벽 쪽):
@@ -64,7 +67,9 @@ FOV, INC = 110.0, 0.8846
 HOLDER_TRUE = (0.59, 0.39)
 TABLE_D = float(os.environ.get('FAKE_TABLE_D', '0'))   # 식탁 실제 크기를 설정 추정값과 다르게 (다리 간격·상판 모두 +D m): 실행기가 스스로 재는지
 TABLE_TRUE = (0.651 + TABLE_D, 0.609 + TABLE_D)
-ARM_REACH = float(os.environ.get('FAKE_ARM_REACH', '0.05'))   # 팔(손목 화면 맞추기)이 앞뒤로 고칠 수 있는 양 (가정)
+ARM_REACH = float(os.environ.get('FAKE_ARM_REACH', '0.05'))
+TAUGHT_X = float(os.environ.get('FAKE_TAUGHT_X', '0.0'))       # 가짜 팔: 가르친 쥐기 자리 (LIMO 앞 x)
+REACH_Y = float(os.environ.get('FAKE_REACH_Y', '0.30'))         # 가짜 팔: 옆으로 이보다 멀면 앞뒤로 가도 안 닿음 (along_x None)   # 팔(손목 화면 맞추기)이 앞뒤로 고칠 수 있는 양 (가정)
 CHAIR_R, CHAIR_S = 0.012, 0.40
 GRAZE_DROP_DEG = None          # (예전 고정 60°) -> 거리에 따른 실측 모델 (ray_scan)
 
@@ -777,6 +782,8 @@ class FakeIO:
         self.parks, self.placed_true = [], {}
         self.J = Judge()
         self.events = []
+        self.hobjs = None                         # 가짜 팔 식기 목록 {id: {'kind', 'p' (세상), 'state', 'where'}} (첫 scan 때 만듦)
+        self.objs_msg = None
         if os.environ.get('FAKE_OVERLAP') == '0':
             cfg.setdefault('overlap', {})['enabled'] = False
         self.t_start = time.time()
@@ -977,7 +984,43 @@ class FakeIO:
     def vision(self):
         return self.vis
 
+    def make_hobjs(self):
+        """식기함 위 물체 (세상 자리, 한 번 정하면 그대로): 판 가운데 + 면 방향 앞뒤 a + LIMO 쪽 긴 변에서 안쪽으로 (옆 y - 0.14)."""
+        c, yw = self.W['holder']
+        u = np.array([math.cos(yw), math.sin(yw)])
+        if u @ np.array([math.cos(self.true[2]), math.sin(self.true[2])]) < 0:
+            u = -u
+        n = np.array([-u[1], u[0]])
+        if n @ (np.asarray(self.true[:2]) - np.asarray(c)) < 0:
+            n = -n                                 # LIMO 쪽 바깥 방향
+        spec = []
+        if os.environ.get('FAKE_CUPS'):
+            spec = [('cup', float(a), float(y)) for a, y in (x.split(':') for x in os.environ['FAKE_CUPS'].split(',') if ':' in x)]
+        else:
+            spec = [(it, self.obj_off.get(it, 0.0), 0.24) for it in ('plate', 'cup', 'spoon', 'chopsticks')]
+        self.hobjs, cnt = {}, {}
+        for it, a, y in spec:
+            k = dr.ARM_KIND[it]
+            cnt[k] = cnt.get(k, 0) + 1
+            p = np.asarray(c) + u * a + n * (HOLDER_TRUE[1] / 2 - (y - 0.14))
+            self.hobjs['%s#%d' % (k, cnt[k])] = {'kind': k, 'obj': it, 'p': p, 'state': 'seen', 'where': 'holder'}
+        print('[fake] 식기함 위 물체: %s' % {i: (round(float((o['p'] - c) @ u), 3), round(float(y), 3)) for (i, o), (_, _, y) in zip(self.hobjs.items(), spec)})
+
+    def reach_of(self, p):
+        """가짜 팔 reach (지금 LIMO 참 자세 기준): 앞뒤가 가르친 자리 ± ARM_REACH, 옆 REACH_Y 안, 면과 4° 안이면 ok."""
+        rel = dr.compose(dr.inv(self.true), (p[0], p[1], 0.0))
+        dx, y = rel[0] - TAUGHT_X, abs(rel[1])
+        ok = abs(dx) <= ARM_REACH and y <= REACH_Y and abs(self.holder_err()['yaw']) <= 4.0
+        out = {'ok': bool(ok), 'along_x_to_taught_m': round(dx, 3), 'side_m': round(y, 3)}
+        out['along_x_m'] = 0.0 if ok else (None if y > REACH_Y else round(dx - math.copysign(ARM_REACH - 0.005, dx), 3))
+        return out
+
+    def arm_objects(self):
+        return self.objs_msg
+
     def arm_req(self, req):
+        if req['cmd'] == 'scan' or (req['cmd'] == 'get' and req.get('object_id')):
+            return self.arm_req_v2(req)
         if req['cmd'] == 'get':                  # 공통 집기 입구 = 가짜 세상에서는 pick 과 같게
             req = dict(req, cmd='pick')
         key = (req['cmd'], req.get('object'))
@@ -1030,6 +1073,62 @@ class FakeIO:
                         'why': ('팔이 닿지 않음 (가짜)' if need else '일부러 실패') if fail else None, 'boxes': [[100, 100, 300, 300, 0.9]]}
             if need:
                 self.vis['need_move'] = need
+        threading.Thread(target=done, daemon=True).start()
+
+    def arm_req_v2(self, req):
+        """가짜 팔 scan / get object_id (feature/arm-daemon 6338775): scan 은 목록(/ts/arm/objects) + reach, get 은 안 닿으면 need_move."""
+        if self.hobjs is None:
+            self.make_hobjs()
+        if req['cmd'] == 'scan':
+            T = float(os.environ.get('FAKE_SCAN_S', '14'))
+            seen = {i: o for i, o in self.hobjs.items() if o['state'] == 'seen'}
+            reach = {i: self.reach_of(o['p']) for i, o in seen.items()}
+            print('[fake] scan: %s' % {i: (r['ok'], r['along_x_m'], r['along_x_to_taught_m'], r['side_m']) for i, r in reach.items()})
+            res = {'id': req['id'], 'cmd': 'scan', 'ok': True, 'seen': list(seen), 'reach': reach,
+                   'counts': {k: sum(1 for o in seen.values() if o['kind'] == k) for k in set(o['kind'] for o in seen.values())}}
+            fail, need = False, None
+        else:
+            T = float(os.environ.get('FAKE_PICK_S', '17'))
+            o = self.hobjs.get(req['object_id'])
+            fail, need = True, None
+            key = ('pick', o['obj'] if o else None)
+            if key in self.fail:
+                self.fail.discard(key)
+                why = '일부러 실패'
+            elif o is None or o['state'] != 'seen':
+                why = '모르는 물체 id %s' % req['object_id']
+            else:
+                r = self.reach_of(o['p'])
+                if r['ok']:
+                    fail, why = False, None
+                    o.update(state='held', where='gripper')
+                else:
+                    why = '팔이 닿지 않음 (가짜)'
+                    need = {'along_x_m': r['along_x_m'], 'along_x_to_taught_m': r['along_x_to_taught_m'],
+                            'target_base_xy': list(dr.compose(dr.inv(self.true), (o['p'][0], o['p'][1], 0.0))[:2])}
+                    self.n_need += 1
+            print('[fake] get %s: %s' % (req['object_id'], why or '쥠'))
+            res = {'id': req['id'], 'cmd': 'get', 'ok': not fail, 'held': not fail, 'why': why}
+            if need:
+                res['need_move'] = need
+            if not fail:
+                ev = self.events
+
+                def emit(ph, at):
+                    def f():
+                        time.sleep(at)
+                        ev.append({'id': req['id'], 'phase': ph, 't': time.time(), 'held': True})
+                    threading.Thread(target=f, daemon=True).start()
+                for ph, at in (('held', 0.6), ('grasped', 0.75), ('clear', 0.8)):
+                    emit(ph, at * T)
+
+        def done():
+            time.sleep(T)
+            if req['cmd'] == 'get':
+                self.holding = None if fail else self.hobjs[req['object_id']]['obj']
+            self.objs_msg = (time.time(), {'objects': [{'id': i, 'kind': o['kind'], 'state': o['state'], 'where': o['where'],
+                                                        'xyz': [float(o['p'][0]), float(o['p'][1]), 0.17]} for i, o in self.hobjs.items()]})
+            self.vis = res
         threading.Thread(target=done, daemon=True).start()
 
     def arm_events(self, rid):

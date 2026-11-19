@@ -6,6 +6,40 @@
 근본 해결(지역 지도 길 고르기, 움직이며 자세 고치기, 애매한 윤곽 다시 보기, 검은 면 반사 모델) 뒤 **1명 전체 성공 9/24, 가구에 닿음 0** (목표 22/24 에는 못 미침, 아래 표).
 실물은 **아직 한 번도 움직이지 않았다** (실물 조작은 팔 세션 담당). 11/18 밤에는 LIMO 가 꺼져 있어(Tailscale offline) 새 판은 배포·`check` 를 못 했다.
 
+## 11/19 밤: 식기함 자리 하나 + 옆면 따라 옮겨 서기 (리드 결정, feature/limo-holder-anywhere)
+
+물건마다 정해 둔 식기함 주차 자리(`holder_plate` 판 오른쪽, `holder_cup` 판 왼쪽)를 없앴다. 식기함 자리는 `holder` 하나이고, 위치는 **옆면 위 앞뒤 위치 s** (LIMO 가운데 − 판 가운데, LIMO 앞 +) 로 나타낸다.
+
+| 순서 | 실행기 함수 (한 번 시도 → (성공, 이유 코드)) | 하는 일 |
+|---|---|---|
+| 1 | `holder_park` | 식기함 옆면 가운데(`edge_geom.holder.s0_m`) 로 park_side. 물건과 상관없음. 출발점·멈출 자리는 식기함 등록 위치에서 계산 |
+| 2 | `holder_scan` | 팔 `{"cmd":"scan"}` → 결과 `reach` + `/ts/arm/objects` 에서 그 물건 종류(종이컵 = `paper_cup`)의 식기함 위 물체 |
+| 3 | `choose_target` | reach.ok (가르친 자리에 가까운 것) > 옆면 따라 옮기면 닿음 (옮길 양이 작은 것) > reach 없음 > 옆으로 멂 |
+| 4 | `holder_restop` | 안 닿으면 `along_x_to_taught_m` (s 가 `pick.max_s_m` 0.20 을 넘으면 `along_x_m`) 만큼 s 를 바꿔 짧게 옮겨 섬. 앞 = 옆면 따라가기(park_side 의 B·C 단계 `_side_follow`, 멈출 자리만 바뀜), 뒤 = `max_reverse_m` 안이면 곧게 후진. 옮긴 뒤 다시 scan |
+| 5 | `holder_closer` | `along_x` 가 None (옆으로 멂) 이면 옆면 간격 목표를 `pick.close_gap_m` 1.5 cm 로 줄여 0.2 m 물러났다가 옆면 따라 다시 붙음 (최소 간격 1.2 cm 검사 그대로). 그래도 멀면 그 물체는 건너뛰고 다른 물체 |
+| 6 | `pick_get` | `{"cmd":"get","object_id":...}` → 운반 → 식탁 park_side → place (그대로) |
+
+- 실행기 안에 다시 하기 반복을 두지 않는다 (예전 `reposition_max` 반복·`pick_offset` 삭제). 실패하면 물건 기록에 `code` (이유 코드) 와 `next` (`other` 다른 물체 / `defer` 미룸 / `give_up` 포기, 도움 요청 없음) 를 실어 다음 물건으로 간다. 다시 하기는 BT(`feature/bt-ppa-redesign`) 가 정한다.
+- 판 쪽은 `edge_geom.holder.side: left` (팔이 가르친 컵 쥐기 자세가 이 쪽, 지금 집을 수 있는 것은 종이컵뿐). 어느 긴 옆면에 설지는 줄이 비는 쪽 (`geo_station_poses`).
+- 설정: `holder: holder`, `approach.holder`, `edge_geom.holder {side, gap_m, s0_m}`, `pick {scan_timeout_s, objects_wait_s, max_restop_m, max_s_m, close_gap_m}`. `items.<물건>.holder` 는 없앰.
+
+가짜 세상 시험 (11/19 실물 배치 `FAKE_SCENE=live1119`, 검은 상자 상판 + 종이컵 다리, `--items cup --steps holder,pick`, 가짜 팔 = 가르친 자리 x 0 ± 5 cm, 옆 0.30 m 안이면 닿음. `FAKE_CUPS=앞뒤:옆`):
+
+| 컵 자리 | 결과 |
+|---|---|
+| +0.10 : 0.24 | scan along 0.077 / 가르친 자리 0.122 → +12.2 cm 옮겨 섬 → scan ok → get 쥠 |
+| −0.10 : 0.24 | −6.9 cm (곧게 후진) → ok → 쥠 |
+| 0.48 옆 + (−0.10 : 0.24) | 먼 컵(None) 은 뒤로 미루고 다른 컵으로 −7.6 cm → 쥠 |
+| 0 : 0.48 (하나뿐) | 간격 목표 1.5 cm 로 다시 붙음 → 여전히 None → 건너뜀 → 실패 `unreachable` (`next: other`) |
+| 0 : 0.29 | 처음 참 간격 4.4 cm 라 옆 0.303 (None) → 다시 붙어 3.4 cm → ok → 쥠 |
+| +0.30 : 0.24 | s 0.31 > 0.20 → `restop_too_far` 로 건너뜀 |
+
+시험에서 찾은 것 (남은 일):
+- 옆면 따라가기는 목표 간격까지 다 줄이지 못한다 (목표 3 cm 에 참 4.2~4.6 cm). 앞 보기(lookahead 0.20) 때문에 간격 오차가 약 0.45 m 갈 때마다 1/e 로만 줄어서다. 간격 줄이기도 0.2 m 후진 뒤 따라가기라 1 cm 정도만 줄었다. 처음부터 다시 들어가며 1.5 cm 로 맞추면 몸 옆 1.2 cm 검사에 걸려 멈췄다(가짜 3/3) → 안 씀. 근본 해결 = 따라가기 제어 수렴 고치기.
+- 식기함 자리가 하나가 되어 줄이 비는 면을 고르는 결과가 바뀌는 배치가 있다. live1119 에서 다른 쪽으로 들어갈 때 처음 주차가 몸 옆 1.0 cm 로 멈춘 일이 13번 중 3번 (예전 판 3/3 성공). park_side 자체의 넘침이라 따로 고쳐야 한다.
+- live1119 에서 컵을 쥔 뒤 식탁 주차는 예전 판도 실패 (이번 일과 따로).
+- 옆으로 0.48 m 인 컵은 간격을 줄여도 닿지 않는다 → 식기함 반대쪽 긴 옆면에서 집기가 필요 (리드 결정 필요).
+
 ## 11/19 오후: 실물 시험 실패 원인 고침 (커밋 1a0f52e ~)
 실물 기록 `~/limo_logs/20261119_1505*_live`, `_150915_`, `_151515_`, `_153713_` 과 현장 사진(15:40) 으로 원인을 찾고, 가짜 세상에 같은 장면을 넣어 전후를 비교했다.
 
@@ -59,7 +93,7 @@
   ④ 곧게 들어가기 (odom 닫힌 고리, 좌우 안 고침) ⑤ 옆 곧은 면으로 간격·각도 확인 (3 ± 1.5 cm, 2°). 틀리면 빠졌다가(앞으로 판 끝 + 회전 여유, 판 옆 제자리 회전 금지) 잰 차이만큼 자리를 옮겨 다시.
 - 앞뒤는 마지막 모서리(0.55 m 뒤)부터 odom 이라 가짜 세상(직진 3 % 일부러 틀림)에서 -2~-4 cm. 물건 자리 ±6 cm 는 손목 화면 맞추기가 고친다.
 
-### 집기 위치가 팔 범위 밖이면 LIMO 다시 세우기 (리드 11/18, 팔 인터페이스 feature/arm-daemon)
+### 집기 위치가 팔 범위 밖이면 LIMO 다시 세우기 (리드 11/18, 11/19 밤 바뀜 -> 위 "식기함 자리 하나" 절)
 집기 명령은 모든 물건 공통 입구 `{"cmd": "get", "object": ..., "mode": "carry"}` (feature/arm-daemon bb70a17, 예전 preset 방식은 `pick.cmd: pick` 예비).
 결과가 `{"ok": false, "why": "팔이 닿지 않음: ...", "need_move": {"dx": 앞+, "dy": 왼쪽+}}` 이면 팔로 무리하지 않고: `dx` 만큼 면을 따라 곧게 앞뒤로 다시 서고, `|dy|` > 2 cm 면 빠졌다가 그만큼 옮긴 자리로 다시 주차 → 화면 맞추기 다시. 최대 2번 (`pick.reposition_max`). 실행기 쪽 숫자 한계는 두지 않고 need_move 유무로만 판단한다.
 
@@ -291,13 +325,13 @@ table_setting_ws/src/ts_demo/scripts/deploy_demo.sh
 ~/ts_demo/scripts/demo.sh pose home
 ~/ts_demo/scripts/demo.sh detect              # 지금 라이다로 식기함·식탁 판별, 등록되면 주차 자리 계산 (읽기만, 파일 안 씀). 윤곽 길이도 여기서 확인
 ~/ts_demo/scripts/demo.sh check               # 토픽·기록·지난번 등록 위치·깊이 장애물 + 식탁 옆면 직선과 1명 배치 계획
-# (선택 보조) 크기로 못 찾을 때 쓸 대략의 자리: demo.sh pose holder_plate / holder_cup / table1_seat1 (teach 는 geom.enabled: false 일 때만)
+# (선택 보조) 크기로 못 찾을 때 쓸 대략의 자리: demo.sh pose holder / table1_seat1 (teach 는 geom.enabled: false 일 때만)
 # 2) 계획만
 ~/ts_demo/scripts/demo.sh dry                 # 1명 4개. 물건 고르기: --items plate
 # 3) 단계별 실제 실행 (하나씩 성공시키며)
 ~/ts_demo/scripts/demo.sh live --steps holder               # 식기함 주차만
-~/ts_demo/scripts/demo.sh live --steps pick --start-at holder_plate
-~/ts_demo/scripts/demo.sh live --steps table --start-at holder_plate
+~/ts_demo/scripts/demo.sh live --steps pick --start-at holder
+~/ts_demo/scripts/demo.sh live --steps table --start-at holder
 ~/ts_demo/scripts/demo.sh live --steps place --start-at table1_seat1 --items plate
 ~/ts_demo/scripts/demo.sh live --items plate                # 접시 하나 전체
 ~/ts_demo/scripts/demo.sh live                              # 1명 4개 전체
@@ -380,7 +414,7 @@ odom 을 일부러 틀리게 (출발 5 cm·3°, 직진 3 %, 회전 5 %) 하고 �
 - 실제 시연장(벽 없음)의 식탁 2개·식기함 상대 배치 확인 (1번 식탁 = 식기함에서 가까운 것, 가정).
 - 실물 식탁 자리 앞에 벽이 0.65 m 에 있었다 (11/18 메모): 앞으로 빠지기(약 0.6~0.75 m)가 안 되면 장애물 정지 후 중단한다. 식탁 배치·들어가는 방향 리드 결정 필요.
 - 팔 닿는 거리 0.25 m 와 실물 성공 값(y −0.27 ~ −0.32, at tip) 이 안 맞는다: tip 은 손끝이라 접시 가운데보다 안쪽일 수 있다. 실행기는 계산한 물건 가운데 + `cmd_offset` 을 보낸다 → 팔 세션이 물건별 `cmd_offset` 를 정해야 한다.
-- `holder_cup` 자리 (컵·수저를 판 왼쪽에서 집는다고 가정)·물건별 preset 이름(`cup_1` 등)은 가정. 팔 세션 teach 결과로 바꾼다.
+- 식기함 판 쪽 `edge_geom.holder.side: left` (팔이 가르친 컵 자세 쪽이라고 가정)·물건별 preset 이름(`cup_1` 등)은 가정. 팔 세션 teach 결과로 바꾼다.
 - 복귀: 출발점 근처에 고칠 기준이 없어 odom 오차가 쌓인다 (가짜 세상 35 cm).
 - 물건을 쥔 채 식탁 주차에 두 번 실패하면 되놓을 곳이 없어 멈춘다.
 - 자리 기록·다리 가르치기: 메인 세션이 성공한 자리에서 `pose`·`teach` 를 해야 실물 실행을 시작할 수 있다.
