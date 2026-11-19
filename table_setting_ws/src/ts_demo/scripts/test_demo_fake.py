@@ -532,7 +532,7 @@ def furn_boxes(W):
         if key not in W:
             continue
         c, y = W[key]
-        lo = 0.075 if key in (W.get('noskirt') or ()) else 0.0     # 상자 상판 아래 끝 (종이컵 다리 7.5 cm)
+        lo = 0.09 if key in (W.get('noskirt') or ()) else 0.0      # 상자 상판 아래 끝 = 종이컵 다리 높이 (설정 board_z)
         out.append((np.asarray(c, float), float(y), dims, lo, TOP_H, True))
     return out
 
@@ -580,7 +580,7 @@ def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG, want_gray=Fals
         gray = np.where(closer, 35.0 if blk else 150.0, gray)
         isfloor &= ~closer
     cyl = [(L, r, 0.45, 90.0) for L, r in W.get('legs', [])] + [(L, r, 0.9, 90.0) for L, r in people_legs(W, t, pose)]
-    cyl += [(L, r, 0.075, 230.0) for L, r in W.get('cups', [])]      # 스커트 없는 가구의 흰 종이컵 다리 (깊이 잘 나옴)
+    cyl += [(L, r, 0.09, 230.0) for L, r in W.get('cups', [])]      # 스커트 없는 가구의 흰 종이컵 다리 (깊이 잘 나옴)
     for L, rad, hgt, gv in cyl:
         oc = np.array([o[0] - L[0], o[1] - L[1]])
         a2 = dx * dx + dy * dy

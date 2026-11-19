@@ -3539,8 +3539,8 @@ class Runner:
     def cam_corner(self, name, sp0, r, s, n=4):
         """본체 깊이·컬러로 식기함 판의 LIMO 쪽 앞 모서리 (자리 틀 sp0 의 xy) 를 잰다 (리드 11/19: 라이다만으로 재지 말고 카메라와 합침).
         스커트 없는 식기함 = 검은 상판(깊이 거의 0) + 흰 종이컵 다리 4개 (깊이 잘 나옴):
-          - 상판 높이(11.5~17 cm) 점이 30 개 넘으면 상판 앞 끝면·옆 끝을 그 점으로 직접.
-          - 아니면 다리(2~11 cm) 덩어리마다 원 중심 -> LIMO 쪽 다리 둘로 긴 변 방향, 가까운 다리 + 판이 다리보다 나온 양
+          - 상판 높이(geom.<종류>.board_z) 점이 30 개 넘으면 상판 앞 끝면·옆 끝을 그 점으로 직접.
+          - 아니면 다리(2 cm ~ 상판 아래) 덩어리마다 원 중심 -> LIMO 쪽 다리 둘로 긴 변 방향, 가까운 다리 + 판이 다리보다 나온 양
             ((판 - 다리 간격)/2, 등록 치수 size·legs) = 모서리.
           - 컬러: 그 모서리를 화면에 비춰, 그 높이 띠에서 검은 상판 / 밝은 바닥·배경이 갈리는 열과 3 cm 안에서 맞는지 확인.
         반환 {'m': (2,), 'var': m², 'th': rad 또는 None, 'how', 'n'} 또는 None (안 보임·확인 실패, 이유는 self._cam_why)."""
@@ -3569,8 +3569,9 @@ class Runner:
             la_, lb_ = dX * u_[0] + dY * u_[1], -dX * u_[1] + dY * u_[0]
             inn = (np.abs(la_) < r['dims'][0] / 2 + 0.10) & (np.abs(lb_) < r['dims'][1] / 2 + 0.10)
             cam = np.array(compose(T, (float(self.c['cam_xyz'][0]), float(self.c['cam_xyz'][1]), 0.0))[:2])
-            board = inn & (h > 0.115) & (h < 0.17)
-            legs = inn & (h > 0.02) & (h < 0.11)
+            zb, zt = [float(v) for v in (self.spec.get(r.get('kind', 'holder')) or {}).get('board_z') or hs.get('board_z') or (0.09, 0.162)]
+            board = inn & (h > zb + 0.01) & (h < zt + 0.01)      # 상자 상판 앞 끝면 (라이다 높이 위)
+            legs = inn & (h > 0.02) & (h < zb - 0.01)            # 종이컵 다리
             if board.sum() >= 30:
                 ay = np.abs(Y[board])
                 m = np.array([float(np.percentile(X[board], 5)), s * float(np.percentile(ay, 5))])
