@@ -124,6 +124,13 @@ bash app/limo_remote/limo/run_desktop_test.sh        # 띄워만 둠: 휴대폰 
   가짜 LIMO 와 같은 컴퓨터라 와이파이 지연은 빠져 있다. 실물에서는 와이파이 지연만큼 더 걸린다 (확인 필요).
 
 ## 휴대폰에 설치
+**지금 판과 설치 상태 (11/19 밤, 데스크탑 끄기 전)**
+- 최신 APK: 데스크탑 `~/limo_remote_dist/limo-remote-0.8.apk` (versionName 0.8, versionCode 8, 커밋 f1ab5f2 빌드)
+- 휴대폰(갤럭시 S21)에 깔린 것: 0.8 중 **목표 보내기까지(318818b)**. 그 뒤 '물체 골라 배달' 화면(d412abc)·상태 cmd 고침(300f66f)·
+  실패 이유 한국어(f1ab5f2)는 무선 디버깅이 끊겨 **아직 안 깔림** → 다음에 위 APK 를 아래 A 또는 B 로 덮어 깔 것
+- 0.8 에서 더한 것: RViz 마커·/plan·위치 추정 가구 그리기(frame_id 대로, /ts/localizer/map_to_odom), LIMO 중심 지도·두 손가락 줌,
+  라이다 뺌, 길게 눌러 목표(/goal_pose)·위치 맞추기(/initialpose), 물체 골라 배달(/ts/fetch, /ts/fetch/status, /ts/arm/objects, /ts/arm/scan_photo)
+
 **A. 파일로 (가장 쉬움)**
 1. APK(`app/build/outputs/apk/release/app-release.apk`, 약 7 MB)를 휴대폰으로 보낸다 (메신저·메일·클라우드 아무거나).
 2. 휴대폰에서 파일을 연다. "출처를 알 수 없는 앱" 이 막으면 안내대로 그 앱에 설치 허용을 켠다 (처음 한 번).
