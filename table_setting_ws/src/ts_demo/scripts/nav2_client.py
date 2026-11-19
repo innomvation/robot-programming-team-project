@@ -280,11 +280,10 @@ class Nav2Link:
         rn, dr = self.rn, self.dr
         if rn.grid is None or not lane:
             return g3
-        from scipy.ndimage import distance_transform_edt
         rn.map_update(force=True)
         g = rn.grid
         occ = g.occupied() | dr.rect_mask(g.v.shape, g.o, g.res, rn.geo_rects())
-        dist = distance_transform_edt(~occ) * g.res
+        dist = dr.free_dist_cells(~occ) * g.res
         n = occ.shape[0]
         need = max(float(rn.c['geom'].get('clear_rot_m', 0.25)), rn.rot_clear() + g.res + 0.03)
 

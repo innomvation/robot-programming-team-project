@@ -32,6 +32,13 @@ from datetime import datetime
 
 import numpy as np
 
+
+def free_dist_cells(free):
+    """빈 칸(True)에서 가장 가까운 막힌 칸까지 거리(칸 단위).
+    scipy.ndimage.distance_transform_edt 와 같은 값. ts_apps(Jazzy) 이미지에는 scipy 가 없어 OpenCV 로 계산한다."""
+    import cv2
+    return cv2.distanceTransform(np.ascontiguousarray(free, dtype=np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAV_DIR = os.path.expanduser(os.environ.get('TS_NAV_DIR', os.path.join(HERE, '..', 'nav')))
 sys.path.insert(0, NAV_DIR)          # lidar_align.py, align_station.py, aruco_align.py (feature/aruco-align, deploy_demo.sh 가 복사)
@@ -1031,8 +1038,7 @@ def plan_grid(occ, o, res, start, goal, r_body=0.15, r_rot=0.25, r_pref=0.40, st
     """점유 격자 위 A* 길 + 경유점 (돌 자리는 회전 반지름 r_rot 넘게 비어 있는 칸만, 곧게 갈 선분은 r_body 넘게).
     반환 [경유점 (x, y) ...] (도착점 포함) 또는 None. 출발 칸 둘레 start_free_r 안은 몸 반폭만 비어 있으면 됨 (판에서 막 빠진 자리)."""
     import heapq
-    from scipy.ndimage import distance_transform_edt
-    dist = distance_transform_edt(~occ) * res
+    dist = free_dist_cells(~occ) * res
     n = occ.shape[0]
 
     def cell(p):
@@ -3333,9 +3339,8 @@ class Runner:
         # 같은 윤곽의 다른 기록들이 낸 정면 자리도 모음 (스캔마다 본 면이 다를 수 있음)
         views = [v for qq, _t, vs in self.pend if np.linalg.norm(qq - q) < 0.3 for v in vs]
         self.visited.append(q)
-        from scipy.ndimage import distance_transform_edt
         occ = self.grid.occupied() | rect_mask(self.grid.v.shape, self.grid.o, self.grid.res, self.geo_rects())
-        dist = distance_transform_edt(~occ) * self.grid.res
+        dist = free_dist_cells(~occ) * self.grid.res
         n = occ.shape[0]
         v0 = np.array(p[:2]) - q
         b0 = math.atan2(v0[1], v0[0])
@@ -3432,8 +3437,7 @@ class Runner:
                         goal = g2
                         break
             if path is None:
-                from scipy.ndimage import distance_transform_edt
-                dist = distance_transform_edt(~occ) * self.grid.res
+                dist = free_dist_cells(~occ) * self.grid.res
                 n = occ.shape[0]
                 cl = lambda q: float(dist[tuple(np.clip(np.floor((np.asarray(q[:2]) - self.grid.o) / self.grid.res).astype(int), 0, n - 1))])
                 raise NoPath('지도에서 길이 없음 (%.2f, %.2f) -> (%.2f, %.2f), 장애물까지 출발 %.2f m 도착 %.2f m' % (
@@ -3465,9 +3469,8 @@ class Runner:
 
     def escape_to_turn(self, occ, r_rot):
         """지금 자리가 제자리 회전 반지름 안에 막힌 칸이 있으면: 지금 방향 앞(최대 0.8 m)으로 회전할 수 있는 첫 곳까지 곧게 간다."""
-        from scipy.ndimage import distance_transform_edt
         g = self.grid
-        dist = distance_transform_edt(~occ) * g.res
+        dist = free_dist_cells(~occ) * g.res
         n = occ.shape[0]
 
         def dd(q):
