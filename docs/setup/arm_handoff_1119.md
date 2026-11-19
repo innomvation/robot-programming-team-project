@@ -8,6 +8,11 @@
 - **접시·숟가락·젓가락은 아직 못 집는다.** 쥐기 자세를 아직 가르치지 않았다.
 - **팔이 닿는 거리는 팔 축에서 약 33~36 cm 다.** 식기함 먼 쪽(접시 줄)은 LIMO 가 다가가야 한다.
 
+## ▶ 다음에 LIMO 를 켤 때 먼저 할 일 (11/19 밤 기준)
+1. **9092 판 다시 올리기 (아직 LIMO 에 안 올라감):** 저장소의 `scripts/rb9092.sh` (rosapi_9092 허용, 커밋 60d297c) 를 LIMO `~/ts_sim/scripts/rb9092.sh` 와 컨테이너 `physical_ai_server:/root/rb9092.sh` 에 복사한다. 그다음 `rb9092.sh stop` → `RB_ADDR=<Tailscale 주소> rb9092.sh start` 를 한다 (또는 `limo_boot.sh restart-arm`). 안 하면 데스크탑 MCP 의 토픽 목록 묻기가 막힐 수 있다.
+2. **안전 끄기 `--kill`·`restart-arm` 실물 시험 (리드 옆):** `bash ~/ts_sim/scripts/limo_boot.sh restart-arm` 1회. 끄기 직전과 다시 켠 뒤의 관절값 차이(낙하량)가 0.03 rad 안인지 본다. 내려놓기만은 11/19 21:40 에 확인했다.
+3. **반대쪽 옆면 scan·집기 실물 확인 (리드 옆, 메인과 시간 맞춤):** 같은 컵 2개를 두고 이쪽 scan → 반대쪽 옆면 scan 을 한다. 같은 컵의 odom 위치 차이가 몇 cm 안인지 보고, 반대쪽에서 `get object_id` 를 1회 한다.
+
 ---
 
 ## 1. 지금 구조 (어디서 무엇이 도나)
