@@ -320,6 +320,8 @@ class Vision(Node):
 
     def _serve(self, req):
         t0 = time.time(); out = {'id': req.get('id'), 'cmd': req.get('cmd'), 'object': req.get('object', 'plate')}
+        if getattr(self, 'markers', None) is not None and req.get('cmd') in ('place', 'overview_place'):
+            self.markers.place_where = 'table' if req.get('cmd') == 'place' else 'holder'
         self.last = dict(out, ok=None, note='working', t=t0)
         try:
             out.update(self.run(req, t0))
@@ -358,7 +360,7 @@ class Vision(Node):
         with self.lock:
             return (None if self.frame is None else self.frame.copy()), self.last_motion >= t0
 
-    def feature(self, obj, img, src, conf_min=None, near=None):
+    def feature(self, obj, img, src, conf_min=None, near=None, q_at=None):
         if src == 'blob':
             f = va.plate_feature(img)
             return (dict(f, src='blob') if f else None), []
@@ -375,7 +377,7 @@ class Vision(Node):
         out = self.pick_box(r, obj, conf_min, near)
         if getattr(self, 'markers', None) is not None and out[1]:      # 상자가 있을 때만 (미리 올리기의 검은 사진은 상자가 없다)
             try:
-                self.markers.on_detect(obj, out[1], (self.arm or {}).get('q'))
+                self.markers.on_detect(obj, out[1], q_at or (self.arm or {}).get('q'))   # q_at: 사진을 찍을 때의 관절값 (scan 은 접은 뒤 돌림)
             except Exception as e:
                 self.get_logger().warn('식기 마커 실패: %r' % e)
         return out
@@ -1024,8 +1026,21 @@ class Vision(Node):
         import visual_req as vr
         preset, rid, obj = req.get('preset', 'cup_1'), req.get('id') or 'ovp', req.get('object', 'cup')
         ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
-        T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % preset)))
-        gref = (T.get('grasp_ref') or {}).get('q')
+        # 목표 물체 방식 (11/19 리드 '식기함 어디서든 집기'): {"object_id": "paper_cup#3"} 이면 그 물체의 저장 자리(odom)를 지금 팔 기준으로 바꿔
+        # 전체 보기 사진에서 그 근처 상자를 다시 찾고, 손끝이 가장 가까운 가르친 쥐기 자세(*_taught.json grasp_ref)를 그 자리로 옮겨 쥔다.
+        # 숙임·손목 굴림은 그대로라 컵이 제자리면 쥐기 직전 손목 사진이 가르친 기준 사진과 같게 보인다 → 쥐기 확인을 어디서든 그대로 쓴다.
+        target = None
+        if req.get('object_id'):
+            target = self.target_of(req['object_id'])
+            if 'why' in target:
+                return dict(target, ok=False)
+            obj = target['obj']
+            T, gref, preset = self.nearest_taught(target['xy'])
+            if T is None:
+                return {'ok': False, 'why': '%s 를 쥘 가르친 자세(grasp_ref)가 없음' % obj}
+        else:
+            T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % preset)))
+            gref = (T.get('grasp_ref') or {}).get('q')
         if not gref:
             return {'ok': False, 'why': '%s 에 grasp_ref (리드가 잡아 준 쥐기 자세) 가 없음' % preset}
         ref_px = ov['map'].get('%s_px' % preset.replace('_', ''))
@@ -1045,18 +1060,29 @@ class Vision(Node):
         # 이미 전체 보기 자세면 움직이지 않고 그 자리에서 찍는다 (11/19: 같은 자리로 다시 보내니 접은 모양으로 당겼다 나와 그 사이에 LIMO 몸통을 찍음)
         tries = []; dxy_fix = [0.0, 0.0]
         for k in range(int(req.get('tries', 3))):
-            dxy, info = self.overview_locate(ov, ref_px, obj, rid, k, key='%s_px' % preset.replace('_', ''))
-            tries.append(info)
+            if target is not None:
+                dxy, info, T, gref, preset = self.locate_target(target, obj, rid, k)
+                tries.append(info)
+                if dxy is None:
+                    return dict({'ok': False, 'tries': tries, 'why': info.get('why')}, **({'need_move': info['need_move']} if 'need_move' in info else {}))
+                gmin = float(T.get('grip_held_min', 0.10))
+            else:
+                dxy, info = self.overview_locate(ov, ref_px, obj, rid, k, key='%s_px' % preset.replace('_', ''))
+                tries.append(info)
             if dxy is None:
                 return {'ok': False, 'tries': tries, 'why': info.get('why')}
-            if abs(complex(*dxy)) > max_move:
+            if target is None and abs(complex(*dxy)) > max_move:
                 return {'ok': False, 'tries': tries, 'why': '컵이 기준에서 %.1f cm 옮겨져 있음 (한도 %.0f cm) → 잡지 않음, LIMO 를 옮기거나 컵을 제자리에' % (abs(complex(*dxy)) * 100, max_move * 100)}
             d = [dxy[0] + dxy_fix[0], dxy[1] + dxy_fix[1]]
             try:
                 gq = vr.shift_by_world(gref, d)
                 dn = vr.overview_descend('%s_d%d' % (rid, k), ovq, gq, speed=sp, obj=obj)
             except ValueError as e:
-                return {'ok': False, 'tries': tries, 'why': '쥐기 길을 못 만듦: %s' % e}
+                out = {'ok': False, 'tries': tries, 'why': '쥐기 길을 못 만듦 (팔이 안 닿음): %s' % e}
+                if target is not None:
+                    ax, ay = self.anchor_of(preset, gref)
+                    out['need_move'] = self.need_move_to(ax + d[0], ay + d[1])
+                return out
             self.send_chained(dn)
             gqr = dn['waypoints'][-1]['q']
             self.arm_wait(lambda s_: s_.get('ros_run_id') == dn['id'] and max(abs(x - y) for x, y in zip(s_['q'], gqr)) < 0.12, 60, '쥐기 자세 도착', rid=dn['id'])
@@ -1080,11 +1106,152 @@ class Vision(Node):
                 self.traj_pub.publish(String(data=json.dumps(go)))
                 self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
                 continue
-            # 쥐기 사진이 기준과 안 맞음 → 쥐지 않고 그리퍼를 연 채 수직으로 올라와 전체 보기에서 다시 찍는다 (어긋남은 기록만, 보정에 쓰는 것은 확인 필요)
+            # 쥐기 사진이 기준과 안 맞음 → 쥐지 않고 그리퍼를 연 채 수직으로 올라와 전체 보기에서 다시 찍는다.
+            # 11/19 '어디서든 집기': 어긋난 만큼을 손-눈 보정으로 바닥 이동량으로 바꿔 다음 시도에 더한다 (전에는 같은 자리로 다시 가서 같은 결과)
+            fix = self.check_fix(gq, cinfo)
+            info['fix_cm'] = None if fix is None else [round(fix[0] * 100, 1), round(fix[1] * 100, 1)]
+            if fix is not None:
+                dxy_fix = [dxy_fix[0] + fix[0], dxy_fix[1] + fix[1]]
             bk = vr.overview_back('%s_b%d' % (rid, k), gq, ovq, speed=sp)
             self.send_chained(bk)
             self.arm_wait(lambda s_: s_.get('ros_run_id') == bk['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기로 돌아옴', rid=bk['id'])
         return {'ok': False, 'held': False, 'tries': tries, 'why': '%d 번 다 못 잡음 (쥐기 사진 확인 또는 빈손)' % len(tries)}
+
+    # ---- '어디서든 집기' 도움 함수 (11/19)
+    def target_of(self, tid):
+        """물체 id → {'obj', 'xy' (지금 base_link), 'id'} 또는 {'why'}."""
+        m = getattr(self, 'markers', None)
+        t = m and m.find(tid)
+        if not t:
+            return {'why': '모르는 물체 id %s (/ts/arm/objects 에 없음, 전체 보기에서 먼저 보여야 함)' % tid}
+        if t.get('state') != 'seen' or t.get('where') != 'holder':
+            return {'why': '%s 는 %s 상태 (%s) → 식기함에 보이는 물체만 집음' % (tid, t.get('state'), t.get('where'))}
+        b = m.to_base(t['frame'], *t['odom'][:3])
+        if b is None:
+            return {'why': 'TF %s → base_link 없음: 물체 자리를 지금 팔 기준으로 못 바꿈' % t['frame']}
+        return {'obj': t['obj'], 'xy': (b[0], b[1]), 'id': tid}
+
+    @staticmethod
+    def anchor_of(preset, q):
+        """가르친 쥐기 자세의 '기준 자리' (base_link x, y): 전체 보기 보정식(map_u)으로 그 자세의 기준 화면 점(<preset>_px)을 바꾼 값.
+        FK 손끝이 아니라 이것을 쓴다 — 기존 방식도 '기준 화면 점에서 옮겨진 만큼' 만 쓰므로 보정식과 FK 의 차이(cup_2 약 2 cm, 11/19 계산)가
+        지워진다. 같은 원점을 써야 목표 물체 방식도 같은 정확도가 된다. 기준 화면 점이 없으면 FK."""
+        import omx_ik
+        try:
+            ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json'))); m = ov['map_u']; rp = m['%s_px' % preset.replace('_', '')]
+            w = complex(*m['a']) * complex(rp[0], -rp[1]) + complex(*m['b'])
+            return w.real, w.imag
+        except (OSError, ValueError, KeyError, TypeError):
+            return tuple(omx_ik.fk(list(q))[:2])
+
+    @staticmethod
+    def nearest_taught(xy):
+        """기준 자리가 xy 에 가장 가까운 가르친 쥐기 자세 → (T, grasp_ref q, preset). 없으면 (None, None, None)."""
+        import glob
+        best = (None, None, None, 9.0)
+        for f in glob.glob(os.path.join(TEACH_DIR, '*_taught.json')):
+            try:
+                T = json.load(open(f)); q = (T.get('grasp_ref') or {}).get('q')
+            except (OSError, ValueError):
+                continue
+            if q and T.get('object', 'cup') == 'cup':
+                pre = os.path.basename(f)[:-len('_taught.json')]
+                d = math.dist(Vision.anchor_of(pre, q), xy)
+                if d < best[3]:
+                    best = (T, q, pre, d)
+        return best[:3]
+
+    @staticmethod
+    def need_move_to(x, y, reach=0.33):
+        """팔이 안 닿는 자리 → LIMO 가 그쪽으로 얼마나 다가가야 하나 (팔 축에서의 거리 − 컵 쥐는 숙임의 도달 약 0.33 m, 11/19 격자 계산)."""
+        import omx_ik
+        r = math.hypot(x - omx_ik.J1[0], y - omx_ik.J1_Y)
+        return {'target_base_xy': [round(x, 3), round(y, 3)], 'from_joint1_m': round(r, 3), 'closer_m': round(max(0.0, r - reach), 3),
+                'note': '추정: LIMO 를 물체 쪽으로 closer_m 만큼 (팔 기준 방향 target_base_xy)'}
+
+    def locate_target(self, target, obj, rid, k, tol=0.06, clear=0.08):
+        """전체 보기 사진 한 장에서 목표 물체를 다시 찾는다 → (손끝 이동량 [dx, dy], 기록, T, grasp_ref, preset). 못 찾으면 dxy None."""
+        self.arm_settle()
+        with self.lock:
+            img = None if self.frame is None else self.frame.copy()
+        none = (None, {'why': '사진 없음'}, None, None, None)
+        if img is None:
+            return none
+        self.save('%s_%d_overview.jpg' % (rid, k), img)
+        self.und([[0.0, 0.0]])
+        f, boxes = self.feature(obj, img, 'yolo')            # 목록(/ts/arm/objects) 도 이것으로 갱신된다
+        good = [b for b in boxes if b[4] >= CONF_OBJ.get(obj, CONF_MIN)]
+        ws = [self.markers.box_world(b) for b in good]
+        cands = sorted((math.dist(w[:2], target['xy']), i) for i, w in enumerate(ws) if w)
+        if not cands or cands[0][0] > tol:
+            return (None, {'why': '전체 보기에서 %s 를 %s 근처 %.0f cm 안에서 못 찾음 (가장 가까운 것 %s)' % (
+                target['id'], [round(v, 3) for v in target['xy']], tol * 100, cands and '%.1f cm' % (cands[0][0] * 100)), 'boxes': good[:4]}, None, None, None)
+        i = cands[0][1]; w = ws[i]
+        near = [round(math.dist(w2[:2], w[:2]) * 100, 1) for j, w2 in enumerate(ws) if w2 and j != i and math.dist(w2[:2], w[:2]) < clear]
+        info = {'target': target['id'], 'seen_xy': [round(w[0], 3), round(w[1], 3)], 'box': good[i][:5], 'how': 'target'}
+        if near:
+            return (None, dict(info, why='옆 물체가 %s cm 로 너무 가까움 (한도 %.0f cm) → 손가락이 부딪힐 수 있어 집지 않음' % (near, clear * 100)), None, None, None)
+        T, gref, preset = self.nearest_taught(w[:2])
+        gx, gy = self.anchor_of(preset, gref)
+        info.update(preset=preset, moved_cm=[round((w[0] - gx) * 100, 1), round((w[1] - gy) * 100, 1)])
+        return [w[0] - gx, w[1] - gy], info, T, gref, preset
+
+    def scan(self, req):
+        """식기함을 한 장 찍어 물체 목록(/ts/arm/objects)을 채운다 (앱에서 고르기 전에). {"cmd": "scan", "objects": [...], "hold_s": 2}
+        전체 보기 자세로 가서 멈춘 사진 한 장 → 팔은 hold_s 뒤 데몬이 스스로 접는다 (뻗은 채 오래 기다리지 않음, ID12 과부하 방지).
+        네 모델은 그 사진 한 장에 차례로 돌린다 (모델 바꾸기가 몇 초씩이라 팔을 그동안 세워 두지 않는다)."""
+        import visual_req as vr
+        m = getattr(self, 'markers', None)
+        if m is None:
+            return {'ok': False, 'why': '식기 목록(object_markers) 이 꺼져 있음 (노드 로그)'}
+        rid = req.get('id') or 'scan'
+        ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
+        self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
+        g_now = (self.arm or {}).get('g')
+        if g_now is not None and 0.2 < float(g_now) < 0.55:
+            return {'ok': False, 'why': '그리퍼 %.2f: 무언가 쥐고 있음 → 쥔 채 전체 보기로 가지 않음' % float(g_now)}
+        ovq = [round(float(v), 4) for v in ov['q']]
+        if not m.at_overview(self.arm['q']):
+            go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ov['q'], list(self.arm['q']), speed=float(req.get('speed', 0.5)))
+            go['hold_s'] = min(8.0, float(req.get('hold_s', 2.0)))
+            self.traj_pub.publish(String(data=json.dumps(go)))
+            ovq = go['waypoints'][-1]['q']
+            self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
+        self.arm_settle()
+        with self.lock:
+            img = None if self.frame is None else self.frame.copy()
+        q = list(self.arm['q'])
+        if img is None:
+            return {'ok': False, 'why': '사진 없음'}
+        if not m.at_overview(q):
+            return {'ok': False, 'why': '전체 보기 자세에 못 섬 (관절 차이 %.3f rad)' % max(abs(a - b) for a, b in zip(q, ov['q']))}
+        self.save('%s_overview.jpg' % rid, img)
+        counts = {}
+        for obj in req.get('objects') or ['cup', 'plate', 'spoon', 'chopsticks']:
+            if obj in MODELS:
+                _, boxes = self.feature(obj, img, 'yolo', q_at=q)
+                counts[obj] = sum(1 for b in boxes if b[4] >= CONF_OBJ.get(obj, CONF_MIN))
+        with m.lock:
+            objs = sorted(t['id'] for t in m.tracks.values() if t.get('state') == 'seen')
+        return {'ok': True, 'counts': counts, 'seen': objs}
+
+    def check_fix(self, gq, cinfo, max_fix=0.03):
+        """쥐기 직전 사진의 어긋남 (상자 가운데 x, 위 변 y; 기준 사진 대비 px) → 컵이 실제로 있는 바닥 이동량 [dx, dy] m.
+        손-눈 보정으로 컵 윗면 가운데를 x·y 로 1 cm 옮겼을 때 화면이 얼마나 움직이는지(야코비안)를 계산해 풀었다. 보정이 없거나 3 cm 넘으면 None."""
+        bx, ref = (cinfo or {}).get('box'), (cinfo or {}).get('ref_box')
+        he = self.hand_eye(); self.und([[0.0, 0.0]])
+        if not bx or not ref or he is None or not self._CAL:
+            return None
+        import omx_ik
+        x, y, z = omx_ik.fk(list(gq)); P = np.array([x, y, z + 0.018])
+        s0 = np.array(self.cam_project(he, gq, P))
+        J = np.column_stack([(np.array(self.cam_project(he, gq, P + dv)) - s0) / 0.01 for dv in (np.array([0.01, 0, 0]), np.array([0, 0.01, 0]))])
+        cur = self.und([[(bx[0] + bx[2]) / 2, bx[1]]])[0]; rf = self.und([[(ref[0] + ref[2]) / 2, ref[1]]])[0]
+        try:
+            d = np.linalg.solve(J, np.array(cur) - np.array(rf))
+        except np.linalg.LinAlgError:
+            return None
+        return None if float(np.hypot(*d)) > max_fix else [float(d[0]), float(d[1])]
 
     def overview_place(self, req):
         """쥔 컵을 원래 자리 근처에 다시 놓는다 (루틴용). {"cmd": "overview_place", "preset": "cup_1", "spread": 0.02} → 쥐기 기준 자세를
@@ -1233,6 +1400,15 @@ class Vision(Node):
         그 물건에 있는 자료로 고른다 — 손으로 가르친 자세 (<preset>_taught.json) > 카메라 기준 (<preset>_yolo.json, fixed 면 한 번 보고 고쳐 잡기, 아니면 화면 맞추기).
         어느 경로든 같은 규칙: 팔 데몬과 같은 검사로 닿는지 보고, 안 닿으면 need_move (LIMO 이동량), 쥐자마자 판단, 못 잡으면 다시 보고 다시.
         자료가 없는 물건은 무엇을 가르쳐야 하는지 이유로 낸다."""
+        if req.get('object_id'):        # 앱에서 고른 물체 하나 (11/19): 그 자리로 전체 보기 방식 집기
+            m = getattr(self, 'markers', None)
+            if m is not None:
+                m.picking = req['object_id']
+            try:
+                return dict(self.overview_pick(req), path='object_id')
+            finally:
+                if m is not None:
+                    m.picking = None
         obj = req.get('object', 'plate')
         preset = req.get('preset') or {'plate': 'plate_1', 'cup': 'cup_1', 'spoon': 'spoon_1', 'chopsticks': 'chopsticks_1'}.get(obj, obj)
         r = dict(req, object=obj, preset=preset)
@@ -1349,6 +1525,10 @@ class Vision(Node):
 
     def run(self, req, t0):
         cmd, obj, src = req.get('cmd', 'look'), req.get('object', 'plate'), req.get('src', 'yolo')
+        if req.get('object_id') and getattr(self, 'markers', None) is not None:
+            t = self.markers.find(req['object_id'])
+            obj = req['object'] = (t or {}).get('obj', 'cup')
+            self.last = dict(self.last, object=obj)
         if obj not in MODELS:
             return {'ok': False, 'why': '모르는 물체 %r (%s)' % (obj, ', '.join(MODELS))}
         if cmd == 'get':
@@ -1367,6 +1547,8 @@ class Vision(Node):
             return self.overview_pick(req)
         if cmd == 'overview_place':
             return self.overview_place(req)
+        if cmd == 'scan':
+            return self.scan(req)
         if cmd == 'measure':
             return self.measure(req)
         if cmd == 'clip':     # 최근 last_s 초(기본 30) 손목 영상을 GIF 로 (11/19)
