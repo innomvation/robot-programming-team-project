@@ -448,12 +448,19 @@ def overview_descend(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj=
             'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
 
 
-def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup'):
-    """그 자리에서 쥐기 → 판단 → 수직으로 들기 → 접기."""
+# 쥔 채 돌아오는 길: 11/20 리드가 손으로 보여 준 쥐기 → 운반 (teach_grasp1 25.1~29.6 s). 높이 0.55 m 까지 거의 수직으로 올린 뒤 그 높이에서 돌고
+# 운반 자세(손끝 0.19, 0.02, 높이 0.48)로 내려온다. 접은 모양으로 몸 쪽에 당기면 매달린 컵이 LIMO 에 부딪혀 떨어졌다 (11/20 실물)
+CARRY_PATH = [[2.2273, 0.1457, 0.1457, -0.7639, -0.135], [2.1307, -0.655, 0.3543, -0.1825, -0.2194], [1.3484, -1.2793, 0.3405, 0.4663, -0.2531], [0.3543, -1.5892, 0.5308, 0.4648, -0.4034], [0.1825, -1.2931, 0.5062, 0.1488, -0.293], [0.1273, -0.9664, 0.6657, -0.3942, -0.2546], [0.1197, -0.9526, 0.8544, -0.4157, -0.0997]]
+
+
+def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup', carry_path=None):
+    """그 자리에서 쥐기 → 판단 → 수직으로 들기 → 리드가 보여 준 길로 운반 자세 → 그 자리 유지 (쥔 채 접지 않음, 데몬도 쥔 채면 안 접음)."""
     up = above_grasp(grasp_q, lift)
     wps = [{'g': -0.14, 'grip_t': 1.2, 'tag': 'grasp'}, {'q': up, 'tag': 'lift', 't': 3.0, 'check': True}]
-    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'fold', 'object': obj, 'body_margin': 0.0,
-            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 90}
+    wps += subdivide([{'q': up}] + [{'q': list(q)} for q in (carry_path or CARRY_PATH)], 0.9)[1:]
+    wps[-1]['tag'] = 'carry'
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': 10.0, 'object': obj, 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
 
 
 def overview_back(rid, grasp_q, ov_q, lift=0.14, open_g=0.70, speed=0.5):

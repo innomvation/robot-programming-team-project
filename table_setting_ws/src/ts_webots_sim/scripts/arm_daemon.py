@@ -822,6 +822,12 @@ class ArmDaemon:
         멈춘 뒤 traj_fold_pause_s 안에 stop 이 또 오면 (두 번 누름) 접지 않고 그 자리에 둔다."""
         fold_q = [float(v) for v in self.d['fold_q']]
         info = {'done': False}
+        if self.maybe_holding and not self.cancel.is_set():
+            # 쥔 채로는 접은 자세로 가지 않는다: 접은 모양은 손이 몸 쪽으로 당겨져 매달린 물건이 LIMO 에 부딪힌다 (11/20 실물: 컵이 부딪혀 떨어짐).
+            # 그 자리(운반 자세)를 유지하고, 놓기(place) 나 사람이 정한다
+            info.update(done=False, why='쥔 채라 접지 않고 그 자리 유지')
+            self.log('  ' + info['why'])
+            return info
         if self.cancel.is_set():
             seq = self.stop_seq
             time.sleep(float(self.d['traj_fold_pause_s']))
