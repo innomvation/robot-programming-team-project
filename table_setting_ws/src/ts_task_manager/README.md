@@ -5,58 +5,31 @@ BT는 순서와 실패 처리만 맡는다. 실제 이동·찾기·집기·놓�
 
 지금은 진짜 서버가 없다. 그래서 `scripts/mock_servers.py`(가짜 서버)로 전체 흐름만 확인했다 (11/9).
 
-## 흐름
+## 흐름 (11/19 PPA 재설계 — 자세한 설명: `docs/design/bt-ppa.md`)
+
+교수님 피드백("Sequence만 쓰면 상태 기계와 같다. Fallback으로 반응성을, Backward 방식으로")에 따라 트리를 **목표 조건에서 거꾸로** 다시 짰다.
+사후조건마다 `Fallback[조건 확인, 그 조건을 만드는 Sequence(사전조건들 …, 행동)]` 꼴이다.
 
 ```
 주문 받기 (/ts/order)
-└─ 작업(물건 × 자리)마다, 우선순위 순서 (접시 → 컵 → 수저, 설정으로 자리 먼저도 가능):
-   시도 계획 (PlanAttempt: 직전 실패를 보고 이번엔 어떻게 할지)                          ← 리플랜 ①
-   배터리 확인
-   [이미 들고 있지 않으면] (필요하면 경유점으로 물러났다가) 식기함 앞 서는 자리(holder_a/holder_b)로 이동(Nav2)
-                         → 마지막 맞추기 → 찾기(후보 번호) → 집기 (실패하면 팔 천천히 접기)
-   자리 앞으로 이동(Nav2) → 마지막 맞추기 → 놓기 (실패하면 팔 천천히 접기)
-   작업 결과마다 Replan: 다르게 다시 / 다른 자리로 넘김 / 뒤로 미룸 / 포기, 남은 순서 다시 정렬   ← 리플랜 ②
-완료 확인 → 빠진 것을 다시 넣고 순서 다시 정렬 (Replan) → 다시 가져오기                       ← 리플랜 ③
-팔 접기 → 홈 복귀 (팔 정리가 실패하면 안 감) → 결과 한 줄 (MISSION_DONE …) → 다음 주문 대기
+└─ [매 tick: 비상 정지 아님, 배터리 OK — 깨지면 하던 동작 취소 → 팔 접기 → 홈]
+   모든 자리 완료? ── 아니면: 남은 순서 정렬 → 작업마다 ↓ → 완료 확인 (빠진 것 있으면 한 바퀴 더)
+     물건이 자리에 놓임? ── 아니면 [매 tick 다시 봄]:
+       물건을 쥐고 있음? (떨어뜨림 감지) ── 아니면 집기 방법 Fallback: 보통 / 물러났다 다시 / 다음 후보 / 팔 접고 실패
+           각 방법 = 팔 접기(펴져 있으면) → 이 방법 써도 되나? → 식기함 옆에 서기 → 찾기 → 집기
+       자리 옆에 서 있음? ── 아니면 자리 옆에 서기
+       놓기 (실패하면 팔 정리하고 실패)
+     작업 결과 처리 (task_outcome): 성공 / 중단 / 넘김 / 다시 / 미룸 / 포기 → 시간 충분? → 순서 정렬
+   팔 접기 → 홈 (팔 정리가 실패하면 안 감) → 결과 한 줄 (MISSION_DONE …) + 못 한 것 음성 안내 → 다음 주문 대기
+
+식기함·자리 옆에 서기 (Fallback, 11/19 실물 구조. 사람이 가까이 오면 주행·주차를 멈추고 기다림):
+  이미 옆에 서 있나? / 출발점 확보(Nav2 / 30 cm 물러나 costmap 비우고 Nav2 / 반대쪽 출발점) → 옆면 따라 주차
+  / (출발점까진 왔으면) 30 cm 물러났다 다시 주차 / 도움 요청 안내 후 멈춤
 ```
 
-트리 구조 (XML 그대로):
+그림: `docs/assets/bt-ppa.png`, `docs/assets/bt-ppa-outcome.png` (`scripts/bt_graph.py`로 XML에서 다시 만든다).
 
-```
-Sequence
-├─ OrderReceived
-├─ ForceSuccess
-│  └─ ForEachTask
-│     ├─ SubTree set_one_item
-│     │  └─ Sequence
-│     │     ├─ PlanAttempt
-│     │     ├─ BatteryOk
-│     │     ├─ Fallback
-│     │     │  ├─ Holding
-│     │     │  └─ Sequence
-│     │     │     ├─ SafeArm when=pre_fold
-│     │     │     ├─ GoTo holder_back
-│     │     │     ├─ GoTo holder
-│     │     │     ├─ Align holder
-│     │     │     └─ Fallback
-│     │     │        ├─ Sequence: FindObject → PickObject
-│     │     │        └─ Sequence: SafeArm → AlwaysFailure
-│     │     ├─ GoTo seat
-│     │     ├─ Align seat
-│     │     └─ Fallback
-│     │        ├─ PlaceObject
-│     │        └─ Sequence: SafeArm → AlwaysFailure
-│     └─ Replan
-├─ CheckAndRequeue
-├─ Replan
-├─ ForceSuccess
-│  └─ ForEachTask (위와 같음: set_one_item + Replan)
-├─ ForceSuccess
-│  └─ Sequence: SafeArm → GoTo home
-└─ ReportDone
-```
-
-- 트리: `scenarios/table_setting/table_setting.xml`(전체), `set_one_item.xml`(작업 하나)
+- 트리: `scenarios/table_setting/table_setting.xml`(전체), `set_one_item.xml`(작업 하나), `at_holder.xml`·`at_seat.xml`(옆에 서기), `task_outcome.xml`(작업 결과 처리)
 - 노드 코드: `scenarios/table_setting/bt_nodes.py`
 - 설정: `scenarios/table_setting/config.yaml`(물건 목록, 시간 제한, 서버 이름), `config/places.yaml`(지도 위 위치)
 
@@ -86,7 +59,9 @@ Sequence
 | 이름 | 종류 | 담당 | 하는 일 |
 |---|---|---|---|
 | `/navigate_to_pose` | 액션 `nav2_msgs/NavigateToPose` | 권혁신 | Nav2 목표점 이동 |
-| `/ts/align_to_station` | 액션 `ts_interfaces/AlignToStation` | 권혁신 | 도착 뒤 받침·식탁과의 거리·각도 맞추기. `station` = 서는 자리 이름 (`holder_a`·`holder_b` 또는 `table1_seat2`) |
+| `/ts/park_along_side` | 액션 `ts_interfaces/ParkAlongSide` (11/19) | 권혁신 | Nav2 출발점에서 라이다로 긴 옆면을 따라 들어가 간격 3 cm 로 주차. 결과에 간격·앞뒤·방향 측정값과 `error_code` |
+| `/global_costmap/clear_entirely_global_costmap` 등 | 서비스 `nav2_msgs/ClearEntireCostmap` | Nav2 | "물러나 costmap 비우고 다시" 가지에서 부름. 없으면 건너뜀 |
+| `/ts/align_to_station` | 액션 `ts_interfaces/AlignToStation` (예전 트리) | 권혁신 | 도착 뒤 받침·식탁과의 거리·각도 맞추기. `station` = 서는 자리 이름 (`holder_a`·`holder_b` 또는 `table1_seat2`) |
 | `/ts/find_object` | 액션 `ts_interfaces/FindObject` | 김정후 | 목표 식기 찾기 (YOLO + 깊이). 보낼 때 `candidate_index`(몇 번째 후보, 남은 것 중 맨 왼쪽부터), 받을 때 `item_absent`(물건 없음 ↔ 인식 실패 구분), `candidates_total` |
 | `/ts/pick_object` | 액션 `ts_interfaces/PickObject` | 김정후 (모델: 송우주 컵·접시, 유하민 수저) | 모델이 다가가 쥐고 들면, 서버의 정해진 동작이 이동 자세까지. 쥠 확인 뒤 성공 |
 | `/ts/place_object` | 액션 `ts_interfaces/PlaceObject` | 김정후 | 정해진 동작으로 자리에 놓고 팔 접기. 지지면에 내려앉은 게 확인된 뒤에만 그리퍼를 연다 |
@@ -111,6 +86,10 @@ cd table_setting_ws && colcon build --packages-select ts_interfaces
 src/ts_task_manager/scripts/test_mock.sh 1 2
 #    실패 섞기:  MOCK_FAIL=nav:0.1,find:0.3,pick:0.3,place:0.15 MOCK_SEED=3 TS_ITEMS=plate,cup,spoon src/ts_task_manager/scripts/test_mock.sh 1 2
 #    빠진 물건:  MOCK_LOSE=cup@table1_seat2 …
+
+# 2-2. PPA 트리 시험 (11/19: Nav2 제자리걸음, 주차 실패 → 물러났다 다시 → 도움 요청, 떨어뜨림 → 다시 집기, 배터리 부족, 자리 막힘 → 미룸, 시간 부족)
+src/ts_task_manager/scripts/test_ppa.sh                  # 약 5분. 시나리오마다 실행된 가지가 "· 가지[…]" 줄로 나온다
+#    진행 중인 노드 경로를 보려면 TS_TRACE_S=1 (1초마다 "진행: 물건이 자리에 놓임 > … > GoTo[holder]")
 
 # 2-1. 집기·놓기 서버 규칙 시험 (task_id 재요청·동시 요청 거절·취소 뒤 접기·feedback 단계, 약 15초, docs/design/pick-place-contract.md)
 src/ts_task_manager/scripts/test_contract.sh
@@ -169,6 +148,12 @@ src/ts_task_manager/scripts/test_safety.sh 3_ignore_cancel    # 하나만
 **가짜 서버로만 확인했다.** 진짜 서버가 cancel 뒤 실제로 멈춘 다음에 끝 상태를 보내는지, 멈추는 데 몇 초 걸리는지(`stop_confirm_timeout_s` 5초가 맞는지)는 서버를 붙일 때 확인해야 한다 (확인 필요).
 
 ## 리플랜 (남은 일을 다시 짜기, 11/16)
+
+> **11/19 바뀜 (PPA 재설계, `docs/design/bt-ppa.md` 6절):** 아래 규칙의 *판단 내용*은 그대로지만 자리가 바뀌었다.
+> ① 시도 계획(`PlanAttempt`)은 없어지고, 방법은 `set_one_item.xml`의 Fallback 자식 + `UseMethod` 조건이 됐다 (alt_approach 는 `at_holder.xml` 출발점 확보 가지로, replace_only 는 `Holding`·`AtStation` 이 참이면 건너뛰는 것으로).
+> ② 작업 결과 판단(`Replan`/`decide()`)은 `task_outcome.xml`의 조건 노드 + Fallback 이, ③ 순서 정렬은 `SortQueue` 가 한다.
+> 시간 상한은 기본 2명 10분(`time_limit_s_per_seat`), 목표 2명 6분(`time_target_s_per_seat`)보다 늦으면 물건 우선순위 순으로 바꾼다 (R-pace).
+> 시도 횟수는 작업을 꺼낸 뒤 쓴 방법 수다. 아래 표의 "시도 계획" 설명은 11/16 기준 기록으로 남겨 둔다.
 
 **결론: 실패하면 같은 방법을 반복하지 않고, 실패한 단계에 맞춰 다른 방법으로 다시 한다. 그리고 작업 결과가 나올 때마다 남은 작업 순서를 다시 짠다.**
 

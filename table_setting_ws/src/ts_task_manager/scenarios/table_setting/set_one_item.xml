@@ -1,49 +1,58 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 작업 하나: blackboard['task'] = {item, seat}. 실패하면 ForEachTask 와 Replan 이 다시 할지·미룰지·포기할지 정한다.
-     리플랜 ①: 맨 앞 PlanAttempt 가 직전 실패 단계를 보고 이번 시도를 "어떻게" 할지 정한다 (bb['plan']).
-       normal 보통 / reapproach 물러났다가 다시 들어와 맞추기 / alt_approach 경유점으로 다른 길 / next_candidate 다른 후보 /
-       replace_only 쥔 채라 놓기만 다시 / probe 미뤄 둔 빈 물건 한 번만 확인
-     이미 집어 든 채 실패했으면 (예: 자리로 가다 Nav2 실패) 다시 할 때 집기를 건너뛰고 자리로 간다 (Holding = replace_only).
-     집기·놓기가 실패하면 팔을 편 채 두지 않도록 천천히 접은 뒤 실패를 알린다 (어깨 ID12 과부하 방지).
-     팔 정리(SafeArm)마저 실패하면 중단: 다시 시도하지 않고 주행하지 않는다 (사람 확인 전까지 잠금).
-     모든 동작 노드는 앞 동작이 멈춘 것을 서버에서 확인받은 뒤에만 명령을 보낸다 (bt_nodes.py "정지 보장"). -->
+<!-- 작업 하나의 사후조건 "물건이 자리에 놓임" (11/19 PPA). blackboard['task'] = {item, seat}.
+     물건이 자리에 놓임 = Fallback[ 이미 놓임?, ReactiveSequence(사전조건 "물건을 쥐고 있음", 사전조건 "자리 옆에 서 있음", 행동 놓기) ]
+     ReactiveSequence 라서 매 tick 사전조건을 다시 본다:
+       운반 중 떨어뜨리면 Holding 이 실패 → 집기 가지가 다시 돌고, 하던 자리 이동은 취소된다 (다시 계획 없이 다시 줍기).
+       놓기가 쥔 채 실패하면 다음 시도에서 Holding·AtStation 이 이미 참이라 놓기만 다시 한다.
+     "다른 방법 고르기"는 집기 Fallback 의 자식이다: 보통 → 물러났다 다시 → 다음 후보 → 팔 접고 실패.
+       각 자식 앞의 UseMethod 가 그 방법을 지금 써도 되는지 본다 (직전 실패 단계, 시도 횟수, 빈 물건, 중단).
+       방법을 바꿀 때마다 팔이 펴져 있으면 먼저 접는다 (SafeArm when=unfolded, OMX 어깨 과부하 방지).
+     집기·놓기가 실패하면 팔을 편 채 두지 않고 접은 뒤(쥐었으면 carry 자세) 실패를 올린다. 다음 할 일은 task_outcome 이 정한다. -->
 <root BTCPP_format="4">
   <BehaviorTree ID="set_one_item">
-    <Sequence>
-      <PlanAttempt/>
-      <BatteryOk/>
-      <Fallback>
-        <Holding/>
-        <Sequence>
-          <!-- reapproach 일 때만: 팔이 접힌 것이 확인 안 됐으면 먼저 접는다 (그 밖에는 바로 통과) -->
-          <SafeArm when="pre_fold"/>
-          <!-- reapproach·alt_approach 일 때만: 경유점(approach_alt, 없으면 backoff_m 뒤)으로 물러난다 (그 밖에는 바로 통과) -->
-          <GoTo target="holder_back"/>
-          <!-- 이 물건의 서는 자리 (접시 holder_a, 컵·수저 holder_b) → 테이프로 맞추기 -->
-          <GoTo target="holder"/>
-          <Align target="holder"/>
-          <Fallback>
-            <Sequence>
-              <!-- 후보 번호는 plan.candidate_index (next_candidate 면 실패한 후보를 건너뜀) -->
+    <Fallback label="물건이 자리에 놓임" quiet="true">
+      <ItemAtSeat/>
+      <ReactiveSequence label="놓기 사전조건 (매 tick)">
+        <Fallback label="물건을 쥐고 있음" quiet="true">
+          <Holding/>
+          <Fallback label="집기 방법">
+            <Sequence label="보통">
+              <SafeArm when="unfolded"/>
+              <UseMethod method="normal"/>
+              <SubTree ID="at_holder"/>
               <FindObject/>
               <PickObject/>
             </Sequence>
-            <Sequence>
+            <Sequence label="물러났다 다시 들어와 집기">
+              <SafeArm when="unfolded"/>
+              <UseMethod method="reapproach"/>
+              <GoTo target="holder_back"/>
+              <SubTree ID="at_holder"/>
+              <FindObject/>
+              <PickObject/>
+            </Sequence>
+            <Sequence label="다음 후보 집기">
+              <SafeArm when="unfolded"/>
+              <UseMethod method="next_candidate"/>
+              <SubTree ID="at_holder"/>
+              <FindObject/>
+              <PickObject/>
+            </Sequence>
+            <Sequence label="팔 정리하고 실패">
               <SafeArm/>
               <AlwaysFailure/>
             </Sequence>
           </Fallback>
-        </Sequence>
-      </Fallback>
-      <GoTo target="seat"/>
-      <Align target="seat"/>
-      <Fallback>
-        <PlaceObject/>
-        <Sequence>
-          <SafeArm/>
-          <AlwaysFailure/>
-        </Sequence>
-      </Fallback>
-    </Sequence>
+        </Fallback>
+        <SubTree ID="at_seat"/>
+        <Fallback label="놓기">
+          <PlaceObject/>
+          <Sequence label="팔 정리하고 실패">
+            <SafeArm/>
+            <AlwaysFailure/>
+          </Sequence>
+        </Fallback>
+      </ReactiveSequence>
+    </Fallback>
   </BehaviorTree>
 </root>
