@@ -834,7 +834,7 @@ class FakeIO:
             k += 1
             if (v or w) and k % 3 == 0:
                 cl = self._body_clear()
-                if cl < 0.01 and cl < self.min_clear - 0.002:
+                if cl < 0.012 and cl < self.min_clear - 0.002:     # 목표 최소 간격 1.2 cm (리드 11/19)
                     print('[fake] !! 몸이 가구에 %.1f cm (참 자세 %.2f, %.2f, %+.0f°, 명령 v %.2f w %.2f)' % (
                         100 * cl, self.true[0], self.true[1], math.degrees(self.true[2]), v, w), flush=True)
                 self.min_clear = min(self.min_clear, cl)

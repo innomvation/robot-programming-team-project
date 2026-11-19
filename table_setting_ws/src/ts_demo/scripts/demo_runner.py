@@ -1357,6 +1357,8 @@ class Runner:
         self.layout = []                       # 놓은 물건별 계산 기록
         self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
         self._cf_jump = None
+        self.block_mem = []                    # 막았던 점 (시각, 세상 틀 점들) - 한 장 빈다고 바로 다시 가지 않게
+        self._move_back = None                 # 지금 후진에서 남은 거리 (m)
         self.entry_guard = False               # 주차 들어가기 중: 옆면 간격 지키기 (side_guard)
         self.cf_state = {}                     # 자리별 이번 주차의 모서리 보정 (받은 수, 뛴 값) - 앞 회차보다 3 cm 넘게 뛰면 버림
         self.pose_known = True                 # 11/19 15:15: 손으로 옮긴 출발 -> 맵과 두 가구 넘게 맞기 전에는 '위치 모름' (맵 좌표로 안 감)
@@ -1453,10 +1455,22 @@ class Runner:
         mp = self.model_points()
         if len(mp):                                    # 가구 모델 점: 검은 스커트를 비스듬히 보면 라이다에 안 보여도 거기 있음
             pts = np.vstack([pts, mp])
+        # 막았던 점 기억 (block_mem_s 동안): 상자 상판 + 다리 가구는 장마다 상판 면/다리 사이로 빔이 바뀌어 한 장이 비면 '비었음 -> 계속'
+        # 으로 조금씩 다가가 몸이 판에 닿았다 (11/19 회귀, -1.1 cm). 막은 점은 잠깐 기억해 한 장으로는 안 풀리게
+        p_now = self.pose()
+        now_t = time.time()
+        self.block_mem = [(t_, P_) for t_, P_ in self.block_mem if now_t - t_ < float(self.c.get('block_mem_s', 2.0))]
+        if self.block_mem:
+            Pw = np.vstack([P_ for _, P_ in self.block_mem])
+            ip = inv(p_now)
+            ca, sa = math.cos(ip[2]), math.sin(ip[2])
+            pts = np.vstack([pts, np.stack([ip[0] + ca * Pw[:, 0] - sa * Pw[:, 1], ip[1] + sa * Pw[:, 0] + ca * Pw[:, 1]], axis=1)])
+        gmin = float((self.c.get('geom') or {}).get('side_min_gap_m', 0.012))
+        half_min = 0.11 + gmin                          # 몸 반폭 + 최소 간격 (리드 11/19: 몸-가구 최소 1.2 cm)
         srect = None
         if self.side_wall is not None:                 # 간격 3 cm 로 나란히 선 판 옆면은 통로(±0.13) 경계에 걸린다 -> 그 면 바깥 점은 뺌
             sw, dist = self.side_wall
-            pts = pts[~(pts[:, 1] * sw > max(0.115, dist - 0.025))]   # 몸 반폭 0.11 바깥이면 곧게 갈 때 안 닿음
+            pts = pts[~(pts[:, 1] * sw > max(half_min, dist - 0.025))]   # 몸 반폭 + 최소 간격 바깥이면 곧게 갈 때 안 닿음
             # 들어가기 (판 옆을 나란히 가는 구간): 옆에 둔 등록 가구 직사각형 안(+2 cm) 의 점은 그 가구 자체 (상판 모서리·다리·
             # 끝점 섞인 빔) -> 앞 장애물에서 뺀다. 그 밖의 새 물체에는 그대로 멈춘다 (11/19 16:05 실물: 판 끝 옆에서
             # '라이다·가구 점 앞 0.08 m' 로 정지 -> 중단, 앞은 비어 있었음)
@@ -1479,10 +1493,35 @@ class Runner:
                 if self._move_left is not None:
                     reach = min(reach, max(0.0, self._move_left) + float(c.get('stop_margin_m', 0.06)))
                 m = (pts[:, 0] > c['body_front_m'] - 0.02) & (pts[:, 0] < c['body_front_m'] + reach)
+                m &= np.abs(pts[:, 1]) < c['corridor_half_m']
+                side = (pts[:, 0] > -float(c['body_front_m'])) & (pts[:, 0] <= c['body_front_m'] - 0.02) & (np.abs(pts[:, 1]) < half_min)
+                if side.sum() >= 2:
+                    self.remember_block(pts[side], p_now, now_t)
+                    p = pts[side][np.argmin(np.abs(pts[side][:, 1]))]
+                    return '몸 옆 %.1f cm 에 점 %d 개 (최소 %.1f cm)' % (100 * (abs(p[1]) - 0.11), int(side.sum()), 100 * gmin)
             else:
-                return None      # 뒤는 라이다 시야(±110°) 밖: 후진은 느린 속도·짧은 거리로만 (설정 depart)
-            m &= np.abs(pts[:, 1]) < c['corridor_half_m']
+                # 후진: 뒤는 라이다 시야(±110°) 밖 -> 라이다·가구 모델·기억 점 + 지역 지도(예전에 본 칸)로 몸 뒤 사각형을 본다
+                back = float(c['body_front_m'])
+                reach = (self._move_back if self._move_back is not None else float(c['max_reverse_m'])) + 0.03
+                P2 = pts
+                if self.grid is not None:
+                    G_ = self.grid.points()
+                    if len(G_):
+                        ip = inv(p_now)
+                        ca, sa = math.cos(ip[2]), math.sin(ip[2])
+                        Gb = np.stack([ip[0] + ca * G_[:, 0] - sa * G_[:, 1], ip[1] + sa * G_[:, 0] + ca * G_[:, 1]], axis=1)
+                        Gb = Gb[(Gb[:, 0] < -back + 0.05) & (Gb[:, 0] > -back - reach - 0.05) & (np.abs(Gb[:, 1]) < 0.2)]
+                        P2 = np.vstack([P2, Gb]) if len(Gb) else P2
+                m = (P2[:, 0] < -back + 0.02) & (P2[:, 0] > -back - reach) & (np.abs(P2[:, 1]) < half_min)
+                side = (P2[:, 0] > -back) & (P2[:, 0] < back) & (np.abs(P2[:, 1]) < half_min)
+                if m.sum() + side.sum() >= 2:
+                    q = P2[m | side]
+                    self.remember_block(q, p_now, now_t)
+                    k_ = int(np.argmax(q[:, 0]))
+                    return '후진: 몸 뒤·옆에 점 %d 개 (x %+.2f, y %+.2f)' % (len(q), float(q[k_, 0]), float(q[k_, 1]))
+                return None
             if m.sum() >= 2:
+                self.remember_block(pts[m], p_now, now_t)
                 p = pts[m][np.argmin(pts[m][:, 0])]
                 return '앞 %.2f m 에 점 %d 개 (y %+.2f)' % (p[0] - c['body_front_m'], int(m.sum()), p[1])
         elif abs(w) > 1e-4:
@@ -1499,11 +1538,13 @@ class Runner:
                     qx, qy = ca * pts[:, 0] + sa * pts[:, 1], -sa * pts[:, 0] + ca * pts[:, 1]   # 몸 틀로 (몸이 al 만큼 돈 때)
                     hit |= (np.abs(qx) < hx) & (np.abs(qy) < hy)
                 if hit.sum() >= 2:
+                    self.remember_block(pts[hit], p_now, now_t)
                     return '회전 %+.0f° 가 쓸고 지나갈 곳에 점' % math.degrees(left)
                 return None
             d = np.hypot(pts[:, 0], pts[:, 1])
             rc = self.rot_clear()
             if (d < rc).sum() >= 2:
+                self.remember_block(pts[d < rc], p_now, now_t)
                 return '회전 반지름 %.2f m 안에 점' % rc
         return None
 
@@ -1522,6 +1563,12 @@ class Runner:
             if dd < 0.15 and (best is None or dd < best[0]):
                 best = (dd, ((cb[0], cb[1]), cb[2], list(v['dims'])))
         return best[1] if best else None
+
+    def remember_block(self, P, p, t):
+        """막은 점 (LIMO 틀) 을 세상 틀로 잠깐 기억 (blocked 참고)."""
+        P = np.asarray(P, float).reshape(-1, 2)[:200]
+        ca, sa = math.cos(p[2]), math.sin(p[2])
+        self.block_mem.append((t, np.stack([p[0] + ca * P[:, 0] - sa * P[:, 1], p[1] + sa * P[:, 0] + ca * P[:, 1]], axis=1)))
 
     def block_points(self, v, w):
         """지금 장애물 검사 구역(직진 통로 / 회전 원) 안 라이다 점 (세상 좌표)."""
@@ -1839,6 +1886,7 @@ class Runner:
             return self._straight_to(xy, yaw_hold, near_to, reverse, tol)
         finally:
             self._move_left = None
+            self._move_back = None
 
     def _straight_to(self, xy, yaw_hold, near_to=None, reverse=False, tol=None):
         c = self.c
@@ -1849,6 +1897,7 @@ class Runner:
             dx, dy = xy[0] - p[0], xy[1] - p[1]
             along = math.cos(yaw_hold) * dx + math.sin(yaw_hold) * dy
             self._move_left = along if not reverse else None
+            self._move_back = -along if reverse else None
             if abs(along) < tol:
                 ok += 1
                 self.send(0.0, 0.0)
