@@ -1139,10 +1139,13 @@ class RosIO:
         from geometry_msgs.msg import PoseStamped
         self.lo.create_subscription(PoseStamped, '/ts/nav/goal', self._on_goal, 10)
         self.d['assigns'] = []
+        self.d['fetch'] = []
         self.status_pubs = []
         for n in (self.lo,):                  # 멈춤·주문은 어느 쪽에서 보내도 받는다 (앱 rosbridge 가 호스트/컨테이너 어디든)
             n.create_subscription(Empty, '/ts/demo/stop', lambda m: self.d.__setitem__('stop', True), 10)
             n.create_subscription(String, '/ts/order', lambda m: self.d['orders'].append(m.data), 10)
+            n.create_subscription(String, '/ts/fetch', lambda m: self.d['fetch'].append(m.data), 10)   # 앱 '물체 골라 배달' (serve)
+            self.fetch_pub = n.create_publisher(String, '/ts/fetch/status', 10)
             n.create_subscription(String, '/ts/demo/assign', lambda m: self.d['assigns'].append(m.data), 10)   # 식탁 번호 지정 (앱)
             self.status_pubs.append(n.create_publisher(String, '/ts/demo/status', 10))   # 상태는 DRY 에서도 보냄 (명령 아님)
             self.scene_pub = n.create_publisher(String, '/ts/demo/scene', 10)             # 앱 지도: 가구·목표·길 (home 기준)
@@ -1310,6 +1313,12 @@ class RosIO:
     def next_assign(self, rn=None):
         return self.d['assigns'].pop(0) if self.d['assigns'] else None
 
+    def next_fetch(self):
+        return self.d['fetch'].pop(0) if self.d.get('fetch') else None
+
+    def fetch_status(self, js):
+        self.fetch_pub.publish(self.String(data=js))
+
     def status(self, js):
         for pb in self.status_pubs:
             pb.publish(self.String(data=js))
@@ -1438,6 +1447,9 @@ class Runner:
         self.cam_ref = {}                      # 자리별 카메라로 맞춘 모서리 (그때 자세, 분산 m²): 카메라가 못 보는 가까운 점에서 라이다 거르기
         self.holder_s = float((eg_of(cfg, cfg.get('holder', 'holder')) or {}).get('s0_m', 0.0))   # 식기함 옆면 위 앞뒤 위치 s (LIMO 앞 +)
         self.holder_gap = None                 # 식기함 옆면 간격 목표를 줄였을 때 그 값 (None = edge_geom.gap_m)
+        self.at_holder = False                 # 식기함 옆에 서 있음 (holder_park 성공 ~ depart). 앱 /ts/fetch scan 은 이때만
+        self.fetch_id = None                   # 앱 '물체 골라 배달' (/ts/fetch): 이 id 만 집음
+        self.on_stage = None                   # 단계가 바뀔 때 부름 (fetch 상태: to_holder|scan|pick|to_table|place)
         self.st_learn = {}                     # 자리별 (앞뒤, 좌우) 보정: 판 옆에서 잰 간격 - 목표, 집기 보정 한계 밖 (다시 주차할 때)
         self.last_arm = {}
         self.pending_arm = None                # 동작 겹치기: clear 뒤 먼저 떠난 팔 요청 (rid, stage, 시각)
@@ -5133,9 +5145,15 @@ class Runner:
         """자리를 같은 줄(lane)로 떠난다: 판 옆에서 바로 제자리 회전하면 판 모서리에 닿는다 (판 윗면은 라이다에 안 보임, 11/18 식기함 쓰러뜨림).
         앞으로 max(설정 m, 주차 때 잰 '판 앞 끝 + 회전 여유') 간다. 후진은 max_reverse_m 까지만이라 판 옆을 벗어나지 못하므로 쓰지 않는다."""
         b = base_name(name)
+        if b == self.c['holder']:
+            self.at_holder = False
         d = (self.c.get('depart_at') or {}).get(b) or self.c.get('depart') or {}
         m = max(float(d.get('m', 0.55)), self.exit_need.get(b, 0.0))
         sp = self.pose()
+        if self.at_board and b in self.poses and self.eg(b):
+            # 판 옆: 지금 방향이 아니라 옆면 방향(주차 뒤 옆면으로 맞춘 자리 방향)으로 곧게. 1~2° 비스듬한 채 0.57 m 가면 몸 옆이 2 cm 판 쪽으로
+            # 밀려 최소 간격 1.2 cm 검사에 걸림 (가짜 세상 11/19 밤, 간격 줄이기 뒤 빠지기)
+            sp = (sp[0], sp[1], self.station_pose(b)[2])
         self.log('== %s 에서 같은 줄로 %.2f m 앞으로 (판 옆을 벗어난 뒤 회전)' % (name, m))
         self.side_wall = self.wall_of(b)
         try:
@@ -5317,6 +5335,11 @@ class Runner:
         if self.numbering == 'none' and any(v.get('kind') == 'table' for v in self.reg.values()):
             tn = '식탁 번호 지정 필요 (안 하면 자동)'
         self.set_status(state='running', step=step, item=it or '', result='', message=msg, table_numbering=self.numbering, table_note=tn)
+        self.stage({'holder': 'to_holder', 'pick': 'scan', 'table': 'to_table'}.get(step, step))
+
+    def stage(self, name):
+        if self.on_stage is not None:
+            self.on_stage(name)
 
     def status_loop(self):
         """1 초마다 상태를 다시 보내고, 실행 중에 온 주문은 거절을 상태로 알린다."""
@@ -5351,11 +5374,13 @@ class Runner:
                 self.depart(b)
                 self.at_board = False
             return False, 'park_fail'
+        self.at_holder = True
         return True, 'ok'
 
     def holder_scan(self, it):
         """팔 scan 한 번 -> 식기함 위의 그 물건 종류 물체 [{id, kind, xyz, reach: {ok, along_x_m, along_x_to_taught_m}}].
         reach 는 찍은 순간의 주차 자리 기준 (옮긴 뒤에는 다시 scan)."""
+        self.stage('scan')
         if not self.live:
             return [], 'dry'
         P = self.c.get('pick') or {}
@@ -5385,6 +5410,8 @@ class Runner:
                 continue
             if (o.get('kind') or str(o.get('id', '')).split('#')[0]) != want:
                 continue
+            if self.fetch_id and o.get('id') != self.fetch_id:
+                continue                   # 앱이 고른 물체만
             res.append(dict(o, reach=dict(reach.get(o.get('id')) or o.get('reach') or {})))
         self.log('  scan (s %+.2f m, 간격 %.1f cm): %s' % (self.holder_s, 100 * self.side_gap(self.c['holder']), ', '.join(
             '%s %s' % (o['id'], 'ok' if o['reach'].get('ok') else 'along %s / 가르친 자리 %s' % (o['reach'].get('along_x_m'), o['reach'].get('along_x_to_taught_m')))
@@ -5484,6 +5511,7 @@ class Runner:
             req = {'cmd': 'get', 'object_id': o['id'], 'mode': 'carry'} if o else {'cmd': 'get', 'object': ic['object'], 'mode': 'carry'}
         else:                                         # 예비: 예전 preset 방식
             req = {'cmd': 'pick', 'object': ic['object'], 'preset': ic['preset'], 'tol_px': int(c['pick'].get('tol_px', 25)), 'mode': 'carry'}
+        self.stage('pick')
         self.last_arm = {}
         self.carry_base = self.scan_stack()           # 운반 자세 가림 비교 기준 = 집기 바로 전
         if self.arm(req, 'pick_' + it):
@@ -5499,7 +5527,7 @@ class Runner:
         -> (앞뒤가 안 맞으면) 옆면 따라 옮겨 서고 scan -> get object_id."""
         objs, code = self.holder_scan(it)
         if code == 'dry':
-            return self.pick_get(None, it)
+            return self.pick_get({'id': self.fetch_id} if self.fetch_id else None, it)
         if code != 'ok':
             return False, code
         tgt, how = self.choose_target(objs)
@@ -5695,10 +5723,10 @@ class Runner:
         return rec
 
     # ---- 전체
-    def run(self, steps, start_at, items, order=None, table_no=None, people=1):
+    def run(self, steps, start_at, items, order=None, table_no=None, people=1, seat=None):
         c = self.c
         table_no = int(table_no or c.get('table_no', 1))
-        seats = [(table_no, m) for m in range(1, int(people) + 1)]
+        seats = [(table_no, m) for m in range(1, int(people) + 1)] if seat is None else [(table_no, int(seat))]   # seat: 그 자리 하나 (/ts/fetch)
         jobs = [(st_, it) for st_ in seats for it in items]          # 한 사람 자리를 다 차린 뒤 다음 자리 (scenario order: seat_first)
         self.req_table = table_no
         self.st.update(state='running', step='', item='', result='', message='시작', order=order or '', done=[], failed=[],
@@ -6314,6 +6342,130 @@ def parse_order(text):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+class FetchDesk:
+    """앱 '물체 골라 배달' 입구 (/ts/fetch, BT 연결 전까지, serve 모드).
+    받기 {"req", "cmd": "fetch"(기본)|"scan", "object": "paper_cup#1", "table": 1, "seat": 1(없을 수 있음)}.
+    상태 /ts/fetch/status {"req", "object", "table", "seat", "state": accepted|rejected|running|done|failed, "stage": to_holder|scan|pick|to_table|place, "reason"}:
+    요청마다 일하는 동안 1 Hz, 끝난 뒤(거절 포함) 10 s 동안 1 Hz 더. 일하는 동안 온 요청은 이 스레드가 바로 거절한다."""
+
+    def __init__(self, io, after_s=10.0):
+        self.io, self.after_s = io, float(after_s)
+        self.jobs = {}                 # req -> [상태 dict, 끝난 시각 또는 None]
+        self.busy = False
+        self.lock = threading.Lock()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def pub(self, req, **kw):
+        with self.lock:
+            j = self.jobs.setdefault(req, [{'req': req, 'object': None, 'table': None, 'seat': None, 'state': '', 'stage': '', 'reason': ''}, None])
+            j[0].update(kw)
+            if j[0]['state'] in ('rejected', 'done', 'failed') and j[1] is None:
+                j[1] = time.time()
+            js = json.dumps(dict(j[0], t=round(time.time(), 2)), ensure_ascii=False)
+        getattr(self.io, 'fetch_status', lambda j: None)(js)
+
+    def reject(self, d, reason):
+        d = d if isinstance(d, dict) else {}
+        self.pub(d.get('req'), object=d.get('object'), table=d.get('table'), seat=d.get('seat'), state='rejected', reason=reason)
+
+    def _loop(self):
+        while True:
+            time.sleep(1.0)
+            if self.busy:              # 일하는 동안 온 요청은 거절
+                m = getattr(self.io, 'next_fetch', lambda: None)()
+                if m:
+                    try:
+                        d = json.loads(m)
+                    except ValueError:
+                        d = {}
+                    self.reject(d, '이미 다른 일을 하는 중')
+            now = time.time()
+            with self.lock:
+                for req in [r for r, j in self.jobs.items() if j[1] is not None and now - j[1] > self.after_s]:
+                    self.jobs.pop(req)
+                live = [r for r in self.jobs]
+            for r in live:
+                self.pub(r)
+
+
+def fetch_objects(io, max_age_s=5.0):
+    """/ts/arm/objects 의 식기함 위 물체 {id: 물체} (마지막 값이 max_age_s 안일 때)."""
+    o = getattr(io, 'arm_objects', lambda: None)()
+    if o is None or time.time() - o[0] > max_age_s:
+        return {}
+    return {x.get('id'): x for x in (o[1] or {}).get('objects') or [] if x.get('state', 'seen') == 'seen' and x.get('where', 'holder') == 'holder'}
+
+
+def handle_fetch(cfg, lcfg, io, live, desk, msg, last):
+    """/ts/fetch 요청 하나 (serve 루프에서, 일하는 동안 막힘). last = {'rn': 마지막 Runner, 'odom': 그때 odom} (scan 은 식기함 옆일 때만)."""
+    try:
+        d = json.loads(msg)
+        assert isinstance(d, dict)
+    except (ValueError, AssertionError):
+        return desk.reject({}, '알아듣지 못한 요청: %s' % msg[:80])
+    req, cmd = d.get('req'), d.get('cmd') or 'fetch'
+    if not req:
+        return desk.reject(d, 'req 없음')
+    o_now = io.odom_pose()
+    rn0, o0 = last.get('rn'), last.get('odom')
+    at_holder = bool(rn0 is not None and rn0.at_holder and o_now is not None and o0 is not None and
+                     math.hypot(o_now[0] - o0[0], o_now[1] - o0[1]) < 0.03 and abs(la.wrap(o_now[2] - o0[2])) < math.radians(2.0))
+    if cmd == 'scan':
+        if not at_holder:
+            return desk.reject(d, '리모가 식기함 옆에 서 있지 않음 (scan 은 식기함 옆에서만)')
+        desk.busy = True
+        try:
+            desk.pub(req, state='accepted', stage='scan')
+            desk.pub(req, state='running', stage='scan')
+            ok = rn0.arm({'cmd': 'scan'}, 'scan_app')
+            out = rn0.last_arm or {}
+            desk.pub(req, state='done' if ok else 'failed', stage='scan', reason='' if ok else str(out.get('why') or '팔 scan 실패'),
+                     result={k: out.get(k) for k in ('seen', 'counts', 'reach') if k in out})
+        finally:
+            desk.busy = False
+        return None
+    if cmd != 'fetch':
+        return desk.reject(d, '모르는 cmd %s (fetch|scan)' % cmd)
+    oid = d.get('object')
+    objs = fetch_objects(io)
+    if not oid or oid not in objs:
+        return desk.reject(d, '물체 %s 가 /ts/arm/objects 에 없음 (식기함 위에서 보인 물체만)' % oid)
+    try:
+        tno = int(d.get('table'))
+    except (TypeError, ValueError):
+        tno = 0
+    if not (1 <= tno <= int(cfg.get('tables_max', 2))):
+        return desk.reject(d, '식탁 번호 %s 가 없음 (1~%d)' % (d.get('table'), int(cfg.get('tables_max', 2))))
+    seat = int(d.get('seat') or 1)
+    if not (1 <= seat <= int(cfg.get('people_max', 2))):
+        return desk.reject(d, '자리 번호 %s 가 없음 (1~%d)' % (seat, int(cfg.get('people_max', 2))))
+    kind = objs[oid].get('kind') or str(oid).split('#')[0]
+    it = next((k for k, v in cfg['items'].items() if ARM_KIND.get(v.get('object'), v.get('object')) == kind), None)
+    if it is None:
+        return desk.reject(d, '물체 종류 %s 를 놓는 규칙이 없음 (설정 items)' % kind)
+    base = dict(object=oid, table=tno, seat=seat)
+    desk.busy = True
+    try:
+        desk.pub(req, state='accepted', stage='', **base)
+        getattr(io, 'clear_stop', lambda: None)()
+        logdir = os.path.join(os.path.expanduser(cfg['log_root']), datetime.now().strftime('%Y%m%d_%H%M%S') + ('_fetch_live' if live else '_fetch_dry'))
+        os.makedirs(logdir, exist_ok=True)
+        rn = Runner(cfg, lcfg, io, live, logdir)
+        rn.fetch_id = oid
+        rn.on_stage = lambda st: desk.pub(req, state='running', stage=st)
+        rn.log('앱 배달 요청 %s: %s -> %d번 식탁 %d번 자리' % (req, oid, tno, seat))
+        desk.pub(req, state='running', stage='to_holder')
+        ok = rn.run(['holder', 'pick', 'table', 'place'], cfg['start'], [it], order='fetch %s' % oid, table_no=tno, seat=seat)
+        rec = (getattr(rn, 'items_done', None) or [{}])[0]
+        why = '' if ok else (rec.get('code') or rec.get('why') or rn.st.get('error') or rn.st.get('message') or '실패')
+        desk.pub(req, state='done' if ok else 'failed', reason=why, next=rec.get('next'))
+        getattr(io, 'report', lambda rn: None)(rn)
+        last.update(rn=rn, odom=io.odom_pose())
+    finally:
+        desk.busy = False
+    return None
+
+
 def cmd_serve(cfg, lcfg, io, live):
     """주문을 기다린다. 주문마다 새 실행 (로그 폴더 따로). 실행 중에 온 주문은 거절을 상태로 알린다 (Runner.status_loop).
     지금 실행기는 1번 식탁 1명 자리만 차린다 (table1_seat1) -> 다른 주문은 거절하고 이유를 상태로."""
@@ -6335,7 +6487,15 @@ def cmd_serve(cfg, lcfg, io, live):
     print('주문 기다림 (/ts/order, %s)' % ('LIVE' if live else 'DRY'), flush=True)
     last = 0.0
     n_runs = 0
+    desk = FetchDesk(io)                # 앱 '물체 골라 배달' (/ts/fetch -> /ts/fetch/status)
+    fetch_last = {}
     while not stop['v']:
+        f = getattr(io, 'next_fetch', lambda: None)()
+        if f:
+            handle_fetch(cfg, lcfg, io, live, desk, f, fetch_last)
+            n_runs += 1
+            idle.update(state='idle', message='주문을 기다립니다 (지난 배달 요청 끝)', order='', step='', item='')
+            continue
         a = getattr(io, 'next_assign', lambda rn=None: None)(None)
         if a:
             try:

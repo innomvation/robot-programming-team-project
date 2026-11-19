@@ -40,6 +40,19 @@
 - live1119 에서 컵을 쥔 뒤 식탁 주차는 예전 판도 실패 (이번 일과 따로).
 - 옆으로 0.48 m 인 컵은 간격을 줄여도 닿지 않는다 → 식기함 반대쪽 긴 옆면에서 집기가 필요 (리드 결정 필요).
 
+## 앱 '물체 골라 배달' 입구 /ts/fetch (11/19 밤, BT 연결 전까지, serve 모드)
+
+`demo.sh serve`(= `demo_runner.py serve --live`) 가 `/ts/order` 와 함께 `/ts/fetch` 도 받는다. Nav2 는 표준(`/goal_pose` 등) 그대로 함께 돌고, 실행기가 움직이는 동안은 `ts_nav_bridge` 의 바퀴 문이 닫힌다 (실행기 `run` 을 그대로 쓰므로 규칙이 같음).
+
+- 받기 `/ts/fetch` (String JSON): `{"req": "uuid", "cmd": "fetch"(없으면 fetch)|"scan", "object": "paper_cup#1", "table": 1, "seat": 1(없으면 1)}`
+- 상태 `/ts/fetch/status` (String JSON): `{"req", "object", "table", "seat", "state": accepted|rejected|running|done|failed, "stage": to_holder|scan|pick|to_table|place, "reason"}`. 요청마다 일하는 동안 1 Hz, 끝난 뒤(거절 포함) 10 s 동안 1 Hz. 실패에는 이유 코드(`unreachable` 등)와 `next` 를 싣는다. scan 결과는 `result {seen, counts, reach}`.
+- 거절: object 가 `/ts/arm/objects` (5 s 안 마지막 값, 식기함 위 seen) 에 없음 / 다른 일을 하는 중 (일하는 동안 온 요청은 상태 스레드가 바로 거절) / 식탁 번호가 1~`tables_max` 밖 / 자리 번호 밖 / 그 종류를 놓는 규칙(items) 없음.
+- fetch 흐름: 위 "식기함 자리 하나" 그대로 (식기함 옆면 주차 → scan → 그 id 의 reach 로 옮겨 서기 → `get object_id`) → 식탁 park_side → place. 처음 자리로 돌아가지 않는다.
+- scan: 지난 일이 끝난 뒤 LIMO 가 식기함 옆에 서 있고(`at_holder`) odom 이 3 cm·2° 안에서 그대로일 때만 팔에 `{"cmd":"scan"}`. 아니면 거절. 지금 serve 는 일이 끝나면 식기함을 떠나 있으므로 (성공 = 식탁 옆, 실패 = 식기함에서 빠짐) 실제로는 늘 거절된다 → BT 가 식기함 옆에 세워 두는 흐름이 생기면 쓰인다.
+- 9093 허용 목록 (`/ts/fetch` 보내기, `/ts/fetch/status`·`/ts/arm/objects`·`/ts/arm/scan_photo` 받기) 은 메인이 넣는다.
+
+가짜 세상 (`FAKE_FETCH='초|JSON;...' demo_runner.py serve --fake`, live1119, 컵 +0.10:0.24): scan → 거절 (식기함 옆 아님), 없는 id → 거절, 식탁 7 → 거절, 배달 → accepted → to_holder → scan → (일하는 중 온 요청 거절) → +12 cm 옮겨 서기 → pick 쥠 → to_table. 식탁 주차에서 막힘으로 failed (live1119 컵 식탁 주차는 예전 판도 실패, 따로 고칠 일).
+
 ## 11/19 오후: 실물 시험 실패 원인 고침 (커밋 1a0f52e ~)
 실물 기록 `~/limo_logs/20261119_1505*_live`, `_150915_`, `_151515_`, `_153713_` 과 현장 사진(15:40) 으로 원인을 찾고, 가짜 세상에 같은 장면을 넣어 전후를 비교했다.
 

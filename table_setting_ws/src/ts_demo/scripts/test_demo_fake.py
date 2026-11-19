@@ -984,7 +984,7 @@ class FakeIO:
     def vision(self):
         return self.vis
 
-    def make_hobjs(self):
+    def make_hobjs(self, ids_only=False):
         """식기함 위 물체 (세상 자리, 한 번 정하면 그대로): 판 가운데 + 면 방향 앞뒤 a + LIMO 쪽 긴 변에서 안쪽으로 (옆 y - 0.14)."""
         c, yw = self.W['holder']
         u = np.array([math.cos(yw), math.sin(yw)])
@@ -999,6 +999,12 @@ class FakeIO:
         else:
             spec = [(it, self.obj_off.get(it, 0.0), 0.24) for it in ('plate', 'cup', 'spoon', 'chopsticks')]
         self.hobjs, cnt = {}, {}
+        if ids_only:                               # 자리는 첫 scan 때 (LIMO 가 식기함 옆에 선 쪽이 '가까운 긴 변')
+            for it, a, y in spec:
+                k = dr.ARM_KIND[it]
+                cnt[k] = cnt.get(k, 0) + 1
+                self.hobjs['%s#%d' % (k, cnt[k])] = {'kind': k, 'obj': it, 'p': None, 'state': 'seen', 'where': 'holder'}
+            return
         for it, a, y in spec:
             k = dr.ARM_KIND[it]
             cnt[k] = cnt.get(k, 0) + 1
@@ -1016,7 +1022,28 @@ class FakeIO:
         return out
 
     def arm_objects(self):
-        return self.objs_msg
+        if self.objs_msg is None:            # 팔 목록은 늘 나옴 (600 s 유지): 처음 물을 때 id 만 (자리는 첫 scan 때)
+            self.make_hobjs(ids_only=True)
+            self.objs_msg = (time.time(), {'objects': [{'id': i, 'kind': o['kind'], 'state': o['state'], 'where': o['where']} for i, o in self.hobjs.items()]})
+        return (time.time(), self.objs_msg[1])
+
+    def next_fetch(self):
+        """FAKE_FETCH='초|JSON;초|JSON' : 시작 뒤 그 초(가짜)에 /ts/fetch 로 보냄 (serve --fake)."""
+        now = time.time() - self.t_start
+        for k, x in enumerate(x for x in os.environ.get('FAKE_FETCH', '').split(';') if '|' in x):
+            at, js = x.split('|', 1)
+            if ('f', k) not in self.orders_sent and now >= float(at):
+                self.orders_sent.add(('f', k))
+                print('[fake] /ts/fetch %s' % js, flush=True)
+                return js
+        return None
+
+    def fetch_status(self, js):
+        d = json.loads(js)
+        key = (d.get('req'), d.get('state'), d.get('stage'))
+        if key != getattr(self, '_last_fetch', {}).get(d.get('req')):
+            self._last_fetch = dict(getattr(self, '_last_fetch', {}), **{d.get('req'): key})
+            print('[fake] /ts/fetch/status %s' % js, flush=True)
 
     def arm_req(self, req):
         if req['cmd'] == 'scan' or (req['cmd'] == 'get' and req.get('object_id')):
@@ -1077,7 +1104,7 @@ class FakeIO:
 
     def arm_req_v2(self, req):
         """가짜 팔 scan / get object_id (feature/arm-daemon 6338775): scan 은 목록(/ts/arm/objects) + reach, get 은 안 닿으면 need_move."""
-        if self.hobjs is None:
+        if self.hobjs is None or any(o['p'] is None for o in self.hobjs.values()):
             self.make_hobjs()
         if req['cmd'] == 'scan':
             T = float(os.environ.get('FAKE_SCAN_S', '14'))
@@ -1189,6 +1216,9 @@ class FakeIO:
         return json.dumps(a)
 
     def serve_done(self, n_runs):
+        if os.environ.get('FAKE_FETCH'):
+            n = len([x for x in os.environ['FAKE_FETCH'].split(';') if '|' in x])
+            return len([k for k in self.orders_sent if isinstance(k, tuple)]) >= n and n_runs >= int(os.environ.get('FAKE_SERVE_RUNS', '1'))
         return n_runs >= 1
 
     def status(self, js):
