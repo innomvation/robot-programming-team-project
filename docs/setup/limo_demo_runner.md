@@ -436,3 +436,8 @@ odom 을 일부러 틀리게 (출발 5 cm·3°, 직진 3 %, 회전 5 %) 하고 �
 - 깊이 카메라는 약 0.2 m 보다 가까우면 못 본다. 그래서 느린 주차(0.05 m/s)는 라이다만 본다.
 - 판 윗면(16 cm)은 라이다에 안 보인다. 판 옆 회전은 들어가는 거리(approach)·떠나는 거리(depart)로만 막는다 → 실제 배치에서 값 확인.
 - 컵·숟가락·젓가락의 팔 쪽 기준(preset)은 팔 세션이 실물에서 기록 중이다.
+
+## 다음에 이어서 할 일 (11/19 밤 정리)
+- 반대쪽 옆면 (팀장 결정): 코드는 아직 안 씀. 설계: along_x None 물체를 '반대쪽 대상'으로 표시 → 이쪽 물체 먼저 → 식기함 가운데 기준 점대칭 자리(식기함이 LIMO 왼쪽, 반대 방향)로 park_side, 간격 3 cm 그대로 → 도착 뒤 반드시 다시 scan, 종류 + odom 10 cm 안으로 대상 다시 고름 → get. 출발점은 BT 이름에 맞춘 `approach_opposite()` 함수 ({x, y, yaw_deg}). 옆면에 장애물이 있거나 통로가 0.6 m 미만이면 next other.
+- 남은 문제: (1) 옆면 따라가기가 간격 3 cm 까지 못 줄임 (4.2~4.6 cm, 앞 보기 때문에 0.45 m 에 1/e) (2) live1119 에서 13번 중 3번 처음 주차가 몸 옆 1.0 cm 로 멈춤 (3) `/ts/fetch` scan 은 식기함 옆일 때만 → 먼저 식기함으로 가는 흐름 필요.
+- 시험: `cd table_setting_ws/src/ts_demo/scripts && TS_NAV_DIR=~/rpt-aruco/table_setting_ws/src/ts_navigation/scripts FAKE_SCENE=live1119 FAKE_SPEED=8 FAKE_CUPS=0.0:0.48 python3 demo_runner.py run --fake --items cup --steps holder,pick` (섞인 경우 `FAKE_CUPS=0.0:0.48,-0.10:0.24`, 배달 입구는 `FAKE_FETCH='5|{"req":"d","object":"paper_cup#1","table":1}' ... serve --fake`).
