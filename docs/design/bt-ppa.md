@@ -153,6 +153,7 @@ Fallback(                      ← "이 사후조건을 만족시켜라"
 | 정지 보장 (기존) | `scripts/test_safety.sh` | 10/10 통과 |
 | 리플랜 (기존) | `scripts/test_replan.sh` | 10/10 통과 |
 | PPA (새로) | `scripts/test_ppa.sh` | 7/7 통과 |
+| 집기·놓기 서버 규칙 (기존) | `scripts/test_contract.sh` | 6/6 통과 |
 
 새 시험 (`bt_test_cases.py ppa`). 시나리오마다 실행된 가지가 "· 가지[…]" 줄로 출력된다.
 
