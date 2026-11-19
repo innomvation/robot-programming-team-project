@@ -655,10 +655,11 @@ class Vision(Node):
         fs = []
         for k, (dr, dj1) in enumerate(((0.0, 0.0), (0.0, pj1), (pdr, 0.0))):
             lq = vr.shift_pose(T['look'], dr, dj1)
-            tr = vr.taught_look('%s_%d' % (rid, k), T, lq, start_q=list(self.arm['q']) if k == 0 else None)
+            tr = vr.taught_look('%s_%d' % (rid, k), T, self.look_q(T, 'look', lq), start_q=list(self.arm['q']) if k == 0 else None)
             (self.traj_pub.publish(String(data=json.dumps(tr))) if k == 0 else self.send_chained(tr))
             self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 60, '보기 자세 도착', rid=tr['id'])
             self.arm_settle()
+            _, sag_err = self.reach_exact(T, 'look', lq, '%s_%d' % (rid, k), tp)
             with self.lock:
                 img = self.frame.copy()
             self.save('%s_%d.jpg' % (rid, k), img)
@@ -666,6 +667,7 @@ class Vision(Node):
             f = self.refs(f, refs)
             if f is None:
                 return {'ok': False, 'why': '%s 가 안 보임 (보기 %d, 상자 %s)' % (obj, k, boxes[:2])}
+            f['sag_err'] = sag_err
             fs.append(f)
         J = {'dj1': [round((fs[1]['x'] - fs[0]['x']) / pj1, 1), round((fs[1]['y'] - fs[0]['y']) / pj1, 1)],
              'dr': [round((fs[2]['x'] - fs[0]['x']) / pdr, 1), round((fs[2]['y'] - fs[0]['y']) / pdr, 1)]}
@@ -733,6 +735,36 @@ class Vision(Node):
                 'seen': None if f is None else {k: f[k] for k in ('x', 'y', 'conf') if k in f},
                 'next': 'taught_calib (물체를 잡히는 자리에 두고)' if key == 'look' else ''}
 
+    def reach_exact(self, T, key, q_target, rid, tp=None, tol=0.012, n=2):
+        """보기 자세에 '실제로' 서게 한다 (임시책 A1 ② 처짐 보상, 11/20 실물: look 에서 joint2·3·4 가 0.02~0.04 rad 씩 같은 쪽으로 처져
+        카메라가 컵에 붙어 기준을 못 잡음). 도착 뒤 실제 자세를 읽어 목표와의 차이만큼 더 준 목표로 다시 보낸다 (최대 n 번).
+        찾은 보정값은 자세 파일 sag[key] 에 남겨 다음에는 처음부터 더해 보낸다. 반환 (실제 자세, 남은 최대 오차)."""
+        import visual_req as vr
+        off = list((T.get('sag') or {}).get(key) or [0.0] * 5)
+        q = list(self.arm['q']); err = max(abs(a - b) for a, b in zip(q_target, q))
+        for i in range(n):
+            if err <= tol:
+                break
+            off = [o + (a - b) for o, a, b in zip(off, q_target, q)]
+            cmd = [round(a + o, 4) for a, o in zip(q_target, off)]
+            tr = vr._taught_req('%s_sag%d' % (rid, i), [{'q': cmd, 'tag': key + '_fix'}], T=T, hold_s=6.0)
+            self.send_chained(tr)
+            self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], cmd)) < 0.2, 20, '처짐 보정', rid=tr['id'])
+            self.arm_settle()
+            q = list(self.arm['q']); err = max(abs(a - b) for a, b in zip(q_target, q))
+        if tp and any(abs(o) > 1e-4 for o in off):
+            T.setdefault('sag', {})[key] = [round(o, 4) for o in off]
+            try:
+                json.dump(T, open(tp, 'w'), indent=1, ensure_ascii=False)
+            except OSError:
+                pass
+        return q, round(err, 4)
+
+    def look_q(self, T, key, q):
+        """보기 자세 명령값 = 가르친 자세 + 기억한 처짐 보정."""
+        off = (T.get('sag') or {}).get(key) or [0.0] * 5
+        return [round(a + o, 4) for a, o in zip(q, off)]
+
     def taught_verify(self, T, D, rid, k):
         """내려가기 전 확인 (리드 원칙, 임시책 B1·B2 근본 해결, 11/19). 보기 자세에서 잰 보정 D 가 허용 오차(mm)보다 크면,
         보기 자세를 D 만큼 수평으로만 옮겨 (높이·숙임 그대로 → 같은 J) 다시 찍는다. 다시 잰 값과의 차이가 허용 오차 안이면 확인된 것.
@@ -790,9 +822,11 @@ class Vision(Node):
                 # 카메라로 보고 고치기 (11/18 리드: 다시 잡기가 컵 쪽으로 못 간다): 매번 리드가 가르친 보기 자세(look)로 가서 보고, 옮겨 있는 만큼 고쳐
                 # 리드가 보여 준 길 (look → pre → down → grasp) 로 내려간다. 처음이면 운반 자세에서, 다시 잡을 때는 물러난 pre 에서 look 으로 간다
                 lq = list(T['look'])
-                go = vr.taught_look('%s_look%d' % (rid, k), T, lq, start_q=None if from_pre else list(self.arm['q']))
+                go = vr.taught_look('%s_look%d' % (rid, k), T, self.look_q(T, 'look', lq), start_q=None if from_pre else list(self.arm['q']))
                 (self.send_chained(go) if from_pre else self.traj_pub.publish(String(data=json.dumps(go))))
                 self.arm_wait(lambda a: a.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 60, '보기 자세 도착', rid=go['id'])
+                self.arm_settle()
+                self.reach_exact(T, 'look', lq, '%s_look%d' % (rid, k), tp)
                 from_pre = True; used = [0.0, 0.0]
                 D, f, why = self.taught_see(T, T.get('object', 'cup'), used)
                 with self.lock:
