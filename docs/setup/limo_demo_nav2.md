@@ -191,6 +191,9 @@ Nav2 (nav2_demo.launch.py): /goal_pose·navigate_to_pose·navigate_through_poses
   기본값은 4 이다 (Fast DDS 2.14 `TransportInterface.h` 의 `s_maximumInitialPeersRange = 4`). LIMO 에는 프로세스가 40 개 가까이 있다.
   그래서 데스크탑 XML 에서 64 로 올렸다. 그 뒤 노드 40 개·토픽 138 개가 다 보였다 (11/19 실측). Discovery Server 는 쓰지 않았다: LIMO 의 모든 참여자(팔 컨테이너 포함)를 서버 클라이언트로 바꿔야 하기 때문이다.
 - 영상: RViz Image 디스플레이의 Transport Hint 를 `compressed` 로 둬서 `/camera/color/image_raw/compressed` 만 받는다.
+  그래도 기본으로는 꺼 두었다. Tailscale 이 DERP(tok) 중계(70 ms)라서 영상을 켜면 다른 토픽까지 1.1~1.5 s 밀린다. 끄면 odom 30 Hz 가 0.05 s, /scan 10 Hz 가 0.14 s 다 (11/19 실측).
+- 실물 결과 (11/19 20:52): 데스크탑에서 `/goal_pose`(지금 자리)를 보냈다. 받음 +0.08 s, 길 +0.09 s, 'Goal succeeded' +0.12 s 였고, 외삽 오류 0 번, /cmd_vel 0 개였다.
+  부하는 Nav2 컨테이너 47 %·129 MB, ts_nav_bridge 24 %·164 MB, ts_localizer 18 %·175 MB 다 (자세한 것은 limo_jazzy_port.md 13-4).
 - 앱(9093)에는 /tf 를 열지 않고 `/ts/localizer/map_to_odom`(2 Hz + 바뀔 때)만 연다. 표준 `tf2_web_republisher` 는 ROS 1 패키지이고 Jazzy 판은 확인 필요다.
   그래서 메시지 하나짜리 작은 토픽을 골랐다. 앱이 필요한 것은 map->odom 하나뿐이기도 하다.
 
