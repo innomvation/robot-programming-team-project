@@ -97,6 +97,12 @@ class Vision(Node):
         os.makedirs(OUT_DIR, exist_ok=True)
         threading.Thread(target=self.cam_loop, daemon=True).start()
         threading.Thread(target=self.preload, daemon=True).start()
+        # RViz·휴대폰 앱용 식기 도형 /ts/arm/object_markers (11/19 메인·팀장 요청, object_markers.py). 실패해도 잡기는 그대로
+        try:
+            from object_markers import ObjectMarkers
+            self.markers = ObjectMarkers(self, TEACH_DIR, MODELS, CONF_OBJ)
+        except Exception as e:
+            self.markers = None; self.get_logger().warn('식기 마커 끔: %r' % e)
 
     # ---- 카메라: 계속 읽으며 마지막 사진과 '멈춘 지 얼마나 됐나' 를 갖고 있다
     def cam_loop(self):
@@ -235,6 +241,11 @@ class Vision(Node):
         d = dict(kw, id=rid, phase=phase, t=round(time.time(), 3))
         self.phase_pub.publish(String(data=json.dumps(d, ensure_ascii=False)))
         self.phases.setdefault(rid, []).append(phase)
+        if getattr(self, 'markers', None) is not None:
+            try:
+                self.markers.on_phase(phase, (self.last or {}).get('object', 'cup'), kw.get('held'))
+            except Exception as e:
+                self.get_logger().warn('식기 마커 실패: %r' % e)
         if (self.last or {}).get('id') == rid:
             self.last = dict(self.last, phase=phase, phases=list(self.phases[rid]))
 
@@ -361,7 +372,13 @@ class Vision(Node):
                 print('엔진 %s 없음 → .pt 로' % mp, flush=True); mp = mp[:-len('.engine')] + '.pt'
             self.model = YOLO(mp, task='detect'); self.model_name = obj
         r = self.model.predict(img, imgsz=MODELS[obj][1], device=0, half=True, conf=0.25, verbose=False)[0]
-        return self.pick_box(r, obj, conf_min, near)
+        out = self.pick_box(r, obj, conf_min, near)
+        if getattr(self, 'markers', None) is not None and out[1]:      # 상자가 있을 때만 (미리 올리기의 검은 사진은 상자가 없다)
+            try:
+                self.markers.on_detect(obj, out[1], (self.arm or {}).get('q'))
+            except Exception as e:
+                self.get_logger().warn('식기 마커 실패: %r' % e)
+        return out
 
     @staticmethod
     def obb_angle(w, h, rot):
