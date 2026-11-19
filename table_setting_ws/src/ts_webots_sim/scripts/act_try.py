@@ -115,6 +115,7 @@ async def main(a):
                                              'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15]})
                 await br.wait_reach(rid, START, 40)
                 print('시작 자세 도착', flush=True)
+            lowered = False
             for k in range(a.cycles):
                 s = br.status
                 state = list(s['q']) + [s['g']]
@@ -131,7 +132,8 @@ async def main(a):
                     break
                 if abs(g_end - s['g']) > 0.05:
                     closing = g_end < s['g'] - 0.15
-                    if closing and a.dz > 0:
+                    if closing and a.dz > 0 and s['g'] > 0.45 and not lowered:   # 그리퍼가 아직 열려 있을 때 한 번만 (11/20: 닫기 명령이 세 번 연달아 와서 4.5 cm 내려감)
+                        lowered = True
                         # 쥐기 직전: 손끝을 그 자리에서 dz 만큼 수직으로 내린 뒤 닫는다 (11/20 실물: 자리는 맞았는데 살짝 위에서 쥐어 빗나감 —
                         # 11/13 녹화와 식기함 판·컵 높이 차이 또는 처짐). 손끝 수평 위치·숙임·손목은 정책 그대로
                         qe = wps[-1]['q']; x, y, z = omx_ik.fk(qe)
