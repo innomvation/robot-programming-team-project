@@ -30,8 +30,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val poseAt: StateFlow<Long> = _poseAt
     private val _trail = MutableStateFlow<List<Pose2>>(emptyList())   // 지나온 길 (최근 400 점, 3 cm 넘게 움직였을 때만)
     val trail: StateFlow<List<Pose2>> = _trail
-    private val _scan = MutableStateFlow<List<Pair<Float, Float>>>(emptyList())   // LIMO 기준 라이다 점
-    val scan: StateFlow<List<Pair<Float, Float>>> = _scan
     private val _frame = MutableStateFlow(Frame2())   // odom → home (scene.robot 이 오면 맞춤)
     val frame: StateFlow<Frame2> = _frame
     private val _scene = MutableStateFlow(Scene())
@@ -78,7 +76,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val last = _trail.value.lastOrNull()
             if (last == null || Math.hypot(p.x - last.x, p.y - last.y) > 0.03) _trail.value = (_trail.value + p).takeLast(400)
         }
-        bridge.subscribe(Topics.SCAN, Topics.LASER, throttleMs = 500) { m -> _scan.value = RosMsg.scanPoints(m) }
+        // 라이다(/scan)는 지도에 안 그림 (리드 11/19: 도형만). 와이파이 부담도 줄어듦
         bridge.subscribe(Topics.SCENE, Topics.STRING, throttleMs = 500) { m ->
             val sc = Scene.parse(m.optString("data")) ?: return@subscribe
             _scene.value = sc

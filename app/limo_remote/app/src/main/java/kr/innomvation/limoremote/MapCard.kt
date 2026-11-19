@@ -2,6 +2,11 @@ package kr.innomvation.limoremote
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -64,7 +69,7 @@ private val PLAN = Color(0xFF3DDC97)   // 이동 경로 /plan (RViz Path 처럼 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, scene: Scene, live: Boolean,
+fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
             assign: String = "", canAssign: Boolean = false, onAssign: (String, Int) -> Unit = { _, _ -> },
             onAssignAll: (Map<Int, String>) -> Unit = {}, onAuto: () -> Unit = {},
             marks: List<Mark> = emptyList(), plan: List<Pose2> = emptyList()) {
@@ -75,7 +80,8 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
     val tables = scene.objects.filter { it.kind == "table" }
     val measurer = rememberTextMeasurer()
     val gridC = cs.outline.copy(alpha = 0.35f)
-    val scanC = cs.onSurfaceVariant.copy(alpha = 0.75f)
+    // 두 손가락으로 줌·옮기기. 손대면 지도가 그 자리에 고정되고(LIMO 를 안 따라감), 두 번 탭하면 LIMO 중심 자동으로 돌아감
+    var manual by remember { mutableStateOf<Triple<Double, Double, Float>?>(null) }   // (가운데 x, y, 축척 px/m)
     SectionCardPublic("실시간 위치", trailing = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(if (live) Palette.Ok else Palette.Idle))
@@ -103,9 +109,29 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
         }
         Box(Modifier.fillMaxWidth().aspectRatio(1.1f).clip(MaterialTheme.shapes.medium).background(cs.surfaceVariant.copy(alpha = 0.5f))) {
             Canvas(Modifier.fillMaxWidth().aspectRatio(1.1f).pointerInput(tables) {
-                detectTapGestures { off ->
+                detectTapGestures(onDoubleTap = { manual = null }) { off ->
                     val (wx, wy) = view.toWorld(off)
                     tables.firstOrNull { it.contains(wx, wy) }?.let { picking = it }
+                }
+            }.pointerInput(Unit) {
+                // 두 손가락일 때만 (한 손가락 끌기는 화면 스크롤로 남겨 둠)
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val ev = awaitPointerEvent()
+                        val down = ev.changes.filter { it.pressed }
+                        if (down.size < 2) continue
+                        val zoom = ev.calculateZoom(); val pan = ev.calculatePan(); val centroid = ev.calculateCentroid()
+                        ev.changes.forEach { it.consume() }
+                        val m = manual ?: Triple(view.cx, view.cy, view.scale)
+                        val sc = (m.third * zoom).coerceIn(15f, 2000f)
+                        // 손가락 사이 점이 제자리에 있게 줌 + 끈 만큼 옮김 (화면 세로 = 세계 x, 가로 = 세계 y)
+                        val (wx, wy) = view.toWorld(centroid)
+                        var cx = wx - (wx - m.first) * m.third / sc
+                        var cy = wy - (wy - m.second) * m.third / sc
+                        cx += pan.y / sc; cy += pan.x / sc
+                        manual = Triple(cx, cy, sc)
+                    } while (ev.changes.any { it.pressed })
                 }
             }) {
                 // 1) 보이는 범위 (세계 x = 화면 위, 세계 y = 화면 왼쪽)
@@ -121,10 +147,11 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 val pad = 0.5
                 var minX = xs.min() - pad; var maxX = xs.max() + pad; var minY = ys.min() - pad; var maxY = ys.max() + pad
                 // LIMO 가 있으면 LIMO 를 한가운데에 두고, 물체·경로가 다 들어가게 양쪽을 같은 폭으로 넓힘 (리드 11/19)
-                val cx = pose?.x ?: ((minX + maxX) / 2); val cy = pose?.y ?: ((minY + maxY) / 2)
+                val m = manual
+                val cx = m?.first ?: pose?.x ?: ((minX + maxX) / 2); val cy = m?.second ?: pose?.y ?: ((minY + maxY) / 2)
                 val spanX = max(2 * max(maxX - cx, cx - minX), 3.0); val spanY = max(2 * max(maxY - cy, cy - minY), 3.0)
                 // 화면 세로 = 세계 x, 가로 = 세계 y
-                val scale = min(size.height / spanX, size.width / spanY).toFloat()
+                val scale = m?.third ?: min(size.height / spanX, size.width / spanY).toFloat()
                 view.set(cx, cy, scale, size.width, size.height)
                 fun P(x: Double, y: Double) = Offset(
                     (size.width / 2 - (y - cy) * scale).toFloat(),
@@ -240,14 +267,6 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                     drawCircle(Color.White, 2.5.dp.toPx(), gp)
                 }
 
-                // 7) 라이다 점 (LIMO 기준 → 세계)
-                if (pose != null) {
-                    val c = cos(pose.yaw); val s = sin(pose.yaw)
-                    scan.forEach { (lx, ly) ->
-                        drawCircle(scanC, 1.6.dp.toPx(), P(pose.x + c * lx - s * ly, pose.y + s * lx + c * ly))
-                    }
-                }
-
                 // 8) LIMO (몸 0.32 x 0.22 m + 앞 방향 화살표)
                 if (pose != null) {
                     val ctr = P(pose.x, pose.y)
@@ -264,6 +283,9 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                     }
                 }
             }
+            if (manual != null)
+                Text("고정됨 · 두 번 탭하면 LIMO 따라가기", Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(8.dp))
+                    .background(cs.surface.copy(alpha = 0.8f)).padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 11.sp, color = cs.onSurfaceVariant)
             if (showAssign)
                 Text("식탁을 누르면 번호를 바꿀 수 있어요", Modifier.align(Alignment.BottomCenter).padding(6.dp),
                     fontSize = 11.sp, color = cs.onSurfaceVariant)
@@ -274,7 +296,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
         // 항목이 많아 좁은 폰에서 넘치면 다음 줄로 (글자가 세로로 깨지지 않게)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Legend(Palette.Running, "LIMO"); Legend(Palette.Accent, "식기함"); Legend(Palette.Ok, "식탁")
-            Legend(GOAL, "목적지"); Legend(PLAN, "경로"); Legend(scanC, "라이다")
+            Legend(GOAL, "목적지"); Legend(PLAN, "경로")
         }
     }
 
