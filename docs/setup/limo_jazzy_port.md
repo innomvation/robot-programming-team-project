@@ -304,7 +304,7 @@ bash limo_jazzy.sh load 30                                           # 팔 YOLO 
 
 데스크탑 재시험: `source /opt/ros/jazzy/setup.bash; source ~/limo_jazzy_ws/deps_env.sh; source ~/limo_jazzy_ws/install/setup.bash; export ROS_DOMAIN_ID=61 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST FASTDDS_BUILTIN_TRANSPORTS=UDPv4`
 → `python3 limo_jazzy/tools/fake_limo_mcu.py /tmp/ttyLIMO_FAKE_APPS &` → `ros2 launch limo_jazzy_bringup limo_jazzy_bringup.launch.py base_port:=../tmp/ttyLIMO_FAKE_APPS lidar:=false camera:=false rosbridge:=false &`
-→ `python3 limo_jazzy/tools/fake_sensors.py --world demo &` → `LOCAL=1 ROS_DOMAIN_ID=61 bash limo_jazzy/docker/limo_jazzy.sh move turn 30` / `LOCAL=1 TS_DEMO_DIR=<패치한 ts_demo> ... demo check`.
+→ `python3 limo_jazzy/tools/fake_sensors.py --world demo &` → `LOCAL=1 TS_ROS_DOMAIN_ID=61 bash limo_jazzy/docker/limo_jazzy.sh move turn 30` / `LOCAL=1 TS_DEMO_DIR=<패치한 ts_demo> ... demo check`.
 가짜 하판 링크 이름은 시험마다 다르게 한다 (같은 `/tmp/ttyLIMO_FAKE` 를 다른 세션이 쓰고 있으면 덮어씀).
 
 ### 9-10. 걸리는 시간 (5절에 더해)
@@ -397,6 +397,41 @@ bash limo_jazzy.sh load 30                                           # 팔 YOLO 
 2. 라이다 손 시험 (앞·왼쪽)
 3. 재부팅 → `limo_boot.sh` 끝의 `boot` 가 센서 → ts_apps → 음성 → 9093 순서로 켜는지 (호스트 teleop 자동 시작 없음 확인됨)
 4. 색 영상 주기 (20 Hz 미만) 판단, 소리 재생 1번
+
+## 12. rosbridge 9091 허용 목록, 팀 전용 도메인 준비 (2026-11-19 저녁)
+### 12-1. 9091 보내기 허용 목록 (적용함)
+**결론:** 9091 은 이제 우리 명령 토픽만 보낼 수 있고 받기는 그대로 넓다. `/cmd_vel`·`/ts/arm/*`·서비스·액션·파라미터는 막힌다.
+- rosbridge_server 2.7.1 (이미지 안 판) 은 보내기·받기를 **따로** 제한한다: `topics_pub_glob` (publish·advertise 검사, `rosbridge_library/capabilities/publish.py`·`advertise.py`), `topics_sub_glob` (`subscribe.py`). 옛 `topics_glob` 에 값이 있으면 두 목록에 합쳐지므로 비운다 (`rosbridge_websocket` 의 glob 합치기 코드). 빈 값은 "검사 안 함", `"[]"` 는 "모두 막음".
+- 기준 파일 하나: `limo_jazzy/limo_jazzy_bringup/config/rosbridge_9091.yaml`
+  - 보내기: `/ts/nav/goal`, `/ts/order`, `/ts/demo/stop`, `/ts/demo/assign`, `/ts/say`
+  - 받기: 제한 없음 (RViz 중계 `~/limo_viz/limo_relay.py` 가 `/scan`·`/odometry/filtered`·`/tf`·`/tf_static`·`/robot_description`·`/plan`·압축 영상을 받음)
+  - 서비스·액션·파라미터: 아무것과도 안 맞는 이름 하나 = 모두 막음. rosapi 노드는 더 켜지 않는다 (서비스를 막아서 쓸 데가 없음)
+- 켜는 방법: `limo_jazzy.sh up` 이 launch 를 `rosbridge:=false` 로 켜고, `rb-up` 이 yaml 을 컨테이너에 넣어 rosbridge 를 따로 켠다 (`rb-down`·`rb-log`). 그래서 **허용 목록을 바꿔도 이미지를 다시 빌드할 필요가 없고 9091 만 다시 켜면 된다.** launch 의 `rosbridge:=true` 도 같은 yaml 을 읽는다 (다음 이미지부터).
+- 실물 확인 (LIMO, 20:17): 바꾸는 동안 9091 이 끊긴 시간 3.7 s (실행기 안 돌 때). 웹소켓으로 `/cmd_vel`·아무 이름 advertise → `No match found for topic, cancelling advertisement` 로 거부, `/ts/demo/stop` 은 통과, `/odometry/filtered`·`/scan`·`/tf`·`/tf_static`·압축 영상 구독은 4 s 동안 19~20 개씩 받음, 서비스 호출은 안 됨. `/cmd_vel` 을 보내는 쪽은 그대로 0 개 (실제 publish 는 안 함).
+- 9092 (팔) 는 그대로.
+
+### 12-2. 팀 전용 도메인 (준비만, 전환은 팔 세션과 같은 날)
+**우리 쪽 (끝남):** 두 컨테이너의 도메인은 `~/limo_jazzy/limo_jazzy.env` 의 `TS_ROS_DOMAIN_ID` 한 줄 (기본 0). `limo_jazzy.sh` 의 모든 `docker run`·`docker exec` 에 들어간다. 호스트 셸의 `ROS_DOMAIN_ID` 는 일부러 안 읽는다 (데스크탑 시험도 `TS_ROS_DOMAIN_ID=61` 처럼 준다).
+바꾸는 날: env 고침 → `limo_jazzy.sh down; up` → `apps-remove; apps-create; voice-up; app-bridge-up` (컨테이너를 다시 만들 필요는 없지만 이미 켠 프로세스는 옛 도메인이라 다시 켬).
+
+**팔 쪽에서 바꿔야 할 곳 (읽기만 해서 찾음, 11-19):**
+| 곳 | 지금 | 바꿀 것 |
+|---|---|---|
+| `~/ts_sim/scripts/limo_boot.sh` 46행 팔 드라이버 `docker exec -d $DISC open_manipulator ... omx_f_follower_ai.launch.py` | 도메인을 안 줌 → 기본 0 | `-e ROS_DOMAIN_ID=<번호>` 를 더함 (이게 뿌리: 데몬·rb9092 가 드라이버 값을 복사) |
+| `open_manipulator:/root/ts_sim/scripts/arm_daemon.sh` 31행 | 드라이버 프로세스의 `ROS_DOMAIN_ID` 를 복사 | 고칠 것 없음 (드라이버를 따라감) |
+| `limo_boot.sh` 56~58행 rb9092 | 드라이버 환경에서 `RB_DOMAIN` 을 읽어 넘김 (없으면 0) | 고칠 것 없음 (드라이버를 따라감) |
+| `physical_ai_server:/root/rb9092.sh` 25행 | `ROS_DOMAIN_ID=${RB_DOMAIN:-${ROS_DOMAIN_ID:-0}}` | 고칠 것 없음 |
+| `physical_ai_server:/root/ts_vision/scripts/wrist_vision.sh` 15행 | `ROS_DOMAIN_ID=${RB_DOMAIN:-0}` — `limo_boot.sh` 63행이 `RB_DOMAIN` 을 **안 넘김** | 63행에 `-e RB_DOMAIN=${dom:-0}` 를 더함 (안 그러면 손목 노드만 0 에 남음) |
+| `open_manipulator:/root/.bashrc` 106~107행 | `ROS_DOMAIN_ID=30`, `RMW_IMPLEMENTATION=rmw_zenoh_cpp` (ROBOTIS 기본값. `docker exec` 비대화형은 안 읽어서 지금은 영향 없음) | 사람이 컨테이너에 들어가 `ros2` 를 칠 때 30·zenoh 가 되므로 같은 번호·fastrtps 로 맞추거나 지움 |
+| `physical_ai_server:/root/.bashrc` 109~110행 | `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`, `ROS_DOMAIN_ID=0` | 같은 번호로 |
+| 두 컨테이너의 `docker inspect` Env | `ROS_DOMAIN_ID` 없음 | 고칠 것 없음 |
+| `~/ts_sim/scripts/check_*.sh`·`limo_arm.sh`·`deploy_arm_daemon.sh`·`check_arm_daemon.py`·`check_taught_pick.py` | `ROS_DOMAIN_ID` 가 들어 있음 (`grep -l` 결과) | 팔 세션이 하나씩 확인 |
+| 데스크탑 쪽 | `~/limo_viz` 중계는 rosbridge(TCP)라 무관. BT·MCP 가 DDS 로 LIMO 에 붙는 곳이 있으면 같이 | 확인 필요 |
+
+**번호 후보:** ROS 2 문서는 Linux 에서 0~101 (과 215~232) 을 쓰라고 한다 (그 위는 OS 임시 포트와 겹침, [About-Domain-ID.rst](https://github.com/ros2/ros2_documentation/blob/jazzy/source/Concepts/Intermediate/About-Domain-ID.rst)).
+피할 것: 0 (기본값, 다른 팀 LIMO), 30 (ROBOTIS 기본, 위 `.bashrc` — OMX 쓰는 다른 팀이 같은 이미지를 쓰면 30), 1·7·10·42 같은 흔한 값, 우리 데스크탑 시험·중계가 쓰는 38·61·77.
+→ **1순위 53, 2순위 47** (둘 다 0~101 안이고 위 목록과 안 겹침). 같은 수업 다른 팀이 쓰는 번호는 확인 필요 (수업 공지·조교에게 물어보기).
+이 번호를 쓰면 같은 와이파이의 다른 LIMO 와 섞이지 않으므로, 11절의 SUBNET 임시 설정의 안전 문제(남의 `/cmd_vel`)도 같이 풀린다. lo 제한(`NET_SCOPE=lo`)은 그다음에 더한다.
 
 ## 파일
 | 경로 | 내용 |

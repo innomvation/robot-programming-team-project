@@ -22,7 +22,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, LogInfo
 from launch.conditions import IfCondition
-from launch.launch_description_sources import AnyLaunchDescriptionSource, PythonLaunchDescriptionSource
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
@@ -132,13 +132,14 @@ def generate_launch_description():
         namespace='limo', output='log', condition=IfCondition(LC('rsp')), parameters=[{'rate': 10}],
     )
 
-    # 8) rosbridge (Jazzy apt ros-jazzy-rosbridge-server 2.x)
+    # 8) rosbridge 9091 (Jazzy apt ros-jazzy-rosbridge-server 2.7.x). 허용 목록 = config/rosbridge_9091.yaml
+    #    (보내기는 우리 명령 토픽만, /cmd_vel 막음, 받기는 넓게, 서비스·액션·파라미터 막음).
+    #    LIMO 에서는 limo_jazzy.sh 가 rosbridge:=false 로 켜고 같은 yaml 로 따로 켠다 (rb-up, 이미지 다시 빌드 없이 바꾸려고)
     rosbridge = GroupAction(condition=IfCondition(LC('rosbridge')), actions=[
-        IncludeLaunchDescription(
-            # FindPackageShare: rosbridge:=false 일 때 rosbridge_server 가 없어도 launch 가 뜨게 (바로 찾지 않음)
-            AnyLaunchDescriptionSource(PathJoinSubstitution(
-                [FindPackageShare('rosbridge_server'), 'launch', 'rosbridge_websocket_launch.xml'])),
-            launch_arguments={'port': LC('rosbridge_port')}.items(),
+        Node(
+            package='rosbridge_server', executable='rosbridge_websocket', name='rosbridge_websocket',
+            output='screen',
+            parameters=[os.path.join(share, 'config', 'rosbridge_9091.yaml'), {'port': LC('rosbridge_port')}],
         ),
     ])
 

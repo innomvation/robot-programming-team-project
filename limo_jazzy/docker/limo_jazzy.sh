@@ -5,6 +5,7 @@
 # 팔 컨테이너(open_manipulator, physical_ai_server)는 건드리지 않는다 (limo_boot.sh 가 켬). 9092 도 그쪽 것.
 #
 # 센서:   host-status | host-stop | create | up [launch 인자...] | down | status | log [줄] | check [초] [--arm] | remove
+#         rb-up | rb-down | rb-log [줄]   센서 rosbridge 9091 (up 이 같이 켬). 허용 목록 limo_jazzy_bringup/config/rosbridge_9091.yaml
 # 프로그램: apps-create | apps-remove | apps-status
 #         voice-up | voice-down | voice-log [줄]
 #         app-bridge-up | app-bridge-down | app-bridge-log [줄]   휴대폰 리모컨 앱 전용 rosbridge 9093 (허용 목록만, apps/rosbridge_app.launch.py)
@@ -17,13 +18,15 @@
 #
 # 설정 파일 (있으면 읽음): ~/limo_jazzy/limo_jazzy.env   예)
 #   LIMO_BASE_DEV=/dev/ttyTHS1
+#   TS_ROS_DOMAIN_ID=0
 #   LIMO_LIDAR_DEV=/dev/serial/by-id/usb-Silicon_Labs_CP2102_..._0001-if00-port0     # 번호(/dev/ttyUSB0) 대신 by-id (호스트 실측 11/19)
 #   (바퀴: 호스트 udev 이름 /dev/ttylimo -> ttyTHS1 과 같은 장치. 기본값 그대로 두면 됨)
 # 환경 변수:
 #   LIMO_BASE_DEV   바퀴 직렬 장치 (기본 /dev/ttyTHS1 = 호스트 udev ttylimo 의 실제 장치, 460800 은 소스 고정)
 #   LIMO_LIDAR_DEV  라이다 장치 (기본 /dev/ydlidar). /dev/ttyUSB* 번호는 거부 -> /dev/serial/by-id/...
 #   DEV_MODE        devices(기본) | privileged(모든 /dev, 카메라가 안 잡힐 때만)
-#   ROS_DOMAIN_ID   기본 0 (팔 드라이버와 같게, 11/18 실물)    RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp
+#   TS_ROS_DOMAIN_ID 기본 0 (팔과 같게). 우리 두 컨테이너의 ROS_DOMAIN_ID. 팀 전용 번호로 바꿀 때 env 에 한 줄 (문서 12절)
+#   RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp
 #   NET_SCOPE       subnet(기본, **임시**) | lo
 #                   subnet = SUBNET + UDPv4 (팔 rb9092·손목 노드와 같은 값). 같은 와이파이의 다른 LIMO(도메인 0 기본)와 토픽이 섞여
 #                            남의 /cmd_vel 이 우리 바퀴로 들어올 수 있다 -> 안전 문제. 근본 해결 = LIMO 의 모든 컨테이너(팔 포함)를
@@ -49,7 +52,9 @@ APPS=${APPS:-ts_apps}
 LIMO_BASE_DEV=${LIMO_BASE_DEV:-/dev/ttyTHS1}
 LIMO_LIDAR_DEV=${LIMO_LIDAR_DEV:-/dev/ydlidar}
 DEV_MODE=${DEV_MODE:-devices}
-DOMAIN=${ROS_DOMAIN_ID:-0}
+# 팀 전용 도메인으로 바꿀 때 이 값 하나만 바꾼다 (limo_jazzy.env 의 TS_ROS_DOMAIN_ID). 두 컨테이너의 모든 docker run·exec 에 들어감.
+# 호스트 셸의 ROS_DOMAIN_ID 는 일부러 안 읽는다 (~/.bashrc 등에 남은 값이 섞이지 않게). 팔 쪽과 같은 날 같이 바꾼다 (문서 12절)
+DOMAIN=${TS_ROS_DOMAIN_ID:-0}
 RMW=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
 RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}
 FDDS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
@@ -62,6 +67,8 @@ TS_VOICE_SRC=${TS_VOICE_SRC:-$HOME/table_setting_ws/src/ts_voice}
 TS_VOICE_DIR=${TS_VOICE_DIR:-$HOME/.local/share/ts_voice}
 TS_VOICE_CARDS=${TS_VOICE_CARDS:-GeneralPlus,USB PnP Audio Device}
 APP_PORT=${APP_PORT:-9093}
+RB_PORT=${RB_PORT:-9091}
+RB_YAML=$HERE/../limo_jazzy_bringup/config/rosbridge_9091.yaml
 SRC='source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install/setup.bash'
 ASRC='source /opt/ros/jazzy/setup.bash'
 say() { echo "$(date '+%T') $*"; }
@@ -128,8 +135,9 @@ check_lidar_dev() {
 port_busy() { ss -ltn 2>/dev/null | awk '{print $4}' | grep -q -E "[:.]$1\$"; }
 
 # 앱 rosbridge 가 웹소켓으로 답하는지 (HTTP 101). 호스트 bash 만 씀 (호스트에 아무것도 안 깖)
-app_bridge_ok() {
-  exec 3<>"/dev/tcp/127.0.0.1/$APP_PORT" 2>/dev/null || return 1
+app_bridge_ok() { ws_ok "$APP_PORT"; }
+ws_ok() {
+  exec 3<>"/dev/tcp/127.0.0.1/$1" 2>/dev/null || return 1
   printf 'GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n' >&3
   local line=""; read -r -t 3 line <&3; exec 3>&-
   echo "$line" | grep -q ' 101 '
@@ -196,15 +204,32 @@ case "${1:-status}" in
     docker start "$NAME" >/dev/null || exit 2
     pids=$(host_pids); [ -n "$pids" ] && { say "호스트 센서 프로세스가 아직 있음: $pids -> host-stop 먼저"; exit 3; }
     if docker exec "$NAME" bash -c '[ -s /tmp/bringup.pid ] && kill -0 $(cat /tmp/bringup.pid) 2>/dev/null'; then say "이미 켜져 있음"; exit 0; fi
-    if ! echo " $* " | grep -q ' rosbridge:=false ' && port_busy "${RB_PORT:-9091}"; then
-      say "포트 ${RB_PORT:-9091} 를 이미 누가 씀 (호스트 rosbridge?) -> 그것을 PID 로 끄거나 rosbridge:=false"; ss -ltnp 2>/dev/null | grep ":${RB_PORT:-9091} "; exit 3
+    # rosbridge 9091 은 launch 밖에서 따로 켠다 (rb-up: 허용 목록 yaml 을 이미지 다시 빌드 없이 바꾸고, 9091 만 다시 켤 수 있게)
+    want_rb=1; echo " $* " | grep -q ' rosbridge:=false ' && want_rb=0
+    if [ $want_rb = 1 ] && port_busy "$RB_PORT"; then
+      say "포트 $RB_PORT 를 이미 누가 씀 (호스트 rosbridge?) -> 그것을 PID 로 끄거나 rosbridge:=false"; ss -ltnp 2>/dev/null | grep ":$RB_PORT "; exit 3
     fi
     # `A && B &` 로 쓰면 목록 전체가 서브셸로 가서 $! 가 그 셸(나중에 좀비)이 된다 -> down 이 launch 를 못 끄던 문제 (11-19 실물).
     # 중괄호 안에서 setsid 만 뒤로 보내야 $! = ros2 launch PID.
     # env --default-signal=INT: 셸이 & 로 뒤에 보낸 프로그램은 SIGINT 가 "무시" 로 물려받아져 launch 가 Ctrl+C(SIGINT)를 못 받았다 (11-19 실물)
-    docker exec "${ROSENV[@]}" "$NAME" bash -c "$SRC && { setsid nohup env --default-signal=INT ros2 launch limo_jazzy_bringup limo_jazzy_bringup.launch.py base_port:=\$LIMO_BASE_PORT $* > /tmp/bringup.log 2>&1 < /dev/null & echo \$! > /tmp/bringup.pid; }"
-    sleep 8; bash "$SELF" status ;;
+    docker exec "${ROSENV[@]}" "$NAME" bash -c "$SRC && { setsid nohup env --default-signal=INT ros2 launch limo_jazzy_bringup limo_jazzy_bringup.launch.py base_port:=\$LIMO_BASE_PORT $* rosbridge:=false > /tmp/bringup.log 2>&1 < /dev/null & echo \$! > /tmp/bringup.pid; }"
+    sleep 8; [ $want_rb = 1 ] && bash "$SELF" rb-up; bash "$SELF" status ;;
+  rb-up)
+    # 센서 rosbridge 9091 (데스크탑 RViz 중계·디버그). 허용 목록 = limo_jazzy_bringup/config/rosbridge_9091.yaml (보내기는 우리 명령 토픽만)
+    docker exec "$NAME" bash -c 'p=$(cat /tmp/rb9091.pid 2>/dev/null); [ -n "$p" ] && kill -0 $p 2>/dev/null' && { say "rosbridge $RB_PORT 이미 켜져 있음"; exit 0; }
+    port_busy "$RB_PORT" && { say "포트 $RB_PORT 를 이미 누가 씀 -> 확인 뒤 PID 로 끈다"; ss -ltnp 2>/dev/null | grep ":$RB_PORT "; exit 3; }
+    docker cp "$RB_YAML" "$NAME:/tmp/rosbridge_9091.yaml" >/dev/null || { say "$RB_YAML 을 컨테이너에 못 넣음"; exit 2; }
+    docker exec "${ROSENV[@]}" "$NAME" bash -c "$SRC && { setsid nohup env --default-signal=INT ros2 run rosbridge_server rosbridge_websocket --ros-args --params-file /tmp/rosbridge_9091.yaml -p port:=$RB_PORT > /tmp/rb9091.log 2>&1 < /dev/null & echo \$! > /tmp/rb9091.pid; }
+      for i in \$(seq 30); do grep -q 'started on port' /tmp/rb9091.log && break; sleep 0.3; done"
+    ws_ok "$RB_PORT" && say "rosbridge $RB_PORT 켜짐 (보내기 허용: $(grep -E '^ *topics_pub_glob' "$RB_YAML" | cut -d'"' -f2))" || { say "rosbridge $RB_PORT 응답 없음 -> rb-log"; exit 2; } ;;
+  rb-down)
+    docker exec "$NAME" bash -c 'p=$(cat /tmp/rb9091.pid 2>/dev/null); [ -z "$p" ] && exit 0
+      kill -INT -- -$p 2>/dev/null; for i in $(seq 20); do kill -0 -- -$p 2>/dev/null || { rm -f /tmp/rb9091.pid; exit 0; }; sleep 0.25; done
+      kill -KILL -- -$p 2>/dev/null; rm -f /tmp/rb9091.pid' && say "rosbridge $RB_PORT 꺼짐" ;;
+  rb-log)
+    docker exec "$NAME" tail -n "${2:-40}" /tmp/rb9091.log ;;
   down)
+    bash "$SELF" rb-down >/dev/null 2>&1
     # 터미널 Ctrl+C 처럼 프로세스 묶음 전체(launch + 노드들, setsid 로 만든 묶음)에 SIGINT. launch 하나에만 보내면
     # launch 만 끝나고 노드들이 남았다 (11-19 실물). 묶음이 다 끝날 때까지 기다린다 (컨테이너는 --init 이라 좀비가 안 남음)
     docker exec "$NAME" bash -c 'p=$(cat /tmp/bringup.pid 2>/dev/null); [ -z "$p" ] && exit 0
