@@ -58,11 +58,13 @@ import kotlin.math.sin
  * 보이는 범위는 LIMO·물체·지나온 길이 다 들어가게 저절로 맞춘다 (최소 3 m).
  */
 private val GOAL = Color(0xFFB98CFF)   // 지금 가는 곳 (점선 끝). 식기함 색과 헷갈리지 않게 따로
+private val PLAN = Color(0xFF3DDC97)   // 이동 경로 /plan (RViz Path 처럼 초록)
 
 @Composable
 fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, scene: Scene, live: Boolean,
             assign: String = "", canAssign: Boolean = false, onAssign: (String, Int) -> Unit = { _, _ -> },
-            onAssignAll: (Map<Int, String>) -> Unit = {}, onAuto: () -> Unit = {}) {
+            onAssignAll: (Map<Int, String>) -> Unit = {}, onAuto: () -> Unit = {},
+            marks: List<Mark> = emptyList(), plan: List<Pose2> = emptyList()) {
     val cs = MaterialTheme.colorScheme
     val view = remember { View() }                       // 마지막으로 그린 화면 ↔ 세계 변환 (누른 곳 찾기용)
     var picking by remember { mutableStateOf<SceneObject?>(null) }
@@ -111,6 +113,8 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 trail.forEach { add(it.x, it.y) }
                 scene.objects.forEach { o -> val r = max(o.w, o.h) / 2; add(o.x - r, o.y - r); add(o.x + r, o.y + r) }
                 scene.goal?.let { add(it.x, it.y) }
+                marks.forEach { add(it.x, it.y) }
+                plan.forEach { add(it.x, it.y) }
                 val pad = 0.5
                 var minX = xs.min() - pad; var maxX = xs.max() + pad; var minY = ys.min() - pad; var maxY = ys.max() + pad
                 val spanX = max(maxX - minX, 3.0); val spanY = max(maxY - minY, 3.0)
@@ -134,6 +138,43 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
                 // 3) 출발 자리
                 drawCircle(Palette.Idle, 5.dp.toPx(), P(0.0, 0.0), style = Stroke(2.dp.toPx()))
                 label(measurer, "출발", P(0.0, 0.0) + Offset(8.dp.toPx(), 2.dp.toPx()), Palette.Idle)
+
+                // 3-1) RViz 표시용 도형 (/ts/demo/markers): 가구 상판·다리·후보·주차 자리·놓을 자리. 실행기 색 그대로
+                marks.forEach { mk ->
+                    val col = Color(mk.r, mk.g, mk.b, mk.a.coerceIn(0.15f, 1f))
+                    when (mk.type) {
+                        "cube" -> {
+                            val c = cos(mk.yaw); val s = sin(mk.yaw)
+                            val pts = listOf(-1 to -1, 1 to -1, 1 to 1, -1 to 1).map { (a, b) ->
+                                val dx = a * mk.sx / 2; val dy = b * mk.sy / 2
+                                P(mk.x + c * dx - s * dy, mk.y + s * dx + c * dy)
+                            }
+                            val path = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
+                            drawPath(path, col.copy(alpha = col.alpha * 0.45f))
+                            drawPath(path, col, style = Stroke(1.5.dp.toPx()))
+                        }
+                        "cylinder", "sphere" -> drawCircle(col, max((mk.sx / 2 * scale).toFloat(), 2.5.dp.toPx()), P(mk.x, mk.y))
+                        "arrow" -> {
+                            val a = P(mk.x, mk.y)
+                            val b = P(mk.x + cos(mk.yaw) * mk.sx, mk.y + sin(mk.yaw) * mk.sx)
+                            drawLine(col, a, b, 2.5.dp.toPx(), cap = StrokeCap.Round)
+                            drawCircle(col, 3.dp.toPx(), b)
+                        }
+                        "text" -> if (scene.objects.isEmpty() || mk.ns != "labels") {   // 식탁 이름은 아래 번호 원과 겹치므로 scene 이 있으면 뺌
+                            val white = mk.r > 0.9f && mk.g > 0.9f && mk.b > 0.9f
+                            label(measurer, mk.text, P(mk.x, mk.y) + Offset(4.dp.toPx(), 2.dp.toPx()), if (white) cs.onSurface else col)
+                        }
+                    }
+                }
+
+                // 3-2) 이동 경로 (/plan)
+                if (plan.size >= 2) {
+                    val path = Path().apply {
+                        val f = P(plan[0].x, plan[0].y); moveTo(f.x, f.y)
+                        plan.drop(1).forEach { val q = P(it.x, it.y); lineTo(q.x, q.y) }
+                    }
+                    drawPath(path, PLAN, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+                }
 
                 // 4) 식기함·식탁
                 scene.objects.forEach { o ->
@@ -228,7 +269,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scan: List<Pair<Float, Float>>, sc
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Legend(Palette.Running, "LIMO"); Legend(Palette.Accent, "식기함"); Legend(Palette.Ok, "식탁")
-            Legend(GOAL, "목적지"); Legend(scanC, "라이다")
+            Legend(GOAL, "목적지"); Legend(PLAN, "경로"); Legend(scanC, "라이다")
         }
     }
 

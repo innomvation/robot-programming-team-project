@@ -95,7 +95,59 @@ data class Frame2(val dx: Double = 0.0, val dy: Double = 0.0, val dyaw: Double =
     }
 }
 
+/** RViz 표시용 도형 하나 (평면으로 본 것). type: cube·cylinder·sphere·arrow·text. 색은 0~1. */
+data class Mark(val ns: String, val type: String, val x: Double, val y: Double, val yaw: Double,
+                val sx: Double, val sy: Double, val r: Float, val g: Float, val b: Float, val a: Float, val text: String = "") {
+    fun moved(f: Frame2): Mark { val p = f.apply(Pose2(x, y, yaw)); return copy(x = p.x, y = p.y, yaw = p.yaw) }
+}
+
 object RosMsg {
+    private fun yawOf(q: JSONObject?): Double {
+        if (q == null) return 0.0
+        val (qx, qy, qz, qw) = listOf("x", "y", "z", "w").map { q.optDouble(it, 0.0) }
+        return atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+    }
+
+    /**
+     * visualization_msgs/MarkerArray → 평면 도형. 실행기는 매번 DELETEALL + 전체를 보내므로 받은 것으로 통째로 바꾼다.
+     * 지우기(DELETE·DELETEALL)와 모르는 모양은 뺀다.
+     */
+    fun markers(ma: JSONObject): List<Mark> {
+        val arr = ma.optJSONArray("markers") ?: return emptyList()
+        val types = mapOf(0 to "arrow", 1 to "cube", 2 to "sphere", 3 to "cylinder", 9 to "text")
+        val out = ArrayList<Mark>()
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            if (m.optInt("action", 0) != 0) continue
+            val type = types[m.optInt("type", -1)] ?: continue
+            val pose = m.optJSONObject("pose") ?: continue
+            val pos = pose.optJSONObject("position") ?: continue
+            val sc = m.optJSONObject("scale"); val c = m.optJSONObject("color")
+            out += Mark(m.optString("ns"), type, pos.optDouble("x"), pos.optDouble("y"), yawOf(pose.optJSONObject("orientation")),
+                sc?.optDouble("x", 0.05) ?: 0.05, sc?.optDouble("y", 0.05) ?: 0.05,
+                (c?.optDouble("r", 1.0) ?: 1.0).toFloat(), (c?.optDouble("g", 1.0) ?: 1.0).toFloat(),
+                (c?.optDouble("b", 1.0) ?: 1.0).toFloat(), (c?.optDouble("a", 1.0) ?: 1.0).toFloat(), m.optString("text"))
+        }
+        return out
+    }
+
+    /** nav_msgs/Path → 점들 (많으면 300 개 안으로 솎음) */
+    fun path(p: JSONObject): List<Pose2> {
+        val arr = p.optJSONArray("poses") ?: return emptyList()
+        val step = maxOf(1, arr.length() / 300)
+        val out = ArrayList<Pose2>()
+        var i = 0
+        while (i < arr.length()) {
+            arr.optJSONObject(i)?.optJSONObject("pose")?.let { ps ->
+                ps.optJSONObject("position")?.let { out += Pose2(it.optDouble("x"), it.optDouble("y"), yawOf(ps.optJSONObject("orientation"))) }
+            }
+            i += step
+        }
+        if (arr.length() > 0 && (arr.length() - 1) % step != 0)
+            arr.optJSONObject(arr.length() - 1)?.optJSONObject("pose")?.optJSONObject("position")?.let { out += Pose2(it.optDouble("x"), it.optDouble("y"), 0.0) }
+        return out
+    }
+
     /** nav_msgs/Odometry → 평면 자세 */
     fun pose(odom: JSONObject): Pose2? {
         val p = odom.optJSONObject("pose")?.optJSONObject("pose") ?: return null

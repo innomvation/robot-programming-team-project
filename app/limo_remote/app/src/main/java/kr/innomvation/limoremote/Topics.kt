@@ -13,9 +13,13 @@ object Topics {
     const val SCAN = "/scan"                    // sensor_msgs/LaserScan  라이다 (벽·장애물 점)
     const val ASSIGN = "/ts/demo/assign"        // std_msgs/String  JSON {"table1":"tA","table2":"tB"} 식탁 번호 지정 (앱 → 실행기)
     const val SCENE = "/ts/demo/scene"          // std_msgs/String  JSON 식기함·식탁 위치·갈 곳 (제안, 아래 Scene)
+    const val MARKERS = "/ts/demo/markers"      // visualization_msgs/MarkerArray  RViz 와 같은 표시용 도형 (odom 틀, 실행기 2 Hz)
+    const val PLAN = "/plan"                    // nav_msgs/Path  RViz 와 같은 이동 경로
 
     const val ODOM = "nav_msgs/Odometry"
     const val LASER = "sensor_msgs/LaserScan"
+    const val MARKER_ARRAY = "visualization_msgs/MarkerArray"
+    const val PATH = "nav_msgs/Path"
 
     const val STRING = "std_msgs/String"
     const val EMPTY = "std_msgs/Empty"

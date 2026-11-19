@@ -37,6 +37,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val _scene = MutableStateFlow(Scene())
     val scene: StateFlow<Scene> = _scene
 
+    private val _marks = MutableStateFlow<List<Mark>>(emptyList())   // RViz 표시용 도형 (odom 틀)
+    val marks: StateFlow<List<Mark>> = _marks
+    private val _plan = MutableStateFlow<List<Pose2>>(emptyList())    // RViz 이동 경로 /plan (odom 틀)
+    val plan: StateFlow<List<Pose2>> = _plan
+
     private val _notice = MutableStateFlow<String?>(null)   // 화면 아래 한 줄 알림 (보냄·실패)
     val notice: StateFlow<String?> = _notice
 
@@ -76,6 +81,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val o = _pose.value
             if (sc.robot != null && o != null) _frame.value = Frame2.between(o, sc.robot)
         }
+        // RViz 와 같은 그림: 표시용 도형(실행기 2 Hz)·이동 경로. 둘 다 0.5 초에 한 번만 받는다
+        bridge.subscribe(Topics.MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _marks.value = RosMsg.markers(m) }
+        bridge.subscribe(Topics.PLAN, Topics.PATH, throttleMs = 500) { m -> _plan.value = RosMsg.path(m) }
         if (host.isNotBlank()) bridge.connect(host, port)
     }
 

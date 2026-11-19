@@ -110,11 +110,14 @@ fun RemoteScreen(vm: RemoteViewModel) {
     LaunchedEffect(Unit) { while (true) { delay(1000); nowMs = System.currentTimeMillis() } }
     val connected = conn == RosBridge.Conn.CONNECTED
     val frame by vm.frame.collectAsState()
+    val marks by vm.marks.collectAsState()
+    val plan by vm.plan.collectAsState()
     val map: @Composable () -> Unit = {
         // 자세·지나온 길은 odom 기준 → 실행기 지도(home 기준)에 맞춰 바꿔 그림
         MapCard(pose?.let(frame::apply), trail.map(frame::apply), scan, scene, live = connected && nowMs - poseAt < 2000,
             assign = status?.tableAssign ?: "", canAssign = connected,
-            onAssign = vm::assignOne, onAssignAll = vm::assignAll, onAuto = vm::assignAuto)
+            onAssign = vm::assignOne, onAssignAll = vm::assignAll, onAuto = vm::assignAuto,
+            marks = marks.map { it.moved(frame) }, plan = plan.map(frame::apply))
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
