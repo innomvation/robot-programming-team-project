@@ -3,8 +3,11 @@
 진짜 서버가 생기면 그 부분만 끄면 된다 (MOCK_ONLY 로 고르기).
 
 띄우는 것 (이름은 config.yaml table_setting.names 기본값과 같다):
-  액션  /navigate_to_pose (nav2_msgs/NavigateToPose), /ts/align_to_station, /ts/find_object, /ts/pick_object, /ts/place_object
-  서비스 /ts/fold_arm, /ts/carry_arm (std_srvs/Trigger), /ts/check_setting (ts_interfaces/CheckSetting)
+  액션  /navigate_to_pose (nav2_msgs/NavigateToPose, feedback 에 남은 거리), /ts/park_along_side (ts_interfaces/ParkAlongSide),
+        /ts/align_to_station, /ts/find_object, /ts/pick_object, /ts/place_object
+  서비스 /ts/fold_arm, /ts/carry_arm (std_srvs/Trigger), /ts/check_setting (ts_interfaces/CheckSetting),
+        /global_costmap/clear_entirely_global_costmap, /local_costmap/clear_entirely_local_costmap (nav2_msgs/ClearEntireCostmap)
+  토픽  /ts/gripper_holding (std_msgs/Bool, 가짜 그리퍼 쥠 판정, 10 Hz), /ts/mock_battery (std_msgs/Float32, MOCK_BATTERY 일 때)
 
 환경 변수 (시간 N 은 모두 "가짜 시간" 초. 실제로는 N × MOCK_TIME 초):
   MOCK_TIME=1.0           걸리는 시간 배율 (0.1 이면 10배 빠르게)
@@ -29,6 +32,12 @@
   MOCK_BAD_POSE="holder_a:1"  그 서는 자리에 처음 N 번 "보통으로" 도착했을 때 자세가 안 맞아 집기가 계속 빈손 실패한다.
                               경유점(approach_alt 또는 places.yaml 에 없는 점)을 들렀다가 다시 들어오면 맞는 자세가 된다.
                               같은 자리에 그대로 다시 오면(예전 방식의 다시 시도) 계속 안 맞는다.
+  -- PPA 시험용 (11/19) --
+  MOCK_NAV_STALL="holder_b:1" 그곳으로 가는 처음 N 번의 Nav2 가 제자리걸음 (남은 거리 feedback 이 줄지 않고 스스로 안 끝남)
+  MOCK_PARK_FAIL="holder_b:1" 그곳의 처음 N 번 주차가 실패 (옆면 못 찾음)
+  MOCK_DROP="cup:1"           그 물건을 쥐고 이동하는 처음 N 번, 이동 중간에 떨어뜨린다 (/ts/gripper_holding 이 false)
+  MOCK_BATTERY="12.0"         /ts/mock_battery 로 이 전압을 보낸다
+  MOCK_BATTERY_LOW_AT_NAV="3:9.0"  N 번째 Nav2 goal 이 시작되면 그때부터 전압을 9.0 으로
   -- 스피커 안내 시험용 (11/16) --
   MOCK_PERSON="5:2,9:2"       /ts/person_near (std_msgs/Bool) 에 이 서버가 켜진 뒤 5~7 초, 9~11 초(실제 초)에 true, 나머지는 false 를
                               0.2 초마다 보낸다. BT 의 person_near_topic 을 같은 이름으로 켜야 쓴다
@@ -63,9 +72,10 @@ from rclpy.node import Node
 
 import yaml
 from nav2_msgs.action import NavigateToPose
-from std_msgs.msg import Bool, String
+from nav2_msgs.srv import ClearEntireCostmap
+from std_msgs.msg import Bool, Float32, String
 from std_srvs.srv import Trigger
-from ts_interfaces.action import AlignToStation, FindObject, PickObject, PlaceObject
+from ts_interfaces.action import AlignToStation, FindObject, ParkAlongSide, PickObject, PlaceObject
 from ts_interfaces.srv import CheckSetting
 
 
@@ -94,6 +104,11 @@ for _k, _v in _pairs('MOCK_BAD_CANDIDATE', int).items():
 STOCK = _pairs('MOCK_STOCK', int)
 BLOCK = _pairs('MOCK_BLOCK', int)
 BAD_POSE = _pairs('MOCK_BAD_POSE', int)
+NAV_STALL = _pairs('MOCK_NAV_STALL', int)
+PARK_FAIL = _pairs('MOCK_PARK_FAIL', int)
+DROP = _pairs('MOCK_DROP', int)
+BATTERY = os.environ.get('MOCK_BATTERY')
+BATTERY_LOW = os.environ.get('MOCK_BATTERY_LOW_AT_NAV', '')
 PERSON = [(float(a), float(b)) for a, b in _pairs('MOCK_PERSON', str).items()]
 _PLACES_FILE = os.environ.get('TS_PLACES') or os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'config', 'places.yaml')
 with open(_PLACES_FILE) as _f:
@@ -123,7 +138,7 @@ def place_name(x, y):
     return 'other'
 rng = random.Random(int(os.environ.get('MOCK_SEED', '0')))
 lock = threading.Lock()
-DURATION = {'nav': 4.0, 'align': 1.5, 'find': 2.0, 'pick': 8.0, 'place': 6.0, 'fold': 2.0}
+DURATION = {'nav': 4.0, 'park': 2.0, 'align': 1.5, 'find': 2.0, 'pick': 8.0, 'place': 6.0, 'fold': 2.0}
 ARM_SLOW_S = 200.0
 _ids = itertools.count(1)
 
@@ -157,8 +172,15 @@ class Mock(Node):
         self.arm_busy = None      # 진행 중인 집기·놓기 (kind, task_id)
         self.task_results = {}    # task_id -> 끝난 결과 (같은 task_id 재요청에 그대로)
         self.task_running = set()
-        self.holding = False      # 가짜 팔이 지금 쥐고 있나 (취소 뒤 접기/carry 고르기)
-        specs = [('nav', NavigateToPose, '/navigate_to_pose'), ('align', AlignToStation, '/ts/align_to_station'),
+        self.holding = False      # 가짜 팔이 지금 쥐고 있나 (취소 뒤 접기/carry 고르기, /ts/gripper_holding)
+        self.held = ''            # 쥔 물건 이름 (MOCK_DROP)
+        self.nav_count = 0        # 시작한 Nav2 goal 수 (MOCK_BATTERY_LOW_AT_NAV)
+        self.park_left = dict(PARK_FAIL)
+        self.stall_left = dict(NAV_STALL)
+        self.drop_left = dict(DROP)
+        self.held_at_start = {}   # 놓기 goal 번호 -> 시작할 때 쥐고 있었나
+        specs = [('nav', NavigateToPose, '/navigate_to_pose'), ('park', ParkAlongSide, '/ts/park_along_side'),
+                 ('align', AlignToStation, '/ts/align_to_station'),
                  ('find', FindObject, '/ts/find_object'), ('pick', PickObject, '/ts/pick_object'),
                  ('place', PlaceObject, '/ts/place_object')]
         self.servers = []
@@ -174,9 +196,21 @@ class Mock(Node):
             self.create_service(Trigger, '/ts/carry_arm', lambda q, r: self.arm('carry', r), callback_group=self.cb)
         if not ONLY or 'check' in ONLY:
             self.create_service(CheckSetting, '/ts/check_setting', self.check, callback_group=self.cb)
+        if not ONLY or 'clear' in ONLY:
+            for n in ('/global_costmap/clear_entirely_global_costmap', '/local_costmap/clear_entirely_local_costmap'):
+                self.create_service(ClearEntireCostmap, n, lambda q, r, n=n: self.clear(n, r), callback_group=self.cb)
+        self.grip_pub = self.create_publisher(Bool, '/ts/gripper_holding', 10)
+        self.create_timer(0.1, lambda: self.grip_pub.publish(Bool(data=bool(self.holding))), callback_group=self.cb)
+        self.batt_low = None
+        if BATTERY:
+            n, v = (BATTERY_LOW.split(':') + ['9.0'])[:2] if BATTERY_LOW else (None, None)
+            self.batt_low = (int(n), float(v)) if n else None
+            self.batt_pub = self.create_publisher(Float32, '/ts/mock_battery', 10)
+            self.create_timer(0.1, self.battery_tick, callback_group=self.cb)
         knobs = {k: v for k, v in [('느린 응답', SLOW_ACCEPT), ('느린 취소', SLOW_CANCEL), ('취소 무시', IGNORE_CANCEL),
                                    ('안 끝남', HANG), ('팔', ARM), ('없음', EMPTY), ('채움', REFILL), ('나쁜 후보', BAD_CAND),
-                                   ('막힘', BLOCK), ('나쁜 자세', BAD_POSE)] if v}
+                                   ('막힘', BLOCK), ('나쁜 자세', BAD_POSE), ('제자리걸음', NAV_STALL), ('주차 실패', PARK_FAIL),
+                                   ('떨어뜨림', DROP), ('배터리', BATTERY)] if v}
         # 스피커 대신 /ts/say 를 받아 적는다 (시험이 문장과 횟수를 본다).
         # 한 번에 하나씩 처리하는 그룹에 둔다. 여러 스레드가 동시에 받으면 적는 순서가 바뀔 수 있다
         self.create_subscription(String, '/ts/say', lambda m: self.get_logger().info(f'SAY t={time.time():.3f} {m.data}'),
@@ -186,6 +220,16 @@ class Mock(Node):
             self.person_pub = self.create_publisher(Bool, '/ts/person_near', 10)
             self.create_timer(0.2, self.person_tick, callback_group=self.cb)
         self.get_logger().info(f'가짜 서버 준비 (시간 x{SCALE}, 실패 {FAIL or "없음"}, 빠짐 {LOSE or "없음"}, {knobs or ""})')
+
+    def battery_tick(self):
+        v = float(BATTERY)
+        if self.batt_low and self.nav_count >= self.batt_low[0]:
+            v = self.batt_low[1]
+        self.batt_pub.publish(Float32(data=v))
+
+    def clear(self, name, res):
+        self.get_logger().info(f'CLEAR {name}')
+        return res
 
     def person_tick(self):
         t = time.monotonic() - self.t_start
@@ -251,10 +295,29 @@ class Mock(Node):
         g = handle.request
         gid = next(_ids)
         what = {'nav': lambda: f'({g.pose.pose.position.x:.2f}, {g.pose.pose.position.y:.2f})',
-                'align': lambda: g.station, 'find': lambda: g.object, 'pick': lambda: g.object,
+                'park': lambda: g.station, 'align': lambda: g.station, 'find': lambda: g.object, 'pick': lambda: g.object,
                 'place': lambda: f'{g.object} → {g.seat}'}[kind]()
         hang = take_hang(kind)
+        if kind == 'place':
+            self.held_at_start[gid] = bool(self.holding)
+        stall = False
+        if kind == 'nav':
+            name = place_name(g.pose.pose.position.x, g.pose.pose.position.y)
+            with lock:
+                self.nav_count += 1
+                if self.stall_left.get(name, 0) > 0:
+                    self.stall_left[name] -= 1
+                    stall = hang = True
+            if stall:
+                self.get_logger().info(f'[nav] {name}: 제자리걸음 (가짜, 남은 거리가 안 줄고 안 끝남)')
         self.motion('시작', kind, gid, what + (' (스스로 안 끝남)' if hang else ''))
+        drop_at = None
+        if kind == 'nav' and self.holding:
+            with lock:
+                if self.drop_left.get(self.held, 0) > 0:
+                    self.drop_left[self.held] -= 1
+                    drop_at = time.monotonic() + 0.3 * DURATION['nav'] * SCALE
+        t_fb = 0.0
         t_start = time.monotonic()
         end = t_start + DURATION[kind] * SCALE
         cancel_t = None
@@ -263,6 +326,15 @@ class Mock(Node):
         sent = 0
         while True:
             now = time.monotonic()
+            if kind == 'nav' and cancel_t is None and now - t_fb >= 0.05:
+                t_fb = now
+                fb = NavigateToPose.Feedback()
+                fb.distance_remaining = 1.0 if stall else max(0.0, (end - now) / (DURATION['nav'] * SCALE))
+                handle.publish_feedback(fb)
+            if drop_at is not None and now >= drop_at:
+                drop_at = None
+                self.holding = False
+                self.get_logger().info(f'[nav] 운반 중 {self.held} 떨어뜨림 (가짜)')
             while sent < len(stages) and cancel_t is None and now >= t_start + stages[sent][0] * DURATION[kind] * SCALE:
                 if kind == 'place' and stages[sent][1] == 3:
                     self.holding = False
@@ -305,6 +377,18 @@ class Mock(Node):
                 self.motion('정지', kind, gid, '(abort)')
                 return res
             self.arrive(name)
+        elif kind == 'park':
+            with lock:
+                pf = self.park_left.get(g.station, 0) > 0
+                if pf:
+                    self.park_left[g.station] -= 1
+            bad = bad or pf
+            res.success = not bad
+            res.error_code = ParkAlongSide.Result.ERR_NO_EDGE if bad else ParkAlongSide.Result.ERR_NONE
+            res.gap_m, res.along_error_m, res.yaw_error_deg = (0.031, 0.01, 1.0) if not bad else (0.0, 0.0, 0.0)
+            res.message = '옆면 못 찾음 (가짜)' if bad else ''
+            if pf:
+                self.get_logger().info(f'[park] {g.station}: 주차 실패 (가짜, 남은 {self.park_left[g.station]}번)')
         elif kind == 'align':
             res.success, res.distance_error_m, res.angle_error_deg = not bad, 0.012, 1.5
         elif kind == 'find':
@@ -346,12 +430,17 @@ class Mock(Node):
                     self.stock[g.object] = self.stock_of(g.object) - 1
             res.holding_object = not bad
             self.holding = res.holding_object
+            self.held = g.object if res.holding_object else ''
             res.message = '' if res.success else (why or '그리퍼 끝까지 닫힘 (빈손)' if bad else '쥐었지만 이동 자세로 못 감')
             res.error_code = (PickObject.Result.ERR_NONE if res.success else
                               PickObject.Result.ERR_EMPTY_GRASP if bad else PickObject.Result.ERR_INTERNAL)
             res.held_object_id = g.object if res.holding_object else ''
             res.judged_by_gripper, res.gripper_position = True, 0.40 if res.holding_object else -0.14
             bad = bad or hold_fail
+        elif kind == 'place' and not self.held_at_start.get(gid, True):
+            # 쥔 것이 없는데 놓으라고 함 (떨어뜨린 뒤): 규칙대로 ERR_NOT_HOLDING
+            res.success, res.holding_object, res.error_code = False, False, PlaceObject.Result.ERR_NOT_HOLDING
+            res.message, bad = '시작할 때 쥐고 있지 않음', True
         elif kind == 'place':
             drop_fail = not bad and fails('place_drop')
             res.success = not bad and not drop_fail

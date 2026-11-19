@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """가짜 서버 + BT 를 띄워 시나리오별로 돌리고, 로그로 결과를 판정한다. test_safety.sh / test_replan.sh 가 부른다.
 
-사용: bt_test_cases.py safety|replan [시나리오 이름 ...]
+사용: bt_test_cases.py safety|replan|ppa [시나리오 이름 ...]
 로그: $TS_TEST_DIR/<묶음>/<시나리오>/{bt.log, mock.log, runs/runs.jsonl}  (기본 /tmp/ts_bt_tests)
 판정 근거는 네 가지다: BT 로그(say 줄), 가짜 서버의 MOTION 줄(동작 시작·취소요청·정지 시각), 가짜 서버가 받아 적은 /ts/say 문장(SAY 줄),
 결과 기록 runs.jsonl 마지막 줄.
@@ -448,13 +448,138 @@ def suite_replan(ck, only):
         ck.case('9b 회귀: 쥔 채 집기 실패 → 제자리 정지, 사람 호출', r, c, f'중단: {rec.get("abort")}')
 
 
+# ================================================================ PPA 재설계 (11/19) =================================================
+
+def branches(run):
+    """가지 로그 ("가지[이름] A 실패 → B")와 작업 결과 로그 — 어느 가지가 실행됐는지 보여 준다."""
+    return [t for t in run.lines(r'^(가지\[|작업 결과:)')]
+
+
+def suite_ppa(ck, only):
+    S = 'ppa'
+
+    def want(n):
+        return not only or n in only
+
+    def show(r):
+        for b in branches(r):
+            print(f'       · {b}')
+
+    if want('p1_nav_stall'):
+        # 식기함 가는 Nav2 가 제자리걸음 → nav_progress_s 뒤 취소 → "30 cm 물러나 costmap 비우고 Nav2" 가지
+        r = run_case(S, 'p1_nav_stall', {'TS_ITEMS': 'cup', 'MOCK_NAV_STALL': 'holder_b:1', 'TS_CFG': json.dumps({'nav_progress_s': 1.0})})
+        rec = r.record or {}
+        sc = stop_then_next(r, 'nav')
+        c = common(r) + [
+            (r.has(r'GoTo\[holder\] 실패: 제자리걸음'), 'Nav2 제자리걸음 실패 로그가 없음'),
+            (sc is not None and not sc[2], f'제자리걸음 취소~정지 사이에 다른 동작: {sc and sc[2]}'),
+            (r.has(r'가지\[식기함 출발점 확보\] GoTo\[holder\] 실패 → 30 cm 물러나 costmap 비우고 Nav2'), '다음 방법(물러나 costmap 비우고 Nav2) 가지 로그 없음'),
+            ('CLEAR /global_costmap' in r.mock_raw, 'costmap 비우기 서비스를 안 부름'),
+            (rec.get('done') == 2 and rec.get('complete'), f'2/2 아님: {r.done_line()}')] + voice(r, True)
+        ck.case('P1 Nav2 제자리걸음 시간 초과 → 다음 방법', r, c, r.done_line()[17:60])
+        show(r)
+
+    if want('p2_park_retry'):
+        r = run_case(S, 'p2_park_retry', {'TS_ITEMS': 'cup', 'MOCK_PARK_FAIL': 'holder_b:1'})
+        rec = r.record or {}
+        c = common(r) + [
+            (r.has(r'Park\[holder\] 실패: 주차 실패'), '주차 실패 로그 없음'),
+            (r.has(r'가지\[식기함 옆에 서기 방법\] 출발점 확보 → 옆면 따라 들어가기 실패 → 30 cm 물러났다가 다시 주차'),
+             '물러났다가 다시 주차 가지 로그 없음'),
+            (not rec.get('helps'), f'도움 요청이 생김: {rec.get("helps")}'),
+            (rec.get('done') == 2 and rec.get('complete'), f'2/2 아님: {r.done_line()}')]
+        ck.case('P2 주차 실패 → 30 cm 물러났다 다시 주차 → 성공', r, c, r.done_line()[17:60])
+        show(r)
+
+    if want('p3_park_help'):
+        r = run_case(S, 'p3_park_help', {'TS_ITEMS': 'cup', 'MOCK_PARK_FAIL': 'holder_b:99', 'TS_CFG': json.dumps({'recheck_rounds': 0})})
+        rec = r.record or {}
+        helps = [h for h in rec.get('helps', []) if '식기함 옆에 서지 못했습니다' in h]
+        c = common(r) + [
+            (r.has(r'가지\[식기함 옆에 서기 방법\] 30 cm 물러났다가 다시 주차 실패 → 도움 요청 후 멈춤'), '도움 요청 가지 로그 없음'),
+            (len(helps) == 2, f'자리마다 도움 요청 한 번씩(2번)이 아님: {rec.get("helps")}'),
+            (not r.starts('find') and not r.starts('pick'), '주차를 못 했는데 찾기·집기를 함'),
+            (len(r.starts('park')) == 4, f'주차 시도가 작업마다 2번(출발점 → 물러났다 다시)이 아님: {len(r.starts("park"))}'),
+            (len(rec.get('given_up', [])) == 2, f'포기 기록(given_up) 2개 아님: {rec.get("given_up")}'),
+            (r.has('이동: home'), '홈으로 안 감'),
+            ('1번 테이블에서 2개를 놓지 못했습니다.' in r.says, f'못 한 개수 안내 없음: {r.says}')] + voice(r, False)
+        ck.case('P3 주차 계속 실패 → 물러났다 다시 → 도움 요청 후 멈춤', r, c, f'도움 {len(helps)}회, 주차 {len(r.starts("park"))}번')
+        show(r)
+
+    if want('p4_drop'):
+        # 쥔 컵을 자리로 가다 떨어뜨림 → Holding 실패 → 하던 이동 취소 → 다시 집기 (다시 계획하지 않음)
+        r = run_case(S, 'p4_drop', {'TS_ITEMS': 'cup', 'MOCK_DROP': 'cup:1',
+                                    'TS_CFG': json.dumps({'holding_topic': '/ts/gripper_holding', 'drop_confirm_s': 0.1})})
+        rec = r.record or {}
+        t1 = task(rec, 'cup', 'table1_seat1')
+        navs = [x for x in r.intervals() if x[0] == 'nav']
+        c = common(r) + [
+            (r.has(r'떨어뜨림 \(그리퍼 판정\)'), '떨어뜨림 감지 로그 없음'),
+            (r.has(r'가지\[놓기 사전조건 \(매 tick\)\] 물건을 쥐고 있음 다시 필요 → 하던 자리 옆에 서기 멈춤'), '하던 이동을 멈추는 가지 로그 없음'),
+            (any(x[4] is not None for x in navs), '자리로 가던 Nav2 를 취소하지 않음'),
+            (len(r.starts('pick')) == 3, f'다시 집기를 안 함 (집기 {len(r.starts("pick"))}번, 3번이어야 함)'),
+            (rec.get('drops') == 1, f'떨어뜨림 횟수 {rec.get("drops")}'),
+            (t1 and t1['result'] == 'success' and t1['attempts'] == 2, f'1번 자리 컵: 2번째 집기로 성공해야 함: {t1}'),
+            (rec.get('done') == 2, f'2/2 아님: {r.done_line()}')]
+        ck.case('P4 운반 중 떨어뜨림 → 이동 취소 → 다시 집기', r, c, f'집기 {len(r.starts("pick"))}번, {t1 and t1["strategies"]}')
+        show(r)
+
+    if want('p5_battery'):
+        # 두 번째 작업에서 식기함으로 가는 중 배터리 부족 → 그 tick 에 Nav2 취소 → 팔 접기 → 홈
+        r = run_case(S, 'p5_battery', {'TS_ITEMS': 'cup', 'MOCK_BATTERY': '12.0', 'MOCK_BATTERY_LOW_AT_NAV': '3:9.0',
+                                       'TS_CFG': json.dumps({'battery_topic': '/ts/mock_battery'})})
+        rec = r.record or {}
+        navs = [x for x in r.intervals() if x[0] == 'nav']
+        sc = stop_then_next(r, 'nav')
+        c = common(r) + [
+            ('배터리 부족' in (rec.get('abort') or ''), f'중단 이유가 배터리 부족이 아님: {rec.get("abort")}'),
+            (len(navs) >= 3 and navs[2][4] is not None, f'세 번째 Nav2(식기함 가는 중)를 취소하지 않음: {navs[:4]}'),
+            (sc is not None and not sc[2], f'취소~정지 사이에 다른 동작: {sc and sc[2]}'),
+            (sc is not None and sc[3] is not None and sc[3][1] == 'fold', f'정지 뒤 첫 동작이 팔 접기가 아님: {sc and sc[3]}'),
+            (r.has('이동: home'), '홈으로 안 감'),
+            ([t['result'] for t in rec.get('tasks', [])] == ['success', 'abort'], f'작업 기록: {rec.get("tasks")}'),
+            (any('배터리' in h for h in rec.get('helps', [])), f'배터리 안내 없음: {rec.get("helps")}')] + voice(r, False)
+        ck.case('P5 배터리 부족 → 하던 이동 취소 → 중단하고 홈 복귀', r, c, f'중단: {rec.get("abort")}')
+        show(r)
+
+    if want('p6_blocked_defer'):
+        # 자리 막힘 → (든 접시는 다른 자리로) 그 자리 작업을 미룸 → 다른 자리 먼저 → 나중에 성공. 미룬 기록은 블랙보드(deferred)
+        r = run_case(S, 'p6_blocked_defer', {'TS_ITEMS': ALL4, 'MOCK_BLOCK': 'table1_seat1:2'})
+        rec = r.record or {}
+        seats = [t['seat'] for t in succ(rec)]
+        dfr = rec.get('deferred', [])
+        c = common(r) + [
+            (rec.get('done') == 8 and rec.get('complete'), f'8/8 아님: {r.done_line()}'),
+            (seats[:4] == ['table1_seat2'] * 4, f'막힌 자리를 미루고 다른 자리를 먼저 해야 함: {seats}'),
+            (dfr and all(d['seat'] == 'table1_seat1' for d in dfr), f'미룬 작업 기록(deferred)이 없거나 틀림: {dfr}'),
+            (r.has('작업 결과: plate@table1_seat1 → retarget'), '작업 결과 가지(retarget) 로그 없음'),
+            (r.has(r'가지\[자리 출발점 확보\] GoTo\[seat\] 실패 → 30 cm 물러나 costmap 비우고 Nav2'), '자리 출발점 다른 방법 가지 로그 없음'),
+            (SAY_DONE in r.says, '다 했는데 완료 안내가 없음')]
+        ck.case('P6 자리 막힘 → 미룸 → 나중에 성공 (deferred 기록)', r, c, f'성공 순서 {[x[-1] for x in seats]}, 미룸 {len(dfr)}개')
+        show(r)
+
+    if want('p7_budget_voice'):
+        r = run_case(S, 'p7_budget_voice', {'TS_ITEMS': ALL4, 'TS_CFG': json.dumps({'replan': {'time_budget_s': 14, 'home_reserve_s': 0}})})
+        rec = r.record or {}
+        dropped = rec.get('dropped', [])
+        n_left = 8 - (rec.get('done') or 0)
+        c = common(r) + [
+            (bool(dropped), '시간 때문에 뺀 작업이 없음'),
+            (any('시간이 모자라' in x for x in r.says), f'뺀 작업 음성 안내 없음: {r.says}'),
+            (f'1번 테이블에서 {n_left}개를 놓지 못했습니다.' in r.says, f'못 한 개수 안내 없음: {r.says}'),
+            (r.has('리플랜: .*우선순위 낮은 것부터 뺌'), '뺀 결정 로그 없음'),
+            (r.has('이동: home'), '홈으로 안 감')] + voice(r, False)
+        ck.case('P7 시간 부족 → 남은 것 포기 후 음성 안내', r, c, f'성공 {rec.get("done")}개, 뺀 것 {[d["item"][:2] + d["seat"][-1] for d in dropped]}')
+        show(r)
+
+
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ('safety', 'replan'):
+    if len(sys.argv) < 2 or sys.argv[1] not in ('safety', 'replan', 'ppa'):
         print(__doc__)
         return 2
     ck = Checker()
     only = set(sys.argv[2:])
-    {'safety': suite_safety, 'replan': suite_replan}[sys.argv[1]](ck, only)
+    {'safety': suite_safety, 'replan': suite_replan, 'ppa': suite_ppa}[sys.argv[1]](ck, only)
     return ck.report()
 
 
