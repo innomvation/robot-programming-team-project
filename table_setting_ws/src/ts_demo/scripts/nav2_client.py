@@ -349,6 +349,10 @@ class Nav2Link:
         wait = float(self.c['blocked_wait_s'])
         blocked_t, said, last_why, last_scene, last_log = None, False, None, 0.0, 0.0
         blk_hist = []
+        # 진행 없음 시간 제한 (11/19 19:47 실물: '빈 쪽으로 0.5 m' 목표에서 Nav2 가 v 0, w 0.01~0.02 로 2 분 제자리걸음):
+        # no_progress_s (30 s) 동안 목표까지 거리가 5 cm 넘게 줄지도, 방향이 10° 넘게 바뀌지도 않으면 그만두고 막힘으로 넘김
+        p_ = rn.pose()
+        prog = {'t': T.time(), 'd': math.hypot(g3[0] - p_[0], g3[1] - p_[1]), 'yaw': p_[2]}
         nst = {'loop': 0, 'cmd': 0, 'sent': 0, 'stop': 0}   # 고리 수, Nav2 명령 있던 수, 보낸 수, 실행기 정지 수 (끝날 때 로그)
         done = False
         try:
@@ -362,6 +366,13 @@ class Nav2Link:
                     break
                 if T.time() - t0 > timeout:
                     raise dr.Abort('막힘이 안 풀림: Nav2 이동이 %.0f s 안에 안 끝남' % timeout)
+                p_ = rn.pose()
+                d_ = math.hypot(g3[0] - p_[0], g3[1] - p_[1])
+                if d_ < prog['d'] - 0.05 or abs(dr.la.wrap(p_[2] - prog['yaw'])) > math.radians(10):
+                    prog = {'t': T.time(), 'd': d_, 'yaw': p_[2]}
+                elif T.time() - prog['t'] > float(self.n.get('no_progress_s', 30.0)):
+                    raise dr.Abort('막힘이 안 풀림: Nav2 가 %.0f s 동안 진행 없음 (목표까지 %.2f m, 제자리걸음)' % (
+                        T.time() - prog['t'], d_))
                 rn.motion_track()                       # 보이는 가구로 자세 고치기 -> anchor -> map->odom
                 v, w, tc = self.cmd
                 if T.time() - tc > 0.3:
