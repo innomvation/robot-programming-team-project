@@ -649,13 +649,15 @@ class Vision(Node):
         if not T.get('look'):
             return {'ok': False, 'why': '%s 에 보기 자세(look)가 없음 → 리드가 손으로 잡아 준 뒤 {"cmd":"taught_set","preset":"%s","key":"look"} 먼저' % (os.path.basename(tp), preset)}
         refs = {'xref': req.get('xref', 'xc'), 'yref': req.get('yref', 'yc')}
-        pj1, pdr = float(req.get('probe_j1', 0.06)), float(req.get('probe_dr', 0.015))
+        pj1, pdr = float(req.get('probe_j1', 0.06)), -abs(float(req.get('probe_dr', 0.015)))   # 앞뒤는 컵 반대쪽(뒤)으로만 옮긴다 (11/20)
         self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 10, '팔이 바쁨/잠김')
         fs = []
         for k, (dr, dj1) in enumerate(((0.0, 0.0), (0.0, pj1), (pdr, 0.0))):
             lq = vr.shift_pose(T['look'], dr, dj1)
-            tr = vr.taught_look('%s_%d' % (rid, k), T, self.look_q(T, 'look', lq), start_q=list(self.arm['q']) if k == 0 else None)
+            # 두 번째부터는 리드 방식으로 옮긴다: joint1 이 바뀌면 운반 모양으로 올라가 돌고 내려온다 (11/20: 낮은 곳에서 돌아 컵·수저통을 쳤다)
+            tr = (vr.taught_look('%s_%d' % (rid, k), T, self.look_q(T, 'look', lq), start_q=list(self.arm['q'])) if k == 0 else
+                  vr.taught_shift('%s_%d' % (rid, k), T, list(self.arm['q']), self.look_q(T, 'look', lq)))
             (self.traj_pub.publish(String(data=json.dumps(tr))) if k == 0 else self.send_chained(tr))
             self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 60, '보기 자세 도착', rid=tr['id'])
             self.arm_settle()
@@ -748,6 +750,8 @@ class Vision(Node):
             off = [o + (a - b) for o, a, b in zip(off, q_target, q)]
             cmd = [round(a + o, 4) for a, o in zip(q_target, off)]
             tr = vr._taught_req('%s_sag%d' % (rid, i), [{'q': cmd, 'tag': key + '_fix'}], T=T, hold_s=6.0)
+            # 명령값은 처질 것을 미리 더한 값이라 팔은 그만큼 못 미친 채 선다 (그게 목표) → 허용 오차 대신 '멈췄으면 도착' 으로 (11/20 실물: 0.064 > 0.06 로 실패)
+            tr['arrive'] = 'settled'
             self.send_chained(tr)
             self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], cmd)) < 0.2, 20, '처짐 보정', rid=tr['id'])
             self.arm_settle()
@@ -781,7 +785,7 @@ class Vision(Node):
                 lq = vr.shift_pose(T['look'], D[0], D[1])
             except ValueError as e:
                 return None, checks, '보기 자세를 %s 만큼 옮길 수 없음: %s' % (D, e)
-            tr = vr._taught_req('%s_v%d_%d' % (rid, k, v), [{'q': lq, 'tag': 'look_fix'}], T=T, hold_s=6.0)
+            tr = vr.taught_shift('%s_v%d_%d' % (rid, k, v), T, list(self.arm['q']), self.look_q(T, 'look', lq))   # 옆으로 옮길 땐 올라가 돌고 내려옴
             self.send_chained(tr)
             self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 30, '옮긴 보기 자세 도착', rid=tr['id'])
             D2, _, why = self.taught_see(T, obj, D)

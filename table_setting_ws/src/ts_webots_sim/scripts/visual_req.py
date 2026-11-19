@@ -390,6 +390,19 @@ def taught_look(rid, T, look_q, start_q=None, speed=0.4):
     return _taught_req(rid, wps, speed=speed, T=T, hold_s=6.0)
 
 
+def taught_shift(rid, T, q_from, q_to, speed=0.4):
+    """낮은 자세(보기 자세 근처)에서 다른 낮은 자세로 옮길 때, 리드가 보여 준 방식으로 간다 (11/20 실물: 컵 높이에서 joint1 을 돌렸더니
+    손목 카메라 머리가 옆 컵과 수저통을 쓸어 넘어뜨림). joint1 이 거의 같으면 그대로 옮기고, 다르면 운반 모양으로 올라가 → 그 높이에서 돌고 → 내려온다."""
+    carry = T['carry']
+    if abs(float(q_to[0]) - float(q_from[0])) < 0.005:
+        wps = [{'q': list(q_to), 'tag': 'shift'}]
+    else:
+        wps = [{'q': list(q_from)}, {'q': [q_from[0]] + list(carry[1:4]) + [q_from[4]], 'tag': 'up', 'blend': BLEND},
+               {'q': [q_to[0]] + list(carry[1:4]) + [q_to[4]], 'tag': 'turn_up', 'blend': BLEND},
+               {'q': list(q_to), 'tag': 'down_to'}]
+    return _taught_req(rid, wps, speed=speed, T=T, hold_s=6.0)
+
+
 def taught_retreat(rid, T, grasp_q, dj1=0.0, speed=0.4):
     """못 잡았을 때 두 단계로 물러난다 (임시책 A3 근본 해결, 11/19): ① 팔은 그대로 둔 채 그리퍼만 열어 컵·판과의 접촉을 푼다
     ② 그다음 pre 로 올라가 6 s 기다림 (그 안에 다시 잡기를 이어 보냄, 안 오면 데몬이 스스로 접는다).
