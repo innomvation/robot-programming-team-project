@@ -853,6 +853,28 @@ class Vision(Node):
         H = None if A is None else np.vstack([A, [0.0, 0.0, 1.0]])
         return (H if H is not None and n >= min_inliers else None), n
 
+    _HE = None
+
+    @classmethod
+    def hand_eye(cls):
+        """손-눈 보정 (visual_teach/hand_eye.json: 카메라 → link5). 없으면 None."""
+        if cls._HE is None:
+            try:
+                h = json.load(open(os.path.join(TEACH_DIR, 'hand_eye.json')))
+                cls._HE = (np.array(h['R_cam2link5'], np.float64), np.array(h['t_cam2link5'], np.float64).reshape(3))
+            except (OSError, ValueError, KeyError):
+                cls._HE = False
+        return cls._HE or None
+
+    def cam_project(self, he, q, pw):
+        """바닥 기준 점 pw (LIMO 좌표 m) 가 관절값 q 일 때 손목 카메라 화면 (왜곡 뺀 px) 어디에 보이나."""
+        import arm_geom
+        R5, p5 = arm_geom.frames(list(q))['j5']; R5 = np.array(R5); p5 = np.array(p5)
+        Rc, tc = he; Rw = R5 @ Rc; tw = R5 @ tc + p5
+        pc = Rw.T @ (np.array(pw, np.float64) - tw)
+        K = self._CAL[0]
+        return (K[0, 0] * pc[0] / pc[2] + K[0, 2], K[1, 1] * pc[1] / pc[2] + K[1, 2])
+
     def overview_locate(self, ov, ref_px, obj, rid, k, key=None):
         """전체 보기 자세에서 사진 한 장 → (컵이 기준에서 옮겨진 바닥 평면 m [dx, dy], 기록). 못 찾으면 (None, 기록)."""
         self.arm_settle()
@@ -865,7 +887,25 @@ class Vision(Node):
         if f is None:
             return None, {'why': '전체 보기에서 %s 를 못 찾음 (상자 %s)' % (obj, boxes[:3])}
         bx = f['box']; u, v = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
-        # 보는 자세가 처짐으로 매번 조금 달라 장면 전체가 밀려 보인다 (11/20: 37 px) → 기준 사진과 장면 맞추기(ORB)로 빼고 비교
+        he = self.hand_eye()
+        if he is not None and self._CAL and ov.get('map_u') and ov.get('q_actual') and key:
+            # 카메라가 처진 만큼만 뺀다 (11/20): 기준 사진을 찍을 때와 지금의 실제 관절값으로 카메라 위치 차이를 계산하고 (손-눈 보정),
+            # 그 차이로 생기는 화면 밀림만 컵 위치에서 뺀다. 식기함·LIMO 가 실제로 옮겨진 것은 그대로 남는다
+            # (예전 장면 맞추기는 식기함이 옮겨진 것까지 지워 버렸다). 절대 위치가 아니라 작은 차이만 쓰므로 팔 모델 오차(약 2 cm)가 거의 지워진다
+            m = ov['map_u']; a_ = complex(*m['a']); b_ = complex(*m['b']); rp = m[key]
+            q_now = list(self.arm['q'])
+            pu = self.und([[u, v]])[0]
+            z = float(ov.get('cup_z', {}).get(key, 0.075))
+            w = a_ * complex(pu[0], -pu[1]) + b_
+            for _ in range(2):
+                s0 = self.cam_project(he, ov['q_actual'], [w.real, w.imag, z]); s1 = self.cam_project(he, q_now, [w.real, w.imag, z])
+                pc = complex(pu[0] - (s1[0] - s0[0]), -(pu[1] - (s1[1] - s0[1])))
+                w = a_ * pc + b_
+            dw = a_ * (pc - complex(rp[0], -rp[1]))
+            info = {'px_raw': [round(u, 1), round(v, 1)], 'cam_shift_px': [round(s1[0] - s0[0], 1), round(s1[1] - s0[1], 1)], 'q_now': [round(x, 4) for x in q_now],
+                    'moved_cm': [round(dw.real * 100, 1), round(dw.imag * 100, 1)], 'how': 'hand_eye'}
+            return [dw.real, dw.imag], info
+        # 손-눈 보정이 없으면 예전 방식: 기준 사진과 장면 맞추기(ORB)로 처짐을 뺀다 (식기함이 옮겨지면 틀림)
         H, nin = self.scene_shift(os.path.join(TEACH_DIR, ov.get('photo', 'overview_ref.jpg')), img)
         info = {'px_raw': [round(u, 1), round(v, 1)], 'scene_inliers': nin}
         if H is None:
