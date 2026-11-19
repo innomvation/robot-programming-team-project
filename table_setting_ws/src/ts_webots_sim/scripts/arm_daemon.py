@@ -849,6 +849,12 @@ class ArmDaemon:
         # 매끄러운 궤적 (지금 자세에서 정지 → 정지). 한계를 넘으면 시간을 늘린다
         try:
             times, _, _, sm = arm_traj.smooth_for(q, qs, ts, self.tc)
+            # 데몬이 스스로 만든 접기 길도 정상 길과 같은 검사 (한계·바닥·몸통). 걸리면 움직이지 않고 그 자리에서 알린다 (11/20 검토: 예외 길은 검사 없이 갔다)
+            bad = arm_traj.smooth_path_bad(sm, dict(self.tc, traj_body_margin=0.0), '접기')   # 몸통 여유는 사람이 보여 준 자세와 같게 0 (상자가 실제보다 큼)
+            if bad:
+                info.update(done=False, why='접기 길이 검사에 걸려 움직이지 않음: %s' % bad)
+                self.log('  ' + info['why'])
+                return info
         except arm_traj.TrajRefused as e:
             self.log('  접기 매끄러운 궤적 실패 (%s) → 위치만 보냄' % e)
             sm, times, acc = None, [], 0.0

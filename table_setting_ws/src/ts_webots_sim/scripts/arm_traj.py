@@ -560,14 +560,26 @@ def hold_judge(g, obj, c, override=None):
     return g >= float(th), '그리퍼 %.3f %s 기준 %.2f (%s)' % (g, '>=' if g >= float(th) else '<', float(th), obj)
 
 
-def fold_points(q_from, fold_q, max_step=1.0, turn_eps=0.1):
+def fold_points(q_from, fold_q, max_step=1.0, turn_eps=0.1, safe_z=0.32):
     """접은 자세로 돌아가는 점들 (11/20 실물 사고: 낮은 보기 자세에서 접은 자세로 한 번에 가며 joint1 이 팔을 들기 전에 돌아,
     손목 카메라 머리가 컵 높이에서 옆으로 쓸며 컵·수저통을 넘어뜨림). joint1 이 turn_eps 넘게 바뀌면 리드 방식으로:
     ① 지금 joint1·joint5 그대로 접은 모양으로 올리기 → ② 그 높이에서 돌기(접은 자세). 각 이동은 관절 max_step rad 이하로 나눈다."""
     fq = [float(v) for v in fold_q]
     q = [float(v) for v in q_from]
     via = [q[0]] + fq[1:4] + [q[4]]
-    targets = ([via] if abs(q[0] - fq[0]) > turn_eps and max(abs(a - b) for a, b in zip(q, via)) > 1e-3 else []) + [fq]
+    turn = abs(q[0] - fq[0]) > turn_eps
+    lift = []
+    if turn:
+        # ⓪ 손끝이 safe_z (바닥에서 m, 식기함 판 0.16 + 컵 0.09 + 여유) 보다 낮으면 먼저 그 자리에서 수직으로 들어 올린다 (숙임·손목 굴림 그대로).
+        #    11/20 리드: "충분히 들지 않고 바로 돌려" 카메라 머리가 옆 컵·수저통을 쓸었다
+        om = _omx()
+        x, y, z = om.fk(q)
+        if z + 0.145 < safe_z:
+            try:
+                lift = [list(om.ik_q5(x, y, safe_z - 0.145, q[4], q[1] + q[2] + q[3]))]
+            except ValueError:
+                lift = []
+    targets = lift + ([via] if turn and max(abs(a - b) for a, b in zip(q, via)) > 1e-3 else []) + [fq]
     out, prev = [], q
     for t in targets:
         n = int(max(abs(a - b) for a, b in zip(prev, t)) / max_step) + 1
