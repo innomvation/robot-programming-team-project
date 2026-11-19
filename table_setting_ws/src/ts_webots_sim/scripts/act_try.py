@@ -123,7 +123,7 @@ async def main(a):
                 cmd = ch[:30]
                 wps = []
                 for i in (9, 19, 29):
-                    wps.append({'q': [round(v, 4) for v in clamp(cmd[i])], 't': 0.333})
+                    wps.append({'q': [round(v, 4) for v in clamp(cmd[i])]})   # 시간은 데몬이 속도·가속 한계에 맞춰 정함 (11/20: 0.333 고정이면 들어 올릴 때 joint2 1.44 > 1.2 로 거부)
                 g_end = float(cmd[29][5])
                 print('%d: 지금 %s g %.2f → 1 s 뒤 %s g %.2f%s' % (k, np.round(s['q'], 2).tolist(), s['g'], np.round(cmd[29][:5], 2).tolist(), g_end,
                                                               '  (12번 자름 %.2f)' % cmd[29][1] if cmd[29][1] < J2_MIN else ''), flush=True)
