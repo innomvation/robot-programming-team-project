@@ -1491,6 +1491,7 @@ class Runner:
             pts = np.vstack([pts, np.stack([ip[0] + ca * Pw[:, 0] - sa * Pw[:, 1], ip[1] + sa * Pw[:, 0] + ca * Pw[:, 1]], axis=1)])
         gmin = float((self.c.get('geom') or {}).get('side_min_gap_m', 0.012))
         half_min = 0.11 + gmin                          # 몸 반폭 + 최소 간격 (리드 11/19: 몸-가구 최소 1.2 cm)
+        pts_all = pts                                  # 몸 옆 검사는 거르기 전 점 전부로 (옆에 둔 가구 자체가 몸 옆 1.2 cm 안이면 멈춰야 함)
         srect = None
         if self.side_wall is not None:                 # 간격 3 cm 로 나란히 선 판 옆면은 통로(±0.13) 경계에 걸린다 -> 그 면 바깥 점은 뺌
             sw, dist = self.side_wall
@@ -1518,10 +1519,12 @@ class Runner:
                     reach = min(reach, max(0.0, self._move_left) + float(c.get('stop_margin_m', 0.06)))
                 m = (pts[:, 0] > c['body_front_m'] - 0.02) & (pts[:, 0] < c['body_front_m'] + reach)
                 m &= np.abs(pts[:, 1]) < c['corridor_half_m']
-                side = (pts[:, 0] > -float(c['body_front_m'])) & (pts[:, 0] <= c['body_front_m'] - 0.02) & (np.abs(pts[:, 1]) < half_min)
+                # 몸 옆 (뒤 끝 ~ 앞 끝) 몸 반폭 + 최소 간격 안: 판 옆을 나란히 갈 때(side_wall)·옆에 둔 가구 안쪽 점 빼기와 상관없이 본다
+                # (11/19 저녁 가짜 세상: 그 규칙들로 옆 판 점이 모두 빠져 판 옆에서 앞으로 빠지다 몸이 판에 닿음)
+                side = (pts_all[:, 0] > -float(c['body_front_m'])) & (pts_all[:, 0] <= c['body_front_m'] - 0.02) & (np.abs(pts_all[:, 1]) < half_min)
                 if side.sum() >= 2:
-                    self.remember_block(pts[side], p_now, now_t)
-                    p = pts[side][np.argmin(np.abs(pts[side][:, 1]))]
+                    self.remember_block(pts_all[side], p_now, now_t)
+                    p = pts_all[side][np.argmin(np.abs(pts_all[side][:, 1]))]
                     return '몸 옆 %.1f cm 에 점 %d 개 (최소 %.1f cm)' % (100 * (abs(p[1]) - 0.11), int(side.sum()), 100 * gmin)
             else:
                 # 후진: 뒤는 라이다 시야(±110°) 밖 -> 라이다·가구 모델·기억 점 + 지역 지도(예전에 본 칸)로 몸 뒤 사각형을 본다
@@ -1963,10 +1966,13 @@ class Runner:
             P = P[(P[:, 0] >= x0) & (P[:, 0] <= x1) & (P[:, 1] * sw > 0)]
             if not len(P):
                 continue
-            dmin = float(np.min(np.abs(P[:, 1])))
+            ph = math.atan2(b[1] - a[1], b[0] - a[0])
+            ph = la.wrap(ph) if abs(la.wrap(ph)) <= math.pi / 2 else la.wrap(ph + math.pi)   # 그 면 방향 (LIMO 앞 기준 ±90°)
+            if abs(ph) > math.radians(45):
+                continue                       # 옆면만 (LIMO 와 나란한 면). 끝면은 안 씀
+            # 그 면 직선이 LIMO 원점(x=0) 에서 지나는 좌우 거리 (끝 점이 아니라 직선 연장)
+            dmin = abs(float(a[1] - math.tan(ph) * a[0]))
             if best is None or dmin < best[0]:
-                ph = math.atan2(b[1] - a[1], b[0] - a[0])
-                ph = la.wrap(ph) if abs(la.wrap(ph)) <= math.pi / 2 else la.wrap(ph + math.pi)   # 그 면 방향 (LIMO 앞 기준 ±90°)
                 best = (dmin, ph)
         return best
 
@@ -2976,6 +2982,7 @@ class Runner:
         obs, yaws = [], []
         p0 = self.pose()
         T, pairs, why = None, [], '본 가구 없음'
+        one_look = len(maps) < 2      # 맵 가구가 하나뿐이면 두 개 맞출 수가 없다 -> 제자리 360° 둘러보기 안 함 (찾기에서 한 번만 돔, 11/19 19:27 69 s)
         cl = []
         try:
             for k in range(8):
@@ -2985,7 +2992,7 @@ class Runner:
                     time.sleep(0.15)
                 cl = cluster_obs(obs)
                 T, pairs, why = match_map(cl, maps, self.pose())
-                if T is not None or k == 7 or not self.live:
+                if T is not None or k == 7 or not self.live or one_look:
                     break
                 if self.blocked(0.0, 0.3) is not None:
                     self.log('  주변이 좁아 제자리 둘러보기는 안 함 (그 자리에서 본 것만)')
@@ -3425,6 +3432,8 @@ class Runner:
                 self.event('geo_search', obj=key, ok=True, moves=mv, s=round(time.time() - t0, 1))
                 return True
             turned = 0.0
+            if mv == 0 and self.looked is not None and len(self.looked[1]) >= 6 and np.linalg.norm(np.array(self.pose()[:2]) - self.looked[0]) < 0.15:
+                turned = 2 * math.pi          # 출발 자리 확인에서 이미 이 자리 360° 를 봄 -> 다시 돌지 않음
             while turned < 2 * math.pi - step * 0.5 and self.live:
                 if self.blocked(0.0, 0.3):
                     self.log('  주변 %.2f m 안에 점 -> 제자리 회전 훑기 안 함' % self.c['rotate_clear_m'])
@@ -3850,6 +3859,214 @@ class Runner:
         getattr(self.io, 'parked', lambda n: None)(name)
         res = {'stage': 'park_' + name, 'ok': True, 's': round(time.time() - t, 1), 'err': err, 'gap_cm': round(100 * gap, 1),
                'move_s': round(getattr(self, 'tm_move', 0.0), 1), 'park_s': round(time.time() - t - getattr(self, 'tm_move', 0.0), 1)}
+        self.results.append(res)
+        self.event('park', **res)
+        return True
+
+    def side_measure(self, name, sp, sw):
+        """옆면 재기 (라이다만, 카메라 안 씀): LIMO 틀에서 그 쪽(sw) 옆면 직선까지 거리 d (부호 있음, 왼쪽 +) 와 면 방향 phi,
+        판 앞 끝 x (라이다로 본 옆면 앞 끝, 못 보면 None). 1) 옆 70~110° 쪽 점의 곧은 직선 (상판 면), 2) 다리 3~4 개 직사각형
+        (+ 상판 크기), 3) 둘 다 없으면 등록 가구 직사각형. 반환 dict 또는 None."""
+        sr = self.io.scan_raw()
+        if sr is None:
+            return None
+        a, r = sr
+        ok = np.isfinite(r) & (r > 0.05) & (r < 1.2)
+        P = np.stack([self.c['lidar_x'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+        reg = self.reg.get(self.reg_key_of(name))
+        ms = self.model_side(sw, -0.4, 0.6) if self.side_wall is not None else None
+        out = None
+        Q = P[(P[:, 1] * sw > 0.05) & (P[:, 1] * sw < 0.45) & (P[:, 0] > -0.35) & (P[:, 0] < 0.75)]
+        e = fit_edge(Q, side=sw, d_range=(0.08, 0.40)) if len(Q) >= 6 else None
+        if e is not None and e['n'] >= 6 and abs(math.degrees(e['phi'])) < 25:
+            out = {'d': float(e['d']), 'phi': float(e['phi']), 'front': float(e['front'][0]), 'src': '라이다 옆면', 'n': int(e['n'])}
+        if out is None and reg is not None:
+            F = gd.extract(float(a[0]), float(a[1] - a[0]), r, self.c['lidar_x'], self.spec)
+            for h in gd.find_holders(F, self.spec, self.kind_of(name)):
+                if h['reject']:
+                    continue
+                ks = self.spec.get(self.kind_of(name)) or {}
+                dims = [float(x) for x in (reg.get('dims') or ks.get('size'))]
+                cs = [np.asarray(q, float) for q in rect_corners(h['center'], h['yaw'], dims)]
+                near = sorted(cs, key=lambda q: abs(q[1]))[:2]
+                if not all(q[1] * sw > 0 for q in near):
+                    continue
+                a_, b_ = near
+                phi = math.atan2(b_[1] - a_[1], b_[0] - a_[0])
+                phi = la.wrap(phi) if abs(la.wrap(phi)) <= math.pi / 2 else la.wrap(phi + math.pi)
+                d = float(a_[1] - math.tan(phi) * a_[0])
+                out = {'d': d, 'phi': phi, 'front': float(max(a_[0], b_[0])), 'src': '다리 직사각형', 'n': h['n_legs']}
+                break
+        if out is None and ms is not None:
+            out = {'d': sw * ms[0], 'phi': ms[1], 'front': None, 'src': '등록 가구', 'n': 0}
+        elif out is not None and ms is not None and abs(abs(out['d']) - ms[0]) > 0.05:
+            out['note'] = '등록과 %.1f cm 다름' % (100 * (abs(out['d']) - ms[0]))
+        return out
+
+    def park_side(self, name):
+        """옆면 따라가기 주차 (리드 11/19 저녁, 라이다만): A) 판 긴 옆면과 평행, 옆면에서 start_gap_m, 판 뒤 끝보다 조금 뒤인 출발점까지
+        길 고르기(Nav2/예전 길) + 그 자리 회전으로 줄 방향 B) 라이다로 옆면 거리·방향을 계속 재며 (side_measure) 간격 gap_m·평행을
+        유지하고 천천히 전진: 목표 방향 = 면 방향 + atan(k_y * 간격 오차) 쪽, w = k_head * (목표 - 방향) (follow_line 과 같은 식,
+        감쇠비 1.12) C) 라이다로 본 판 앞 끝이 정해진 앞뒤 자리 (자리에서 판 앞 끝 x) 에 오면 멈춤 (못 보면 등록 위치 + odom).
+        카메라는 안 씀. 안전: 막힘·몸 옆 1.2 cm·등록 가구 안 점 빼기 그대로, 옆 간격이 최소 아래면 멈추고 실패 (빠졌다가 다시).
+        성공 = 간격 0.5~8 cm, 앞뒤 ±5 cm, 방향 ±5°."""
+        b = base_name(name)
+        kind = self.kind_of(name)
+        g = (self.eg(b) or {})
+        t = time.time()
+        r = self.reg.get(self.reg_key_of(name))
+        if r is None:
+            return self._fail_park(name, '%s 가 등록 안 됨' % self.reg_key_of(name), t)
+        SF = self.c.get('side_follow') or {}
+        sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        gap = float(g.get('gap_m', 0.03))
+        want = 0.11 + gap
+        sp = self.station_pose(name)
+        loc = [compose(inv(sp), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
+        side_c = sorted(loc, key=lambda q: abs(q[1]))[:2]
+        x_near, x_far = min(q[0] for q in side_c), max(q[0] for q in side_c)
+        start_gap = float(SF.get('start_gap_m', 0.13))
+        x0 = x_near - float(self.c['body_front_m']) - float(SF.get('start_back_m', 0.08))
+        start = compose(sp, (x0, -sw * (start_gap - gap), 0.0))   # 자리 줄(간격 gap) 에서 판 반대쪽으로 (start_gap - gap)
+        self.log('== %s 옆면 따라가기 주차: 출발점 (판 옆면에서 %.0f cm, 판 뒤 끝보다 %.0f cm 뒤) -> 옆면 간격 %.0f cm 로 따라 들어감 (라이다만)' % (
+            name, 100 * start_gap, 100 * (x_near - x0 - float(self.c['body_front_m'])), 100 * gap))
+        self.cur_goal = (name, tuple(sp))
+        self.pub_scene()
+        try:
+            self.geo_drive(start, near_to=sp)
+        except NoPath as e:
+            return self._fail_park(name, str(e), t)
+        self.tm_move = time.time() - t
+        old = self.c['yaw_tol_deg']
+        self.c['yaw_tol_deg'] = 1.0
+        try:
+            self._guarded(self.rotate_to, sp[2], sp)
+        finally:
+            self.c['yaw_tol_deg'] = old
+        if not self.live:
+            self.results.append({'stage': 'park_' + name, 'ok': None, 'dry': True})
+            return True
+        k_y, k_h = float(SF.get('k_y', 5.0)), float(SF.get('k_head', 2.0))
+        steer = math.radians(float(SF.get('max_steer_deg', 12.0)))
+        gmin = float((self.c.get('geom') or {}).get('side_min_gap_m', 0.012))
+        v_cmd = float(SF.get('v', 0.06))
+        self.side_wall = (sw, want)
+        self.at_board = True
+        last_src, t_log = None, 0.0
+        stop_how = 'odom'
+        try:
+            t1 = time.time()
+            while True:
+                e_sp = compose(inv(sp), self.pose())           # 등록 자리 틀 (odom)
+                m = self.side_measure(name, sp, sw)
+                if m is None:
+                    raise Abort('스캔이 안 옴')
+                gap_now = sw * m['d'] - 0.11
+                gap_corner = gap_now - float(self.c['body_front_m']) * abs(math.tan(m['phi']))   # 비스듬하면 몸 앞·뒤 모서리가 더 가까움
+                if gap_corner < gmin:
+                    self.send(0.0, 0.0)
+                    raise SideTooClose('옆면 따라가는 중 몸 모서리 간격 %.1f cm (가운데 %.1f, %s) 로 최소 %.1f cm 아래' % (100 * gap_corner, 100 * gap_now, m['src'], 100 * gmin))
+                # 앞뒤: 라이다로 본 판 앞 끝 (옆면 직선 앞 끝·다리) 이 자리에서의 판 앞 끝 x_far 에 오면 멈춤. 못 보면 등록 + odom
+                left_odom = -e_sp[0]
+                left = left_odom
+                if m.get('front') is not None and m['src'] != '등록 가구' and m['front'] < 0.7:
+                    left_l = m['front'] - x_far
+                    if abs(left_l - left_odom) < float(SF.get('front_agree_m', 0.10)):
+                        left, stop_how = left_l, m['src']
+                self._move_left = left
+                if m['src'] != last_src or time.time() - t_log > 2.0:
+                    self.log('  옆면 (%s%s): 간격 %.1f cm, 면 각도 %+.1f°, 남은 앞뒤 %.2f m (%s)' % (
+                        m['src'], (', ' + m['note']) if m.get('note') else '', 100 * gap_now, math.degrees(m['phi']), left,
+                        '라이다 앞 끝' if stop_how != 'odom' else 'odom'))
+                    last_src, t_log = m['src'], time.time()
+                if left <= 0.003:
+                    self.send(0.0, 0.0)
+                    break
+                # 면 틀: 방향 오차 th = -phi (LIMO 가 면보다 돈 각), 간격 오차 (판 쪽 +) 를 0.2 m 앞에서 없애는 쪽으로
+                # 앞 la_m 에서의 간격으로 (lookahead): 판 쪽으로 비스듬할수록 앞 간격이 작아져 미리 펴짐 -> 판에 다가가며 넘치지 않음
+                # (가짜 세상 첫 시험: 지금 간격만 보면 10° 로 다가가다 몸 앞 모서리가 판에 붙음)
+                th = -m['phi']                                  # LIMO 가 면보다 돈 각 (왼쪽 +)
+                th_w = sw * th                                  # 판 쪽으로 돈 각 (+ = 판 쪽)
+                la_m = float(SF.get('lookahead_m', 0.25))
+                err = (gap_now - la_m * math.tan(th_w)) - gap
+                th_ref = max(-steer, min(steer, math.atan(k_y * err)))   # 판 쪽 + (멀면 판 쪽으로)
+                w = max(-0.3, min(0.3, k_h * la.wrap(sw * th_ref - th)))
+                v = max(0.02, min(v_cmd, 0.8 * left + 0.02))
+                self.send(v, w)
+                self.motion_track()
+                if time.time() - t1 > float(self.c['step_time_s']):
+                    raise Abort('옆면 따라가기 시간 초과')
+                time.sleep(0.05)
+        except SideTooClose as e_:
+            self.halt()
+            # 판 쪽으로 비스듬한 채 멈춤: 앞으로 빠지면 판에 닿는다 -> 지금 방향 그대로 곧게 뒤로 (판에서 멀어짐, 뒤 검사 있음)
+            self.side_wall = None
+            self.at_board = False
+            p_ = self.pose()
+            try:
+                self._guarded(self.straight_to, compose(p_, (-float(SF.get('retreat_m', 0.30)), 0.0, 0.0))[:2], p_[2], None, True)
+            except Abort as e2:
+                self.log('  물러나기 못 함: %s' % e2)
+            return self._fail_park(name, '%s (뒤로 물러나 다시)' % e_, t)
+        except Blocked as e_:
+            self.halt()
+            self.side_wall = None
+            # 막힘은 기다림 (사람) 뒤 다시: _guarded 와 같은 규칙으로 한 번 더
+            return self._fail_park(name, '옆면 따라가다 막힘: %s' % e_, t)
+        finally:
+            self._move_left = None
+            self.side_wall = None
+        # 멈춘 뒤 면과 비스듬하면 작게 돌려 나란히 (몇 ° 라 몸 모서리가 1~2 cm 움직임, 회전이 쓸고 지나갈 곳 검사로 막힘)
+        self.side_wall = (sw, want)
+        try:
+            m0 = self.side_measure(name, sp, sw)
+            if m0 is not None and abs(math.degrees(m0['phi'])) > float(SF.get('end_yaw_deg', 2.0)) and abs(math.degrees(m0['phi'])) < 15:
+                old = self.c['yaw_tol_deg']
+                self.c['yaw_tol_deg'] = 1.0
+                try:
+                    self._guarded(self.rotate_to, la.wrap(self.pose()[2] + m0['phi']), sp)
+                except Abort as e2:
+                    self.log('  나란히 돌기 못 함: %s' % e2)
+                finally:
+                    self.c['yaw_tol_deg'] = old
+        finally:
+            self.side_wall = None
+        # 확인 (라이다 옆면): 성공 = 간격 0.5~8 cm, 방향 ±5°, 앞뒤 ±5 cm
+        self.side_wall = (sw, want)
+        try:
+            ms_ = [self.side_measure(name, sp, sw) for _ in range(5)]
+        finally:
+            self.side_wall = None
+        ms_ = [x for x in ms_ if x is not None and x['src'] != '등록 가구'] or [x for x in ms_ if x is not None]
+        if not ms_:
+            return self._fail_park(name, '판 옆면이 안 보임', t)
+        gap_f = float(np.median([sw * x['d'] - 0.11 for x in ms_]))
+        phi_f = float(np.median([x['phi'] for x in ms_]))
+        e = compose(inv(sp), self.pose())
+        PK = self.c['park_ok']
+        gmin_, gmax_ = [float(x) for x in PK.get('gap_range_m', [0.005, 0.08])]
+        bad = []
+        if not (gmin_ <= gap_f <= gmax_):
+            bad.append('간격 %.1f cm' % (100 * gap_f))
+        if abs(math.degrees(phi_f)) > float(PK['yaw_deg']):
+            bad.append('면과 %.1f°' % math.degrees(phi_f))
+        self.log('  옆면 따라가기 끝: 간격 %.1f cm, 면 각도 %+.1f°, 앞뒤 (등록+odom) %+.1f cm, 멈춘 기준 %s (%s)' % (
+            100 * gap_f, math.degrees(phi_f), 100 * e[0], stop_how, ms_[0]['src']))
+        self.note_exit_geo(name)
+        if bad:
+            return self._fail_park(name, ', '.join(bad), t)
+        if stop_how != 'odom':
+            # 라이다로 본 판 앞 끝으로 멈췄으면 그 자리가 자리 (앞뒤), 좌우·방향은 옆면 -> LIMO 자세를 그 값으로
+            self.set_anchor_pose(compose(sp, (0.0, sw * (want - (gap_f + 0.11)), -phi_f)))
+        else:
+            self.set_anchor_pose(compose(sp, (e[0], sw * (want - (gap_f + 0.11)), -phi_f)))
+        self.unc_set(0.02, 0.5)
+        if kind == 'table' and self.reg.get(self.reg_key_of(name)):
+            self.reg[self.reg_key_of(name)]['used'] = True
+        getattr(self.io, 'parked', lambda n: None)(name)
+        res = {'stage': 'park_' + name, 'ok': True, 's': round(time.time() - t, 1), 'gap_cm': round(100 * gap_f, 1),
+               'yaw_deg': round(math.degrees(phi_f), 1), 'stop': stop_how, 'move_s': round(self.tm_move, 1),
+               'err': {'fwd_m': e[0], 'left_m': sw * (want - (gap_f + 0.11)), 'turn_deg': -math.degrees(phi_f)}}
         self.results.append(res)
         self.event('park', **res)
         return True
@@ -4497,6 +4714,8 @@ class Runner:
                     self.geo_ensure(self.kind_of(name), rk)       # 가까이서도 안 보인 맵 위치 -> 버리고 찾기
                 if self.reg.get(self.reg_key_of(name)) is None:
                     r = self._fail_park(name, '%s 가 등록 안 됨 (찾기 실패 또는 합쳐짐)' % self.reg_key_of(name), time.time())
+                elif (self.c.get('park_mode') or 'side_follow') == 'side_follow':
+                    r = self.park_side(name)
                 else:
                     r = self.park_geo(name)
             else:

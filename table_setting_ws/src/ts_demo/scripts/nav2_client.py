@@ -348,6 +348,7 @@ class Nav2Link:
         timeout = float(self.n.get('timeout_s', 180.0))
         wait = float(self.c['blocked_wait_s'])
         blocked_t, said, last_why, last_scene, last_log = None, False, None, 0.0, 0.0
+        blk_hist = []
         nst = {'loop': 0, 'cmd': 0, 'sent': 0, 'stop': 0}   # 고리 수, Nav2 명령 있던 수, 보낸 수, 실행기 정지 수 (끝날 때 로그)
         done = False
         try:
@@ -374,6 +375,12 @@ class Nav2Link:
                     if blocked_t is None:
                         blocked_t = T.time()
                         rn.log('막힘 (실행기 안전 정지, Nav2 명령 막음): %s' % b)
+                        # 같은 막힘이 되풀이 (Nav2 가 막힌 방향으로 계속 명령): 11/19 19:36 실물 '명령 호 v 0 w -0.03 ... (0.16, +0.11)'
+                        # 이 7 번 되풀이되고 Nav2 가 180 s 를 다 씀 -> 20 s 안에 4 번이면 Nav2 를 그만두고 실행기에 넘김 (막힘으로)
+                        blk_hist.append(T.time())
+                        blk_hist[:] = [x for x in blk_hist if T.time() - x < 20.0]
+                        if len(blk_hist) >= 4:
+                            raise dr.Abort('막힘이 되풀이됨 (20 s 에 %d 번, Nav2 중 실행기 안전 정지): %s' % (len(blk_hist), b))
                         if not said:
                             rn.say('blocked')
                             said = True
