@@ -1934,15 +1934,32 @@ class Runner:
                 break
         return None
 
+    def scan_stack(self, n=6):
+        """스캔 n 장 (0.1 s 간격): (각도, 거리 배열 n x 빔, 못 잰 빔은 inf). 없으면 None."""
+        A, R = None, []
+        for _ in range(n):
+            sr = self.io.scan_raw()
+            if sr is not None:
+                if A is None:
+                    A = sr[0]
+                if len(sr[1]) == len(A):
+                    R.append(gd.clean_ranges(sr[1]))
+            time.sleep(0.1)
+        return None if A is None or not R else (A, np.array(R))
+
     def check_carry_occlusion(self, base):
         """운반 자세에서 쥔 물체가 라이다 평면을 가리는지: 집기 전·후 같은 자리 스캔을 비교해 가까워진 빔 = 가림.
         깊이 카메라 시야(±depth_fov_deg) 안이면 그 각도를 빼고 깊이로 대신 보고, 진행 방향 쪽(±carry_block_deg)인데 깊이 밖이면 주행 안 함."""
-        now = self.io.scan_raw()
-        if base is None or now is None or len(base[1]) != len(now[1]):
+        now = self.scan_stack()
+        if base is None or now is None or base[1].shape[1] != now[1].shape[1]:
             self.log('!! 운반 자세 가림 검사: 스캔 비교 못 함 -> 주행 안 함')
             return False
         ang = base[0]
-        r0, r1 = gd.clean_ranges(base[1]), gd.clean_ranges(now[1])     # 실물 /scan 의 0(못 잼)을 '가까운 점'으로 보지 않게
+        # 여러 장: 집기 전은 빔마다 가장 가까운 값, 집기 후는 가운데값 (상자 상판 + 다리 가구는 라이다 평면이 상판 아래 끝 근처라 장마다
+        # 상판 면/다리 사이로 지나간 빔이 바뀐다 -> 한 장씩 비교하면 '가까워진 빔' 으로 잘못 봄: 11/19 회귀, 상자+다리 3/3 중단)
+        with np.errstate(all='ignore'):
+            r0 = np.min(base[1], axis=0)
+            r1 = np.median(now[1], axis=0)
         occ = np.isfinite(r1) & (r1 < float(self.c['carry_occ_m'])) & (~np.isfinite(r0) | (r0 - r1 > 0.1))
         # 쥔 물체는 여러 빔을 이어서 가린다: 4 빔 넘게 이어진 것만 (못 잰 빔이 깜빡이는 것은 버림)
         keep = np.zeros_like(occ)
@@ -4549,7 +4566,7 @@ class Runner:
             rec['holder_move_s'] = round(self.tm_move, 1)
         if 'pick' in steps:
             self.step('pick', it, '%s 집는 중' % KO.get(it, it))
-            base = self.io.scan_raw()
+            base = self.scan_stack()
             t1 = time.time()
             ok = False
             moves = 0
@@ -4560,7 +4577,7 @@ class Runner:
                 else:                                         # 예비: 예전 preset 방식
                     req = {'cmd': 'pick', 'object': ic['object'], 'preset': ic['preset'], 'tol_px': int(c['pick'].get('tol_px', 25)), 'mode': 'carry'}
                 self.last_arm = {}
-                base = self.io.scan_raw()          # 운반 자세 가림 비교 기준 = 이번 집기 바로 전 (다시 세우면 LIMO 가 옮겨져 있음)
+                base = self.scan_stack()           # 운반 자세 가림 비교 기준 = 이번 집기 바로 전 (다시 세우면 LIMO 가 옮겨져 있음)
                 if self.arm(req, 'pick_' + it):
                     ok = True
                     break
