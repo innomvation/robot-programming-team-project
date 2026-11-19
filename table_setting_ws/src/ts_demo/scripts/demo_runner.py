@@ -39,6 +39,7 @@ import lidar_align as la            # noqa: E402
 import align_station as als         # noqa: E402
 sys.path.insert(0, HERE)
 import geom_detect as gd            # noqa: E402  라이다 윤곽 크기로 식기함·식탁 판별 (가르치기 없이)
+import nav2_client                  # noqa: E402  nav.backend: nav2 면 geo_drive 를 Nav2 로 (nav2/ 설정, docs/setup/limo_demo_nav2.md)
 
 try:
     import yaml
@@ -1398,6 +1399,7 @@ class Runner:
         self.auto_ref = None                   # 자동 번호 기준 자세 (시작 자리, 또는 {"auto": true} 받은 순간)
         self.reg = {}                          # 크기로 찾아 등록한 물체 {'holder'|'table': 가운데·방향·크기 (자리 기록과 같은 틀)}
         self.spec = geo_spec(cfg)
+        self.nav2 = nav2_client.make(self)     # nav.backend: nav2 일 때만 (아니면 None = 예전 지역 지도 길 고르기)
 
     # ---- 기록
     def log(self, msg):
@@ -3393,6 +3395,8 @@ class Runner:
         """지역 지도(라이다로 본 의자·책상·사람 + 등록한 가구 모델) 위에서 길을 골라 경유점으로 이동.
         꺾는 점은 제자리 회전 반지름 넘게 비어 있는 곳만 고른다. 가다가 막히면 몇 초 기다렸다가(사람은 지나감) 지도로 다른 길.
         지금 자리가 돌 수 없는 곳이면 먼저 지금 방향으로 곧게 돌 수 있는 곳까지 간다."""
+        if self.nav2 is not None and self.live:
+            return self.nav2.drive(goal, near_to=near_to, final_yaw=final_yaw)   # nav.backend: nav2 (길·장애물 피하기는 Nav2)
         if not self.geo_on() or self.grid is None or not self.live:
             self.drive_to(goal, near_to=near_to, final_yaw=final_yaw)
             return

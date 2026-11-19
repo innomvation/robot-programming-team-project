@@ -52,6 +52,13 @@ speed:                         # 속도 계획 (리드 11/19): 등록 가구에�
   near_furniture_m: 1.0
 overlap: {enabled: true}       # 동작 겹치기 (팔 feature/arm-daemon d5b2d3f, arm_daemon.md 9-19): /ts/arm/vision_events 'clear' (팔이 가구에서 빠짐) 받는 즉시
                                #   다음 이동, 결과(쥠 판단·사진)는 다음 팔 요청 전에 받음. 집기는 'grasped' (held 가 false 아님) 도 있어야. 쥔 물체 라이다 가림 정지 규칙은 그대로
+nav:                           # 가는 길·장애물 피하기 (11/19 리드: 직접 짠 길 고르기 대신 Nav2). 목표 자세·주차는 그대로 실행기
+  backend: legacy              # legacy = 예전 지역 지도 길 고르기 (geo_drive) | nav2 = Nav2 NavigateToPose (nav2/nav2_demo.launch.py 를 먼저 띄움)
+  timeout_s: 180               # Nav2 이동 하나 제한 (넘으면 취소 -> 막힘)
+  server_wait_s: 30            # Nav2 가 아직 활성화 중이면 이 안에서 다시 (LIMO 는 Nav2 를 실행기보다 먼저 띄움)
+  depth_step: 8                # 깊이 영상 8 칸마다 점 하나 (640x480 -> 최대 4800 점, 5 Hz)
+  depth_max_m: 2.5
+  furniture_pad_m: 0.0         # 등록 가구 윤곽을 costmap 에 넣을 때 키울 양 (inflation 이 따로 키움)
 max_linear: 0.15
 max_angular: 0.4
 near_m: 0.5
