@@ -877,13 +877,16 @@ class Vision(Node):
                 'moved_cm': [round(dxy[0] * 100, 1), round(dxy[1] * 100, 1)]}
         if H is None:
             return dict(info, ok=False, why='기준 사진과 지금 사진을 맞추지 못함 (특징점 %s) → 보는 자세·조명 확인' % nin)
-        if dist > float(req.get('max_move', 0.06)):
-            return dict(info, ok=False, why='컵이 기준에서 %.1f cm 옮겨져 있음 (한도 %.0f cm) → LIMO 를 옮겨야 함' % (dist * 100, float(req.get('max_move', 0.06)) * 100))
+        if dist > float(req.get('max_move', 0.03)):
+            return dict(info, ok=False, why='컵이 기준에서 %.1f cm 옮겨져 있음 (한도 %.0f cm) → LIMO 를 옮겨야 함' % (dist * 100, float(req.get('max_move', 0.03)) * 100))
         try:
             gq = vr.shift_by_world(gref, dxy)
         except ValueError as e:
             return dict(info, ok=False, why='옮긴 쥐기 자세를 못 만듦: %s' % e)
-        gr = vr.overview_grasp('%s_grasp' % rid, ovq, gq, speed=float(req.get('speed', 0.5)), obj=obj)
+        try:
+            gr = vr.overview_grasp('%s_grasp' % rid, ovq, gq, speed=float(req.get('speed', 0.5)), obj=obj)
+        except ValueError as e:
+            return dict(info, ok=False, why='쥐기 길을 못 만듦: %s' % e)
         self.mark(gr, 'grasp', rid, T.get('grip_held_min', 0.30), carry=True)
         self.send_chained(gr)
         self.arm_wait(lambda s_: gr['id'] in self.results and not s_.get('busy'), 120, '잡기 끝', rid=gr['id'])

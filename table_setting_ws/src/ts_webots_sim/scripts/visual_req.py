@@ -418,7 +418,13 @@ def above_grasp(grasp_q, lift=0.14):
     """쥐기 자세에서 손끝만 lift m 수직으로 올린 자세 (숙임·손목 그대로). 11/20 실물: 첫 번째 컵 쥐기 자세에서 14 cm 올리기를 부딪힘 없이 함."""
     import omx_ik
     x, y, z = omx_ik.fk(list(grasp_q))
-    return [round(v, 4) for v in omx_ik.ik_q5(x, y, z + lift, grasp_q[4], grasp_q[1] + grasp_q[2] + grasp_q[3])]
+    err = None
+    for h in [lift] + [v for v in (0.12, 0.10, 0.08, 0.06) if v < lift]:     # 팔이 닿는 데까지 (11/20: 14 cm 는 도달 끝이라 3 mm 옮김에도 out of reach)
+        try:
+            return [round(v, 4) for v in omx_ik.ik_q5(x, y, z + h, grasp_q[4], grasp_q[1] + grasp_q[2] + grasp_q[3])]
+        except ValueError as e:
+            err = e
+    raise ValueError('쥐기 자세 위로 6 cm 도 못 올림: %s' % err)
 
 
 def overview_grasp(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup'):
