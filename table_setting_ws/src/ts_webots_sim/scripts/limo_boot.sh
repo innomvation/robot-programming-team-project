@@ -7,6 +7,9 @@
 #   바꾸려면 TS_DISCOVERY=SUBNET bash limo_boot.sh
 # 이미 켜져 있는 것은 건너뛴다 → 손으로 다시 돌려도 된다:  bash ~/ts_sim/scripts/limo_boot.sh
 # 팔 쪽만 (센서·앱 컨테이너 limo_jazzy.sh boot 는 건너뜀, 메인이 Nav2 등을 쓰는 중일 때):  bash ~/ts_sim/scripts/limo_boot.sh arm
+# 팔 쪽 다시 켜기 (설정 바꾼 뒤):  bash ~/ts_sim/scripts/limo_boot.sh restart-arm
+#   → arm_safe_stop.sh --kill (팔을 내려놓기 자세로 천천히 보낸 뒤 끔, 그냥 끄면 힘이 빠져 팔이 떨어짐) → 팔 쪽만 다시 켬.
+#   팔 드라이버를 끄는 길은 이것 하나로 한다 (11/19 메인 요청).
 # 등록 (LIMO 에서 한 번):  bash ~/ts_sim/scripts/limo_boot.sh install   → crontab 에 @reboot 한 줄 (지우기: uninstall)
 # 자동 실행을 잠깐 막기:  touch ~/ts_noauto   (다시 켜기: 그 파일을 지움)
 # 하지 않는 것: 본체 센서·주행·음성 (원래 켜던 방식대로), apt/dpkg, wego_ws 수정. 팔은 켜지기만 하고 움직이지 않는다 (드라이버가 지금 자세를 잡고 있을 뿐).
@@ -27,6 +30,11 @@ case "${1:-up}" in
     crontab -l 2>/dev/null | grep -v -F "$ME" | crontab - && echo "등록 지움"; exit 0 ;;
 esac
 
+if [ "${1:-up}" = restart-arm ]; then
+  say "===== 팔 쪽 다시 켜기: 먼저 안전하게 끔"
+  bash "$(dirname "$ME")/arm_safe_stop.sh" --kill || { say "안전하게 끄지 못함 → 다시 켜지 않음 (위 이유, 리드가 팔을 받친 뒤 arm_safe_stop.sh --kill --force)"; exit 1; }
+  set -- arm
+fi
 if [ -f "$HOME/ts_noauto" ]; then say "~/ts_noauto 가 있어 아무것도 켜지 않음"; exit 0; fi
 arm_up() {
 say "===== 팔 쪽 켜기 시작"
