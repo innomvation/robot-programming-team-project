@@ -832,11 +832,54 @@ class Vision(Node):
         n = int(mask.sum()) if mask is not None else 0
         return (H if H is not None and n >= min_inliers else None), n
 
+    def overview_locate(self, ov, ref_px, obj, rid, k):
+        """전체 보기 자세에서 사진 한 장 → (컵이 기준에서 옮겨진 바닥 평면 m [dx, dy], 기록). 못 찾으면 (None, 기록)."""
+        self.arm_settle()
+        with self.lock:
+            img = None if self.frame is None else self.frame.copy()
+        if img is None:
+            return None, {'why': '사진 없음'}
+        self.save('%s_%d_overview.jpg' % (rid, k), img)
+        f, boxes = self.feature(obj, img, 'yolo', near=tuple(ref_px))
+        if f is None:
+            return None, {'why': '전체 보기에서 %s 를 못 찾음 (상자 %s)' % (obj, boxes[:3])}
+        bx = f['box']; u, v = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
+        # 보는 자세가 처짐으로 매번 조금 달라 장면 전체가 밀려 보인다 (11/20: 37 px) → 기준 사진과 장면 맞추기(ORB)로 빼고 비교
+        H, nin = self.scene_shift(os.path.join(TEACH_DIR, ov.get('photo', 'overview_ref.jpg')), img)
+        info = {'px_raw': [round(u, 1), round(v, 1)], 'scene_inliers': nin}
+        if H is None:
+            return None, dict(info, why='기준 사진과 지금 사진을 맞추지 못함 (특징점 %s)' % nin)
+        pt = cv2.perspectiveTransform(np.array([[[u, v]]], np.float32), H)[0][0]
+        m = ov['map']; a = complex(*m['a'])
+        dw = a * (complex(float(pt[0]), -float(pt[1])) - complex(ref_px[0], -ref_px[1]))
+        info.update(px_in_ref=[round(float(pt[0]), 1), round(float(pt[1]), 1)], moved_cm=[round(dw.real * 100, 1), round(dw.imag * 100, 1)])
+        return [dw.real, dw.imag], info
+
+    def grasp_check(self, T, obj, rid, k, tol_mm=8.0, diam_m=0.07):
+        """쥐기 자세에서 (그리퍼 연 채) 손목 사진을 리드가 잡아 준 쥐기 기준 사진(grasp_ref)과 비교. 컵 상자 가운데 x·위 변 y 차이를
+        컵 폭(기준 상자 폭 = 컵 지름 약 diam_m)으로 mm 로 바꿔 tol_mm 안이면 통과. 반환 (통과?, 기록)."""
+        ref = (T.get('grasp_ref') or {}).get('box')
+        self.arm_settle()
+        with self.lock:
+            img = None if self.frame is None else self.frame.copy()
+        if img is None or not ref:
+            return False, {'why': '사진 없음' if img is None else 'grasp_ref 상자 없음'}
+        self.save('%s_%d_atgrasp.jpg' % (rid, k), img)
+        rc = ((ref[0] + ref[2]) / 2, ref[1])
+        f, boxes = self.feature(obj, img, 'yolo', near=rc)
+        if f is None:
+            return False, {'why': '쥐기 자세에서 %s 가 안 보임 (상자 %s)' % (obj, boxes[:2])}
+        bx = f['box']; mm_per_px = diam_m * 1000.0 / max(1.0, ref[2] - ref[0])
+        ex, ey = ((bx[0] + bx[2]) / 2 - rc[0]) * mm_per_px, (bx[1] - rc[1]) * mm_per_px
+        info = {'err_mm': [round(ex, 1), round(ey, 1)], 'box': bx, 'ref_box': ref}
+        return (abs(ex) <= tol_mm and abs(ey) <= tol_mm * 1.5), info
+
     def overview_pick(self, req):
-        """전체 보기로 잡기 (11/20 리드 방식): 리드가 잡아 준 식기함 전체가 보이는 높은 자세에서 사진 한 장 → 그 컵이 기준에서 몇 cm 옮겨졌는지
-        → 리드가 잡아 준 쥐기 자세를 그만큼 옮겨 → 그 위 14 cm 로 가서 수직으로 내려가 쥐고 → 수직으로 올라와 → 접기.
-        {"cmd": "overview_pick", "object": "cup", "preset": "cup_1"}   기준: visual_teach/overview_ref.json (map, cupN_px), <preset>_taught.json 의 grasp_ref
-        컵 근처에서는 사람이 보여 준 쥐기 자세와 그 위 수직 길만 쓴다 (낮은 곳에서 옆으로 움직이지 않음)."""
+        """전체 보기로 잡기 + 쥐기 직전 사진 확인 + 다시 잡기 (11/20 리드 방식).
+        ① 전체 보기 자세에서 사진 한 장 → 컵이 기준에서 옮겨진 만큼 리드의 쥐기 자세를 옮김 (3 cm 넘으면 잡지 않고 알림)
+        ② 컵 위 → 수직으로 쥐기 자세까지 내려가 그리퍼를 연 채 멈춤 → 손목 사진을 리드의 쥐기 기준 사진과 비교
+        ③ 맞으면 쥐고 → 판단 → 수직으로 들기 → 접기. 안 맞거나 빈손이면 그리퍼를 열고 수직으로 올라와 전체 보기로 가서 다시 (최대 tries 번)
+        {"cmd": "overview_pick", "object": "cup", "preset": "cup_1", "tries": 3}"""
         import visual_req as vr
         preset, rid, obj = req.get('preset', 'cup_1'), req.get('id') or 'ovp', req.get('object', 'cup')
         ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
@@ -844,54 +887,52 @@ class Vision(Node):
         gref = (T.get('grasp_ref') or {}).get('q')
         if not gref:
             return {'ok': False, 'why': '%s 에 grasp_ref (리드가 잡아 준 쥐기 자세) 가 없음' % preset}
-        m = ov['map']; a, b = complex(*m['a']), complex(*m['b'])
-        ref_px = m.get('%s_px' % preset.replace('_', '')) or m.get('cup1_px' if preset.endswith('1') else 'cup2_px')
-        self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')               # 모델을 먼저 올림 (팔을 세워 두고 기다리지 않게)
+        ref_px = ov['map'].get('%s_px' % preset.replace('_', ''))
+        sp, max_move, gmin = float(req.get('speed', 0.5)), float(req.get('max_move', 0.03)), float(T.get('grip_held_min', 0.30))
+        self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')               # 모델을 먼저 올림
         self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
-        go = vr.overview_go('%s_go' % rid, ov['q'], list(self.arm['q']), speed=float(req.get('speed', 0.5)))
+        go = vr.overview_go('%s_go' % rid, ov['q'], list(self.arm['q']), speed=sp)
         self.traj_pub.publish(String(data=json.dumps(go)))
         ovq = go['waypoints'][-1]['q']
         self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
-        self.arm_settle()
-        with self.lock:
-            img = None if self.frame is None else self.frame.copy()
-        if img is None:
-            return {'ok': False, 'why': '사진 없음'}
-        self.save('%s_overview.jpg' % rid, img)
-        f, boxes = self.feature(obj, img, 'yolo', near=tuple(ref_px))
-        if f is None:
-            return {'ok': False, 'why': '전체 보기에서 %s 를 못 찾음 (상자 %s)' % (obj, boxes[:3])}
-        bx = f['box']; u, v = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
-        # 보는 자세가 매번 조금씩 달라 (처짐) 장면 전체가 밀려 보인다 (11/20 실물: 컵은 그대로인데 접시·수저통까지 37 px 아래 → 컵이 3.3 cm 옮겨진 것으로 잘못 봄).
-        # 기준 사진과 지금 사진을 특징점(ORB)으로 맞춰 장면 전체의 밀림(호모그래피)을 구하고, 컵 위치를 기준 사진 좌표로 옮긴 뒤 비교한다.
-        # 컵은 화면에서 작아서 RANSAC 이 바깥값으로 빼고, 식기함 판·접시·수저통이 기준이 된다
-        H, nin = self.scene_shift(os.path.join(TEACH_DIR, ov.get('photo', 'overview_ref.jpg')), img)
-        if H is not None:
-            pt = cv2.perspectiveTransform(np.array([[[u, v]]], np.float32), H)[0][0]; u2, v2 = float(pt[0]), float(pt[1])
-        else:
-            u2, v2 = u, v
-        p_now = complex(u2, -v2); p_ref = complex(ref_px[0], -ref_px[1])
-        dw = a * (p_now - p_ref)
-        dxy = [dw.real, dw.imag]; dist = abs(dw)
-        info = {'px_raw': [round(u, 1), round(v, 1)], 'px_in_ref': [round(u2, 1), round(v2, 1)], 'px_ref': ref_px, 'scene_inliers': nin,
-                'moved_cm': [round(dxy[0] * 100, 1), round(dxy[1] * 100, 1)]}
-        if H is None:
-            return dict(info, ok=False, why='기준 사진과 지금 사진을 맞추지 못함 (특징점 %s) → 보는 자세·조명 확인' % nin)
-        if dist > float(req.get('max_move', 0.03)):
-            return dict(info, ok=False, why='컵이 기준에서 %.1f cm 옮겨져 있음 (한도 %.0f cm) → LIMO 를 옮겨야 함' % (dist * 100, float(req.get('max_move', 0.03)) * 100))
-        try:
-            gq = vr.shift_by_world(gref, dxy)
-        except ValueError as e:
-            return dict(info, ok=False, why='옮긴 쥐기 자세를 못 만듦: %s' % e)
-        try:
-            gr = vr.overview_grasp('%s_grasp' % rid, ovq, gq, speed=float(req.get('speed', 0.5)), obj=obj)
-        except ValueError as e:
-            return dict(info, ok=False, why='쥐기 길을 못 만듦: %s' % e)
-        self.mark(gr, 'grasp', rid, T.get('grip_held_min', 0.30), carry=True)
-        self.send_chained(gr)
-        self.arm_wait(lambda s_: gr['id'] in self.results and not s_.get('busy'), 120, '잡기 끝', rid=gr['id'])
-        r = self.results[gr['id']]
-        return dict(info, ok=bool(r.get('ok')), held=r.get('holding_object'), grip=r.get('grip_pos'), grasp_q=gq, why=r.get('why', ''))
+        tries = []; dxy_fix = [0.0, 0.0]
+        for k in range(int(req.get('tries', 3))):
+            dxy, info = self.overview_locate(ov, ref_px, obj, rid, k)
+            tries.append(info)
+            if dxy is None:
+                return {'ok': False, 'tries': tries, 'why': info.get('why')}
+            if abs(complex(*dxy)) > max_move:
+                return {'ok': False, 'tries': tries, 'why': '컵이 기준에서 %.1f cm 옮겨져 있음 (한도 %.0f cm) → 잡지 않음, LIMO 를 옮기거나 컵을 제자리에' % (abs(complex(*dxy)) * 100, max_move * 100)}
+            d = [dxy[0] + dxy_fix[0], dxy[1] + dxy_fix[1]]
+            try:
+                gq = vr.shift_by_world(gref, d)
+                dn = vr.overview_descend('%s_d%d' % (rid, k), ovq, gq, speed=sp, obj=obj)
+            except ValueError as e:
+                return {'ok': False, 'tries': tries, 'why': '쥐기 길을 못 만듦: %s' % e}
+            self.send_chained(dn)
+            gqr = dn['waypoints'][-1]['q']
+            self.arm_wait(lambda s_: s_.get('ros_run_id') == dn['id'] and max(abs(x - y) for x, y in zip(s_['q'], gqr)) < 0.12, 60, '쥐기 자세 도착', rid=dn['id'])
+            okc, cinfo = self.grasp_check(T, obj, rid, k, float(req.get('tol_mm', 8.0)))
+            info['check'] = cinfo
+            if okc:
+                cl = vr.overview_close('%s_c%d' % (rid, k), gq, speed=sp, obj=obj)
+                self.mark(cl, 'grasp', rid, gmin, carry=True)
+                self.send_chained(cl)
+                self.arm_wait(lambda s_: cl['id'] in self.results and not s_.get('busy'), 90, '쥐기·들기 끝', rid=cl['id'])
+                r = self.results[cl['id']]; held = r.get('holding_object')
+                info.update(held=held, grip=r.get('grip_pos'))
+                if held:
+                    return {'ok': True, 'held': True, 'n_tries': k + 1, 'tries': tries, 'grasp_q': gq}
+                # 빈손으로 접힘 → 다음 시도는 처음부터 (전체 보기로)
+                go = vr.overview_go('%s_go%d' % (rid, k + 1), ov['q'], list(self.arm['q']), speed=sp)
+                self.traj_pub.publish(String(data=json.dumps(go)))
+                self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
+                continue
+            # 쥐기 사진이 기준과 안 맞음 → 쥐지 않고 그리퍼를 연 채 수직으로 올라와 전체 보기에서 다시 찍는다 (어긋남은 기록만, 보정에 쓰는 것은 확인 필요)
+            bk = vr.overview_back('%s_b%d' % (rid, k), gq, ovq, speed=sp)
+            self.send_chained(bk)
+            self.arm_wait(lambda s_: s_.get('ros_run_id') == bk['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기로 돌아옴', rid=bk['id'])
+        return {'ok': False, 'held': False, 'tries': tries, 'why': '%d 번 다 못 잡음 (쥐기 사진 확인 또는 빈손)' % len(tries)}
 
     def taught_pick(self, req):
         """사람이 손으로 잡아 준 자세로 잡기 — LIMO 혼자 판단하고 다시 잡는다 (11/18 리드: "못 잡았으면 바로 리플랜").

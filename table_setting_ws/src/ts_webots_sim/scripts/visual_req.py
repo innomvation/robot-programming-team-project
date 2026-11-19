@@ -438,6 +438,33 @@ def overview_grasp(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj='c
             'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
 
 
+def overview_descend(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup'):
+    """전체 보기 자세 → 컵 위 → 수직으로 쥐기 자세까지 내려가 그리퍼를 연 채 멈춤 (그 자리에서 쥐기 기준 사진과 비교, 11/20 리드).
+    hold 창에 다음(쥐기 또는 물러나기)을 이어 보낸다."""
+    up = above_grasp(grasp_q, lift)
+    wps = subdivide([{'q': list(ov_q)}, {'q': up, 'tag': 'above', 'g': open_g, 'g_move': True}], 0.9)[1:]
+    wps += [{'q': [round(v, 4) for v in grasp_q], 'tag': 'grasp', 't': 3.0}]
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': 10.0, 'chain': True, 'object': obj, 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
+
+
+def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup'):
+    """그 자리에서 쥐기 → 판단 → 수직으로 들기 → 접기."""
+    up = above_grasp(grasp_q, lift)
+    wps = [{'g': -0.14, 'grip_t': 1.2, 'tag': 'grasp'}, {'q': up, 'tag': 'lift', 't': 3.0, 'check': True}]
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'fold', 'object': obj, 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 90}
+
+
+def overview_back(rid, grasp_q, ov_q, lift=0.14, open_g=0.70, speed=0.5):
+    """다시 잡기: 그리퍼를 열고 (접촉을 먼저 풂) → 수직으로 올라와 → 전체 보기 자세로 (그 자리에서 다시 찍는다)."""
+    up = above_grasp(grasp_q, lift)
+    wps = [{'g': open_g, 'grip_t': 0.8, 'tag': 'release'}, {'q': up, 'tag': 'up', 't': 3.0}]
+    wps += subdivide([{'q': up}, {'q': list(ov_q), 'tag': 'overview'}], 0.9)[1:]
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': 8.0, 'chain': True, 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 90}
+
+
 def shift_by_world(q, dxy):
     """자세 q 의 손끝을 바닥 평면에서 (dx, dy) m 옮긴 자세 — 팔 축 기준 (손끝 거리 변화, joint1 변화) 로 바꿔 shift_pose 로."""
     import math, omx_ik
