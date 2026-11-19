@@ -18,6 +18,8 @@ REP-105: map->odom 은 위치 추정 부품이 낸다 (AMCL 과 같은 자리). 
   /ts/localizer/map_to_odom PoseStamped (frame map, pose = odom 원점의 map 좌표), 2 Hz + 바뀌면 바로 (앱용 작은 토픽, /tf 대신)
   /ts/localizer/state       std_msgs/String JSON {x, y, yaw, source, seq, ...} 2 Hz + 바뀌면 바로 (실행기가 사람이 맞춘 값을 따라감)
   /ts/nav2/furniture_map    OccupancyGrid (map 틀, transient local) 등록 가구 윤곽 -> Nav2 costmap furniture_layer
+  /ts/localizer/furniture_markers  MarkerArray (map 틀) 1 Hz: 아는 가구(맵 + 실행기 등록) 상판·다리·이름. 실행기가 꺼져도 앱·RViz 에 보임.
+                            ns 는 loc_furniture·loc_legs·loc_labels (실행기 /ts/demo/markers 의 furniture·legs·labels 와 안 겹침)
 
 값이 튀지 않게: 내는 값(cur)은 목표값(target)으로 초당 max_rate_m·max_rate_deg 만큼만 다가간다. /initialpose 처럼 크게 바뀌면
 (jump_m·jump_deg 넘게) 바로 바꾼다. Nav2 BT 는 1 Hz 로 길을 다시 계산하므로 (navigate_demo.xml RateController) 1 s 안에 새 길.
@@ -70,6 +72,7 @@ def main():
     from nav_msgs.msg import Odometry, OccupancyGrid
     from sensor_msgs.msg import LaserScan
     from std_msgs.msg import String
+    from visualization_msgs.msg import Marker, MarkerArray
     from tf2_ros import TransformBroadcaster
     from rclpy.duration import Duration
 
@@ -113,6 +116,9 @@ def main():
             self.fmap_pub = self.create_publisher(OccupancyGrid, '/ts/nav2/furniture_map', latched)
             self.m2o_pub = self.create_publisher(PoseStamped, '/ts/localizer/map_to_odom', 10)
             self.state_pub = self.create_publisher(String, '/ts/localizer/state', 10)
+            self.mk_pub = self.create_publisher(MarkerArray, '/ts/localizer/furniture_markers', 10)
+            self._mk_n = 0
+            self.create_timer(1.0, self._pub_markers)
             self.create_subscription(Odometry, cfg['pose_topic'], self._on_odom, 20)
             self.create_subscription(LaserScan, '/scan', lambda m: setattr(self, 'scan', m), qos_profile_sensor_data)
             self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self._on_initialpose, 10)
@@ -181,7 +187,8 @@ def main():
             except ValueError:
                 return
             self.furn = [{'kind': f.get('kind'), 'center': [float(f['center'][0]), float(f['center'][1])], 'yaw': float(f['yaw']),
-                          'dims': [float(x) for x in f['dims']], 'verified': bool(f.get('verified')), 'key': f.get('key')}
+                          'dims': [float(x) for x in f['dims']], 'verified': bool(f.get('verified')), 'key': f.get('key'),
+                          'number': f.get('number')}
                          for f in d if f.get('kind') in ('holder', 'table')]
             self.furn_src = 'runner'
             self._pub_fmap()
@@ -213,7 +220,7 @@ def main():
             for f in m.get('furniture') or []:
                 w = compose(H, (float(f['x']), float(f['y']), float(f['yaw'])))
                 out.append({'kind': f['kind'], 'center': [w[0], w[1]], 'yaw': w[2], 'dims': [float(f['w']), float(f['h'])],
-                            'verified': False, 'key': f.get('id')})
+                            'verified': False, 'key': f.get('id'), 'number': f.get('number')})
             self.furn, self.furn_src = out, 'map ' + path
             self._pub_fmap()
 
@@ -332,6 +339,41 @@ def main():
                 self.get_logger().info('가구 %d 개로 위치 고침: %.3f m, %.1f°' % (len(pairs), dp, math.degrees(dw)))
                 self._track_t = time.time()
             self._set(compose(Ph, inv(o)), 'furniture')
+
+        # ---- 아는 가구 -> RViz·앱 마커 (실행기 marker_items 와 같은 모양, map 틀, 1 Hz)
+        def _pub_markers(self):
+            fz = float(cfg.get('floor_z', -0.105))
+            stamp = self.get_clock().now().to_msg()
+            arr = MarkerArray()
+            dl = Marker()
+            dl.action = Marker.DELETEALL                # 가구가 줄면 예전 것이 남지 않게
+            dl.header.frame_id = 'map'
+            arr.markers.append(dl)
+
+            def mk(ns, i, typ, x, y, z, yaw, sx, sy, sz, rgba, text=''):
+                m = Marker()
+                m.header.frame_id, m.header.stamp, m.ns, m.id, m.type, m.action = 'map', stamp, ns, i, typ, Marker.ADD
+                m.pose.position.x, m.pose.position.y, m.pose.position.z = float(x), float(y), float(z)
+                m.pose.orientation.z, m.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+                m.scale.x, m.scale.y, m.scale.z = float(sx), float(sy), float(sz)
+                m.color.r, m.color.g, m.color.b, m.color.a = [float(c) for c in rgba]
+                m.text = text
+                arr.markers.append(m)
+            for i, f in enumerate(self.furn):
+                ks = spec.get(f['kind']) or {}
+                zb, zt = [float(x) for x in (ks.get('board_z') or (0.09, 0.162))]
+                c, y = f['center'], f['yaw']
+                rgb = (0.55, 0.35, 0.2) if f['kind'] == 'holder' else (0.5, 0.5, 0.5)
+                mk('loc_furniture', i, Marker.CUBE, c[0], c[1], fz + (zb + zt) / 2, y, f['dims'][0], f['dims'][1], zt - zb,
+                   rgb + (0.9 if f.get('verified') else 0.5,))
+                legs = ks.get('legs')
+                if legs:
+                    for j, q in enumerate(dr.rect_corners(c, y, [float(legs[0]), float(legs[1])])):
+                        mk('loc_legs', i * 4 + j, Marker.CYLINDER, q[0], q[1], fz + zb / 2, 0.0, 0.058, 0.058, zb, (1.0, 1.0, 1.0, 0.9))
+                label = '식기함' if f['kind'] == 'holder' else '식탁%s' % (f.get('number') or '')
+                label += '' if f.get('verified') else (' (맵)' if self.furn_src.startswith('map') else ' (확인 전)')
+                mk('loc_labels', i, Marker.TEXT_VIEW_FACING, c[0], c[1], fz + zt + 0.12, 0.0, 0.0, 0.0, 0.08, (1.0, 1.0, 1.0, 1.0), label)
+            self.mk_pub.publish(arr)
 
         # ---- 가구 윤곽 -> OccupancyGrid (nav2_client.publish_furniture 에서 옮김)
         def _pub_fmap(self):

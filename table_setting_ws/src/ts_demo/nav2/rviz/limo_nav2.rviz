@@ -1,7 +1,7 @@
 # LIMO 표준 Nav2 RViz (데스크탑 직접 연결, 도메인 53 + ROS_STATIC_PEERS). nav2_bringup/rviz/nav2_default_view.rviz (Jazzy 1.3.13) 를 바탕으로:
 #  - Fixed Frame map, RobotModel /limo/robot_description (LIMO 쪽 robot_state_publisher 는 namespace limo)
 #  - 뺀 것: Map(/map 없음, 정적 지도 안 씀)·AMCL 입자(AMCL 안 씀)·Bumper·Realsense·Downsampled costmap·Voxel·MPPI Trajectories(시각화 끔)
-#  - 더한 것: 가구 마커 /ts/demo/markers, 팔 물건 /ts/arm/object_markers, 몸통 카메라(압축 영상만, 기본 꺼 둠), 2D Goal Pose 도구(/goal_pose)
+#  - 더한 것: 아는 가구 /ts/localizer/furniture_markers (늘), 실행기 마커 /ts/demo/markers, 팔 물건 /ts/arm/object_markers, 몸통 카메라(압축 영상만, 기본 꺼 둠), 2D Goal Pose 도구(/goal_pose)
 #    몸통 카메라는 필요할 때만 체크: Tailscale 이 직접 연결이 안 되고 DERP(tok) 중계라, 켜면 다른 토픽까지 1~1.5 s 밀린다 (11/19 실측)
 #  - 그대로: Navigation 2 패널(출발·일시정지·취소·waypoint), Nav2 Goal 도구, 2D Pose Estimate(/initialpose), costmap 두 장, /plan
 Panels:
@@ -293,6 +293,17 @@ Visualization Manager:
       Value: true
     Enabled: true
     Name: Controller
+  - Class: rviz_default_plugins/MarkerArray
+    Enabled: true
+    Name: Known furniture
+    Namespaces: {}
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Reliable
+      Value: /ts/localizer/furniture_markers
+    Value: true
   - Class: rviz_default_plugins/MarkerArray
     Enabled: true
     Name: Furniture

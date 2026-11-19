@@ -130,7 +130,8 @@ class LocLink:
         rn = self.rn
         reg = rn.reg if (rn.geo_on() and rn.reg) else {}
         fl = [{'key': k, 'kind': v.get('kind', 'table' if k.startswith('table') else k), 'center': [float(v['center'][0]), float(v['center'][1])],
-               'yaw': float(v['yaw']), 'dims': [float(x) for x in v['dims']], 'verified': bool(v.get('verified'))} for k, v in sorted(reg.items())]
+               'yaw': float(v['yaw']), 'dims': [float(x) for x in v['dims']], 'verified': bool(v.get('verified')),
+               'number': v.get('number')} for k, v in sorted(reg.items())]
         sig = self.J.dumps(fl, sort_keys=True)
         if sig == self._fsig:
             return
