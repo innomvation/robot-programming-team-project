@@ -470,9 +470,17 @@ def ray_scan(W, pose, origin=(0.103, 0.0), fov=FOV, inc=INC, rmax=8.0, noise=0.0
             t = -b - np.sqrt(np.where(hit, disc, 0))
             ok = hit & (t > 0)
             r[ok] = np.minimum(r[ok], t[ok])
+    nf = os.environ.get('FAKE_NEAR_FEATURE', '')     # '멀리서는 상판, 가까이서는 다른 특징' (11/19 19:13 실물: 늘 7.5~10 cm 차이)
+    nf_off = None
+    if nf and np.linalg.norm(O - np.asarray(W['holder'][0])) < 1.05:
+        dx_, dy_ = [float(v) for v in nf.split(',')]
+        hy_ = W['holder'][1]
+        nf_off = dx_ * np.array([math.cos(hy_), math.sin(hy_)]) + dy_ * np.array([-math.sin(hy_), math.cos(hy_)])
     for A, B, black, key in world_segments(W):
         if legs_mode.get(key):
             continue
+        if nf_off is not None and key == 'holder':
+            A, B = A + nf_off, B + nf_off     # 가까이서는 라이다가 상판 면 대신 (dx, dy) 만큼 다른 곳을 직선으로 봄
         e = B - A
         den = d[:, 0] * e[1] - d[:, 1] * e[0]
         w = A - O

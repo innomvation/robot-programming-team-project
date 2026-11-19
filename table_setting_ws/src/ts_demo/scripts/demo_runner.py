@@ -1937,6 +1937,28 @@ class Runner:
                 raise Abort('직진 시간 초과')
             time.sleep(0.05)
 
+    def model_side(self, sw, x0, x1):
+        """옆에 둔 등록 가구 직사각형(줄 맞추는 곳에서 상판 끝면으로 잰 기준) 의 LIMO 쪽 면: LIMO 틀 x0~x1 구간에서 그 쪽(sw) 으로
+        가장 가까운 거리 |y| 와 면 방향 (rad). 없으면 None."""
+        rr = self.side_rect()
+        if rr is None:
+            return None
+        (cx_, cy_), yw, dm = rr
+        cs = [np.asarray(q, float) for q in rect_corners((cx_, cy_), yw, dm)]
+        best = None
+        for k in range(4):
+            a, b = cs[k], cs[(k + 1) % 4]
+            P = np.array([a + (b - a) * t_ for t_ in np.linspace(0.0, 1.0, 31)])
+            P = P[(P[:, 0] >= x0) & (P[:, 0] <= x1) & (P[:, 1] * sw > 0)]
+            if not len(P):
+                continue
+            dmin = float(np.min(np.abs(P[:, 1])))
+            if best is None or dmin < best[0]:
+                ph = math.atan2(b[1] - a[1], b[0] - a[0])
+                ph = la.wrap(ph) if abs(la.wrap(ph)) <= math.pi / 2 else la.wrap(ph + math.pi)   # 그 면 방향 (LIMO 앞 기준 ±90°)
+                best = (dmin, ph)
+        return best
+
     def side_guard(self, p, yaw_hold, left):
         """판 옆을 나란히 곧게 갈 때 (side_wall): 라이다로 옆면을 재서 (1) 옆 간격이 목표보다 줄거나 면과 비스듬하면 진행 방향을
         면 쪽 반대로 고치고 (원래 방향에서 최대 6°), (2) 지금 옆 간격이 최소 간격(geom.side_min_gap_m) 아래이거나 몸 앞 모서리가
@@ -1965,6 +1987,14 @@ class Runner:
         gap_now = sw * e['d'] - 0.11
         gap_ahead = sw * (e['d'] + L * math.tan(e['phi'])) - 0.11
         gmin = float(G.get('side_min_gap_m', 0.012))
+        # 라이다 옆면이 등록 가구(멀리서 상판 끝면으로 잰 기준) 와 3 cm 넘게 다르면 가까이서 다른 특징(다리 등, 상판보다 안쪽) 을 본 것
+        # (11/19 19:13 실물) -> 간격은 둘 중 가까운 쪽 (상판이 몸 쪽으로 더 나와 있을 수 있음), 방향은 등록 가구로
+        ms = self.model_side(sw, -float(self.c['body_front_m']), L)
+        if ms is not None and abs((ms[0] - 0.11) - gap_now) > 0.03:
+            gm = ms[0] - 0.11
+            gap_now = min(gap_now, gm)
+            gap_ahead = min(gap_ahead, gm - L * abs(math.tan(ms[1])))
+            e = dict(e, phi=ms[1], d=sw * (gap_now + 0.11))
         # 지금 간격이 최소보다 작거나, 진행 방향을 고쳐도 몸 앞 모서리가 곧 닿을 때(앞 0.5 cm 안)만 멈춘다. 비스듬히 줄어드는 것은
         # 아래에서 진행 방향을 고친다 (앞만 보고 멈추면 판 옆에 비스듬히 선 채 빠지다가 오히려 판에 닿음: 가짜 세상 회귀)
         if gap_now < gmin or gap_ahead < 0.005:
@@ -3652,7 +3682,8 @@ class Runner:
             return sp_, compose(sp_, (-look_m, 0.0, 0.0))
         sp, pre = lane()
         self.at_board = False
-        self.cf_state.pop(b, None)                 # 주차마다 처음부터 (첫 보정은 크게 고쳐도 됨)
+        _pend = (self.cf_state.get(b) or {}).get('pend')
+        self.cf_state[b] = {'n': 0, 'pend': _pend}   # 주차마다 처음부터 (첫 보정은 크게 고쳐도 됨). 지난 시도의 '다른 값' 은 남겨 다음과 비교
         if b in self.bad_seats:
             self.say('check')
             return self._fail_park(name, '들어갈 줄이 다른 가구에 막힘 (가구 사이가 좁은 배치) -> 가구를 0.8 m 넘게 띄워 주세요', t)
@@ -3766,6 +3797,20 @@ class Runner:
         if L is None:
             return self._fail_park(name, '판 옆 곧은 면이 안 보임', t)
         gap = abs(L['d']) - 0.11
+        use_lidar = True
+        sw_ = (-1.0 if g.get('side', 'right') == 'right' else 1.0, 0.11 + float(g.get('gap_m', 0.03)))
+        keep_sw, self.side_wall = self.side_wall, sw_
+        try:
+            ms = self.model_side(sw_[0], -0.161, 0.161)
+        finally:
+            self.side_wall = keep_sw
+        if ms is not None and abs((ms[0] - 0.11) - gap) > 0.03:
+            # 옆에서 본 라이다 직선이 등록 상판과 3 cm 넘게 다름 = 다른 특징 (상판 아래 다리 줄 등). 간격 판정은 상판 기준(등록)과
+            # 라이다 중 가까운 쪽, LIMO 자세는 이 직선으로 안 고침 (19:13 실물·가짜 세상 '가까이서는 다리': 직선 기준으로 8 cm 더 붙어 닿음)
+            self.log('  옆면: 라이다 직선 간격 %.1f cm 가 등록 상판 기준 %.1f cm 와 다름 -> 다른 특징으로 보고 상판 기준 사용' % (100 * gap, 100 * (ms[0] - 0.11)))
+            gap = min(gap, ms[0] - 0.11)
+            L = dict(L, phi=ms[1], d=L['s'] * (gap + 0.11))
+            use_lidar = False
         err = {'fwd_m': e[0], 'left_m': L['s'] * (L['want'] - abs(L['d'])), 'turn_deg': -math.degrees(L['phi'])}
         self.note_exit_geo(name)
         bad = []
@@ -3781,8 +3826,9 @@ class Runner:
             self.st_learn[b] = (o[0], o[1] + s_ * (gap - float(g.get('gap_m', 0.03))))
             self.log('  다음 주차는 자리를 좌우 %+.1f cm 옮김 (옆면으로 잰 간격)' % (100 * self.st_learn[b][1]))
             return self._fail_park(name, ', '.join(bad), t)
-        # 면은 사실 -> 자리 기준 좌우·방향을 면 값으로 (앞뒤는 odom 그대로)
-        self.set_anchor_pose(compose(sp, (e[0], err['left_m'], -L['phi'])))
+        # 면은 사실 -> 자리 기준 좌우·방향을 면 값으로 (앞뒤는 odom 그대로). 다른 특징이면 안 고침
+        if use_lidar:
+            self.set_anchor_pose(compose(sp, (e[0], err['left_m'], -L['phi'])))
         self.unc_set(0.02, 0.5)                     # 판 옆면으로 좌우·방향 확인 (앞뒤는 odom 이지만 짧음)
         if kind == 'table' and self.reg.get(self.reg_key_of(name)):
             self.reg[self.reg_key_of(name)]['used'] = True       # 이 식탁 번호는 이제 안 바꿈
@@ -4126,20 +4172,52 @@ class Runner:
                 src = '라이다 %.0f%% + %s (%.1f cm 차)' % (100 * w, ref['how'], 100 * dl)
         meas = meas or [None] * 2
         d = m - exp
-        # 앞 회차보다 3 cm 넘게 뛰는 값은 버림 (리드 11/19 오후, 실물 15:37: 줄 맞추기 좌우 2.3 cm 까지 맞춘 뒤 판 앞 0.55 m 에서
-        # 모서리 보정이 +5.6 ~ +7.2 cm 로 뜀 -> 줄 오차 -8.2 ~ -8.9 cm 로 두 번 물러남). 이번 주차에서 한 번 맞춘 뒤에는 고칠 양이
-        # 작아야 한다 (가구는 안 움직이고 자세는 이미 맞춤). 단 뛴 값이 두 번 이어서 서로 2 cm 안이면 진짜로 보고 받는다.
+        # 거리마다 다른 특징 (리드 11/19 19:13 실물): 줄 맞추는 곳(약 1.15 m)에서는 상판 끝면을, 판 앞 0.90·0.55 m 에서는 다른 것(다리·
+        # 상판 아래 끝 등)을 보아 늘 7.5~10 cm 일정하게 달랐다. 그래서 '같은 특징 기준' 으로 맞춘다: 거리 띠·측정 방법마다
+        # 줄 맞추는 곳 기준과의 일정한 차이(특징 차이) 를 자동으로 재서 기억하고 (furniture_geom.yaml 의 종류별 feat_off),
+        # 그 띠의 측정에서 빼고 쓴다. 장마다 다른 값(진짜 튐)만 버린다.
+        e_s = compose(inv(sp0), self.pose())
+        band = 'b%02d' % int(round(max(0.0, -e_s[0]) * 10))
+        cat = 'cam' if (src.startswith('카메라') or '라이다 버림' in src) else ('lidar' if src.startswith('라이다') and '%' not in src else 'mix')
+        fkey = '%s_%s' % (band, cat)
+        offs = ((self.learned.get(kind) or {}).get('feat_off') or {}) if hasattr(self, 'learned') else {}
+        off = np.asarray(offs.get(fkey, [0.0, 0.0]), float)
+        d_raw = d.copy()
+        if np.any(off):
+            d = d - off
+            m = m - off
+            src += ', 특징 차이 %s %+.1f/%+.1f cm 뺌' % (fkey, 100 * off[0], 100 * off[1])
+        # 앞 회차보다 3 cm 넘게 뛰는 값: 바로 버리지 않고 '다음 측정과 같은지' 로 가른다 (11/19 오후 15:37 실물에서 넣은 규칙을 고침)
         st_ = self.cf_state.setdefault(b, {'n': 0, 'pend': None})
         jump = float(np.linalg.norm(d))
         if st_['n'] > 0 and jump > 0.03:
             pd = st_['pend']
-            if pd is None or float(np.linalg.norm(d - pd)) > 0.02:
-                st_['pend'] = d.copy()
-                self._cf_jump = (b, jump)
-                self.log('  모서리 보정 %s: 고칠 양 %.1f cm 가 앞 회차보다 3 cm 넘게 뜀 (%s) -> 버림' % (b, 100 * jump, src))
-                self.event('corner_fix_jump', name=b, dx=float(d[0]), dy=float(d[1]))
+            if pd is not None and float(np.linalg.norm(d - pd[0])) <= 0.03 and d[1] * s < -0.015:
+                # 일정한 차이인데 판이 몸 쪽으로 더 가깝다고 나옴 -> 다른 특징일 수도 있지만 안전 쪽으로 그 값을 기준으로 받는다
+                # (가짜 세상 회귀: 실제 등록 오차 5.4 cm 를 '특징 차이' 로 두고 들어가다 몸이 판에 닿음)
+                self.log('  모서리 보정 %s: 두 번 이어서 같은 차이 %.1f cm 이고 판이 몸 쪽으로 더 가까움 -> 안전하게 그 값을 기준으로' % (b, 100 * jump))
+            elif pd is not None and float(np.linalg.norm(d - pd[0])) <= 0.03:
+                # 두 번 이어서 (거리 띠가 달라도) 3 cm 안으로 같은 차이 = 일정한 차이 -> 튐이 아니라 '기준 고침': 이 띠·방법의
+                # 특징 차이로 기억하고 (다음부터 뺌), 이번 등록·자세는 그대로 둔다 (줄 맞추는 곳 기준 = 상판 끝면을 계속 씀)
+                offs = dict(offs)
+                offs[fkey] = [round(float(x), 4) for x in (off + d)]
+                offs[pd[1]] = [round(float(x), 4) for x in pd[2]]
+                ent = self.learned.setdefault(kind, {})
+                ent['feat_off'] = offs
+                if self.live:
+                    save_yaml(self.learned_path(), self.learned)
+                self.log('  모서리 보정 %s: 줄 맞추는 곳 기준과 일정하게 %.1f cm 다름 (두 번 이어서 3 cm 안: %s) -> 튐이 아니라 '
+                         '다른 특징 -> 특징 차이로 기억하고 기준은 그대로' % (b, 100 * jump, ', '.join('%s %+.1f/%+.1f' % (k_, 100 * v[0], 100 * v[1]) for k_, v in offs.items())))
+                self.event('feature_offset', name=b, offs=offs)
+                st_['pend'] = None
+                st_['n'] += 1
                 return None
-            self.log('  모서리 보정 %s: 뛴 값이 두 번 이어서 같음 (%.1f cm) -> 받음' % (b, 100 * jump))
+            st_['pend'] = (d.copy(), fkey, (off + d).copy())
+            self._cf_jump = (b, jump)
+            self.log('  모서리 보정 %s: 고칠 양 %.1f cm 가 앞 회차보다 3 cm 넘게 다름 (%s, %s) -> 이번 값은 안 씀 (다음 측정과 같으면 특징 차이)' % (
+                b, 100 * jump, src, fkey))
+            self.event('corner_fix_jump', name=b, dx=float(d[0]), dy=float(d[1]), key=fkey)
+            return None
         st_['n'] += 1
         st_['pend'] = None
         if cam is not None:
