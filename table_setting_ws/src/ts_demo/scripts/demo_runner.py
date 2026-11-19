@@ -346,7 +346,7 @@ def shift_entry(ent, dx):
     return out
 
 
-def depth_holes(z, K, cfg, near_pts=None, side_wall=None, reach=None):
+def depth_holes(z, K, cfg, near_pts=None, side_wall=None, reach=None, ignore_rect=None):
     """지평선 근처 가운데 칸의 빈칸(깊이 0) 가운데 '가까운 검은 물체' 로 설명해야 하는 비율과 설명.
     빈칸이 생기는 까닭은 둘: (1) 검은 면 (11/18: 판 앞면·윗면 유효 0 %), (2) 밝은 바닥을 비스듬히 볼 때 반사가 안 옴
     (11/19 실물 출발 자리: 0.8~2 m 콘크리트 바닥 줄 82 % 가 0, 라이다 앞은 비어 있었음).
@@ -376,8 +376,19 @@ def depth_holes(z, K, cfg, near_pts=None, side_wall=None, reach=None):
         Zn = max(0.2, near_x - float(c['cam_xyz'][0]))
         yy = float(c['cam_xyz'][1]) - (np.arange(c0, c0 + win.shape[1]) - cx) / fx * Zn
         use = ~(yy * sw > ylim)
-        if not use.any():
-            return 0.0, ''
+    if ignore_rect is not None:
+        # 옆 등록 가구 직사각형(+2 cm)에 검사 거리 안에서 닿는 열 = 그 가구 (검은 상판) 가 채움 -> 뺌 (그 너머는 그 가구에 가려 어차피 안 보임)
+        x0c, y0c = float(c['cam_xyz'][0]), float(c['cam_xyz'][1])
+        cols = np.arange(c0, c0 + win.shape[1])
+        tdir = -(cols - cx) / fx
+        for i_, t_ in enumerate(tdir):
+            if not use[i_]:
+                continue
+            xs = np.linspace(float(c['body_front_m']), near_x, 12)
+            if in_rect(np.stack([xs, y0c + t_ * (xs - x0c)], axis=1), *ignore_rect, pad=0.02).any():
+                use[i_] = False
+    if not use.any():
+        return 0.0, ''
     hole = hole[:, use]
     if near_pts is not None and len(near_pts):
         P = np.asarray(near_pts, float).reshape(-1, 2)
@@ -385,6 +396,8 @@ def depth_holes(z, K, cfg, near_pts=None, side_wall=None, reach=None):
         m = (P[:, 0] > c['body_front_m'] - 0.02) & (P[:, 0] < near_x) & (np.abs(P[:, 1]) < half)
         if ylim is not None:
             m &= ~(P[:, 1] * side_wall[0] > ylim)
+        if ignore_rect is not None:
+            m &= ~in_rect(P, *ignore_rect, pad=0.02)
         if m.sum() >= 2:
             return float(hole.mean()), '라이다·가구 점이 앞 %.2f m 에 있음' % (float(P[m][:, 0].min()) - c['body_front_m'])
     sub = z[r0:, c0:c1]
@@ -402,7 +415,7 @@ def depth_holes(z, K, cfg, near_pts=None, side_wall=None, reach=None):
     return float(unexpl.mean()), '아래 바닥으로 설명 안 되는 빈칸 (바닥 반사 %.0f%% 는 뺌)' % (100 * float((hole & far).mean()))
 
 
-def depth_obstacle(z, K, cfg, step=4, near_pts=None, side_wall=None, reach=None):
+def depth_obstacle(z, K, cfg, step=4, near_pts=None, side_wall=None, reach=None, ignore_rect=None):
     """본체 깊이로 진행 방향 장애물. 반환 이유 문자열 또는 None.
     (a) 통로(|y| < corridor) 안, 앞면에서 depth_obstacle_m 안, 바닥 위 2~40 cm 점이 많으면 막힘.
     (b) 검은 판은 깊이가 아예 안 나온다. 지평선 근처 가운데 칸의 빈칸 중 바닥 기하로 설명 안 되는 것이 depth_hole_frac 넘게
@@ -411,7 +424,7 @@ def depth_obstacle(z, K, cfg, step=4, near_pts=None, side_wall=None, reach=None)
     c = cfg
     # reach = 남은 직진 거리 + 정지 여유 (알면): 계획한 이동이 닿지 않는 곳은 안 본다 (라이다 검사와 같은 규칙, 11/19 재현 씨앗 88).
     # 판 앞 점으로 비스듬히 다가갈 때 그 너머 판 모서리를 '앞 물체' 로 보던 것 (가짜 세상 스커트 없는 식기함 6 번 중 2 번 중단)
-    frac, why = depth_holes(z, K, cfg, near_pts, side_wall, reach)
+    frac, why = depth_holes(z, K, cfg, near_pts, side_wall, reach, ignore_rect)
     if frac > c['depth_hole_frac']:
         return '깊이 카메라 앞 가운데가 %.0f%% 비어 있음 (검은 물체 또는 너무 가까움: %s)' % (100 * frac, why)
     zz = z[::step, ::step].astype(np.float64) / 1000.0
@@ -430,6 +443,9 @@ def depth_obstacle(z, K, cfg, step=4, near_pts=None, side_wall=None, reach=None)
         # 판 앞으로 가는데 상판 점 2097 개로 정지 -> 중단)
         sw, dist = side_wall
         m &= ~(yb * sw > max(0.115, dist - 0.025))
+    if ignore_rect is not None and m.any():
+        mi = np.where(m)[0]
+        m[mi[in_rect(np.stack([xb[mi], yb[mi]], axis=1), *ignore_rect, pad=0.02)]] = False
     if m.sum() >= int(c['depth_obstacle_px']):
         return '깊이: 앞 %.2f m 에 물체 (점 %d)' % (float(np.min(xb[m])) - c['body_front_m'], int(m.sum()))
     return None
@@ -500,6 +516,24 @@ def rect_corners(c, yaw, dims, inflate=0.0):
     hx, hy = dims[0] / 2 + inflate, dims[1] / 2 + inflate
     c = np.asarray(c, float)
     return [c + sx * hx * u + sy * hy * v for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+
+
+def in_rect(P, c, yaw, dims, pad=0.0):
+    """점들(N,2) 이 직사각형(가운데 c, 방향 yaw, 치수) + pad 안인가 (bool 배열)."""
+    P = np.asarray(P, float).reshape(-1, 2)
+    ca, sa = math.cos(yaw), math.sin(yaw)
+    d = P - np.asarray(c, float)
+    lx, ly = d[:, 0] * ca + d[:, 1] * sa, -d[:, 0] * sa + d[:, 1] * ca
+    return (np.abs(lx) <= dims[0] / 2 + pad) & (np.abs(ly) <= dims[1] / 2 + pad)
+
+
+def rect_dist(P, c, yaw, dims):
+    """점들에서 직사각형 윤곽(안이면 0) 까지 거리."""
+    P = np.asarray(P, float).reshape(-1, 2)
+    ca, sa = math.cos(yaw), math.sin(yaw)
+    d = P - np.asarray(c, float)
+    lx, ly = np.abs(d[:, 0] * ca + d[:, 1] * sa) - dims[0] / 2, np.abs(-d[:, 0] * sa + d[:, 1] * ca) - dims[1] / 2
+    return np.hypot(np.maximum(lx, 0), np.maximum(ly, 0))
 
 
 def seg_hits_rect(p, q, c, yaw, dims, inflate):
@@ -1318,6 +1352,7 @@ class Runner:
         self.exit_need = {}                    # 자리별: 판 옆에서 빠져 회전해도 되는 앞으로 갈 거리 (주차 때 잼)
         self.layout = []                       # 놓은 물건별 계산 기록
         self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
+        self._cf_jump = None
         self.cf_state = {}                     # 자리별 이번 주차의 모서리 보정 (받은 수, 뛴 값) - 앞 회차보다 3 cm 넘게 뛰면 버림
         self.pose_known = True                 # 11/19 15:15: 손으로 옮긴 출발 -> 맵과 두 가구 넘게 맞기 전에는 '위치 모름' (맵 좌표로 안 감)
         self.map_hold = None                   # 위치 모름일 때 맵 가구 (등록에서 빼 둠, 맞으면 번호·id 이어받음)
@@ -1413,16 +1448,23 @@ class Runner:
         mp = self.model_points()
         if len(mp):                                    # 가구 모델 점: 검은 스커트를 비스듬히 보면 라이다에 안 보여도 거기 있음
             pts = np.vstack([pts, mp])
+        srect = None
         if self.side_wall is not None:                 # 간격 3 cm 로 나란히 선 판 옆면은 통로(±0.13) 경계에 걸린다 -> 그 면 바깥 점은 뺌
             sw, dist = self.side_wall
             pts = pts[~(pts[:, 1] * sw > max(0.115, dist - 0.025))]   # 몸 반폭 0.11 바깥이면 곧게 갈 때 안 닿음
+            # 들어가기 (판 옆을 나란히 가는 구간): 옆에 둔 등록 가구 직사각형 안(+2 cm) 의 점은 그 가구 자체 (상판 모서리·다리·
+            # 끝점 섞인 빔) -> 앞 장애물에서 뺀다. 그 밖의 새 물체에는 그대로 멈춘다 (11/19 16:05 실물: 판 끝 옆에서
+            # '라이다·가구 점 앞 0.08 m' 로 정지 -> 중단, 앞은 비어 있었음)
+            srect = self.side_rect()
+            if srect is not None:
+                pts = pts[~in_rect(pts, *srect, pad=0.02)]
         c = self.c
         if v > float(c['depth_check_min_v']) or (v > 0 and self.lidar_mask):
             f = self.io.depth_frame()
             if f is None:
                 return '깊이 카메라가 안 옴 (빠른 주행에는 라이다 + 깊이 둘 다 필요)'
             rch = None if self._move_left is None else max(0.0, self._move_left) + float(c.get('stop_margin_m', 0.06))
-            why = depth_obstacle(f[0], f[1], c, near_pts=pts, side_wall=self.side_wall, reach=rch)
+            why = depth_obstacle(f[0], f[1], c, near_pts=pts, side_wall=self.side_wall, reach=rch, ignore_rect=srect)
             if why:
                 return why
         if abs(v) > 1e-4:
@@ -1459,6 +1501,22 @@ class Runner:
             if (d < rc).sum() >= 2:
                 return '회전 반지름 %.2f m 안에 점' % rc
         return None
+
+    def side_rect(self):
+        """판 옆을 나란히 갈 때 옆에 있는 등록 가구 직사각형 (LIMO 틀: 가운데 xy, 방향, 치수) 또는 None.
+        side_wall 쪽 (0, s * 거리) 에서 가장 가까운 등록 가구 (윤곽에서 15 cm 안)."""
+        if self.side_wall is None or not self.reg:
+            return None
+        sw, dist = self.side_wall
+        p = self.pose()
+        q = np.array([[0.0, sw * dist], [0.3, sw * dist], [-0.3, sw * dist]])
+        best = None
+        for v in self.reg.values():
+            cb = compose(inv(p), (v['center'][0], v['center'][1], v['yaw']))
+            dd = rect_dist(q, (cb[0], cb[1]), cb[2], v['dims']).min()
+            if dd < 0.15 and (best is None or dd < best[0]):
+                best = (dd, ((cb[0], cb[1]), cb[2], list(v['dims'])))
+        return best[1] if best else None
 
     def block_points(self, v, w):
         """지금 장애물 검사 구역(직진 통로 / 회전 원) 안 라이다 점 (세상 좌표)."""
@@ -3435,10 +3493,17 @@ class Runner:
                     self.drive_to(compose(sp, (-nm, 0.0, 0.0)), near_to=sp)
                 finally:
                     self.side_wall = None
+                self._cf_jump = None
                 if self.corner_fix(name) is not None:
                     sp = self.station_pose(name)
                 e = compose(inv(compose(sp, (-nm, 0.0, 0.0))), self.pose())
                 self.log('  판 앞 %.2f m: 줄에서 앞뒤 %+.1f cm, 좌우 %+.1f cm, %+.1f°' % (nm, 100 * e[0], 100 * e[1], math.degrees(e[2])))
+                if nm == near_m and self._cf_jump is not None:
+                    # 판 끝 바로 앞 마지막 점에서도 모서리 값이 뜀 = 지금 기준(등록 위치·자세)과 판이 맞지 않음. 버린 값이 맞을 수도 있다
+                    # (11/19 16:05 실물: 버린 뒤 그대로 들어가다 판 모서리가 몸 안쪽 약 5 cm 라 정지 -> 중단, 본체 사진). 그 기준으로
+                    # 판 옆에 들어가지 않고 이번 주차를 실패로 -> 빠졌다가 줄 맞추는 곳부터 다시 (다시 잴 때 첫 값은 받음)
+                    return self._fail_park(name, '판 앞 %.2f m 에서 모서리 값이 %.1f cm 뜀 (기준과 판이 안 맞음) -> 들어가지 않고 줄 맞추는 곳부터 다시' % (
+                        nm, 100 * self._cf_jump[1]), t)
             # 마지막 점(판 끝 바로 앞)에서 잰 좌우·각도가 크면 고치고 들어간다: 들어가기는 좌우를 안 고치므로 여기서 틀린 만큼 판 옆에서
             # 판 끝·모델 점에 걸린다 (11/19 재현 씨앗 77: 좌우 -5.7 cm 로 들어가다 막힘 -> 중단). 판 옆 아님 = 회전 허용.
             sp = self.line_fix(name, sp, near_m)
@@ -3768,6 +3833,7 @@ class Runner:
             pd = st_['pend']
             if pd is None or float(np.linalg.norm(d - pd)) > 0.02:
                 st_['pend'] = d.copy()
+                self._cf_jump = (b, jump)
                 self.log('  모서리 보정 %s: 고칠 양 %.1f cm 가 앞 회차보다 3 cm 넘게 뜀 (%s) -> 버림' % (b, 100 * jump, src))
                 self.event('corner_fix_jump', name=b, dx=float(d[0]), dy=float(d[1]))
                 return None

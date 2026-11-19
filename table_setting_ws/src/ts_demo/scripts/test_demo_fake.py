@@ -815,7 +815,16 @@ class FakeIO:
     def _sim(self):
         last = time.time()
         k = 0
-        while self.running:
+        shift = os.environ.get('FAKE_SHIFT_NEAR', '')   # '판 옆에 붙어 들어가기' 시험: 식기함에 1.05 m 안으로 처음 다가가면 판을 (긴 변, 짧은 변) 만큼 옮김
+        while self.running:                              #   = 실행기 등록·줄 기준이 판과 그만큼 틀린 채 판 앞에 온 경우 (11/19 16:05 실물)
+            if shift and np.linalg.norm(np.array(self.true[:2]) - np.asarray(self.W['holder'][0])) < 1.05:
+                dx, dy = [float(v) for v in shift.split(',')]
+                c, y = self.W['holder']
+                self.W['holder'] = (np.asarray(c) + dx * np.array([math.cos(y), math.sin(y)]) + dy * np.array([-math.sin(y), math.cos(y)]), y)
+                if self.W.get('noskirt'):
+                    set_noskirt(self.W, tuple(self.W['noskirt']))
+                print('[fake] 판 앞에 오자 식기함을 (%.2f, %.2f) 옮김 (기준이 틀린 채 들어가기 시험)' % (dx, dy), flush=True)
+                shift = ''
             now = time.time()
             dt, last = min(0.1, now - last), now
             v, w = self.cmd if now - self.cmd_t < 0.3 else (0.0, 0.0)
@@ -1162,6 +1171,13 @@ DEPTH_SCENES = [
     ('noskirt_intrude_5cm_sidewall', True, 'normal', {'holder': ((0.161 + 0.20, 0.09 + 0.195), 0), 'noskirt': 1},
      '판이 몸 안쪽으로 2 cm 들어옴 (닿음): 멈춰야 함'),
     ('noskirt_ahead_0.30', True, 'normal', {'holder': ((0.161 + 0.30 + 0.295, 0.0), 0), 'noskirt': 1}, '판 끝면이 앞 0.30 m'),
+    # 판 옆에 붙어 들어가기 (11/19 16:05): 판 끝이 앞 0.09 m, 간격 3 cm. _entry = 등록 직사각형 안 점은 앞 장애물에서 뺌 (blocked 와 같음)
+    ('entry_beside_end_sidewall_entry', False, 'normal', {'holder': ((0.161 + 0.09 + 0.295, 0.14 + 0.195), 0), 'noskirt': 1, 'mixed': 1},
+     '판 끝 옆으로 들어가기 (모서리 끝점 섞인 빔이 직사각형 안 1.5 cm): 지나가야 함'),
+    ('entry_new_object_sidewall_entry', True, 'normal', {'holder': ((0.161 + 0.09 + 0.295, 0.14 + 0.195), 0), 'noskirt': 1, 'leg': (0.161 + 0.25, -0.02)},
+     '판 옆으로 들어가는데 앞 0.25 m 에 새 물체 (의자 다리): 멈춰야 함'),
+    ('entry_board_inside_body_sidewall_entry', True, 'normal', {'holder': ((0.161 + 0.09 + 0.295, 0.07 + 0.195), 0), 'noskirt': 1, 'reg_dy': 0.07},
+     '등록보다 판이 7 cm 몸 쪽 (16:05 본체 사진): 등록 직사각형 밖이라 멈춰야 함'),
 ]
 
 
@@ -1181,6 +1197,8 @@ def depth_scenes(verbose=True):
             W[k] = (np.array(c, float), math.radians(yd))
         if furn.get('noskirt'):
             set_noskirt(W)
+        if furn.get('leg'):
+            W['legs'] = [(np.array(furn['leg'], float), 0.012)]
         pose = (0.0, 0.0, 0.0)
         z = render_depth(W, pose, 0.0, floor=floor, rng=rng)
         r = np.asarray(ray_scan(W, pose, rng=rng, t=0.0))
@@ -1189,10 +1207,19 @@ def depth_scenes(verbose=True):
         P = np.stack([0.103 + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
         if name.endswith('_nolidar'):
             P = np.zeros((0, 2))
-        sw = (1.0, 0.14) if name.endswith('_sidewall') else None
+        sw = (1.0, 0.14) if ('_sidewall' in name) else None
+        rect = None
+        if furn.get('mixed'):   # 판 끝 모서리 끝점이 섞인 빔 (직사각형 안 1.5 cm)
+            hc = np.asarray(W['holder'][0])
+            P = np.vstack([P, [[hc[0] - 0.295 + 0.01, 0.14 + 0.195 - 0.195 - 0.015 + 0.0], [hc[0] - 0.295 + 0.02, 0.125]]])
+        if name.endswith('_entry'):
+            hc, hy = W['holder']
+            rect = ((float(hc[0]), float(hc[1]) + float(furn.get('reg_dy', 0.0))), float(hy), list(HOLDER_TRUE))   # 등록 직사각형
         if sw is not None:      # 실행기 blocked() 와 같이 라이다 점도 판 면 바깥은 뺌
             P = P[~(P[:, 1] * sw[0] > max(0.115, sw[1] - 0.025))]
-        why = dr.depth_obstacle(z, FAKE_K, cfg, near_pts=P, side_wall=sw)
+            if rect is not None:
+                P = P[~dr.in_rect(P, *rect, pad=0.02)]
+        why = dr.depth_obstacle(z, FAKE_K, cfg, near_pts=P, side_wall=sw, ignore_rect=rect)
         win = z[int(cy - cfg['depth_hole_rows'][0]):int(cy + cfg['depth_hole_rows'][1]), int(cx - cfg['depth_hole_cols']):int(cx + cfg['depth_hole_cols'])]
         old = float((win == 0).mean()) > float(cfg['depth_hole_frac'])
         new = why is not None
