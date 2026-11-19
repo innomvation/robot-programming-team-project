@@ -1405,6 +1405,11 @@ class Runner:
         self.auto_ref = None                   # 자동 번호 기준 자세 (시작 자리, 또는 {"auto": true} 받은 순간)
         self.reg = {}                          # 크기로 찾아 등록한 물체 {'holder'|'table': 가운데·방향·크기 (자리 기록과 같은 틀)}
         self.spec = geo_spec(cfg)
+        self.leg_obs, self.boardz_obs, self.geom_votes = [], {}, {}
+        self.learned = load_yaml(self.learned_path()) if self.geo_on() else {}
+        for k_, v_ in (self.learned or {}).items():          # 지난 실행에서 잰 다리 간격·상판 크기·상판 높이를 기준으로 (설정은 처음 찾을 때 대략값)
+            if k_ in self.spec and isinstance(v_, dict):
+                self.spec[k_].update({kk: v_[kk] for kk in ('legs', 'size', 'board_z') if v_.get(kk)})
         self.nav2 = nav2_client.make(self)     # nav.backend: nav2 일 때만 (아니면 None = 예전 지역 지도 길 고르기)
 
     # ---- 기록
@@ -2405,6 +2410,82 @@ class Runner:
                                                     default=float)), 'assign': self.assign,
                    'frame': 'start=%s (자리 기록과 같은 틀)' % self.c['start'], 'at': datetime.now().isoformat(timespec='seconds')})
 
+    def learned_path(self):
+        return os.path.expanduser((self.c.get('geom') or {}).get('learned_path', '~/.config/ts_demo/furniture_geom.yaml'))
+
+    def learn_geom(self, n_min=6, spread_deg=20.0, change_m=0.03, votes_need=3):
+        """다리 간격 학습 (리드 11/19): 종류마다 시료(다리 4 개 다 보인 것이 n_min 넘으면 그것만)가 n_min 넘고 보는 방향이 spread_deg 넘게 퍼지면
+        중앙값·표준편차로 정한다. 처음이면 저장 (furniture_geom.yaml), 이미 있으면 change_m 안이면 다듬고, 넘으면 가구 교체 후보로
+        세어 votes_need 번 연속일 때만 바꾼다. 상판 크기 = 다리 간격 + 상판이 다리 중심보다 나온 양 (설정 대략값의 (size-legs)/2)."""
+        changed = False
+        for kind in ('holder', 'table'):
+            obs = [o for o in self.leg_obs if o['kind'] == kind]
+            if sum(o['n'] >= 4 for o in obs) >= n_min:
+                obs = [o for o in obs if o['n'] >= 4]
+            if len(obs) < n_min:
+                continue
+            b = np.array([o['bear'] for o in obs])
+            spread = max(abs(la.wrap(x - y)) for x in b for y in b)
+            if math.degrees(spread) < spread_deg:
+                continue
+            M = np.array([o['meas'] for o in obs])
+            med, sd = np.median(M, axis=0), np.std(M, axis=0)
+            self.leg_obs = [o for o in self.leg_obs if o['kind'] != kind]
+            old = (self.learned.get(kind) or {}).get('legs')
+            cfg_k = ((self.c.get('geom') or {}).get(kind) or {})
+            base_legs = cfg_k.get('legs') or self.spec[kind].get('legs')
+            base_size = cfg_k.get('size') or self.spec[kind].get('size')
+            over = [(float(base_size[i]) - float(base_legs[i])) / 2 for i in (0, 1)]
+            if old is not None and max(abs(med[0] - old[0]), abs(med[1] - old[1])) > change_m:
+                # 바뀐 값 확인 수는 파일에 남겨 실행을 넘어 센다 (한 실행에서 3 번 못 모을 수 있음)
+                ent0 = self.learned.setdefault(kind, {})
+                v = [list(x) for x in (ent0.get('change_votes') or [])]
+                v.append([round(float(med[0]), 4), round(float(med[1]), 4)])
+                ent0['change_votes'] = v[-votes_need:]
+                if self.live:
+                    save_yaml(self.learned_path(), self.learned)
+                if len(v) < votes_need or np.max(np.ptp(np.array(v[-votes_need:]), axis=0)) > change_m:
+                    self.log('  %s 다리 간격 %s 이 기억한 %s 과 다름 (%d/%d 번째 확인)' % (
+                        gd.NAME[kind], np.round(med, 3).tolist(), old, len(v), votes_need))
+                    self.event('legs_change_vote', furn=kind, meas=med.tolist(), known=old, n=len(v))
+                    continue
+                self.log('== %s 가 바뀐 것 같음 (다리 간격 %d 번 연속 %s, 기억 %s) -> 새 값으로' % (gd.NAME[kind], votes_need, np.round(med, 3).tolist(), old))
+                self.event('furniture_changed', furn=kind, meas=med.tolist(), old=old)
+                ent0['change_votes'] = []
+            elif old is not None:
+                (self.learned.get(kind) or {})['change_votes'] = []
+                med = 0.7 * np.asarray(old, float) + 0.3 * med          # 기억한 값 근처: 조금씩 다듬음
+            ent = dict(self.learned.get(kind) or {})
+            ent.update(legs=[round(float(med[0]), 4), round(float(med[1]), 4)], legs_std=[round(float(sd[0]), 4), round(float(sd[1]), 4)],
+                       legs_n=len(obs), legs_spread_deg=round(math.degrees(spread), 1),
+                       size=[round(float(med[0] + 2 * over[0]), 4), round(float(med[1] + 2 * over[1]), 4)],
+                       at=datetime.now().isoformat(timespec='seconds'))
+            if old is None:
+                self.log('== %s 다리 간격을 재서 기억: %s (표준편차 %s, %d 장, 보는 방향 %.0f° 퍼짐) -> 상판 %s' % (
+                    gd.NAME[kind], ent['legs'], ent['legs_std'], len(obs), math.degrees(spread), ent['size']))
+                self.event('legs_learned', furn=kind, **{k: ent[k] for k in ('legs', 'legs_std', 'legs_n', 'size')})
+            self.learned[kind] = ent
+            self.spec[kind].update(legs=ent['legs'], size=ent['size'])
+            changed = True
+        for kind, S_ in list(self.boardz_obs.items()):                  # 상판 아래·윗면 높이 (깊이)
+            if len(S_) < 10:
+                continue
+            A = np.array(S_)
+            bz = [round(float(np.median(A[:, 0])), 4), round(float(np.median(A[:, 1])), 4) if np.isfinite(A[:, 1]).any() else None]
+            if bz[1] is None:
+                bz[1] = float((self.spec[kind].get('board_z') or [0.09, 0.162])[1])
+            self.boardz_obs[kind] = []
+            ent = dict(self.learned.get(kind) or {})
+            ent.update(board_z=bz, board_z_std=round(float(np.std(A[:, 0])), 4))
+            if (self.learned.get(kind) or {}).get('board_z') is None:
+                self.log('== %s 상판 높이를 깊이로 재서 기억: 아래 %.3f, 위 %.3f m' % (gd.NAME[kind], bz[0], bz[1]))
+                self.event('board_z_learned', furn=kind, board_z=bz)
+            self.learned[kind] = ent
+            self.spec[kind]['board_z'] = bz
+            changed = True
+        if changed and self.live:
+            save_yaml(self.learned_path(), self.learned)
+
     def geo_scan(self):
         """스캔 한 장 -> 세상 좌표 후보 [(종류, 가운데, 방향, 크기, 방법, 애매 여부)]."""
         sr = self.io.scan_raw()
@@ -2449,7 +2530,12 @@ class Runner:
             for cd in f['ok']:
                 w = compose(p, (cd['center'][0], cd['center'][1], cd['yaw']))
                 ws.append({'kind': cd['kind'], 'merged': bool(cd.get('merged')), 'center': np.array(w[:2]), 'yaw': w[2], 'dims': cd['dims'], 'how': f['how'],
-                           'amb': amb, 'sides': f['sides'], 'robot': p})
+                           'amb': amb, 'sides': f['sides'], 'robot': p, 'meas': cd.get('meas'), 'check': bool(cd.get('check'))})
+                if f['how'] == 'legs' and cd.get('meas'):
+                    # 다리 간격 학습 시료 (리드 11/19: 사람이 줄자로 재지 않고 실행기가 직접 재서 기억). 보는 방향 = LIMO -> 가구
+                    self.leg_obs.append({'kind': cd['kind'], 'center': np.array(w[:2]), 'meas': list(cd['meas']), 'n': int(cd.get('n_legs', 3)),
+                                         'bear': math.atan2(w[1] - p[1], w[0] - p[0]), 't': time.time()})
+                    del self.leg_obs[:-400]
             if amb:
                 # 애매한 특징: 종류마다 등록 위치에 가장 가까운 가정 하나만 (방향 차 10° 안). 한 끝 후보('end')는 등록된 종류만
                 keep = []
@@ -2525,7 +2611,8 @@ class Runner:
                 c = np.median([q['center'] for q in best], axis=0)
                 y0 = best[0]['yaw']
                 y = float(np.median([yaw_near(q['yaw'], y0, sym) for q in best]))
-                dims = best[0]['dims']
+                lg = [q for q in best if q['how'] == 'legs']
+                dims = (lg[0] if lg else best[0])['dims']      # 다리로 잰 크기가 있으면 그것 (직선 윤곽 후보는 알던 크기 그대로)
                 hows = sorted({q['how'] for q in best})
                 near = self.reg_near(kind, c)
                 if near is not None and kind == 'table' and bool(best[0].get('merged')) != bool(self.reg[near[0]].get('merged')):
@@ -2588,6 +2675,12 @@ class Runner:
                 seen.add(kind)
                 self.log('== %s 등록 (%s): 가운데 (%.2f, %.2f), 긴 변 %+.0f°, 크기 %s, %d 장 일치 (%s), 변 %s' % (
                     gd.NAME[kind], key, c[0], c[1], math.degrees(y), dims, len(best), '/'.join(hows), best[0]['sides']))
+                if any(q.get('check') for q in best):
+                    ms = [q['meas'] for q in best if q.get('meas')]
+                    self.log('  !! %s 다리 간격 %s 이 알던 값 %s 과 3 cm 넘게 다름 -> 가장 가까운 종류로 등록, 확인 필요' % (
+                        gd.NAME[kind], np.round(np.median(ms, axis=0), 3).tolist() if ms else '?', self.spec[kind].get('legs')))
+                    self.event('legs_check', obj=key, furn=kind, meas=np.median(ms, axis=0).tolist() if ms else None,
+                               known=self.spec[kind].get('legs'))
                 self.event('geo_register', obj=key, **{k: v for k, v in ent.items() if k not in ('verified', 'kind')})
                 self.geo_save()
                 self.geo_apply()
@@ -2645,6 +2738,7 @@ class Runner:
                 self.event('geo_fix', obj=kind, fix_cm=round(100 * d, 1), fix_deg=round(math.degrees(dy), 2), n=nb, how=hows)
         if not self.pose_known:
             self.try_map_relocalize()
+        self.learn_geom()
         return seen
 
     def drop_moved(self, fixes, tol=0.08):
@@ -3770,6 +3864,13 @@ class Runner:
             zb, zt = [float(v) for v in (self.spec.get(r.get('kind', 'holder')) or {}).get('board_z') or hs.get('board_z') or (0.09, 0.162)]
             board = inn & (h > zb + 0.01) & (h < zt + 0.01)      # 상자 상판 앞 끝면 (라이다 높이 위)
             legs = inn & (h > 0.02) & (h < zb - 0.01)            # 종이컵 다리
+            # 상판 높이 학습 시료 (리드 11/19: board_z 도 실행기가 잼): 상판 점이 거의 없으면 (검은 상판) 흰 다리 꼭대기 = 상판 아래.
+            # 다리 띠는 지금 board_z 와 상관없이 넓게 (2~25 cm) 보고, 상판 점이 보이면 그 위 끝 = 윗면
+            wide = inn & (h > 0.02) & (h < 0.25)
+            if board.sum() < 30 and wide.sum() >= 30:
+                self.boardz_obs.setdefault(r.get('kind', 'holder'), []).append((float(np.percentile(h[wide], 97)), float('nan')))
+            elif board.sum() >= 30:
+                self.boardz_obs.setdefault(r.get('kind', 'holder'), []).append((zb, float(np.percentile(h[board], 98))))
             if board.sum() >= 30:
                 ay = np.abs(Y[board])
                 m = np.array([float(np.percentile(X[board], 5)), s * float(np.percentile(ay, 5))])

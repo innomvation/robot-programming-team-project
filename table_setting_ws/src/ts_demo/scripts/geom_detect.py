@@ -242,18 +242,20 @@ def beam_passes(F, p, margin=0.08):
 
 
 def find_holders(F, spec=None, kind='holder'):
-    """다리 3~4개가 등록 다리 간격 직사각형을 이루는 후보 (kind = holder / table, 같은 모델에 다리 간격만 다름).
-    반환 [{'center', 'yaw'(긴 변 방향, ±90° 안), 'n_legs', 'sides', 'rms', 'score'}]."""
+    """다리 3~4개가 다리 간격 직사각형을 이루는 후보 (kind = holder / table, 같은 모델에 다리 간격만 다름).
+    다리 간격은 사람이 재서 적지 않는다 (리드 11/19): 설정·지난 학습값 legs 는 '대략값' 이고, 직각으로 만나는 두 다리 간격이
+    그 값 ± legs_tol (기본 7 cm) 안이면 후보로 받아 **잰 간격 그대로** 직사각형 모델을 만든다 (실행기가 여러 각도에서 모아 학습).
+    반환 [{'center', 'yaw'(긴 변 방향, ±90° 안), 'n_legs', 'sides' (L, W, D 잰 값), 'meas' (L, W), 'dev' (대략값과 차), 'rms', 'score'}]."""
     spec = spec or DEFAULT_SPEC
     hs = dict(spec['holder'])
     hs.update({k: v for k, v in (spec.get(kind) or {}).items() if v is not None})
     if not hs.get('legs'):
         return []
     Lr, Wr = float(hs['legs'][0]), float(hs['legs'][1])
-    tol = float(hs['tol_m'])
+    tol = float(hs.get('legs_tol', 0.07))
+    tol_fit = float(hs.get('tol_m', 0.03))
     legs = F['legs']
     C = np.array([g['c'] for g in legs]).reshape(-1, 2)
-    model = np.array([[sx * Lr / 2, sy * Wr / 2] for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
     out = []
     for j in range(len(C)):                       # j = 직각 꼭짓점
         for i, k in itertools.permutations(range(len(C)), 2):
@@ -261,28 +263,29 @@ def find_holders(F, spec=None, kind='holder'):
                 continue
             a_, b_ = C[i] - C[j], C[k] - C[j]
             la_, lb_ = np.linalg.norm(a_), np.linalg.norm(b_)
-            if not (abs(la_ - Lr) <= tol and abs(lb_ - Wr) <= tol):
+            if not (abs(la_ - Lr) <= tol and abs(lb_ - Wr) <= tol) or la_ < lb_:
                 continue
             cosang = float(a_ @ b_) / (la_ * lb_)
             if abs(cosang) > math.sin(math.radians(8)):
                 continue
+            Lm, Wm = float(la_), float(lb_)
+            model = np.array([[sx * Lm / 2, sy * Wm / 2] for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
             # 모델: j = (-L/2,-W/2), i = (+L/2,-W/2), k = (-L/2,+W/2), 4번째 = i + k - j
             yaw = math.atan2(a_[1], a_[0])
             ex, ey = np.array([math.cos(yaw), math.sin(yaw)]), np.array([-math.sin(yaw), math.cos(yaw)])
-            sg = 1.0 if float(b_ @ ey) >= 0 else -1.0       # 오른손 좌표 그대로 두고 가운데만 그쪽으로 (뒤집으면 강체 맞추기가 안 됨)
-            cen = C[j] + ex * Lr / 2 + sg * ey * Wr / 2
-            pred = [cen + m[0] * ex + m[1] * ey for m in model]
+            sg = 1.0 if float(b_ @ ey) >= 0 else -1.0
+            cen = C[j] + ex * Lm / 2 + sg * ey * Wm / 2
+            pred = [cen + m[0] * ex + m[1] * sg * ey for m in model]
             used, pairs = set(), []
             for m_i, q in enumerate(pred):
                 d = np.linalg.norm(C - q, axis=1)
                 kk = int(np.argmin(d))
-                if d[kk] < tol * 1.5 and kk not in used:
+                if d[kk] < tol_fit * 1.5 and kk not in used:
                     pairs.append((m_i, kk))
                     used.add(kk)
             if len(pairs) < 3:
                 continue
-            # 다시 맞추기 (강체)
-            M = model[[p[0] for p in pairs]]
+            M = model[[p[0] for p in pairs]] * np.array([1.0, sg])
             Q = C[[p[1] for p in pairs]]
             mc, qc = M.mean(axis=0), Q.mean(axis=0)
             A, B = M - mc, Q - qc
@@ -296,23 +299,29 @@ def find_holders(F, spec=None, kind='holder'):
             missing = [m for m in range(4) if m not in [p[0] for p in pairs]]
             why = None
             for m in missing:          # 안 보인 다리 자리를 빔이 지나가 버리면 그 자리에 다리가 없다 -> 아님
-                q = R @ model[m] + t
+                q = R @ (model[m] * np.array([1.0, sg])) + t
                 if beam_passes(F, q, margin=0.10):
                     why = '4번째 다리 자리가 비어 있음'
-            inside = points_in_rect(F['P'], t, th, (Lr / 2, Wr / 2), 0.045)
+            inside = points_in_rect(F['P'], t, th, (Lm / 2, Wm / 2), 0.045)
             if inside >= 2:
                 why = '직사각형 안에 점 %d' % inside
-            # 크기 잼: 맞춘 다리끼리 거리
             sides = {}
             for (m1, q1), (m2, q2) in itertools.combinations(pairs, 2):
                 dm = np.linalg.norm(model[m1] - model[m2])
-                key = 'L' if abs(dm - Lr) < 1e-6 else ('W' if abs(dm - Wr) < 1e-6 else 'D')
+                key = 'L' if abs(dm - Lm) < 1e-6 else ('W' if abs(dm - Wm) < 1e-6 else 'D')
                 sides.setdefault(key, []).append(float(np.linalg.norm(C[q1] - C[q2])))
             ws = [legs[p[1]]['w'] for p in pairs]
+            sd = {k: round(float(np.mean(v)), 3) for k, v in sides.items()}
+            meas = (sd.get('L', Lm), sd.get('W', Wm))
+            dev = float(math.hypot(meas[0] - Lr, meas[1] - Wr))
+            if why is None and 'D' in sd and abs(sd['D'] - math.hypot(meas[0], meas[1])) > 0.02:
+                why = '대각 %.3f 이 직사각형 (%.3f) 과 안 맞음' % (sd['D'], math.hypot(meas[0], meas[1]))
+            if why is None and dev > tol_fit and len(pairs) < 4:
+                why = '대략값과 %.0f cm 다른 크기는 다리 4 개가 다 보여야 씀' % (100 * dev)
             cand = {'kind': kind, 'center': t.tolist(), 'yaw': wrap(th) if abs(wrap(th)) <= math.pi / 2 else wrap(th + math.pi),
                     'n_legs': len(pairs), 'legs': [C[p[1]].tolist() for p in pairs], 'rms': rms,
-                    'sides': {k: round(float(np.mean(v)), 3) for k, v in sides.items()}, 'leg_w': round(float(np.mean(ws)), 3),
-                    'reject': why, 'score': len(pairs) * 10 - rms * 100}
+                    'sides': sd, 'meas': [round(float(meas[0]), 4), round(float(meas[1]), 4)], 'dev': round(dev, 4),
+                    'leg_w': round(float(np.mean(ws)), 3), 'reject': why, 'score': len(pairs) * 10 - rms * 100 - dev * 50}
             if not any(np.linalg.norm(np.array(o['center']) - t) < 0.05 for o in out):
                 out.append(cand)
     out.sort(key=lambda c: (c['reject'] is not None, -c['score']))
@@ -505,9 +514,10 @@ def find_rects(F, spec=None):
 
 def leg_feats(F, spec=None):
     """종이컵 다리 4개 직사각형 모델 (11/19 오후 리드: 식기함·식탁 모두 스커트 없이 검은 상자 상판 + 네 모서리 종이컵 다리).
-    라이다 덩어리를 종이컵 원으로 맞춘 중심 3~4 개가 다리 간격 직사각형 (식기함 legs, 식탁 legs) 을 이루면 그 가구. 상판 직사각형은
-    다리 중심 직사각형과 가운데·방향이 같고 크기만 size (= 다리 간격 + 2 x 상판이 다리 중심보다 나온 양). 원 중심은 비스듬히 봐도 덜
-    흔들리고 두 종류의 짧은 변(31 vs 52 cm 추정)이 크게 달라 애매가 없다. 직선 윤곽(find_rects) 과 같은 꼴로 낸다."""
+    라이다 덩어리를 종이컵 원으로 맞춘 중심 3~4 개가 다리 간격 직사각형을 이루면 가구. 종류는 다리 간격 (긴, 짧은) 이 어느
+    종류의 대략값(설정 또는 학습값)에 가장 가까운가로 (식기함 49.7 x 31.2 와 식탁 짧은 쪽이 크게 다름). 대략값과 3 cm 넘게
+    다르면 'check' (처음 보는 크기 -> 실행기가 '확인 필요' 로 알림). 상판 = 잰 다리 직사각형 + 상판이 다리 중심보다 나온 양
+    ((size - legs)/2, 종류별 대략값). 직선 윤곽(find_rects) 과 같은 꼴로 낸다."""
     spec = spec or DEFAULT_SPEC
     out = []
     used = []
@@ -516,18 +526,22 @@ def leg_feats(F, spec=None):
         ks = spec.get(kind) or {}
         if not ks.get('legs') or not ks.get('size'):
             continue
-        dims = [float(v) for v in ks['size']]
+        over = [(float(ks['size'][i]) - float(ks['legs'][i])) / 2 for i in (0, 1)]
         for h in find_holders(F, spec, kind):
             if h['reject']:
                 continue
-            cands.append((h['score'], kind, dims, h))
-    for _, kind, dims, h in sorted(cands, key=lambda x: -x[0]):
+            dims = [round(h['meas'][0] + 2 * over[0], 4), round(h['meas'][1] + 2 * over[1], 4)]
+            cands.append((h['dev'], -h['score'], kind, dims, h))
+    for dev, _, kind, dims, h in sorted(cands, key=lambda x: (x[0], x[1])):      # 대략값에 가장 가까운 종류 먼저
         cen = np.asarray(h['center'])
         if any(np.linalg.norm(cen - u) < 0.25 for u in used):
-            continue                       # 같은 다리 무리를 두 종류로 쓰지 않음 (점수 높은 쪽)
+            continue                       # 같은 다리 무리를 두 종류로 쓰지 않음
         used.append(cen)
-        c = {'kind': kind, 'center': h['center'], 'yaw': h['yaw'], 'dims': dims, 'how': 'legs', 'sides': h['sides'], 'reject': None, 'strict': True}
-        out.append({'how': 'legs', 'sides': h['sides'], 'cands': [c], 'ok': [c], 'kind': kind, 'n_legs': h['n_legs']})
+        tol = float((spec.get(kind) or {}).get('tol_m', 0.03))
+        c = {'kind': kind, 'center': h['center'], 'yaw': h['yaw'], 'dims': dims, 'how': 'legs', 'sides': h['sides'], 'reject': None,
+             'strict': True, 'meas': h['meas'], 'dev': dev, 'check': dev > tol, 'n_legs': h['n_legs']}
+        out.append({'how': 'legs', 'sides': h['sides'], 'cands': [c], 'ok': [c], 'kind': kind, 'n_legs': h['n_legs'],
+                    'meas': h['meas'], 'dev': dev, 'check': dev > tol})
     return out
 
 
