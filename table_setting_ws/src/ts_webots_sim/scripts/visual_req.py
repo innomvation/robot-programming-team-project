@@ -480,7 +480,7 @@ def overview_descend(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj=
 CARRY_PATH = [[2.2273, 0.1457, 0.1457, -0.7639, -0.135], [2.1307, -0.655, 0.3543, -0.1825, -0.2194], [1.3484, -1.2793, 0.3405, 0.4663, -0.2531], [0.3543, -1.5892, 0.5308, 0.4648, -0.4034], [0.1825, -1.2931, 0.5062, 0.1488, -0.293], [0.1273, -0.9664, 0.6657, -0.3942, -0.2546], [0.1197, -0.9526, 0.8544, -0.4157, -0.0997]]
 
 
-def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup', carry_path=None, grip_raise=0.01):
+def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup', carry_path=None, grip_raise=0.01, hold_min=0.10):
     """그 자리에서 쥐기 → 판단 → 수직으로 들기 → 리드가 보여 준 길로 운반 자세 → 그 자리 유지 (쥔 채 접지 않음, 데몬도 쥔 채면 안 접음)."""
     up = above_grasp(grasp_q, lift)
     # 쥐기 직전 사진 확인은 기준 자세에서 하고, 쥐기는 grip_raise(1 cm) 수직으로 올린 뒤에 한다 (11/20 리드: 너무 깊게 넣어 쥐어
@@ -490,8 +490,9 @@ def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup', carry_path=Non
     # 리드 길의 앞 두 점(첫 번째 컵 위, 높이 0.42~0.52)은 빼고, 그 자리에서 수직으로 높이 올린 뒤 이미 높은 뒷부분(index 2~)만 쓴다
     wps += subdivide([{'q': up}, {'q': high_above(grasp_q), 'tag': 'high'}] + [{'q': list(q)} for q in (carry_path or CARRY_PATH)[2:]], 0.9)[1:]
     wps[-1]['tag'] = 'carry'
+    # 쥠 판정 0.10: 1 cm 높여 쥐면 엎어 둔 컵의 가는 쪽을 쥐어 그리퍼 0.21 (11/20, 쥐었는데 0.30 기준으로 빈손 판정 → 쥔 채 접힘). 빈손 -0.06~-0.14
     return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': 10.0, 'object': obj, 'body_margin': 0.0,
-            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110, 'hold_min': hold_min}
 
 
 def overview_place(rid, place_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup', carry_path=None):
