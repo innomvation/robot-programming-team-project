@@ -58,7 +58,7 @@ TEACH_DIR = os.environ.get('WV_TEACH_DIR', os.path.join(HERE, '..', 'config', 'v
 OUT_DIR = os.environ.get('WV_OUT_DIR', '/tmp/ts_vision')
 CONF_MIN = float(os.environ.get('WV_CONF', 0.5))
 # 물체마다 '이 정도면 그 물체' 로 보는 신뢰도 (LIMO ~/ts_models/wy_yolo_backup_1118/README.txt 의 추천값: 숟가락·젓가락은 실제 물체도 0.4~0.55 로 낮게 나온다)
-CONF_OBJ = {'plate': 0.5, 'cup': 0.4, 'spoon': 0.4, 'chopsticks': 0.4}   # 숟가락·젓가락 0.4: 1119 모델 검토 권장 (0.25 면 오탐이 늘어남)
+CONF_OBJ = {'plate': 0.5, 'cup': 0.4, 'spoon': 0.25, 'chopsticks': 0.25}   # 숟가락·젓가락 0.25: 받침 컵 안 수저까지 넣어 다시 채점한 결과 (검토 문서 b951541) — 0.4 면 쥐기 직전 숟가락 17/17 → 15/17, 0.25 의 오탐 4/73 은 흰 컵 안쪽이라 다가가 다시 볼 때 걸러짐
 CONF_SEARCH = float(os.environ.get('WV_CONF_SEARCH', 0.25))   # 찾는 동안은 이 정도면 '그쪽에 뭔가 있다' 로 보고 다가가서 다시 본다 (잡기 직전에는 CONF_MIN)
 SCAN = [(0.0, 0.2), (0.0, -0.2), (0.04, 0.0), (0.04, 0.2), (0.04, -0.2), (-0.03, 0.0), (0.0, 0.4), (0.04, 0.4)]   # 아무것도 안 보일 때 시작 자세에서 옮겨 볼 (dx m, joint1 rad)
 DEFAULT_J = {'dx': [-6650.0, 975.0], 'j1': [60.0, 900.0]}      # 접시에서 잰 값 (11/18). 다른 물체는 이 값으로 시작해 servo 가 고친다
