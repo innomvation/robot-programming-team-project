@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  노트북 RViz <-> LIMO 직접 연결 (학교 와이파이, 멀티캐스트가 막혀도 되게). ROS_STATIC_PEERS=<LIMO 와이파이 IP> 와 같이 쓴다.
+  왜 필요한가: Fast DDS 는 포트 없는 초기 피어(ROS_STATIC_PEERS 가 이렇게 넣음)에는 participant ID 0 ~ maxInitialPeersRange-1 의
+  발견 포트에만 알린다. 기본값은 4 (Fast DDS 2.14 fastdds/rtps/transport/TransportInterface.h s_maximumInitialPeersRange = 4).
+  LIMO 는 프로세스(participant)가 40 개 가까이라 기본값이면 먼저 뜬 4 개(팔 rosbridge 등)만 보였다 (11/19 실측).
+  64 로 올리면 LIMO 의 모든 participant 가 데스크탑을 알게 되어 서로 붙는다 (11/19 실측: 노드 40 개, 토픽 138 개).
+  Fast DDS 문서: 'Initial peers ... discovery information would be sent to every port ranging from participantID zero to the
+  maxInitialPeersRange' (fastdds/discovery/simple.html), Wi-Fi 사용 예 (use_cases/wifi/initial_peers.html).
+-->
+<profiles xmlns="http://www.eprosima.com">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>udp_peers</transport_id>
+      <type>UDPv4</type>
+      <maxInitialPeersRange>64</maxInitialPeersRange>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="ts_desktop" is_default_profile="true">
+    <rtps>
+      <userTransports><transport_id>udp_peers</transport_id></userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>
