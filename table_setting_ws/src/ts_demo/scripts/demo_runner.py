@@ -1146,6 +1146,12 @@ class RosIO:
             n.create_subscription(String, '/ts/demo/assign', lambda m: self.d['assigns'].append(m.data), 10)   # 식탁 번호 지정 (앱)
             self.status_pubs.append(n.create_publisher(String, '/ts/demo/status', 10))   # 상태는 DRY 에서도 보냄 (명령 아님)
             self.scene_pub = n.create_publisher(String, '/ts/demo/scene', 10)             # 앱 지도: 가구·목표·길 (home 기준)
+        try:
+            from visualization_msgs.msg import Marker, MarkerArray
+            self.Marker, self.MarkerArray = Marker, MarkerArray
+            self.marker_pub = self.lo.create_publisher(MarkerArray, '/ts/demo/markers', 10)   # RViz 마커 (리드 11/19 저녁)
+        except ImportError:  # pragma: no cover
+            self.marker_pub = None
         self.net.create_subscription(String, '/ts/arm/status', lambda m: self._js('arm', m), 10)
         self.net.create_subscription(String, '/ts/arm/vision', lambda m: self._js('vision', m), 10)
         self.events = []                                         # 팔 순간 알림 (/ts/arm/vision_events: queued·held·grasped·released·clear)
@@ -1306,6 +1312,32 @@ class RosIO:
     def scene(self, js):
         self.scene_pub.publish(self.String(data=js))
 
+    def markers(self, items, frame='odom'):
+        """items = [dict(ns, id, type 'cube'|'cylinder'|'text'|'arrow'|'sphere', x, y, z, yaw, sx, sy, sz, rgba, text)] -> MarkerArray.
+        맨 앞에 DELETEALL (지운 가구가 남지 않게), 같은 ns·id 는 덮어씀."""
+        if getattr(self, 'marker_pub', None) is None:
+            return
+        M, MA = self.Marker, self.MarkerArray
+        ma = MA()
+        d = M()
+        d.action = M.DELETEALL
+        ma.markers.append(d)
+        now = self.lo.get_clock().now().to_msg()
+        tmap = {'cube': M.CUBE, 'cylinder': M.CYLINDER, 'text': M.TEXT_VIEW_FACING, 'arrow': M.ARROW, 'sphere': M.SPHERE}
+        for it in items:
+            m = M()
+            m.header.frame_id = frame
+            m.header.stamp = now
+            m.ns, m.id, m.type, m.action = it['ns'], int(it['id']), tmap[it['type']], M.ADD
+            m.pose.position.x, m.pose.position.y, m.pose.position.z = float(it['x']), float(it['y']), float(it.get('z', 0.0))
+            m.pose.orientation.z, m.pose.orientation.w = math.sin(it.get('yaw', 0.0) / 2), math.cos(it.get('yaw', 0.0) / 2)
+            m.scale.x, m.scale.y, m.scale.z = float(it.get('sx', 0.05)), float(it.get('sy', 0.05)), float(it.get('sz', 0.05))
+            m.color.r, m.color.g, m.color.b, m.color.a = [float(v) for v in it.get('rgba', (1, 1, 1, 1))]
+            if it['type'] == 'text':
+                m.text = it.get('text', '')
+            ma.markers.append(m)
+        self.marker_pub.publish(ma)
+
     def snap(self, path):
         """본체 카메라 한 장 (압축 토픽 그대로 jpg). 손목 카메라는 vision node 가 쥐고 있어 열지 않는다."""
         got = {}
@@ -1433,6 +1465,8 @@ class Runner:
             if k_ in self.spec and isinstance(v_, dict):
                 self.spec[k_].update({kk: v_[kk] for kk in ('legs', 'size', 'board_z') if v_.get(kk)})
         self.nav2 = nav2_client.make(self)     # nav.backend: nav2 일 때만 (아니면 None = 예전 지역 지도 길 고르기)
+        if hasattr(self.io, 'markers'):
+            threading.Thread(target=self.marker_loop, daemon=True).start()
 
     # ---- 기록
     def log(self, msg):
@@ -2800,6 +2834,7 @@ class Runner:
                     ms = [q['meas'] for q in best if q.get('meas')]
                     self.log('  !! %s 다리 간격 %s 이 알던 값 %s 과 3 cm 넘게 다름 -> 가장 가까운 종류로 등록, 확인 필요' % (
                         gd.NAME[kind], np.round(np.median(ms, axis=0), 3).tolist() if ms else '?', self.spec[kind].get('legs')))
+                    (self.reg.get(key) or {})['check'] = True
                     self.event('legs_check', obj=key, furn=kind, meas=np.median(ms, axis=0).tolist() if ms else None,
                                known=self.spec[kind].get('legs'))
                 self.event('geo_register', obj=key, **{k: v for k, v in ent.items() if k not in ('verified', 'kind')})
@@ -5659,6 +5694,95 @@ class Runner:
                     continue
                 self.log('  목표 못 감: %s' % e)
                 self.event('goto_done', ok=False, why=str(e))
+
+    def marker_items(self):
+        """RViz 마커 내용 (odom 틀, 실행기 틀 -> odom 은 inv(anchor)). 가구 = 상판 CUBE (board_z 높이) + 다리 CYLINDER + TEXT,
+        후보 = 반투명 노랑, 주차 자리 = ARROW, 옆면 따라가기 출발점 = SPHERE, 놓을 자리 = 얇은 CYLINDER."""
+        ia = inv(self.anchor)
+        fz = float(self.c.get('floor_z', -0.105))
+
+        def to_odom(x, y, yaw=0.0):
+            return compose(ia, (x, y, yaw))
+        out = []
+        nid = 0
+        for key, v in sorted(self.reg.items()):
+            kind = v.get('kind', 'table')
+            ks = self.spec.get(kind) or {}
+            zb, zt = [float(x) for x in (ks.get('board_z') or (0.09, 0.162))]
+            o = to_odom(v['center'][0], v['center'][1], v['yaw'])
+            rgb = (0.55, 0.35, 0.2) if kind == 'holder' else (0.5, 0.5, 0.5)
+            a = 0.9 if v.get('verified') else 0.4
+            out.append({'ns': 'furniture', 'id': nid, 'type': 'cube', 'x': o[0], 'y': o[1], 'z': fz + (zb + zt) / 2, 'yaw': o[2],
+                        'sx': v['dims'][0], 'sy': v['dims'][1], 'sz': zt - zb, 'rgba': rgb + (a,)})
+            legs = ks.get('legs')
+            if legs:
+                for j, q in enumerate(rect_corners((o[0], o[1]), o[2], [float(legs[0]), float(legs[1])])):
+                    out.append({'ns': 'legs', 'id': nid * 4 + j, 'type': 'cylinder', 'x': q[0], 'y': q[1], 'z': fz + zb / 2,
+                                'sx': 0.058, 'sy': 0.058, 'sz': zb, 'rgba': (1.0, 1.0, 1.0, 0.9)})
+            label = {'holder': '식기함'}.get(key, None) or ('식탁%s' % (v.get('number') or '') if kind == 'table' else key)
+            if v.get('check'):
+                label += ' (확인 필요)'
+            if not v.get('verified'):
+                label += ' (확인 전)'
+            out.append({'ns': 'labels', 'id': nid, 'type': 'text', 'x': o[0], 'y': o[1], 'z': fz + zt + 0.12, 'sz': 0.08,
+                        'rgba': (1.0, 1.0, 1.0, 1.0), 'text': label})
+            nid += 1
+        for k_, (t_, c_) in self.bg_hint.items():                       # 아직 등록 안 된 후보 (이동 중 판별)
+            if self.bg_found(k_) is None:
+                continue
+            o = to_odom(c_[0], c_[1])
+            out.append({'ns': 'candidates', 'id': len(out), 'type': 'cube', 'x': o[0], 'y': o[1], 'z': fz + 0.08, 'sx': 0.5, 'sy': 0.5, 'sz': 0.16,
+                        'rgba': (1.0, 0.9, 0.1, 0.35)})
+        for q, t_, views in self.pend[-10:]:                               # 못 가린 윤곽
+            o = to_odom(q[0], q[1])
+            out.append({'ns': 'candidates', 'id': len(out), 'type': 'sphere', 'x': o[0], 'y': o[1], 'z': fz + 0.1, 'sx': 0.12, 'sy': 0.12, 'sz': 0.12,
+                        'rgba': (1.0, 0.9, 0.1, 0.35)})
+        sid = 0
+        for name, sp in sorted(self.poses.items()):
+            if not (name.startswith('holder_') or name.startswith('table')) or '#' in name or '@' in name:
+                continue
+            o = to_odom(sp[0], sp[1], sp[2])
+            out.append({'ns': 'stations', 'id': sid, 'type': 'arrow', 'x': o[0], 'y': o[1], 'z': fz + 0.02, 'yaw': o[2],
+                        'sx': 0.25, 'sy': 0.03, 'sz': 0.03, 'rgba': (0.1, 0.8, 0.2, 0.9)})
+            out.append({'ns': 'station_labels', 'id': sid, 'type': 'text', 'x': o[0], 'y': o[1], 'z': fz + 0.25, 'sz': 0.06,
+                        'rgba': (0.6, 1.0, 0.6, 1.0), 'text': name})
+            g = self.eg(name) or {}
+            r = self.reg.get(self.reg_key_of(name)) if self.geo_on() else None
+            if r is not None:                                               # 옆면 따라가기 출발점 (park_side 와 같은 계산)
+                try:
+                    SF = self.c.get('side_follow') or {}
+                    sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
+                    loc = [compose(inv(sp), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
+                    x_near = min(q[0] for q in sorted(loc, key=lambda q: abs(q[1]))[:2])
+                    x0 = x_near - float(self.c['body_front_m']) - float(SF.get('start_back_m', 0.25))
+                    st = compose(sp, (x0, -sw * (float(SF.get('start_gap_m', 0.13)) - float(g.get('gap_m', 0.03))), 0.0))
+                    o2 = to_odom(st[0], st[1], st[2])
+                    out.append({'ns': 'side_start', 'id': sid, 'type': 'sphere', 'x': o2[0], 'y': o2[1], 'z': fz + 0.05, 'sx': 0.06, 'sy': 0.06,
+                                'sz': 0.06, 'rgba': (0.2, 0.6, 1.0, 0.9)})
+                    if name.startswith('table'):                            # 놓을 자리 (팔 앞 arm_x, 옆 reach_m)
+                        L_ = self.c.get('layout') or {}
+                        for j, it in enumerate(self.c.get('objects') or []):
+                            stn = self.poses.get('%s@%s' % (name, it))
+                            if stn is None:
+                                continue
+                            pq = compose(stn, (float(L_.get('arm_x', 0.078)), sw * float(L_.get('reach_m', 0.25)), 0.0))
+                            o3 = to_odom(pq[0], pq[1])
+                            out.append({'ns': 'place', 'id': sid * 10 + j, 'type': 'cylinder', 'x': o3[0], 'y': o3[1], 'z': fz + 0.17,
+                                        'sx': 0.07 if it == 'plate' else 0.05, 'sy': 0.07 if it == 'plate' else 0.05, 'sz': 0.005,
+                                        'rgba': (0.9, 0.3, 0.9, 0.8)})
+                except Exception:  # noqa: BLE001  (그림이라 실패해도 주행에 영향 없음)
+                    pass
+            sid += 1
+        return out
+
+    def marker_loop(self):
+        """2 Hz 로 RViz 마커 (/ts/demo/markers, odom 틀). 목표 대기 모드에서도 계속."""
+        while not getattr(self, '_markers_stop', False):
+            try:
+                self.io.markers(self.marker_items(), 'odom')
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.5)
 
     def plan_here(self):
         """지금 자리에서 보이는 식탁 옆면으로 1명 자리 배치를 계산해 로그 (읽기만). 그 물건 바로 옆에 서려면 면을 따라 얼마나 가야 하나."""
