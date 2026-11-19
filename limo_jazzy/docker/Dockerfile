@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-jazzy-robot-state-publisher ros-jazzy-joint-state-publisher ros-jazzy-xacro ros-jazzy-tf2-ros \
       ros-jazzy-camera-info-manager ros-jazzy-image-publisher ros-jazzy-image-transport \
       ros-jazzy-image-transport-plugins ros-jazzy-cv-bridge ros-jazzy-diagnostic-updater \
-      ros-jazzy-tf2-sensor-msgs ros-jazzy-tf2-eigen ros-jazzy-backward-ros ros-jazzy-rmw-zenoh-cpp \
+      ros-jazzy-tf2-sensor-msgs ros-jazzy-tf2-eigen ros-jazzy-backward-ros ros-jazzy-rmw-zenoh-cpp ros-jazzy-turtlesim \
       libgflags-dev libgoogle-glog-dev nlohmann-json3-dev libdw-dev libusb-1.0-0-dev libudev-dev \
       libegl1 libgl-dev usbutils python3-yaml git \
     && rm -rf /var/lib/apt/lists/*
@@ -40,6 +40,10 @@ RUN source /opt/ros/jazzy/setup.bash \
  && rm -rf build log
 
 RUN echo 'source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install/setup.bash' >> /root/.bashrc
+# 실행기 주행용 Nav2 (MPPI·DWB 컨트롤러, 플래너, costmap 포함). 캐시를 살리려고 맨 끝 레이어로 둔다
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ros-jazzy-navigation2 ros-jazzy-nav2-bringup \
+    && rm -rf /var/lib/apt/lists/*
 # 통신 기본값 (limo_jazzy.sh 가 docker run/exec 때 같은 값을 다시 넣는다): 팔 컨테이너와 같은 도메인 0·Fast DDS·UDPv4,
 # 발견 범위는 이 컴퓨터 안만 (학교 와이파이·Tailscale 의 다른 ROS 와 안 섞임). ROS_LOCALHOST_ONLY 는 Jazzy 에서 폐기 예정이라 안 씀
 ENV ROS_DOMAIN_ID=0 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST FASTDDS_BUILTIN_TRANSPORTS=UDPv4
