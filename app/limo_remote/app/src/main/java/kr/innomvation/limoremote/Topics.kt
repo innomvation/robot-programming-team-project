@@ -14,6 +14,7 @@ object Topics {
     const val ASSIGN = "/ts/demo/assign"        // std_msgs/String  JSON {"table1":"tA","table2":"tB"} 식탁 번호 지정 (앱 → 실행기)
     const val SCENE = "/ts/demo/scene"          // std_msgs/String  JSON 식기함·식탁 위치·갈 곳 (제안, 아래 Scene)
     const val MARKERS = "/ts/demo/markers"      // visualization_msgs/MarkerArray  RViz 와 같은 표시용 도형 (odom 틀, 실행기 2 Hz)
+    const val ARM_MARKERS = "/ts/arm/object_markers"   // visualization_msgs/MarkerArray  팔 세션의 식기 도형
     const val PLAN = "/plan"                    // nav_msgs/Path  RViz 와 같은 이동 경로
 
     const val ODOM = "nav_msgs/Odometry"
