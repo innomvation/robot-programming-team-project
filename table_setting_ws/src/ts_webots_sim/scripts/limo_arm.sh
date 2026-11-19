@@ -14,8 +14,8 @@ LIMO=${LIMO:-wego@100.74.196.60}
 SSH=${SSH:-tailscale ssh}
 HERE=$(cd "$(dirname "$0")" && pwd)
 r() { $SSH "$LIMO" "$@"; }
-# 컨테이너 안 ROS 환경: 팔 쪽과 같게 (도메인 0, Fast DDS UDPv4, 이 컴퓨터 안만)
-ROSENV='source /opt/ros/jazzy/setup.bash; export RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=0 FASTDDS_BUILTIN_TRANSPORTS=UDPv4 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST; unset ROS_LOCALHOST_ONLY'
+# 컨테이너 안 ROS 환경: 팔 쪽과 같게 (팀 전용 도메인 53, Fast DDS UDPv4, 이 컴퓨터 안만)
+ROSENV='source /opt/ros/jazzy/setup.bash; export RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=${TS_ROS_DOMAIN_ID:-53} FASTDDS_BUILTIN_TRANSPORTS=UDPv4 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST; unset ROS_LOCALHOST_ONLY'
 
 check() {
   echo "== 컨테이너"; r 'docker ps --format "{{.Names}}  {{.Status}}"' || { echo "LIMO 에 닿지 않음 (tailscale status, LIMO 전원)"; return 1; }

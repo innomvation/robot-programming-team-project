@@ -63,8 +63,8 @@ up() {
   echo "== rosbridge 9092 켜기 (드라이버와 같은 RMW·도메인)"
   envs=$(r 'docker exec open_manipulator bash -c "tr \"\\0\" \"\\n\" < /proc/\$(pgrep -f ros2_control_node | head -1)/environ | grep -E \"^(RMW_IMPLEMENTATION|ROS_DOMAIN_ID)=\""' || true)
   rmw=$(echo "$envs" | sed -n 's/^RMW_IMPLEMENTATION=//p'); dom=$(echo "$envs" | sed -n 's/^ROS_DOMAIN_ID=//p')
-  echo "드라이버: RMW=${rmw:-(기본 fastrtps)} DOMAIN=${dom:-0}"
-  r "docker exec -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-0} physical_ai_server bash /root/rb9092.sh start"
+  echo "드라이버: RMW=${rmw:-(기본 fastrtps)} DOMAIN=${dom:-53}"
+  r "docker exec -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-53} physical_ai_server bash /root/rb9092.sh start"
 }
 
 check() {

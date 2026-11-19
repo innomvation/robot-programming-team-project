@@ -14,7 +14,10 @@ LOG=$HOME/ts_boot.log
 ME=$HOME/ts_sim/scripts/limo_boot.sh
 LINE="@reboot sleep 40; /bin/bash $ME >> $LOG 2>&1"
 say() { echo "$(date '+%F %T') $*"; }
-DISC="-e ROS_AUTOMATIC_DISCOVERY_RANGE=${TS_DISCOVERY:-LOCALHOST}"
+# 팀 전용 도메인 53 (11/19 메인·팀장 결정): 같은 와이파이의 다른 팀 LIMO(도메인 0)와 /cmd_vel 등이 섞이지 않게.
+#   센서·앱 컨테이너는 ~/limo_jazzy/limo_jazzy.env 의 TS_ROS_DOMAIN_ID 를 쓴다 → 같은 값이어야 서로 보인다.
+TSDOM=${TS_ROS_DOMAIN_ID:-53}
+DISC="-e ROS_AUTOMATIC_DISCOVERY_RANGE=${TS_DISCOVERY:-LOCALHOST} -e ROS_DOMAIN_ID=$TSDOM"
 
 case "${1:-up}" in
   install)
@@ -55,12 +58,12 @@ say "팔 데몬: $(docker exec open_manipulator bash /root/ts_sim/scripts/arm_da
 
 envs=$(docker exec open_manipulator bash -c 'tr "\0" "\n" < /proc/$(pgrep -f ros2_control_node | head -1)/environ | grep -E "^(RMW_IMPLEMENTATION|ROS_DOMAIN_ID)="' 2>/dev/null)
 rmw=$(echo "$envs" | sed -n 's/^RMW_IMPLEMENTATION=//p'); dom=$(echo "$envs" | sed -n 's/^ROS_DOMAIN_ID=//p')
-say "rosbridge 9092: $(docker exec $DISC -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-0} physical_ai_server bash /root/rb9092.sh start 2>&1 | head -1 | cut -c1-60)"
+say "rosbridge 9092: $(docker exec $DISC -e RB_RMW=${rmw:-rmw_fastrtps_cpp} -e RB_DOMAIN=${dom:-$TSDOM} physical_ai_server bash /root/rb9092.sh start 2>&1 | head -1 | cut -c1-60)"
 
 # 손목 카메라: /dev/v4l/by-id 고정 이름으로 찾고 (번호는 꽂는 순서·Orbbec 에 따라 바뀜, 11/18 video2 → video0), 없으면 장치 이름으로. 컨테이너에는 실제 장치 경로를 넘긴다
 dev=""; for f in /dev/v4l/by-id/*USB_2.0_Camera*-video-index0 /dev/v4l/by-id/*USB_2.0_Camera*index0; do [ -e "$f" ] && { dev=$(readlink -f "$f"); break; }; done; [ -n "$dev" ] || dev=$(for v in /sys/class/video4linux/video*; do grep -q "USB 2.0 Camera" "$v/name" 2>/dev/null && [ "$(cat "$v/index")" = 0 ] && echo /dev/$(basename "$v"); done | head -1)
 if [ -z "$dev" ]; then say "손목 카메라를 못 찾음 (USB 확인) → 노드는 /dev/video0 으로 켜 둠"; dev=/dev/video0; fi
-say "손목 카메라 노드 ($dev): $(docker exec $DISC -e WV_DEV=$dev physical_ai_server bash /root/ts_vision/scripts/wrist_vision.sh start 2>&1 | head -1)"
+say "손목 카메라 노드 ($dev): $(docker exec $DISC -e RB_DOMAIN=${dom:-$TSDOM} -e WV_DEV=$dev physical_ai_server bash /root/ts_vision/scripts/wrist_vision.sh start 2>&1 | head -1)"
 say "===== 팔 쪽 끝"
 }
 
