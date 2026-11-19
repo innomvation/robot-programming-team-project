@@ -1216,6 +1216,10 @@ class Vision(Node):
         self.und([[0.0, 0.0]])
         f, boxes = self.feature(obj, img, 'yolo')            # 목록(/ts/arm/objects) 도 이것으로 갱신된다
         good = [b for b in boxes if b[4] >= CONF_OBJ.get(obj, CONF_MIN)]
+        if obj == 'cup':          # 접시를 컵으로 잡은 상자는 뺀다 (object_markers.PLATE_CUP, 11/19 실물 scan)
+            import object_markers as om_
+            plates = [(x, y) for (t, x, y, c) in self.markers.recent.get('plate', []) if time.time() - t < 120]
+            good = [b for b in good if not any(math.dist((self.markers.box_world(b) or (9, 9, 0))[:2], p) < om_.PLATE_CUP for p in plates)]
         ws = [self.markers.box_world(b) for b in good]
         cands = sorted((math.dist(w[:2], target['xy']), i) for i, w in enumerate(ws) if w)
         if not cands or cands[0][0] > tol:

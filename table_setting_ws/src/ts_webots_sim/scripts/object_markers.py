@@ -45,6 +45,7 @@ TTL = float(os.environ.get('WV_MARKER_TTL', 3.0))
 PLACED_N = int(os.environ.get('WV_MARKER_PLACED_N', 6))
 SCAN = os.environ.get('WV_MARKER_SCAN', 'loaded')
 SAME = float(os.environ.get('WV_TRACK_SAME', 0.03))
+PLATE_CUP = float(os.environ.get('WV_PLATE_CUP', 0.045))     # 이 안의 컵 검출은 접시로 본다
 REPARK = float(os.environ.get('WV_TRACK_REPARK', 0.10))
 TRACK_KEEP_S = float(os.environ.get('WV_TRACK_KEEP_S', 120.0))
 CUP_H, CUP_D = 0.092, 0.07          # environment.yaml cups.E1_height (실측 11-02), 엎은 컵 아래(입구) 지름 7 cm (메인 요청 값)
@@ -74,6 +75,7 @@ class ObjectMarkers:
         self.tracks = {}              # id → {'id','obj','conf','odom':(x,y,z,yaw),'frame','state','where','t','miss','base':(x,y)}
         self.counter = {}             # 종류 → 마지막 번호
         self.picking = None           # 노드가 지금 집으려는 id (get object_id)
+        self.recent = {}              # 물체 → [(시각, base x, y, conf)] 마지막 전체 보기 검출 (접시를 컵으로 잡은 것 거르기)
         self.place_where = 'holder'   # 지금 요청이 놓는 곳
         self.lock = threading.Lock(); self.warn_t = 0.0
         from tf2_ros import Buffer, TransformListener
@@ -159,15 +161,26 @@ class ObjectMarkers:
         if obj not in SHAPE or not self.at_overview(q):
             return
         good = [b for b in boxes if b[4] >= self.conf_obj.get(obj, 0.4)][:8]
-        dets = []
+        dets = []; now = time.time()
+        # 접시를 컵으로 잡는 일 (11/19 21:10 실물 scan: 컵 모델이 접시 두 장을 0.71·0.69 로 컵이라 함). 같은 자리(4.5 cm 안)를 접시 모델이
+        # 접시로 보면 그 '컵' 은 버린다. 컵이 접시 위에 서 있으면 상자 가운데가 달라 대개 안 걸린다 (확인 필요)
+        plates = [(x, y) for (t, x, y, c) in self.recent.get('plate', []) if now - t < 120]
+        cups_on_plate = 0
         for b in good:
             w = self.box_world(b)
             if w is None:
                 return
+            if obj == 'cup' and any(math.dist(w[:2], pxy) < PLATE_CUP for pxy in plates):
+                cups_on_plate += 1
+                continue
             fr, ox, oy, oz, oyaw = self.to_frame(w[0], w[1], self.surface_z + SHAPE[obj][1][2] / 2, w[2])
             dets.append({'conf': b[4], 'odom': (ox, oy, oz, oyaw), 'frame': fr, 'base': (w[0], w[1])})
-        now = time.time()
+        self.recent[obj] = [(now, d['base'][0], d['base'][1], d['conf']) for d in dets]
         with self.lock:
+            if obj == 'plate':                       # 먼저 컵으로 올라간 접시 자리 → 컵 목록에서 뺀다
+                for t in [t for t in self.tracks.values() if t['obj'] == 'cup' and t.get('state') == 'seen' and t.get('base')]:
+                    if any(math.dist(t['base'], d['base']) < PLATE_CUP for d in dets):
+                        self.tracks.pop(t['id'], None)
             cand = [t for t in self.tracks.values() if t['obj'] == obj and t['state'] == 'seen']
             # 같은 틀끼리는 odom 거리, 틀이 다르면 (TF 를 받기 전에 base_link 로 저장된 것) 찍을 때의 base_link 거리
             pairs = sorted(((math.dist(d['odom'][:2], t['odom'][:2]) if d['frame'] == t['frame'] else math.dist(d['base'], t['base']), i, t['id'])
