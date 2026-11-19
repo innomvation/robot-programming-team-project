@@ -828,8 +828,11 @@ class Vision(Node):
         if len(ms) < min_inliers:
             return None, len(ms)
         src = np.float32([k2[m.queryIdx].pt for m in ms]).reshape(-1, 1, 2); dst = np.float32([k1[m.trainIdx].pt for m in ms]).reshape(-1, 1, 2)
-        H, mask = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
+        # 이동·회전·크기만 (4 자유도). 처음에는 호모그래피(8 자유도)를 썼는데, 특징점이 오른쪽·위(접시·수저통)에 몰려 왼쪽 끝(첫 번째 컵)이
+        # 크게 휘어 같은 사진도 1.5 cm ↔ 5.5 cm 로 달라졌다 (11/20 실물 자동 루틴 2회차). 보기 자세 차이는 처짐 몇 cm 라 이것으로 충분하다
+        A, mask = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=4.0, maxIters=5000, confidence=0.999)
         n = int(mask.sum()) if mask is not None else 0
+        H = None if A is None else np.vstack([A, [0.0, 0.0, 1.0]])
         return (H if H is not None and n >= min_inliers else None), n
 
     def overview_locate(self, ov, ref_px, obj, rid, k):
