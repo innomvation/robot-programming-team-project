@@ -3427,6 +3427,22 @@ class Runner:
         self.log('== %s 찾기 (제자리 훑기 %d°씩, 없으면 빈 쪽으로 %.1f m 이동, 최대 %d 번)' % (
             gd.NAME[kind], int(sc.get('step_deg', 45)), float(sc.get('move_m', 0.5)), int(sc.get('max_moves', 3))))
         t0 = time.time()
+        # 힌트 (11/19 20:04 실물: 위치 모름·본 가구 0 에서 45° 씩 훑기 + 엉뚱한 보는 자리로 4 분): 맵·지난 등록 위치가 있으면
+        # (지금 자세 틀이 틀렸을 수 있지만) 그쪽을 먼저 본다
+        hint = None
+        for src_ in (self.reg.get(key), (self.map_hold or {}).get(key), (self.map_hold or {}).get(kind)):
+            if src_ is not None and src_.get('center') is not None:
+                hint = src_['center']
+                break
+        if hint is not None and self.live and self.blocked(0.0, 0.3) is None:
+            p_ = self.pose()
+            hb = math.atan2(hint[1] - p_[1], hint[0] - p_[0])
+            self.log('  기억한 %s 위치 (%.2f, %.2f) 쪽부터 봄' % (gd.NAME[kind], hint[0], hint[1]))
+            try:
+                self._guarded(self.rotate_to, hb, None)
+            except Abort as e_:
+                if '막힘' not in str(e_):
+                    raise
         for mv in range(int(sc.get('max_moves', 3)) + 1):
             if found():
                 self.event('geo_search', obj=key, ok=True, moves=mv, s=round(time.time() - t0, 1))
