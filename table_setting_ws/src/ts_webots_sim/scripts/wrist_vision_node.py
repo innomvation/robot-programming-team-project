@@ -89,6 +89,8 @@ class Vision(Node):
         self.model = None; self.model_name = None
         self.state = {}                      # 물체 → servo state
         self.frame = None; self.still_since = None; self.last_motion = 0.0; self.bad = 0
+        import collections
+        self.clip_buf = collections.deque(maxlen=int(4 * float(os.environ.get('WV_CLIP_S', 60))))
         self.lock = threading.Lock(); self.busy = False; self.qlock = threading.Lock()
         os.makedirs(OUT_DIR, exist_ok=True)
         threading.Thread(target=self.cam_loop, daemon=True).start()
@@ -107,6 +109,14 @@ class Vision(Node):
                 self.bad += 1; cap.release(); cap = None; time.sleep(0.5); continue
             g = cv2.cvtColor(cv2.resize(f, (160, 120)), cv2.COLOR_BGR2GRAY).astype(np.int16)
             d = 0.0 if prev is None else float(np.abs(g - prev).mean()); prev = g; now = time.time()
+            # 블랙박스: 최근 CLIP_S 초를 4 장/초, 320x240 JPEG 로 메모리에 담아 둔다 → 실패하면 그 직전을 GIF 로 (11/20 리드:
+            # "실패하기 직전을 GIF 로 찍어 판별"). 팔 관절·그리퍼 값도 같이 적어 어느 구간에서 부딪혔는지 본다
+            if now - getattr(self, 'clip_last', 0.0) >= 0.25:
+                self.clip_last = now
+                okj, buf = cv2.imencode('.jpg', cv2.resize(f, (320, 240)), [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+                if okj:
+                    a = self.arm or {}
+                    self.clip_buf.append((now, buf.tobytes(), a.get('q'), a.get('g'), a.get('ros_run_id')))
             with self.lock:
                 self.frame = f
                 self.frame_t = t_req          # 이 사진은 적어도 이 시각 뒤에 찍힌 것 (읽기를 시작한 시각)
@@ -151,6 +161,28 @@ class Vision(Node):
                     self.results.pop(next(iter(self.results)))
         except ValueError:
             pass
+
+    def save_clip(self, name, t_from=None, last_s=None, step=1):
+        """블랙박스에서 [t_from, 지금] (또는 최근 last_s 초) 를 OUT_DIR/clips/<name>.gif 로. 칸마다 시각·실행 id·그리퍼·관절을 적는다."""
+        from PIL import Image
+        now = time.time()
+        t_from = (now - float(last_s)) if last_s else (t_from or now - 30)
+        rows = [r for r in list(self.clip_buf) if r[0] >= t_from][::max(1, int(step))]
+        if not rows:
+            return None
+        frames = []
+        for t, jpg, q, g, rid in rows:
+            im = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+            txt1 = '%+.1fs %s g=%s' % (t - rows[-1][0], rid or '', '-' if g is None else '%.2f' % g)
+            txt2 = 'q=' + ('-' if not q else ' '.join('%.2f' % v for v in q))
+            for y, tx in ((14, txt1), (30, txt2)):
+                cv2.putText(im, tx, (4, y), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 0, 0), 3)
+                cv2.putText(im, tx, (4, y), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1)
+            frames.append(Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)))
+        d = os.path.join(OUT_DIR, 'clips'); os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, '%s.gif' % name)
+        frames[0].save(p, save_all=True, append_images=frames[1:], duration=250 * max(1, int(step)), loop=0)
+        return p
 
     def save(self, fname, img):
         """손목 사진을 OUT_DIR/fname 에 쓰고 /ts/arm/wrist_photo 로도 낸다 (실행기가 받아 로그에 저장)."""
@@ -281,6 +313,11 @@ class Vision(Node):
         except Exception as e:     # 노드는 죽지 않고 이유를 낸다
             out.update(ok=False, why=repr(e))
         out['t_s'] = round(time.time() - t0, 2); out['t'] = time.time(); out['bad_reads'] = self.bad
+        if req.get('cmd') in ('overview_pick', 'overview_place', 'taught_pick') and (not out.get('ok') or req.get('clip')):
+            try:      # 실패(또는 clip 요청)면 이 요청 동안의 손목 영상을 GIF 로 (길면 2 장마다 1 장)
+                out['clip'] = self.save_clip('%s' % req.get('id'), t_from=t0 - 1.0, step=1 if out['t_s'] < 40 else 2)
+            except Exception as e:
+                out['clip_err'] = repr(e)
         out['phases'] = self.phases.pop(req.get('id'), [])
         self.last = out
         with self.qlock:
@@ -1273,6 +1310,9 @@ class Vision(Node):
             return self.overview_place(req)
         if cmd == 'measure':
             return self.measure(req)
+        if cmd == 'clip':     # 최근 last_s 초(기본 30) 손목 영상을 GIF 로 (11/20)
+            p = self.save_clip(req.get('id') or 'clip_%s' % time.strftime('%H%M%S'), last_s=float(req.get('last_s', 30)), step=int(req.get('step', 1)))
+            return {'ok': p is not None, 'clip': p, 'why': '' if p else '담긴 영상 없음'}
         if cmd == 'snap':     # 손목 사진 한 장 그대로 (상자 안 그림) → 파일 + /ts/arm/wrist_photo. ACT 정책 실행기가 쓴다 (11/20)
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
