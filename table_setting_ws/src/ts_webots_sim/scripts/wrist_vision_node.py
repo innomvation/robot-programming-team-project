@@ -52,7 +52,7 @@ MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 �
     # 숟가락 검출 49 → 74 %, 젓가락 68 → 87 %, 종이컵 89 → 99 % (컵은 입력 960 → 640). 옛 1118 파일은 LIMO 에 남겨 둠 (환경 변수로 되돌림)
     'spoon': (os.environ.get('WV_SPOON_MODEL', 'spoon_detector_wrist_1119.engine'), int(os.environ.get('WV_SPOON_IMGSZ', 640))),
     'chopsticks': (os.environ.get('WV_CHOP_MODEL', 'chopsticks_detector_wrist_1119.engine'), int(os.environ.get('WV_CHOP_IMGSZ', 960))),
-    # 11/20: 같은 onnx(1119)로 LIMO 에서 만든 FP16 TensorRT 엔진이 기본. 손목 사진 24장 비교에서 .pt 와 상자·conf 가 같고 (컵 conf 0.401 경계 상자 1개만 차이)
+    # 11/19: 같은 onnx(1119)로 LIMO 에서 만든 FP16 TensorRT 엔진이 기본. 손목 사진 24장 비교에서 .pt 와 상자·conf 가 같고 (컵 conf 0.401 경계 상자 1개만 차이)
     # 처리 시간 컵 38 → 20 ms, 숟가락 37 → 17 ms, 젓가락 43 → 35 ms. 엔진 파일이 없으면 같은 이름의 .pt 로 (로그에 남김)
     'cup': (os.environ.get('WV_CUP_MODEL', 'paper_cup_detector_wrist_1119.engine'), int(os.environ.get('WV_CUP_IMGSZ', 640))),
 }
@@ -111,7 +111,7 @@ class Vision(Node):
                 self.bad += 1; cap.release(); cap = None; time.sleep(0.5); continue
             g = cv2.cvtColor(cv2.resize(f, (160, 120)), cv2.COLOR_BGR2GRAY).astype(np.int16)
             d = 0.0 if prev is None else float(np.abs(g - prev).mean()); prev = g; now = time.time()
-            # 블랙박스: 최근 CLIP_S 초를 4 장/초, 320x240 JPEG 로 메모리에 담아 둔다 → 실패하면 그 직전을 GIF 로 (11/20 리드:
+            # 블랙박스: 최근 CLIP_S 초를 4 장/초, 320x240 JPEG 로 메모리에 담아 둔다 → 실패하면 그 직전을 GIF 로 (11/19 리드:
             # "실패하기 직전을 GIF 로 찍어 판별"). 팔 관절·그리퍼 값도 같이 적어 어느 구간에서 부딪혔는지 본다
             if now - getattr(self, 'clip_last', 0.0) >= 0.25:
                 self.clip_last = now
@@ -208,7 +208,7 @@ class Vision(Node):
         except ValueError:
             self.last = {'id': None, 'ok': False, 'why': 'JSON 이 아님', 't': time.time()}; return
         with self.qlock:
-            # 같은 id 를 다시 받으면 무시 (11/20: vision_cli 가 닿았는지 확인될 때까지 같은 요청을 다시 보낸다 → 두 번 실행 막기)
+            # 같은 id 를 다시 받으면 무시 (11/19: vision_cli 가 닿았는지 확인될 때까지 같은 요청을 다시 보낸다 → 두 번 실행 막기)
             seen = getattr(self, 'seen_ids', None)
             if seen is None:
                 seen = self.seen_ids = []
@@ -315,7 +315,7 @@ class Vision(Node):
         except Exception as e:     # 노드는 죽지 않고 이유를 낸다
             out.update(ok=False, why=repr(e))
         out['t_s'] = round(time.time() - t0, 2); out['t'] = time.time(); out['bad_reads'] = self.bad
-        # 놓기는 성공 판정이어도 남긴다 (11/20: 그리퍼는 열렸는데 컵이 넘어진 놓기 실패를 로봇이 몰랐다)
+        # 놓기는 성공 판정이어도 남긴다 (11/19: 그리퍼는 열렸는데 컵이 넘어진 놓기 실패를 로봇이 몰랐다)
         if req.get('cmd') in ('overview_pick', 'overview_place', 'taught_pick') and (not out.get('ok') or req.get('clip') or req.get('cmd') == 'overview_place'):
             try:      # 실패(또는 clip 요청, 놓기)면 이 요청 동안의 손목 영상을 GIF 로 (길면 2 장마다 1 장)
                 out['clip'] = self.save_clip('%s' % req.get('id'), t_from=t0 - 1.0, step=1 if out['t_s'] < 40 else 2)
@@ -398,7 +398,7 @@ class Vision(Node):
 
     @staticmethod
     def box_line(img, box):
-        """YOLO 상자 안에서 숟가락·젓가락의 긴 축을 선으로 맞춘다 (새 모델 없이 기울기 재기, 11/20 OBB 필요 여부 판단용).
+        """YOLO 상자 안에서 숟가락·젓가락의 긴 축을 선으로 맞춘다 (새 모델 없이 기울기 재기, 11/19 OBB 필요 여부 판단용).
         상자 안 가장자리(Canny) 점들의 주성분 방향 → 기울기 (도, 화면 세로 기준, 오른쪽으로 기울면 +), 그리고 선의 위쪽 끝 (손잡이 윗부분 px).
         반환 None (점이 너무 적음) 또는 {'tilt_deg', 'top': [x, y], 'n'}."""
         x1, y1, x2, y2 = [int(round(v)) for v in box[:4]]
@@ -703,13 +703,13 @@ class Vision(Node):
         if not T.get('look'):
             return {'ok': False, 'why': '%s 에 보기 자세(look)가 없음 → 리드가 손으로 잡아 준 뒤 {"cmd":"taught_set","preset":"%s","key":"look"} 먼저' % (os.path.basename(tp), preset)}
         refs = {'xref': req.get('xref', 'xc'), 'yref': req.get('yref', 'yc')}
-        pj1, pdr = float(req.get('probe_j1', 0.06)), float(req.get('probe_dr', 0.015))   # 앞(+)으로 옮겨 잼 — 리드 11/20 '위쪽이나 앞쪽으로' (뒤로 빼려면 음수)
+        pj1, pdr = float(req.get('probe_j1', 0.06)), float(req.get('probe_dr', 0.015))   # 앞(+)으로 옮겨 잼 — 리드 11/19 '위쪽이나 앞쪽으로' (뒤로 빼려면 음수)
         self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 10, '팔이 바쁨/잠김')
         fs = []
         for k, (dr, dj1) in enumerate(((0.0, 0.0), (0.0, pj1), (pdr, 0.0))):
             lq = vr.shift_pose(T['look'], dr, dj1)
-            # 두 번째부터는 리드 방식으로 옮긴다: joint1 이 바뀌면 운반 모양으로 올라가 돌고 내려온다 (11/20: 낮은 곳에서 돌아 컵·수저통을 쳤다)
+            # 두 번째부터는 리드 방식으로 옮긴다: joint1 이 바뀌면 운반 모양으로 올라가 돌고 내려온다 (11/19: 낮은 곳에서 돌아 컵·수저통을 쳤다)
             tr = (vr.taught_look('%s_%d' % (rid, k), T, self.look_q(T, 'look', lq), start_q=list(self.arm['q'])) if k == 0 else
                   vr.taught_shift('%s_%d' % (rid, k), T, list(self.arm['q']), self.look_q(T, 'look', lq)))
             self.settled(tr, T)
@@ -793,7 +793,7 @@ class Vision(Node):
                 'next': 'taught_calib (물체를 잡히는 자리에 두고)' if key == 'look' else ''}
 
     def reach_exact(self, T, key, q_target, rid, tp=None, tol=0.012, n=3, gain=1.2):
-        """보기 자세에 '실제로' 서게 한다 (임시책 A1 ② 처짐 보상, 11/20 실물: look 에서 joint2·3·4 가 0.02~0.04 rad 씩 같은 쪽으로 처져
+        """보기 자세에 '실제로' 서게 한다 (임시책 A1 ② 처짐 보상, 11/19 실물: look 에서 joint2·3·4 가 0.02~0.04 rad 씩 같은 쪽으로 처져
         카메라가 컵에 붙어 기준을 못 잡음). 도착 뒤 실제 자세를 읽어 목표와의 차이만큼 더 준 목표로 다시 보낸다 (최대 n 번).
         찾은 보정값은 자세 파일 sag[key] 에 남겨 다음에는 처음부터 더해 보낸다. 반환 (실제 자세, 남은 최대 오차)."""
         import visual_req as vr
@@ -802,10 +802,10 @@ class Vision(Node):
         for i in range(n):
             if err <= tol:
                 break
-            off = [o + gain * (a - b) for o, a, b in zip(off, q_target, q)]   # 처진 만큼보다 조금 더 (1.2 배) 올려 보낸다 (리드 11/20)
+            off = [o + gain * (a - b) for o, a, b in zip(off, q_target, q)]   # 처진 만큼보다 조금 더 (1.2 배) 올려 보낸다 (리드 11/19)
             cmd = [round(a + o, 4) for a, o in zip(q_target, off)]
             tr = vr._taught_req('%s_sag%d' % (rid, i), [{'q': cmd, 'tag': key + '_fix'}], T=T, hold_s=6.0)
-            # 명령값은 처질 것을 미리 더한 값이라 팔은 그만큼 못 미친 채 선다 (그게 목표) → 허용 오차 대신 '멈췄으면 도착' 으로 (11/20 실물: 0.064 > 0.06 로 실패)
+            # 명령값은 처질 것을 미리 더한 값이라 팔은 그만큼 못 미친 채 선다 (그게 목표) → 허용 오차 대신 '멈췄으면 도착' 으로 (11/19 실물: 0.064 > 0.06 로 실패)
             tr['arrive'] = 'settled'
             self.send_chained(tr)
             self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], cmd)) < 0.2, 20, '처짐 보정', rid=tr['id'])
@@ -821,7 +821,7 @@ class Vision(Node):
 
     @staticmethod
     def settled(tr, T, key='look'):
-        """처짐 보정을 더한 목표로 가는 traj: 팔은 그만큼 못 미친 채 서는 게 정상이라 '멈췄으면 도착' 으로 (11/20 실물: 0.069 > 0.06 시간 초과)."""
+        """처짐 보정을 더한 목표로 가는 traj: 팔은 그만큼 못 미친 채 서는 게 정상이라 '멈췄으면 도착' 으로 (11/19 실물: 0.069 > 0.06 시간 초과)."""
         if (T.get('sag') or {}).get(key):
             tr['arrive'] = 'settled'
         return tr
@@ -869,7 +869,7 @@ class Vision(Node):
 
     @classmethod
     def und(cls, pts):
-        """화면 점들(N×2) 에서 손목 카메라 렌즈 왜곡을 뺀다 (visual_teach/wrist_cam_calib.json, 11/20 체커보드 보정 RMS 0.18 px).
+        """화면 점들(N×2) 에서 손목 카메라 렌즈 왜곡을 뺀다 (visual_teach/wrist_cam_calib.json, 11/19 체커보드 보정 RMS 0.18 px).
         보정 파일이 없으면 그대로."""
         if cls._CAL is None:
             try:
@@ -899,7 +899,7 @@ class Vision(Node):
             return None, len(ms)
         src = Vision.und([k2[m.queryIdx].pt for m in ms]).reshape(-1, 1, 2); dst = Vision.und([k1[m.trainIdx].pt for m in ms]).reshape(-1, 1, 2)   # 왜곡을 뺀 좌표에서 맞춘다
         # 이동·회전·크기만 (4 자유도). 처음에는 호모그래피(8 자유도)를 썼는데, 특징점이 오른쪽·위(접시·수저통)에 몰려 왼쪽 끝(첫 번째 컵)이
-        # 크게 휘어 같은 사진도 1.5 cm ↔ 5.5 cm 로 달라졌다 (11/20 실물 자동 루틴 2회차). 보기 자세 차이는 처짐 몇 cm 라 이것으로 충분하다
+        # 크게 휘어 같은 사진도 1.5 cm ↔ 5.5 cm 로 달라졌다 (11/19 실물 자동 루틴 2회차). 보기 자세 차이는 처짐 몇 cm 라 이것으로 충분하다
         A, mask = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=4.0, maxIters=5000, confidence=0.999)
         n = int(mask.sum()) if mask is not None else 0
         H = None if A is None else np.vstack([A, [0.0, 0.0, 1.0]])
@@ -939,9 +939,9 @@ class Vision(Node):
         if f is None:
             return None, {'why': '전체 보기에서 %s 를 못 찾음 (상자 %s)' % (obj, boxes[:3])}
         bx = f['box']; u, v = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
-        self.und([[0.0, 0.0]])                     # 렌즈 보정 파일을 먼저 읽는다 (안 읽은 채 확인하면 없는 것으로 보고 옛 방식으로 갔다, 11/20)
+        self.und([[0.0, 0.0]])                     # 렌즈 보정 파일을 먼저 읽는다 (안 읽은 채 확인하면 없는 것으로 보고 옛 방식으로 갔다, 11/19)
         if ov.get('direct') and self._CAL and ov.get('map_u') and key:
-            # 기준 사진을 실제 실행과 같은 자세(명령한 전체 보기 자세에서 멈춘 뒤)로 찍었으면 카메라 차이를 뺄 필요가 없다 (11/20 근본 원인:
+            # 기준 사진을 실제 실행과 같은 자세(명령한 전체 보기 자세에서 멈춘 뒤)로 찍었으면 카메라 차이를 뺄 필요가 없다 (11/19 근본 원인:
             # 처음 기준 사진은 손으로 잡아 준 자세에서 움직이는 도중에 찍혀 실행 때마다 장면이 37~50 px 밀려 보였다). 왜곡만 빼고 바로 비교 →
             # 식기함·LIMO 가 실제로 옮겨진 만큼이 그대로 나온다
             m = ov['map_u']; a_ = complex(*m['a']); rp = m[key]
@@ -951,7 +951,7 @@ class Vision(Node):
                                         'q_now': [round(x, 4) for x in self.arm['q']], 'moved_cm': [round(dw.real * 100, 1), round(dw.imag * 100, 1)], 'how': 'direct'}
         he = self.hand_eye()
         if he is not None and self._CAL and ov.get('map_u') and ov.get('q_actual') and key:
-            # 카메라가 처진 만큼만 뺀다 (11/20): 기준 사진을 찍을 때와 지금의 실제 관절값으로 카메라 위치 차이를 계산하고 (손-눈 보정),
+            # 카메라가 처진 만큼만 뺀다 (11/19): 기준 사진을 찍을 때와 지금의 실제 관절값으로 카메라 위치 차이를 계산하고 (손-눈 보정),
             # 그 차이로 생기는 화면 밀림만 컵 위치에서 뺀다. 식기함·LIMO 가 실제로 옮겨진 것은 그대로 남는다
             # (예전 장면 맞추기는 식기함이 옮겨진 것까지 지워 버렸다). 절대 위치가 아니라 작은 차이만 쓰므로 팔 모델 오차(약 2 cm)가 거의 지워진다
             m = ov['map_u']; a_ = complex(*m['a']); b_ = complex(*m['b']); rp = m[key]
@@ -999,7 +999,7 @@ class Vision(Node):
         return (abs(ex) <= tol_mm and abs(ey) <= tol_mm * 1.5), info
 
     def overview_pick(self, req):
-        """전체 보기로 잡기 + 쥐기 직전 사진 확인 + 다시 잡기 (11/20 리드 방식).
+        """전체 보기로 잡기 + 쥐기 직전 사진 확인 + 다시 잡기 (11/19 리드 방식).
         ① 전체 보기 자세에서 사진 한 장 → 컵이 기준에서 옮겨진 만큼 리드의 쥐기 자세를 옮김 (3 cm 넘으면 잡지 않고 알림)
         ② 컵 위 → 수직으로 쥐기 자세까지 내려가 그리퍼를 연 채 멈춤 → 손목 사진을 리드의 쥐기 기준 사진과 비교
         ③ 맞으면 쥐고 → 판단 → 수직으로 들기 → 접기. 안 맞거나 빈손이면 그리퍼를 열고 수직으로 올라와 전체 보기로 가서 다시 (최대 tries 번)
@@ -1017,7 +1017,7 @@ class Vision(Node):
         self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
         g_now = (self.arm or {}).get('g')
         if g_now is not None and 0.2 < float(g_now) < 0.55:
-            # 쥔 채로 전체 보기로 가면 접은 모양으로 당길 때 물건이 LIMO 에 부딪히거나, 컵 위에서 그리퍼를 열어 떨어뜨린다 (11/20 실물)
+            # 쥔 채로 전체 보기로 가면 접은 모양으로 당길 때 물건이 LIMO 에 부딪히거나, 컵 위에서 그리퍼를 열어 떨어뜨린다 (11/19 실물)
             return {'ok': False, 'why': '그리퍼 %.2f: 무언가 쥐고 있음 → 먼저 놓기 (overview_place) 또는 사람이 빼기' % float(g_now)}
         ovq = [round(float(v), 4) for v in ov['q']]
         if max(abs(x - y) for x, y in zip(self.arm['q'], ovq)) > 0.08:
@@ -1025,7 +1025,7 @@ class Vision(Node):
             self.traj_pub.publish(String(data=json.dumps(go)))
             ovq = go['waypoints'][-1]['q']
             self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
-        # 이미 전체 보기 자세면 움직이지 않고 그 자리에서 찍는다 (11/20: 같은 자리로 다시 보내니 접은 모양으로 당겼다 나와 그 사이에 LIMO 몸통을 찍음)
+        # 이미 전체 보기 자세면 움직이지 않고 그 자리에서 찍는다 (11/19: 같은 자리로 다시 보내니 접은 모양으로 당겼다 나와 그 사이에 LIMO 몸통을 찍음)
         tries = []; dxy_fix = [0.0, 0.0]
         for k in range(int(req.get('tries', 3))):
             dxy, info = self.overview_locate(ov, ref_px, obj, rid, k, key='%s_px' % preset.replace('_', ''))
@@ -1056,7 +1056,7 @@ class Vision(Node):
                     return {'ok': True, 'held': True, 'n_tries': k + 1, 'tries': tries, 'grasp_q': gq}
                 g_end = r.get('grip_pos')
                 if g_end is not None and float(g_end) > 0.05:
-                    # '못 잡음' 인데 그리퍼가 끝까지 안 닫힘 = 무언가 걸려 있을 수 있음 → 다시 하지 않고 멈춤 (11/20 실물: 그대로 다시 하다 컵 위에서 그리퍼를 열어 떨어뜨림)
+                    # '못 잡음' 인데 그리퍼가 끝까지 안 닫힘 = 무언가 걸려 있을 수 있음 → 다시 하지 않고 멈춤 (11/19 실물: 그대로 다시 하다 컵 위에서 그리퍼를 열어 떨어뜨림)
                     return {'ok': False, 'held': None, 'n_tries': k + 1, 'tries': tries, 'why': '못 잡음 판정인데 그리퍼 %.2f (끝까지 안 닫힘) → 걸려 있을 수 있어 멈춤, 사람이 확인' % float(g_end)}
                 # 빈손으로 접힘 → 다음 시도는 처음부터 (전체 보기로)
                 go = vr.overview_go('%s_go%d' % (rid, k + 1), ov['q'], list(self.arm['q']), speed=sp)
@@ -1078,7 +1078,7 @@ class Vision(Node):
         T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % preset)))
         gref = (T.get('grasp_ref') or {}).get('q')
         sp = float(req.get('spread', 0.02))
-        # 다른 컵 쪽으로는 옮겨 놓지 않는다 (11/20: 두 번째 컵을 첫 번째 컵 쪽 0.9 cm 에 놓다가 첫 번째 컵을 쳐 기울였고,
+        # 다른 컵 쪽으로는 옮겨 놓지 않는다 (11/19: 두 번째 컵을 첫 번째 컵 쪽 0.9 cm 에 놓다가 첫 번째 컵을 쳐 기울였고,
         # 다음 회차에 기운 컵을 얕게 쥐어 들다 빠짐). 다른 쥐기 기준들의 손끝 자리에서 원래보다 가까워지는 옮김은 버린다
         import glob, omx_ik
         me = omx_ik.fk(list(gref))[:2]; others = []
@@ -1219,7 +1219,7 @@ class Vision(Node):
         obj = req.get('object', 'plate')
         preset = req.get('preset') or {'plate': 'plate_1', 'cup': 'cup_1', 'spoon': 'spoon_1', 'chopsticks': 'chopsticks_1'}.get(obj, obj)
         r = dict(req, object=obj, preset=preset)
-        # 전체 보기 기준(overview_ref.json 에 이 물건 자리)과 쥐기 기준(grasp_ref)이 있으면 그 방식이 먼저 (11/20 컵 10/10 성공 방식, 실행기 get 도 이것으로)
+        # 전체 보기 기준(overview_ref.json 에 이 물건 자리)과 쥐기 기준(grasp_ref)이 있으면 그 방식이 먼저 (11/19 컵 10/10 성공 방식, 실행기 get 도 이것으로)
         try:
             ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
             T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % preset)))
@@ -1297,7 +1297,7 @@ class Vision(Node):
     def place(self, req):
         """쥔 물건을 놓는다 (pick mode carry 다음). {"cmd": "place", "side": "left"|"right", "x", "y", "z_top": 0.162, "preset": "plate_1", "at": "center"|"tip", "speed": 0.5}"""
         import visual_req as vr
-        try:      # 전체 보기로 쥔 물건 (운반 자세) 이면 그 쥐기 자세 숙임·굴림 그대로 식탁에 놓기 (11/20)
+        try:      # 전체 보기로 쥔 물건 (운반 자세) 이면 그 쥐기 자세 숙임·굴림 그대로 식탁에 놓기 (11/19)
             T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % req.get('preset', 'plate_1'))))
             gq = (T.get('grasp_ref') or {}).get('q')
         except (OSError, ValueError):
@@ -1352,10 +1352,10 @@ class Vision(Node):
             return self.overview_place(req)
         if cmd == 'measure':
             return self.measure(req)
-        if cmd == 'clip':     # 최근 last_s 초(기본 30) 손목 영상을 GIF 로 (11/20)
+        if cmd == 'clip':     # 최근 last_s 초(기본 30) 손목 영상을 GIF 로 (11/19)
             p = self.save_clip(req.get('id') or 'clip_%s' % time.strftime('%H%M%S'), last_s=float(req.get('last_s', 30)), step=int(req.get('step', 1)))
             return {'ok': p is not None, 'clip': p, 'why': '' if p else '담긴 영상 없음'}
-        if cmd == 'snap':     # 손목 사진 한 장 그대로 (상자 안 그림) → 파일 + /ts/arm/wrist_photo. ACT 정책 실행기가 쓴다 (11/20)
+        if cmd == 'snap':     # 손목 사진 한 장 그대로 (상자 안 그림) → 파일 + /ts/arm/wrist_photo. ACT 정책 실행기가 쓴다 (11/19)
             with self.lock:
                 img = None if self.frame is None else self.frame.copy()
                 ft = getattr(self, 'frame_t', 0.0)

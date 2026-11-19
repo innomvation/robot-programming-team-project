@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""손목 카메라 스스로 보정 사진 찍기 (11/20 리드 요청). 체커보드(9x6, 25 mm)를 식기함 가운데에 평평하게 두고 실행하면
+"""손목 카메라 스스로 보정 사진 찍기 (11/19 리드 요청). 체커보드(9x6, 25 mm)를 식기함 가운데에 평평하게 두고 실행하면
 팔이 전체 보기 자세 둘레 23 자세(높이 그대로, joint1 ±0.2, 손목 숙임·굴림만)를 돌며 /tmp/ts_vision/scal_NN.jpg 를 찍는다.
 어디서: physical_ai_server 컨테이너 (Jazzy). 먼저 /tmp/scal_go.json (visual_req.overview_go 결과) 이 있어야 한다.
-11/20 결과: 18/23 장, 재투영 RMS 0.14 px, 손으로 든 보정과 1 px 안으로 같음.
+11/19 결과: 18/23 장, 재투영 RMS 0.14 px, 손으로 든 보정과 1 px 안으로 같음.
 """
 # 이어 받기(chain) 로 자세마다 접지 않고 다음으로. 마지막은 hold 뒤 데몬이 스스로 접는다. physical_ai_server 안에서 (Jazzy).
 import json, time, os, itertools, rclpy

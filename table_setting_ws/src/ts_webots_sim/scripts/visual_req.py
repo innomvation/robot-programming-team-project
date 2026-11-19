@@ -391,7 +391,7 @@ def taught_look(rid, T, look_q, start_q=None, speed=0.4):
 
 
 def taught_shift(rid, T, q_from, q_to, speed=0.4):
-    """낮은 자세(보기 자세 근처)에서 다른 낮은 자세로 옮길 때, 리드가 보여 준 방식으로 간다 (11/20 실물: 컵 높이에서 joint1 을 돌렸더니
+    """낮은 자세(보기 자세 근처)에서 다른 낮은 자세로 옮길 때, 리드가 보여 준 방식으로 간다 (11/19 실물: 컵 높이에서 joint1 을 돌렸더니
     손목 카메라 머리가 옆 컵과 수저통을 쓸어 넘어뜨림). joint1 이 거의 같으면 그대로 옮기고, 다르면 운반 모양으로 올라가 → 그 높이에서 돌고 → 내려온다."""
     carry = T['carry']
     if abs(float(q_to[0]) - float(q_from[0])) < 0.005:
@@ -415,13 +415,13 @@ def overview_go(rid, ov_q, q_now, speed=0.5):
 
 
 def above_grasp(grasp_q, lift=0.14):
-    """쥐기 자세에서 손끝만 lift m 수직으로 올린 자세 (숙임·손목 그대로). 11/20 실물: 첫 번째 컵 쥐기 자세에서 14 cm 올리기를 부딪힘 없이 함."""
+    """쥐기 자세에서 손끝만 lift m 수직으로 올린 자세 (숙임·손목 그대로). 11/19 실물: 첫 번째 컵 쥐기 자세에서 14 cm 올리기를 부딪힘 없이 함."""
     import math, omx_ik
     x, y, z = omx_ik.fk(list(grasp_q))
     jx, jy = omx_ik.J1[0], omx_ik.J1_Y
     r, ang = math.hypot(x - jx, y - jy), math.atan2(y - jy, x - jx)
     err = None
-    # 수직으로 못 올리면 LIMO 쪽으로 조금 당기며 올린다 (11/20 실물: 리드가 다시 가르친 첫 번째 컵 쥐기 자세가 팔을 뻗은 도달 끝이라
+    # 수직으로 못 올리면 LIMO 쪽으로 조금 당기며 올린다 (11/19 실물: 리드가 다시 가르친 첫 번째 컵 쥐기 자세가 팔을 뻗은 도달 끝이라
     # 6 cm 수직 위도 out of reach). 위·뒤에서 비스듬히 내려와 쥔다 = 리드가 보여 준 '컵 뒤에서 앞으로'
     for back in (0.0, 0.02, 0.04, 0.06):
         for h in [lift] + [v for v in (0.12, 0.10, 0.08, 0.06, 0.04) if v < lift]:
@@ -434,7 +434,7 @@ def above_grasp(grasp_q, lift=0.14):
 
 
 def high_above(grasp_q, tip_h=0.50):
-    """쥔 자리에서 손끝 높이 tip_h(m)까지 곧게 수직으로 올린 자세 (11/20 리드: 두 번째 컵을 쥐고 첫 번째 컵 위로 낮게 지나가며 건드림 →
+    """쥔 자리에서 손끝 높이 tip_h(m)까지 곧게 수직으로 올린 자세 (11/19 리드: 두 번째 컵을 쥐고 첫 번째 컵 위로 낮게 지나가며 건드림 →
     그 자리에서 높이 올린 다음 돈다). 안 닿으면 높이를 줄이고, 그래도 안 되면 LIMO 쪽으로 조금 당긴다."""
     import math, omx_ik
     x, y, z = omx_ik.fk(list(grasp_q))
@@ -466,7 +466,7 @@ def overview_grasp(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj='c
 
 
 def overview_descend(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup'):
-    """전체 보기 자세 → 컵 위 → 수직으로 쥐기 자세까지 내려가 그리퍼를 연 채 멈춤 (그 자리에서 쥐기 기준 사진과 비교, 11/20 리드).
+    """전체 보기 자세 → 컵 위 → 수직으로 쥐기 자세까지 내려가 그리퍼를 연 채 멈춤 (그 자리에서 쥐기 기준 사진과 비교, 11/19 리드).
     hold 창에 다음(쥐기 또는 물러나기)을 이어 보낸다."""
     up = above_grasp(grasp_q, lift)
     wps = subdivide([{'q': list(ov_q)}, {'q': up, 'tag': 'above', 'g': open_g, 'g_move': True}], 0.9)[1:]
@@ -475,33 +475,33 @@ def overview_descend(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj=
             'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
 
 
-# 쥔 채 돌아오는 길: 11/20 리드가 손으로 보여 준 쥐기 → 운반 (teach_grasp1 25.1~29.6 s). 높이 0.55 m 까지 거의 수직으로 올린 뒤 그 높이에서 돌고
-# 운반 자세(손끝 0.19, 0.02, 높이 0.48)로 내려온다. 접은 모양으로 몸 쪽에 당기면 매달린 컵이 LIMO 에 부딪혀 떨어졌다 (11/20 실물)
+# 쥔 채 돌아오는 길: 11/19 리드가 손으로 보여 준 쥐기 → 운반 (teach_grasp1 25.1~29.6 s). 높이 0.55 m 까지 거의 수직으로 올린 뒤 그 높이에서 돌고
+# 운반 자세(손끝 0.19, 0.02, 높이 0.48)로 내려온다. 접은 모양으로 몸 쪽에 당기면 매달린 컵이 LIMO 에 부딪혀 떨어졌다 (11/19 실물)
 CARRY_PATH = [[2.2273, 0.1457, 0.1457, -0.7639, -0.135], [2.1307, -0.655, 0.3543, -0.1825, -0.2194], [1.3484, -1.2793, 0.3405, 0.4663, -0.2531], [0.3543, -1.5892, 0.5308, 0.4648, -0.4034], [0.1825, -1.2931, 0.5062, 0.1488, -0.293], [0.1273, -0.9664, 0.6657, -0.3942, -0.2546], [0.1197, -0.9526, 0.8544, -0.4157, -0.0997]]
 
 
 def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup', carry_path=None, grip_raise=0.0, hold_min=0.10):
     """그 자리에서 쥐기 → 판단 → 수직으로 들기 → 리드가 보여 준 길로 운반 자세 → 그 자리 유지 (쥔 채 접지 않음, 데몬도 쥔 채면 안 접음)."""
     up = above_grasp(grasp_q, lift)
-    # 쥐기 직전 사진 확인은 기준 자세에서 하고, 쥐기는 grip_raise(1 cm) 수직으로 올린 뒤에 한다 (11/20 리드: 너무 깊게 넣어 쥐어
+    # 쥐기 직전 사진 확인은 기준 자세에서 하고, 쥐기는 grip_raise(1 cm) 수직으로 올린 뒤에 한다 (11/19 리드: 너무 깊게 넣어 쥐어
     # 컵 굵은 쪽을 쥐고(0.56) 찌그러뜨림 → 조금 높여서 쥐기)
     wps = [{'q': above_grasp(grasp_q, grip_raise), 'tag': 'raise', 't': 1.5},
            {'g': -0.14, 'grip_t': 1.2, 'tag': 'grasp'}, {'q': up, 'tag': 'lift', 't': 3.0, 'check': True}]
     # 리드 길의 앞 두 점(첫 번째 컵 위, 높이 0.42~0.52)은 빼고, 그 자리에서 수직으로 높이 올린 뒤 이미 높은 뒷부분(index 2~)만 쓴다
     wps += subdivide([{'q': up}, {'q': high_above(grasp_q), 'tag': 'high'}] + [{'q': list(q)} for q in (carry_path or CARRY_PATH)[2:]], 0.9)[1:]
     wps[-1]['tag'] = 'carry'
-    # 쥠 판정 0.10: 1 cm 높여 쥐면 엎어 둔 컵의 가는 쪽을 쥐어 그리퍼 0.21 (11/20, 쥐었는데 0.30 기준으로 빈손 판정 → 쥔 채 접힘). 빈손 -0.06~-0.14
+    # 쥠 판정 0.10: 1 cm 높여 쥐면 엎어 둔 컵의 가는 쪽을 쥐어 그리퍼 0.21 (11/19, 쥐었는데 0.30 기준으로 빈손 판정 → 쥔 채 접힘). 빈손 -0.06~-0.14
     return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': 10.0, 'object': obj, 'body_margin': 0.0,
             'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110, 'hold_min': hold_min}
 
 
 def overview_place(rid, place_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup', carry_path=None):
-    """쥔 물건을 다시 놓기 (11/20 리드: 루틴을 사람 손 없이): 운반 자세에서 리드가 보여 준 높은 길을 거꾸로 → 놓을 자리 위 lift →
+    """쥔 물건을 다시 놓기 (11/19 리드: 루틴을 사람 손 없이): 운반 자세에서 리드가 보여 준 높은 길을 거꾸로 → 놓을 자리 위 lift →
     수직으로 내려가 → 그리퍼 열기 → 수직으로 올라와 → 접기 (빈손이라 접은 모양으로 당겨도 됨)."""
     up = above_grasp(place_q, lift)
     back = [list(q) for q in reversed((carry_path or CARRY_PATH)[2:])][1:]    # 마지막(운반 자세)은 지금 자리라 뺌. 앞 두 점은 안 씀 (overview_close 와 같은 길)
     wps = subdivide([{'q': list((carry_path or CARRY_PATH)[-1])}] + [{'q': q} for q in back] + [{'q': high_above(place_q), 'tag': 'high'}, {'q': up, 'tag': 'above'}], 0.9)[1:]
-    # 쥐었던 높이까지 내리면 (처짐·쥔 높이 차이로) 컵을 바닥에 꾹 눌러 넘어뜨렸다 (11/20 리드) → 1.5 cm 위에서 놓아 살짝 떨어뜨린다
+    # 쥐었던 높이까지 내리면 (처짐·쥔 높이 차이로) 컵을 바닥에 꾹 눌러 넘어뜨렸다 (11/19 리드) → 1.5 cm 위에서 놓아 살짝 떨어뜨린다
     drop = above_grasp(place_q, 0.015)
     wps += [{'q': drop, 'tag': 'place', 't': 3.0},
             {'g': open_g, 'grip_t': 0.8, 'tag': 'release'},
@@ -511,7 +511,7 @@ def overview_place(rid, place_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup', c
 
 
 def table_place(rid, side, x, y, grasp_q, z_top=0.162, holder_top=0.16, release_up=0.015, lift=0.14, open_g=0.70, speed=0.5, obj='cup', carry_path=None):
-    """전체 보기로 쥔 물건(운반 자세)을 식탁 위 (x, y) 에 놓는다 (실행기 place, 11/20). x, y = LIMO base_link 기준 손끝 m (x 앞, y 왼쪽).
+    """전체 보기로 쥔 물건(운반 자세)을 식탁 위 (x, y) 에 놓는다 (실행기 place, 11/19). x, y = LIMO base_link 기준 손끝 m (x 앞, y 왼쪽).
     쥘 때 숙임·손목 굴림 그대로 → 물건이 쥘 때처럼 선다. 높이 = 쥔 높이 + (식탁 면 - 식기함 판) + release_up (꾹 누르지 않게 조금 위에서 열기).
     길: 운반 자세 → (높이) 놓을 점 위 높은 곳 → 14 cm 위 → 수직으로 내려가 열기 → 수직으로 올라와 접기 (빈손이라 접어도 됨)."""
     import omx_ik

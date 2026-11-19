@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""11/14 ACT 정책(손목 영상 + 관절 → 다음 관절 명령)을 실물 팔에 시험하는 데스크탑 실행기 (11/20, 리드 결정 '가': 11/13 정책 그대로 되는지 보기).
+"""11/14 ACT 정책(손목 영상 + 관절 → 다음 관절 명령)을 실물 팔에 시험하는 데스크탑 실행기 (11/19, 리드 결정 '가': 11/13 정책 그대로 되는지 보기).
 팔 전용 rosbridge(9092)로: 손목 사진(/ts/arm/vision_req snap → /ts/arm/wrist_photo), 관절(/ts/arm/status) 을 받아 정책에 넣고,
 예측한 명령 묶음(100 개 = 3.3 s) 중 앞 1 s 만 데몬 traj 로 보낸다 (데몬 검사·안전 그대로, 실행 중 다음 것을 이어 받기 대기열로).
 - 12번(joint2) 명령은 −1.684 (모터 위치 한계 950 과 같은 값) 에서 자른다: 11/13 시범의 리더 명령은 −2.12 까지 갔지만 실제 팔은 −1.69 에서 멈췄다.
@@ -18,7 +18,7 @@ MODELS = os.path.expanduser('~/Downloads/gdrive_1116/act_results/ACT_training_re
 URL = os.environ.get('ACT_WS', 'ws://100.74.196.60:9092')
 START = [0.0, -1.68, 1.67, 1.25, 0.0]          # 11/13 시범 시작 자세 평균 [0, −1.69, 1.67, 1.25, 0] 에서 12번만 한계 안쪽
 J2_MIN = -1.684
-RUN = time.strftime('%H%M%S')    # 실행마다 다른 id: 데몬은 마지막 결과를 남겨 두어(transient local) 같은 id 면 옛 거부를 새 것으로 읽었다 (11/20)
+RUN = time.strftime('%H%M%S')    # 실행마다 다른 id: 데몬은 마지막 결과를 남겨 두어(transient local) 같은 id 면 옛 거부를 새 것으로 읽었다 (11/19)
 LIM = list(omx_ik.LIMITS.values())
 
 
@@ -133,16 +133,16 @@ async def main(a):
                 cmd = ch[:30]
                 wps = []
                 for i in (9, 19, 29):
-                    wps.append({'q': [round(v, 4) for v in clamp(cmd[i])]})   # 시간은 데몬이 속도·가속 한계에 맞춰 정함 (11/20: 0.333 고정이면 들어 올릴 때 joint2 1.44 > 1.2 로 거부)
+                    wps.append({'q': [round(v, 4) for v in clamp(cmd[i])]})   # 시간은 데몬이 속도·가속 한계에 맞춰 정함 (11/19: 0.333 고정이면 들어 올릴 때 joint2 1.44 > 1.2 로 거부)
                 g_end = float(cmd[29][5])
                 print('%d: 지금 %s g %.2f → 1 s 뒤 %s g %.2f%s' % (k, np.round(s['q'], 2).tolist(), s['g'], np.round(cmd[29][:5], 2).tolist(), g_end,
                                                               '  (12번 자름 %.2f)' % cmd[29][1] if cmd[29][1] < J2_MIN else ''), flush=True)
                 if a.dry:
                     break
-                # 그리퍼는 열기/닫기 두 가지로 (11/20 실물: 정책 닫기 명령이 0.53 → 0.11 → 0.35~0.40 으로 덜 닫혀 컵을 못 쥠.
+                # 그리퍼는 열기/닫기 두 가지로 (11/19 실물: 정책 닫기 명령이 0.53 → 0.11 → 0.35~0.40 으로 덜 닫혀 컵을 못 쥠.
                 # 11/13 녹화에서 컵이 손가락을 막아 명령도 0.4 근처로 남은 것을 배운 것으로 본다). 한 번 닫기 시작하면 끝까지 닫고 유지
                 if a.stop_at_grasp and g_end < s['g'] - 0.15 and not gripped:
-                    # 쥐기 직전 멈춤 (11/20 리드: 그 자세에서 손으로 고쳐 보정을 구한다): 이 묶음의 팔 움직임만 하고 그리퍼는 닫지 않는다 →
+                    # 쥐기 직전 멈춤 (11/19 리드: 그 자세에서 손으로 고쳐 보정을 구한다): 이 묶음의 팔 움직임만 하고 그리퍼는 닫지 않는다 →
                     # 멈춤 두 번 = 데몬이 접지 않고 그 자리 유지 (traj_fold_pause_s 안의 두 번째 stop)
                     rid = 'act_pre_grasp_%s' % RUN
                     await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 10, 'chain': True,
@@ -158,9 +158,9 @@ async def main(a):
                     g_end = -0.14
                 if abs(g_end - s['g']) > 0.05 or (gripped and s['g'] > 0.0 and not lowered_done_close):
                     closing = g_end < s['g'] - 0.15
-                    if closing and a.dz > 0 and s['g'] > 0.45 and not lowered:   # 그리퍼가 아직 열려 있을 때 한 번만 (11/20: 닫기 명령이 세 번 연달아 와서 4.5 cm 내려감)
+                    if closing and a.dz > 0 and s['g'] > 0.45 and not lowered:   # 그리퍼가 아직 열려 있을 때 한 번만 (11/19: 닫기 명령이 세 번 연달아 와서 4.5 cm 내려감)
                         lowered = True
-                        # 쥐기 직전: 손끝을 그 자리에서 dz 만큼 수직으로 내린 뒤 닫는다 (11/20 실물: 자리는 맞았는데 살짝 위에서 쥐어 빗나감 —
+                        # 쥐기 직전: 손끝을 그 자리에서 dz 만큼 수직으로 내린 뒤 닫는다 (11/19 실물: 자리는 맞았는데 살짝 위에서 쥐어 빗나감 —
                         # 11/13 녹화와 식기함 판·컵 높이 차이 또는 처짐). 손끝 수평 위치·숙임·손목은 정책 그대로
                         qe = wps[-1]['q']; x, y, z = omx_ik.fk(qe)
                         try:
@@ -170,7 +170,7 @@ async def main(a):
                         except ValueError as e:
                             print('   내리기 자세를 못 만듦 (%s) → 그대로 쥠' % e, flush=True)
                     if closing and (a.fix_j1 or a.fix_q5) and not fixed:
-                        # 리드가 손으로 고친 쥐기 보정 (11/20 실물 첫 번째 컵: joint1 −0.086, 손목 굴림 −0.425 rad, 높이는 그대로)
+                        # 리드가 손으로 고친 쥐기 보정 (11/19 실물 첫 번째 컵: joint1 −0.086, 손목 굴림 −0.425 rad, 높이는 그대로)
                         fixed = True
                         qf = list(wps[-1]['q']); qf[0] += a.fix_j1; qf[4] += a.fix_q5
                         wps.append({'q': [round(v, 4) for v in clamp(qf)], 't': 1.0, 'tag': 'act_fix'})

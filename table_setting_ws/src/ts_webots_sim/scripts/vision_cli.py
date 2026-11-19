@@ -67,7 +67,7 @@ def main():
         rclpy.spin_once(n, timeout_sec=0.1)
     if 'v' not in got:
         print(json.dumps({'ok': False, 'why': '/ts/arm/vision 이 안 들어옴 (wrist_vision.sh status)'}, ensure_ascii=False)); return 1
-    # 받는 쪽이 /ts/arm/vision_req 에 연결되기 전에 보내면 요청이 사라진다 (11/20 자동 루틴 3회차: 노드가 요청을 못 받아 300 s 기다림).
+    # 받는 쪽이 /ts/arm/vision_req 에 연결되기 전에 보내면 요청이 사라진다 (11/19 자동 루틴 3회차: 노드가 요청을 못 받아 300 s 기다림).
     # 연결을 기다리고, 노드 상태에 이 id 가 나올 때까지 1 s 마다 다시 보낸다 (노드는 같은 id 를 두 번 실행하지 않음)
     while pub.get_subscription_count() == 0 and time.time() - t0 < 10:
         rclpy.spin_once(n, timeout_sec=0.1)

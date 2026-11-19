@@ -823,7 +823,7 @@ class ArmDaemon:
         fold_q = [float(v) for v in self.d['fold_q']]
         info = {'done': False}
         if self.maybe_holding and not self.cancel.is_set():
-            # 쥔 채로는 접은 자세로 가지 않는다: 접은 모양은 손이 몸 쪽으로 당겨져 매달린 물건이 LIMO 에 부딪힌다 (11/20 실물: 컵이 부딪혀 떨어짐).
+            # 쥔 채로는 접은 자세로 가지 않는다: 접은 모양은 손이 몸 쪽으로 당겨져 매달린 물건이 LIMO 에 부딪힌다 (11/19 실물: 컵이 부딪혀 떨어짐).
             # 그 자리(운반 자세)를 유지하고, 놓기(place) 나 사람이 정한다
             info.update(done=False, why='쥔 채라 접지 않고 그 자리 유지')
             self.log('  ' + info['why'])
@@ -855,7 +855,7 @@ class ArmDaemon:
         # 매끄러운 궤적 (지금 자세에서 정지 → 정지). 한계를 넘으면 시간을 늘린다
         try:
             times, _, _, sm = arm_traj.smooth_for(q, qs, ts, self.tc)
-            # 데몬이 스스로 만든 접기 길도 정상 길과 같은 검사 (한계·바닥·몸통). 걸리면 움직이지 않고 그 자리에서 알린다 (11/20 검토: 예외 길은 검사 없이 갔다)
+            # 데몬이 스스로 만든 접기 길도 정상 길과 같은 검사 (한계·바닥·몸통). 걸리면 움직이지 않고 그 자리에서 알린다 (11/19 검토: 예외 길은 검사 없이 갔다)
             bad = arm_traj.smooth_path_bad(sm, dict(self.tc, traj_body_margin=0.0), '접기')   # 몸통 여유는 사람이 보여 준 자세와 같게 0 (상자가 실제보다 큼)
             if bad:
                 info.update(done=False, why='접기 길이 검사에 걸려 움직이지 않음: %s' % bad)
@@ -1038,7 +1038,7 @@ class ArmDaemon:
             inside = all(e <= t for e, t in zip(err, tol))
             if settled and q is not None:
                 # 속도는 0.3 s 떨어진 두 자세로 잰다: 0.05 s 간격이면 엔코더 흔들림(±0.0015 rad)만으로 0.03 rad/s 가 나와
-                # 멈춤 판정이 안 났다 (11/20 실물). prev_q 는 0.3 s 마다 갱신
+                # 멈춤 판정이 안 났다 (11/19 실물). prev_q 는 0.3 s 마다 갱신
                 if prev_q is None:
                     prev_q, prev_t = list(q), now
                 elif now - prev_t >= 0.3:
@@ -1265,7 +1265,7 @@ class ArmDaemon:
             self.log('이어 받은 traj id=%s 가 거부됨 (%s) → 든 자세로' % (rid, res.get('why')))
             q, _, _, _ = self.state()
             fq = [float(v) for v in self.d['fold_q']]
-            # 올리고 → 돌기, 0.9 rad 씩 나눠서 (11/20 사고: 낮은 곳에서 joint1 을 돌리며 접어 컵·수저통을 쳤다)
+            # 올리고 → 돌기, 0.9 rad 씩 나눠서 (11/19 사고: 낮은 곳에서 joint1 을 돌리며 접어 컵·수저통을 쳤다)
             pts = [fq] if q is None else arm_traj.fold_points(q, fq, max_step=0.9)
             wps = [{'q': [round(v, 4) for v in pq], 'tag': 'fold%d' % k} for k, pq in enumerate(pts, 1)]
             self._ros_run(json.dumps({'id': '%s_fold' % rid, 'waypoints': wps, 'speed_scale': 0.7}), 'traj')
