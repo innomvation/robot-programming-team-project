@@ -92,6 +92,7 @@ def main():
     x0, y0, th0 = n.odom
     res = {'ok': True}
     t_end = time.time() + 40
+    reached = False
     try:
         if cmd == 'turn':
             tgt = th0 + math.radians(val)
@@ -102,6 +103,7 @@ def main():
                     break
                 e = math.atan2(math.sin(tgt - n.odom[2]), math.cos(tgt - n.odom[2]))
                 if abs(e) < math.radians(1.5):
+                    reached = True
                     break
                 w = max(0.12, min(0.35, 1.2 * abs(e))) * (1 if e > 0 else -1)
                 tw = Twist(); tw.angular.z = w; n.pub.publish(tw)
@@ -117,6 +119,7 @@ def main():
                     break
                 dx = math.hypot(n.odom[0] - x0, n.odom[1] - y0)
                 if dx >= abs(val) - 0.005:
+                    reached = True
                     break
                 if sgn > 0 and ((n.block or 0) >= 3 or n.depth_block):
                     res = {'ok': False, 'why': '앞 장애물', 'lidar_pts': n.block, 'depth': n.depth_block, 'depth_near': round(getattr(n,'depth_near',0),3)}
@@ -130,6 +133,10 @@ def main():
         n.stop()
         n.destroy_node()
         rclpy.try_shutdown()
+    if res.get('ok') and not reached:
+        # 40 s 안에 목표에 못 닿았으면 성공이 아니다 (바퀴가 헛돌거나 odom 이 안 움직인 경우)
+        res['ok'] = False
+        res['why'] = '시간 초과 (목표 못 닿음)'
     print(json.dumps(res, ensure_ascii=False))
 
 
