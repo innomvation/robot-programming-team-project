@@ -509,6 +509,37 @@ def overview_place(rid, place_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup', c
             'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 120}
 
 
+def table_place(rid, side, x, y, grasp_q, z_top=0.162, holder_top=0.16, release_up=0.015, lift=0.14, open_g=0.70, speed=0.5, obj='cup', carry_path=None):
+    """전체 보기로 쥔 물건(운반 자세)을 식탁 위 (x, y) 에 놓는다 (실행기 place, 11/20). x, y = LIMO base_link 기준 손끝 m (x 앞, y 왼쪽).
+    쥘 때 숙임·손목 굴림 그대로 → 물건이 쥘 때처럼 선다. 높이 = 쥔 높이 + (식탁 면 - 식기함 판) + release_up (꾹 누르지 않게 조금 위에서 열기).
+    길: 운반 자세 → (높이) 놓을 점 위 높은 곳 → 14 cm 위 → 수직으로 내려가 열기 → 수직으로 올라와 접기 (빈손이라 접어도 됨)."""
+    import omx_ik
+    if side not in ('left', 'right') or (y > 0) != (side == 'left'):
+        raise ValueError('side %r 와 y %.3f 의 방향이 안 맞음 (왼쪽 = y +)' % (side, y))
+    zg = omx_ik.fk(list(grasp_q))[2]
+    z = zg + (z_top - holder_top) + release_up
+    pitch = grasp_q[1] + grasp_q[2] + grasp_q[3]
+    qp = None
+    for dp in (0.0, -0.2, 0.2, -0.4, 0.4):      # 닿지 않으면 숙임만 조금씩 바꿔 본다
+        try:
+            qp = [round(v, 4) for v in omx_ik.ik_q5(x, y, z, grasp_q[4], pitch + dp)]
+            break
+        except ValueError:
+            continue
+    if qp is None:
+        raise ValueError('놓을 점 (%.3f, %.3f, 높이 %.3f) 에 팔이 안 닿음' % (x, y, z))
+    up = above_grasp(qp, lift)
+    hi = high_above(qp)
+    cp = carry_path or CARRY_PATH
+    wps = subdivide([{'q': list(cp[-1])}, {'q': hi, 'tag': 'high'}, {'q': up, 'tag': 'above'}], 0.9)[1:]
+    wps += [{'q': qp, 'tag': 'place', 't': 3.0},
+            {'g': open_g, 'grip_t': 0.8, 'tag': 'release'},
+            {'q': up, 'tag': 'up', 't': 3.0}]
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'fold', 'object': obj, 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 120,
+            'place': {'tip_xy': [round(x, 4), round(y, 4)], 'tip_z': round(z, 4), 'side': side}}
+
+
 def overview_back(rid, grasp_q, ov_q, lift=0.14, open_g=0.70, speed=0.5):
     """다시 잡기: 그리퍼를 열고 (접촉을 먼저 풂) → 수직으로 올라와 → 전체 보기 자세로 (그 자리에서 다시 찍는다)."""
     up = above_grasp(grasp_q, lift)

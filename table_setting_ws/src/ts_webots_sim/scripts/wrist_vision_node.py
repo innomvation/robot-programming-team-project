@@ -1212,8 +1212,16 @@ class Vision(Node):
         어느 경로든 같은 규칙: 팔 데몬과 같은 검사로 닿는지 보고, 안 닿으면 need_move (LIMO 이동량), 쥐자마자 판단, 못 잡으면 다시 보고 다시.
         자료가 없는 물건은 무엇을 가르쳐야 하는지 이유로 낸다."""
         obj = req.get('object', 'plate')
-        preset = req.get('preset') or {'plate': 'plate_1', 'cup': 'cup_2', 'spoon': 'spoon_1', 'chopsticks': 'chopsticks_1'}.get(obj, obj)
+        preset = req.get('preset') or {'plate': 'plate_1', 'cup': 'cup_1', 'spoon': 'spoon_1', 'chopsticks': 'chopsticks_1'}.get(obj, obj)
         r = dict(req, object=obj, preset=preset)
+        # 전체 보기 기준(overview_ref.json 에 이 물건 자리)과 쥐기 기준(grasp_ref)이 있으면 그 방식이 먼저 (11/20 컵 10/10 성공 방식, 실행기 get 도 이것으로)
+        try:
+            ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
+            T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % preset)))
+            if (ov.get('map') or {}).get('%s_px' % preset.replace('_', '')) and (T.get('grasp_ref') or {}).get('q'):
+                return dict(self.overview_pick(r), path='overview')
+        except (OSError, ValueError):
+            pass
         if os.path.exists(os.path.join(TEACH_DIR, '%s_taught.json' % preset)):
             return dict(self.taught_pick(r), path='taught')
         if os.path.exists(self.teach_path(preset, 'yolo')):
@@ -1284,6 +1292,19 @@ class Vision(Node):
     def place(self, req):
         """쥔 물건을 놓는다 (pick mode carry 다음). {"cmd": "place", "side": "left"|"right", "x", "y", "z_top": 0.162, "preset": "plate_1", "at": "center"|"tip", "speed": 0.5}"""
         import visual_req as vr
+        try:      # 전체 보기로 쥔 물건 (운반 자세) 이면 그 쥐기 자세 숙임·굴림 그대로 식탁에 놓기 (11/20)
+            T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % req.get('preset', 'plate_1'))))
+            gq = (T.get('grasp_ref') or {}).get('q')
+        except (OSError, ValueError):
+            gq = None
+        if gq:
+            if req.get('at', 'tip') == 'center' and req.get('object') == 'plate':
+                return {'ok': False, 'why': '접시 at=center 놓기는 전체 보기 방식에서 아직 안 함 (at=tip 으로)'}
+            tr = vr.table_place((req.get('id') or 'place') + '_place', req['side'], float(req['x']), float(req['y']), gq,
+                                float(req.get('z_top', 0.162)), speed=float(req.get('speed', 0.5)), obj=req.get('object', 'cup'))
+            self.mark(tr, 'place', req.get('id'))
+            r = self.arm_send(tr, 120)
+            return {'ok': bool(r.get('ok', True)), 'placed': tr['place'], 'place_s': r.get('total_s'), 'grip_after': (self.arm or {}).get('g'), 'path': 'overview'}
         tr = vr.place((req.get('id') or 'place') + '_place', req['side'], float(req['x']), float(req['y']), float(req.get('z_top', 0.162)),
                       req.get('preset', 'plate_1'), float(req.get('radius', 0.07)), req.get('at', 'center'), float(req.get('speed', 0.5)))
         self.mark(tr, 'place', req.get('id'))
