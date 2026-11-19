@@ -463,6 +463,19 @@ def overview_close(rid, grasp_q, lift=0.14, speed=0.5, obj='cup', carry_path=Non
             'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 110}
 
 
+def overview_place(rid, place_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup', carry_path=None):
+    """쥔 물건을 다시 놓기 (11/20 리드: 루틴을 사람 손 없이): 운반 자세에서 리드가 보여 준 높은 길을 거꾸로 → 놓을 자리 위 lift →
+    수직으로 내려가 → 그리퍼 열기 → 수직으로 올라와 → 접기 (빈손이라 접은 모양으로 당겨도 됨)."""
+    up = above_grasp(place_q, lift)
+    back = [list(q) for q in reversed(carry_path or CARRY_PATH)][1:]          # 마지막(운반 자세)은 지금 자리라 뺌
+    wps = subdivide([{'q': list((carry_path or CARRY_PATH)[-1])}] + [{'q': q} for q in back] + [{'q': up, 'tag': 'above'}], 0.9)[1:]
+    wps += [{'q': [round(v, 4) for v in place_q], 'tag': 'place', 't': 3.0},
+            {'g': open_g, 'grip_t': 0.8, 'tag': 'release'},
+            {'q': up, 'tag': 'up', 't': 3.0}]
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'fold', 'object': obj, 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 120}
+
+
 def overview_back(rid, grasp_q, ov_q, lift=0.14, open_g=0.70, speed=0.5):
     """다시 잡기: 그리퍼를 열고 (접촉을 먼저 풂) → 수직으로 올라와 → 전체 보기 자세로 (그 자리에서 다시 찍는다)."""
     up = above_grasp(grasp_q, lift)

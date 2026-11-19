@@ -937,6 +937,30 @@ class Vision(Node):
             self.arm_wait(lambda s_: s_.get('ros_run_id') == bk['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기로 돌아옴', rid=bk['id'])
         return {'ok': False, 'held': False, 'tries': tries, 'why': '%d 번 다 못 잡음 (쥐기 사진 확인 또는 빈손)' % len(tries)}
 
+    def overview_place(self, req):
+        """쥔 컵을 원래 자리 근처에 다시 놓는다 (루틴용). {"cmd": "overview_place", "preset": "cup_1", "spread": 0.02} → 쥐기 기준 자세를
+        반지름 spread m 안에서 무작위로 옮긴 자리. 놓은 자리(옮긴 양)를 결과에 남긴다."""
+        import random
+        import visual_req as vr
+        preset, rid, obj = req.get('preset', 'cup_1'), req.get('id') or 'ovpl', req.get('object', 'cup')
+        T = json.load(open(os.path.join(TEACH_DIR, '%s_taught.json' % preset)))
+        gref = (T.get('grasp_ref') or {}).get('q')
+        sp = float(req.get('spread', 0.02))
+        for _ in range(20):
+            r, a = sp * math.sqrt(random.random()), random.uniform(0, 2 * math.pi)
+            d = [r * math.cos(a), r * math.sin(a)]
+            try:
+                pq = vr.shift_by_world(gref, d); tr = vr.overview_place(rid, pq, speed=float(req.get('speed', 0.5)), obj=obj)
+                break
+            except ValueError:
+                continue
+        else:
+            return {'ok': False, 'why': '놓을 자리를 못 만듦'}
+        self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
+        self.mark(tr, 'place', rid)
+        r_ = self.arm_send(tr, 120)
+        return {'ok': bool(r_.get('ok')), 'placed_offset_cm': [round(d[0] * 100, 1), round(d[1] * 100, 1)], 'why': r_.get('why', '')}
+
     def taught_pick(self, req):
         """사람이 손으로 잡아 준 자세로 잡기 — LIMO 혼자 판단하고 다시 잡는다 (11/18 리드: "못 잡았으면 바로 리플랜").
         {"cmd": "taught_pick", "preset": "cup_2", "tries": 3}. 자세 파일: config/visual_teach/<preset>_taught.json (carry, pre, down, grasp, open_g, grip_held_min, retry).
@@ -1156,6 +1180,8 @@ class Vision(Node):
             return self.taught_set(req)
         if cmd == 'overview_pick':
             return self.overview_pick(req)
+        if cmd == 'overview_place':
+            return self.overview_place(req)
         if cmd == 'measure':
             return self.measure(req)
         if cmd == 'snap':     # 손목 사진 한 장 그대로 (상자 안 그림) → 파일 + /ts/arm/wrist_photo. ACT 정책 실행기가 쓴다 (11/20)
