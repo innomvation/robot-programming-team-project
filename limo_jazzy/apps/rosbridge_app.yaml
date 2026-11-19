@@ -13,8 +13,8 @@
   ros__parameters:
     port: 9093
     topics_glob: ""
-    topics_pub_glob: "['/ts/order', '/ts/demo/stop', '/ts/demo/assign', '/goal_pose', '/initialpose']"
-    topics_sub_glob: "['/ts/demo/status', '/ts/say', '/ts/demo/scene', '/odometry/filtered', '/scan', '/ts/demo/markers', '/plan', '/ts/arm/object_markers', '/ts/localizer/map_to_odom', '/ts/localizer/furniture_markers']"
+    topics_pub_glob: "['/ts/order', '/ts/demo/stop', '/ts/demo/assign', '/goal_pose', '/initialpose', '/ts/fetch']"
+    topics_sub_glob: "['/ts/demo/status', '/ts/say', '/ts/demo/scene', '/odometry/filtered', '/scan', '/ts/demo/markers', '/plan', '/ts/arm/object_markers', '/ts/localizer/map_to_odom', '/ts/localizer/furniture_markers', '/ts/arm/objects', '/ts/arm/scan_photo', '/ts/fetch/status']"
     services_glob: "['/ts/app_denied_all']"
     actions_glob: "['/ts/app_denied_all']"
     params_glob: "['/ts/app_denied_all']"
