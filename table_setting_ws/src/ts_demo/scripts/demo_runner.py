@@ -742,6 +742,94 @@ def geo_station_poses(cfg, reg, extra=None):
     return out, notes, sides, bad, look_of
 
 
+def cluster_obs(obs, pos_m=0.08, yaw_deg=10.0, min_n=2):
+    """geo_scan 후보들을 같은 가구끼리 묶는다 (종류·크기·위치·방향). 반환 [{'kind','center','yaw','dims','n'}] (min_n 장 넘게 본 것만)."""
+    out = []
+    for o in obs:
+        sym = sym_of(o['kind'])
+        for c in out:
+            if (c['kind'] == o['kind'] and abs(sorted(c['dims'])[1] - sorted(o['dims'])[1]) < 0.05
+                    and np.linalg.norm(c['center'] - o['center']) < pos_m
+                    and abs(yaw_near(o['yaw'], c['yaw'], sym) - c['yaw']) < math.radians(yaw_deg)):
+                c['m'].append(o)
+                break
+        else:
+            out.append({'kind': o['kind'], 'center': np.asarray(o['center'], float), 'yaw': float(o['yaw']), 'dims': list(o['dims']), 'm': [o]})
+    res = []
+    for c in out:
+        if len(c['m']) < min_n:
+            continue
+        sym = sym_of(c['kind'])
+        cen = np.median([q['center'] for q in c['m']], axis=0)
+        y = float(np.median([yaw_near(q['yaw'], c['yaw'], sym) for q in c['m']]))
+        res.append({'kind': c['kind'], 'center': cen, 'yaw': y, 'dims': c['dims'], 'n': len(c['m'])})
+    return res
+
+
+def match_map(cl, maps, robot, pos_tol=0.12, yaw_tol_deg=12.0):
+    """본 가구 무리(cl, 지금 틀) 를 맵 가구(maps, 맵 틀) 와 맞춘다 (리드 11/19: 맵 가구 두 개 이상이 보이고 맵과 맞을 때만 맵 좌표).
+    두 무리 ↔ 두 맵 가구 짝마다 강체 변환 -> 종류·크기·방향(대칭 고려)이 맞는 짝 수가 가장 많은 것. 짝이 2 개 미만이거나 서로 다른
+    변환이 같은 수로 맞으면 (예: 식탁 둘이 바뀐 것) 모름. 반환 (T (x, y, th) = 지금 틀 -> 맵 틀, [(무리 번호, 맵 키)], 이유)."""
+    M = [(k, v) for k, v in maps.items()]
+
+    def compat(o, m):
+        return o['kind'] == m.get('kind') and abs(sorted(o['dims'])[1] - sorted(m['dims'])[1]) < 0.06 and abs(sorted(o['dims'])[0] - sorted(m['dims'])[0]) < 0.06
+
+    def yaw_ok(o, m, th):
+        sym = sym_of(o['kind'])
+        return abs(yaw_near(o['yaw'] + th, m['yaw'], sym) - m['yaw']) < math.radians(yaw_tol_deg)
+    hyps = []
+    for i in range(len(cl)):
+        for j in range(len(cl)):
+            if i == j or np.linalg.norm(cl[i]['center'] - cl[j]['center']) < 0.3:
+                continue
+            for ka, ma in M:
+                for kb, mb in M:
+                    if ka == kb or not compat(cl[i], ma) or not compat(cl[j], mb):
+                        continue
+                    ca, cb = np.asarray(ma['center'], float), np.asarray(mb['center'], float)
+                    vo, vm = cl[j]['center'] - cl[i]['center'], cb - ca
+                    if abs(np.linalg.norm(vo) - np.linalg.norm(vm)) > 0.10:
+                        continue
+                    th = math.atan2(vm[1], vm[0]) - math.atan2(vo[1], vo[0])
+                    if not (yaw_ok(cl[i], ma, th) and yaw_ok(cl[j], mb, th)):
+                        continue
+                    R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+                    t = ca - R @ cl[i]['center']
+                    pairs, used = [], set()
+                    for n_, o in enumerate(cl):
+                        q = R @ o['center'] + t
+                        best = None
+                        for k, m in M:
+                            if k in used or not compat(o, m) or not yaw_ok(o, m, th):
+                                continue
+                            d = float(np.linalg.norm(q - np.asarray(m['center'], float)))
+                            if d < pos_tol and (best is None or d < best[0]):
+                                best = (d, k)
+                        if best:
+                            pairs.append((n_, best[1]))
+                            used.add(best[1])
+                    if len(pairs) >= 2:
+                        q = np.array([cl[n_]['center'] for n_, _ in pairs])
+                        pp = np.array([maps[k]['center'] for _, k in pairs], float)
+                        t2, th2, R2 = la.fit_rigid(q, pp)
+                        res = float(np.mean(np.linalg.norm(q @ R2.T + t2 - pp, axis=1)))
+                        hyps.append((len(pairs), -res, (float(t2[0]), float(t2[1]), float(th2)), pairs))
+    if not hyps:
+        return None, [], '맵과 맞는 가구 짝이 2 개 미만 (본 가구 %d 개)' % len(cl)
+    hyps.sort(key=lambda h: (h[0], h[1]), reverse=True)
+    best = hyps[0]
+    P = np.asarray(robot[:2], float)
+    for h in hyps[1:]:
+        if h[0] < best[0]:
+            break
+        a_ = np.array(compose(best[2], (P[0], P[1], 0.0))[:2])
+        b_ = np.array(compose(h[2], (P[0], P[1], 0.0))[:2])
+        if np.linalg.norm(a_ - b_) > 0.15 or abs(la.wrap(best[2][2] - h[2][2])) > math.radians(10):
+            return None, [], '맵과 두 가지 이상으로 맞음 (짝 %d 개)' % best[0]
+    return best[2], best[3], '짝 %d 개, 잔차 %.1f cm' % (best[0], -100 * best[1])
+
+
 def map_icp(P, pose, rects, gates=(0.15, 0.10, 0.06, 0.04, 0.04, 0.04), min_pts=10, info_min=6.0):
     """맵(등록 가구 직사각형 윤곽) 맞대기: 라이다 점 P (LIMO 틀) 를 가구 윤곽 선분에 점-선 ICP 로 맞춰 LIMO 자세를 고친다.
     모서리·변 길이가 다 안 보여도 (의자에 끝이 가려짐, 검은 옆면이 비스듬해 안 보임) 보이는 면 조각마다 그 면에 수직인 방향을 잡아 준다.
@@ -1231,6 +1319,9 @@ class Runner:
         self.layout = []                       # 놓은 물건별 계산 기록
         self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
         self.cf_state = {}                     # 자리별 이번 주차의 모서리 보정 (받은 수, 뛴 값) - 앞 회차보다 3 cm 넘게 뛰면 버림
+        self.pose_known = True                 # 11/19 15:15: 손으로 옮긴 출발 -> 맵과 두 가구 넘게 맞기 전에는 '위치 모름' (맵 좌표로 안 감)
+        self.map_hold = None                   # 위치 모름일 때 맵 가구 (등록에서 빼 둠, 맞으면 번호·id 이어받음)
+        self.looked = None                     # 출발 자리에서 둘러본 (자리, 방향들) - '보여야 할 가구' 판단
         self.cam_ref = {}                      # 자리별 카메라로 맞춘 모서리 (그때 자세, 분산 m²): 카메라가 못 보는 가까운 점에서 라이다 거르기
         self.st_learn = {}                     # 자리별 (앞뒤, 좌우) 보정: 판 옆에서 잰 간격 - 목표, 집기 보정 한계 밖 (다시 주차할 때)
         self.last_arm = {}
@@ -2126,6 +2217,8 @@ class Runner:
     def geo_save(self, force=False):
         if not self.live and not force:
             return
+        if not self.pose_known:
+            return                             # 위치 모름: 지금 틀이 맵(출발 자리) 틀과 달라 저장하면 맵이 망가짐
         if (self.c.get('geom') or {}).get('use_map', True) and any(v.get('verified') for v in self.reg.values()):
             self.map_save()                    # 맵 갱신 (옮겨짐·합쳐짐·새로 찾음)
         save_yaml(self.c['geom'].get('objects_path', '~/.config/ts_demo/objects.yaml'),
@@ -2371,6 +2464,8 @@ class Runner:
                 if not quiet or d > 0.05:
                     self.log('  %s 보임 (%s, %d 장): 등록 위치와 %.1f cm, %+.1f° -> LIMO 자세 고침' % (self.label(kind), '/'.join(hows), nb, 100 * d, math.degrees(dy)))
                 self.event('geo_fix', obj=kind, fix_cm=round(100 * d, 1), fix_deg=round(math.degrees(dy), 2), n=nb, how=hows)
+        if not self.pose_known:
+            self.try_map_relocalize()
         return seen
 
     def drop_moved(self, fixes, tol=0.08):
@@ -2553,6 +2648,165 @@ class Runner:
                     return True
         return False
 
+    def start_localize(self):
+        """출발: 움직이기 전에 그 자리에서 보이는 가구로 위치부터 맞춘다 (리드 11/19 15:15: 손으로 옮긴 LIMO 가 지난 odom·맵을 믿고
+        엉뚱한 곳으로 감). 그 자리에서 보고, 안 맞으면 제자리에서 45° 씩 돌며 본다 (돌 자리가 좁으면 그 자리에서만).
+        맵 가구 두 개 이상이 맵과 맞으면 맵 틀로 LIMO 위치를 고친다. 아니면 '위치 모름': 맵 가구를 등록에서 빼 두고 (맵 좌표로 안 감)
+        찾기로 등록한 가구가 두 개 넘게 맵과 맞을 때 맵 틀로 바꾼다. 반환 True = 위치 맞춤."""
+        maps = {k: v for k, v in self.reg.items() if v.get('from_map')}
+        if not maps:
+            return True
+        self.log('== 출발 자리 확인: 움직이기 전에 보이는 가구로 위치를 맞춤 (맵 가구 %d 개, 출발 자리 기록은 믿지 않음)' % len(maps))
+        for k in maps:
+            self.reg.pop(k)                        # 애매한 윤곽 거르기가 맵 위치(틀릴 수 있음)를 기준으로 하지 않게
+        obs, yaws = [], []
+        p0 = self.pose()
+        T, pairs, why = None, [], '본 가구 없음'
+        cl = []
+        try:
+            for k in range(8):
+                yaws.append(self.pose()[2])
+                for _ in range(4):
+                    obs += self.geo_scan()
+                    time.sleep(0.15)
+                cl = cluster_obs(obs)
+                T, pairs, why = match_map(cl, maps, self.pose())
+                if T is not None or k == 7 or not self.live:
+                    break
+                if self.blocked(0.0, 0.3) is not None:
+                    self.log('  주변이 좁아 제자리 둘러보기는 안 함 (그 자리에서 본 것만)')
+                    break
+                self._guarded(self.rotate_to, la.wrap(p0[2] + (k + 1) * math.pi / 4), None)
+        except Abort as e:
+            if '막힘' not in str(e):
+                raise
+        pos = np.array(self.pose()[:2])
+        if T is not None:
+            self.anchor = compose(T, self.anchor)
+            for k, v in maps.items():
+                self.reg[k] = v
+            for _, k in pairs:
+                maps[k]['verified'] = True
+                maps[k]['confirmed'] = True
+            self.unc_set(0.03, 1.5)
+            self.looked = (np.array(compose(T, (pos[0], pos[1], 0.0))[:2]), [la.wrap(y + T[2]) for y in yaws])
+            self.grid = OccGrid(self.grid.res, float(self.c['geom'].get('grid_size_m', 20.0)), self.pose()[:2]) if self.grid is not None else None
+            self.pend = []
+            pa = self.pose()
+            self.log('  맵과 맞음 (%s: %s) -> LIMO 위치 (%.2f, %.2f, %+.0f°) (출발 자리 기록으로 믿던 자세와 %.2f m, %+.0f° 다름)' % (
+                why, ', '.join(self.label(k) for _, k in pairs), pa[0], pa[1], math.degrees(pa[2]),
+                float(np.linalg.norm(np.array(pa[:2]) - pos)), math.degrees(la.wrap(T[2]))))
+            self.event('start_localize', ok=True, pairs=[k for _, k in pairs], T=list(T))
+            self.geo_apply(quiet=True)
+            self.pub_scene()
+            return True
+        self.pose_known = False
+        self.map_hold = maps
+        self.numbering = 'none'
+        self.looked = (pos, yaws)
+        self.log('  위치 모름 (%s, 본 가구 %d 개: %s) -> 맵 좌표로 가지 않음. 찾아서 등록한 가구가 두 개 넘게 맵과 맞으면 그때 맵 틀로' % (
+            why, len(cl), ', '.join('%s %.2fx%.2f (%.2f, %.2f) %d 장' % (gd.NAME[c_['kind']], c_['dims'][0], c_['dims'][1], c_['center'][0], c_['center'][1], c_['n'])
+                                     for c_ in cl[:6])))
+        self.event('start_localize', ok=False, why=why, seen=len(cl))
+        self.set_status(message='위치 모름: 보이는 가구가 맵과 안 맞음 (찾는 중)')
+        return False
+
+    def try_map_relocalize(self):
+        """위치 모름일 때: 이번에 등록한(확인한) 가구가 두 개 넘게 맵과 맞으면 맵 틀로 바꾸고 맵의 번호·id 를 이어받는다."""
+        if self.pose_known or not self.map_hold:
+            return False
+        cl = [{'kind': v['kind'], 'center': np.asarray(v['center'], float), 'yaw': float(v['yaw']), 'dims': list(v['dims']), 'n': 2, 'key': k}
+              for k, v in self.reg.items() if v.get('verified') and v.get('kind') in ('holder', 'table')]
+        if len(cl) < 2:
+            return False
+        T, pairs, why = match_map(cl, self.map_hold, self.pose())
+        if T is None:
+            return False
+        ct, st_ = math.cos(T[2]), math.sin(T[2])
+
+        def tf(c):
+            return [T[0] + ct * c[0] - st_ * c[1], T[1] + st_ * c[0] + ct * c[1]]
+        self.anchor = compose(T, self.anchor)
+        new = {}
+        matched = {cl[n_]['key']: k for n_, k in pairs}
+        for k, v in self.reg.items():
+            v = dict(v)
+            v['center'] = [round(x, 4) for x in tf(v['center'])]
+            v['yaw'] = round(float(la.wrap(v['yaw'] + T[2])), 5)
+            if 'face' in v:
+                v['face'] = round(float(la.wrap(v['face'] + T[2])), 5)
+            if v.get('low_half') is not None:
+                v['low_half'] = tf(v['low_half'])
+            if k in matched:
+                mk = matched[k]
+                m = self.map_hold[mk]
+                v.update({kk: m[kk] for kk in ('uid', 'number', 'fixed_number', 'num_how', 'absorbed') if kk in m})
+                v['from_map'] = True
+                new[mk] = v
+            else:
+                kk = k
+                while kk in new or kk in self.map_hold:
+                    kk = kk + 'x'
+                new[kk] = v
+        for mk, m in self.map_hold.items():
+            if mk not in new:
+                new[mk] = m
+        self.reg = new
+        self.numbering = 'map'
+        self.pose_known = True
+        self.map_hold = None
+        self.grid = OccGrid(self.grid.res, float(self.c['geom'].get('grid_size_m', 20.0)), self.pose()[:2]) if self.grid is not None else None
+        self.pend, self.visited, self.visited_vp = [], [], []
+        self.log('== 맵과 맞음 (%s): 찾은 가구로 맵 틀을 찾음 -> 맵 좌표·번호 사용 (%s)' % (
+            why, ', '.join('%s=%s' % (self.label(k), self.reg[k].get('uid')) for k in matched.values())))
+        self.event('map_relocalize', pairs=list(matched.values()), T=list(T))
+        self.geo_apply(quiet=True)
+        self.pub_scene()
+        return True
+
+    def should_be_seen(self, ent, rmax=2.5):
+        """지금 자리에서 이 가구(맵 위치)가 라이다에 보여야 하나: 바라보는 면 중 하나가 rmax 안, 검은 면 반사 모델(+여유)로 보일
+        입사각, 둘러본 방향(라이다 ±100°) 안, 지도에서 가리는 것 없음. 반환 (True/False, 설명)."""
+        if not self.pose_known or self.grid is None:
+            return False, ''
+        p = self.pose()
+        P = np.array(p[:2])
+        yaws = [p[2]]
+        if self.looked is not None and np.linalg.norm(P - self.looked[0]) < 0.15:
+            yaws = list(self.looked[1]) + yaws
+        cs = [np.asarray(q, float) for q in rect_corners(ent['center'], ent['yaw'], ent['dims'])]
+        occ = self.grid.occupied()
+        n = occ.shape[0]
+        for k in range(4):
+            a, b = cs[k], cs[(k + 1) % 4]
+            mid, e = (a + b) / 2, b - a
+            v = mid - P
+            r = float(np.linalg.norm(v))
+            if r > rmax or r < 0.2:
+                continue
+            nrm = np.array([-e[1], e[0]]) / np.linalg.norm(e)
+            out = mid - np.asarray(ent['center'], float)
+            if float(nrm @ out) < 0:
+                nrm = -nrm
+            if float(nrm @ v) >= 0:
+                continue                                # 이 면은 LIMO 반대쪽
+            cosi = abs(float(nrm @ v)) / r
+            if cosi < min(0.95, max(0.2, min(0.85, 0.45 * r)) + 0.1):
+                continue
+            bear = math.atan2(v[1], v[0])
+            if not any(abs(la.wrap(bear - y)) < math.radians(100) for y in yaws):
+                continue
+            blocked = False
+            for t in np.arange(0.25, max(0.25, r - 0.12), self.grid.res / 2):
+                q = P + v / r * t
+                c = np.floor((q - self.grid.o) / self.grid.res).astype(int)
+                if 0 <= c[0] < n and 0 <= c[1] < n and occ[c[0], c[1]]:
+                    blocked = True
+                    break
+            if not blocked:
+                return True, '면 가운데까지 %.2f m, 입사각 %.0f°' % (r, math.degrees(math.acos(min(1.0, cosi))))
+        return False, ''
+
     def verify_order_table(self, table_no):
         """정해진 맵에서 주문한 식탁이 맵 자리에 있는지 물건을 집기 전에 확인 (리드 11/19: 위치 변경·식탁 붙임 대처).
         안 보였으면 그 자리 줄 맞추는 곳까지 가서 보고, 거기에도 없으면 다른 식탁 옆에 붙었는지 지도로 본 뒤 찾는다.
@@ -2571,19 +2825,29 @@ class Runner:
         if sp is None:
             return
         look = float(self.st_look.get(b) or (self.c['geom'].get('look_m') or {}).get('table', 1.35))
-        self.log('== %d번 식탁이 맵 자리에 있는지 먼저 확인 (집기 전)' % table_no)
-        try:
-            self.geo_drive(compose(sp, (-look, 0.0, 0.0)), final_yaw=False)
-            self._guarded(self.rotate_to, math.atan2(r['center'][1] - self.pose()[1], r['center'][0] - self.pose()[0]), None)
-        except Abort as e:
-            if not isinstance(e, NoPath) and '막힘' not in str(e):
-                raise
-            self.log('  확인하는 곳으로 못 감: %s' % e)
-        self.geo_look()
-        self.check_merge_grid()
-        r = self.reg.get(key)
-        if r is None or r.get('verified') or self.absorbed_by(table_no) is not None:
-            return
+        sb, why = self.should_be_seen(r)
+        if sb:
+            # 리드 11/19 15:15: 보여야 할 거리·각도에서 안 보이면 그 자리에서 바로 '없음' (맵 자리까지 가며 깊이 정지가 6 번 쌓였음)
+            self.log('== %d번 식탁 맵 자리가 여기서 보여야 하는데 (%s) 안 보임 -> 맵 자리에 없음, 가지 않고 바로 찾기' % (table_no, why))
+        else:
+            self.log('== %d번 식탁이 맵 자리에 있는지 먼저 확인 (집기 전, 여기서는 멀거나 가려져 안 보임)' % table_no)
+            G = self.c['geom']
+            old_rp = G.get('replan_max', 6)
+            G['replan_max'] = 2                      # 확인하러 가는 길: 막히면 두 번만 다른 길, 그다음은 찾기로 (막힘이 쌓이지 않게)
+            try:
+                self.geo_drive(compose(sp, (-look, 0.0, 0.0)), final_yaw=False)
+                self._guarded(self.rotate_to, math.atan2(r['center'][1] - self.pose()[1], r['center'][0] - self.pose()[0]), None)
+            except Abort as e:
+                if not isinstance(e, NoPath) and '막힘' not in str(e):
+                    raise
+                self.log('  확인하는 곳으로 못 감: %s' % e)
+            finally:
+                G['replan_max'] = old_rp
+            self.geo_look()
+            self.check_merge_grid()
+            r = self.reg.get(key)
+            if r is None or r.get('verified') or self.absorbed_by(table_no) is not None:
+                return
         self.log('  %d번 식탁이 맵 자리에 없음 -> 다른 식탁 옆을 지도로 보고, 없으면 찾기' % table_no)
         r['gone_checked'] = True
         for k_, o in list(self.reg.items()):         # 다른 식탁 옆에 붙었을 수 있음: 그 식탁 쪽을 봄
@@ -2819,6 +3083,10 @@ class Runner:
             if kind in self.geo_look() and (self.reg.get(key) or {}).get('verified'):
                 return True
             r = self.reg.get(key) or r
+            sb, why = self.should_be_seen(r) if r.get('from_map') and not r.get('verified') else (False, '')
+            if sb:
+                self.log('  맵 위치가 여기서 보여야 하는데 (%s) 안 보임 -> 맵 위치에 없음' % why)
+                r['gone_checked'] = True
             if r.get('from_map') and not r.get('gone_checked') and not r.get('verified'):
                 # 정해진 맵 위치: 여기서 안 보인다고 버리지 않는다 (멀거나 비스듬해 검은 면이 안 보이거나 가려짐). 그 자리 줄 맞추는 곳까지 가서
                 # 가까이서 본다 (park_geo). 거기서도 없으면 그때 버리고 찾는다. (11/19 맵 그대로 시험: 여기서 버린 뒤 찾기 실패로 '등록 안 됨' 6 번)
@@ -4140,7 +4408,7 @@ class Runner:
         for k2, v in self.reg.items():
             if k2 != key and inside(v, 0.0):
                 return '놓을 점이 다른 가구 (%s) 위' % self.label(k2)
-        if self.side_line(tname, n=3) is None:
+        if self.side_line(tname) is None:            # 7 장 (상자 상판 + 다리: 어떤 장은 다리만 보여 3 장으로는 모자람)
             return '옆에 식탁 옆면이 안 보임'
         return None
 
@@ -4327,6 +4595,8 @@ class Runner:
             miss += ['%s (라이다 다리)' % h for h in {c['items'][it]['holder'] for it in items} if not (st.get(h) or {}).get('edge') and not (st.get(h) or {}).get('legs')]
         if miss:
             self.log('!! 기록 안 된 자리: %s (demo.sh pose / teach). 그 자리를 쓰는 물건은 실패로 넘어간다' % sorted(set(miss)))
+        if self.geo_on() and any(v.get('from_map') for v in self.reg.values()):
+            self.start_localize()
         if self.geo_on() and self.live and any(v.get('from_map') for v in self.reg.values()):
             self.verify_order_table(table_no)
         ab = self.absorbed_by(table_no)

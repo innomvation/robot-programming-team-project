@@ -166,6 +166,36 @@ def set_noskirt(W, keys=('holder',)):
     W['cups'] = [q for v in W['cups_by'].values() for q in v]
 
 
+def kidnap_pose(W, mode, rng):
+    """손으로 옮긴 출발 (리드 11/19 15:15): 실행기는 출발 자리(home) 에 있다고 믿지만 실제는 다른 곳.
+    near = 가구 두 개 넘게 2.2 m 안에 보이는 곳 (위치 맞춤 시험), far = 모든 가구가 3.3 m 밖 (아무것도 안 보이는 출발)."""
+    keys = ('holder', 'table', 'table2')
+    home = np.array(W['start'][:2])
+    for _ in range(20000):
+        if mode == 'far':
+            q = np.array([rng.uniform(-3.0, AREA[0] + 3.0), rng.uniform(-3.0, AREA[1] + 3.0)])
+        else:
+            q = np.array([rng.uniform(0.3, AREA[0] - 0.3), rng.uniform(0.3, AREA[1] - 0.3)])
+        if np.linalg.norm(q - home) < 0.8:
+            continue
+        ds = []
+        ok = True
+        for k in keys:
+            dims = HOLDER_TRUE if k == 'holder' else TABLE_TRUE
+            if dr.seg_hits_rect(q, q + np.array([1e-6, 0.0]), W[k][0], W[k][1], dims, 0.45):
+                ok = False
+            P = np.array(dr.rect_corners(W[k][0], W[k][1], dims))
+            ds.append(float(np.min(np.linalg.norm(P - q, axis=1))))
+        if not ok or any(np.linalg.norm(q - np.asarray(c)) < 0.5 for c, _ in W.get('legs', [])):
+            continue
+        if mode == 'far' and min(ds) < 3.3:
+            continue
+        if mode != 'far' and sum(d < 2.2 for d in ds) < 2:
+            continue
+        return (float(q[0]), float(q[1]), float(rng.uniform(-math.pi, math.pi)))
+    raise RuntimeError('옮긴 출발 자리를 못 찾음')
+
+
 def live1119_world():
     """11/19 실물 배치 (출발 자리 home = 원점, +x 앞): 식기함 가운데 (0.87, 1.01) 긴 변 +99° (LIMO 왼쪽 앞 1.3 m),
     1번 식탁 (2.41, 0.16) +98° (앞 2.4 m). 15:09 실행이 등록한 값. 2번 식탁은 기록에 없어 시야 밖 (4.0, 1.6) 에 둠.
@@ -329,7 +359,7 @@ def merged_rect(W):
 
 def make_map_world(rng, mode, map_path):
     """정해진 맵 시험 (리드 11/19): 맵 파일 = 처음 배치 (출발 자리 기준), 실제 세상 = mode 에 따라
-    exact (그대로) / moved (식탁 하나를 10~50 cm, ±15° 옮김) / merged_long (2번 식탁을 1번 긴 축으로 붙임 -> 130 x 61) / merged_wide (짧은 축 -> 65 x 122)."""
+    exact (그대로) / moved (식탁 하나를 10~50 cm, ±15° 옮김) / moved_far (1번 식탁을 1.0~1.8 m) / merged_long (2번 식탁을 1번 긴 축으로 붙임 -> 130 x 61) / merged_wide (짧은 축 -> 65 x 122)."""
     for _ in range(500):
         W = make_world(rng, 'ok')
         home = W['start']
@@ -345,9 +375,10 @@ def make_map_world(rng, mode, map_path):
                 f['number'] = num
             fur.append(f)
         W2 = dict(W)
-        if mode == 'moved':
-            k = 'table' if rng.uniform() < 0.5 else 'table2'
-            d = rng.uniform(0.1, 0.5)
+        if mode in ('moved', 'moved_far'):
+            # moved_far: 1번 식탁을 1.0~1.8 m 옮김 (맵 자리에 식탁이 없는 장면, 리드 11/19 15:15)
+            k = 'table' if (mode == 'moved_far' or rng.uniform() < 0.5) else 'table2'
+            d = rng.uniform(0.1, 0.5) if mode == 'moved' else rng.uniform(1.0, 1.8)
             a = rng.uniform(-math.pi, math.pi)
             W2[k] = (np.asarray(W[k][0]) + d * np.array([math.cos(a), math.sin(a)]), W[k][1] + math.radians(rng.uniform(-15, 15)))
             ok, why = layout_ok(W2)
@@ -717,6 +748,13 @@ class FakeIO:
         dr.save_yaml(lcfg['stations_path'], {'stations': {}})                                               # 가르친 자리 없음
         self.true = self.W['start']
         self.odom = dr.compose(self.W['start'], (0.05, -0.03, math.radians(3.0)))   # 출발 때 이미 틀린 odom
+        kd = os.environ.get('FAKE_KIDNAP', '')
+        if kd:                                    # 손으로 옮긴 출발: 실행기는 home 이라고 믿음 (자리 기록은 그대로)
+            self.true = kidnap_pose(self.W, kd, RNG)
+            if kd == 'far':
+                self.W['people'] = []             # 바닥 밖 먼 곳: 사람은 빼고 (가구가 안 보이는 것만 시험)
+            print('[fake] 손으로 옮긴 출발 (%s): 참 (%.2f, %.2f, %+.0f°), 실행기는 home (%.2f, %.2f, %+.0f°) 이라고 믿음' % (
+                kd, self.true[0], self.true[1], math.degrees(self.true[2]), self.W['start'][0], self.W['start'][1], math.degrees(self.W['start'][2])))
         self.cmd, self.cmd_t = (0.0, 0.0), 0.0
         self.vis, self.arm = None, {'busy': False}
         self.fail = {tuple(x.split(':')) for x in os.environ.get('FAKE_FAIL', '').split(',') if ':' in x}
