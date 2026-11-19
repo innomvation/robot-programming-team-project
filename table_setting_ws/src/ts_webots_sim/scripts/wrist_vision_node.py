@@ -813,6 +813,24 @@ class Vision(Node):
                 return D, checks, None
         return None, checks, '%d 번 옮겨 봐도 %.0f mm 안으로 안 맞음 → 내려가지 않음' % (nmax, tol)
 
+    _CAL = None
+
+    @classmethod
+    def und(cls, pts):
+        """화면 점들(N×2) 에서 손목 카메라 렌즈 왜곡을 뺀다 (visual_teach/wrist_cam_calib.json, 11/20 체커보드 보정 RMS 0.18 px).
+        보정 파일이 없으면 그대로."""
+        if cls._CAL is None:
+            try:
+                c = json.load(open(os.path.join(TEACH_DIR, 'wrist_cam_calib.json')))
+                cls._CAL = (np.array(c['K'], np.float64), np.array(c['D'], np.float64))
+            except (OSError, ValueError, KeyError):
+                cls._CAL = False
+        p = np.asarray(pts, np.float32).reshape(-1, 1, 2)
+        if not cls._CAL:
+            return p.reshape(-1, 2)
+        K, D = cls._CAL
+        return cv2.undistortPoints(p, K, D, P=K).reshape(-1, 2)
+
     @staticmethod
     def scene_shift(ref_path, img, min_inliers=25):
         """기준 사진 → 지금 사진 장면 맞추기. 반환 (H: 지금 → 기준 좌표, 맞은 특징점 수). 못 맞추면 (None, 수)."""
@@ -827,7 +845,7 @@ class Vision(Node):
         ms = sorted(cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(d2, d1), key=lambda m: m.distance)[:400]
         if len(ms) < min_inliers:
             return None, len(ms)
-        src = np.float32([k2[m.queryIdx].pt for m in ms]).reshape(-1, 1, 2); dst = np.float32([k1[m.trainIdx].pt for m in ms]).reshape(-1, 1, 2)
+        src = Vision.und([k2[m.queryIdx].pt for m in ms]).reshape(-1, 1, 2); dst = Vision.und([k1[m.trainIdx].pt for m in ms]).reshape(-1, 1, 2)   # 왜곡을 뺀 좌표에서 맞춘다
         # 이동·회전·크기만 (4 자유도). 처음에는 호모그래피(8 자유도)를 썼는데, 특징점이 오른쪽·위(접시·수저통)에 몰려 왼쪽 끝(첫 번째 컵)이
         # 크게 휘어 같은 사진도 1.5 cm ↔ 5.5 cm 로 달라졌다 (11/20 실물 자동 루틴 2회차). 보기 자세 차이는 처짐 몇 cm 라 이것으로 충분하다
         A, mask = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=4.0, maxIters=5000, confidence=0.999)
@@ -835,7 +853,7 @@ class Vision(Node):
         H = None if A is None else np.vstack([A, [0.0, 0.0, 1.0]])
         return (H if H is not None and n >= min_inliers else None), n
 
-    def overview_locate(self, ov, ref_px, obj, rid, k):
+    def overview_locate(self, ov, ref_px, obj, rid, k, key=None):
         """전체 보기 자세에서 사진 한 장 → (컵이 기준에서 옮겨진 바닥 평면 m [dx, dy], 기록). 못 찾으면 (None, 기록)."""
         self.arm_settle()
         with self.lock:
@@ -852,8 +870,9 @@ class Vision(Node):
         info = {'px_raw': [round(u, 1), round(v, 1)], 'scene_inliers': nin}
         if H is None:
             return None, dict(info, why='기준 사진과 지금 사진을 맞추지 못함 (특징점 %s)' % nin)
-        pt = cv2.perspectiveTransform(np.array([[[u, v]]], np.float32), H)[0][0]
-        m = ov['map']; a = complex(*m['a'])
+        pt = cv2.perspectiveTransform(self.und([[u, v]]).reshape(1, 1, 2), H)[0][0]     # 왜곡 뺀 지금 좌표 → 기준 사진 좌표 (왜곡 뺀)
+        m = ov.get('map_u') if (self._CAL and ov.get('map_u')) else ov['map']; a = complex(*m['a'])
+        ref_px = m.get(key, ref_px) if key else ref_px            # 대응 표와 같은 좌표계(왜곡 뺀 / 원래)의 기준 자리
         dw = a * (complex(float(pt[0]), -float(pt[1])) - complex(ref_px[0], -ref_px[1]))
         info.update(px_in_ref=[round(float(pt[0]), 1), round(float(pt[1]), 1)], moved_cm=[round(dw.real * 100, 1), round(dw.imag * 100, 1)])
         return [dw.real, dw.imag], info
@@ -903,7 +922,7 @@ class Vision(Node):
         # 이미 전체 보기 자세면 움직이지 않고 그 자리에서 찍는다 (11/20: 같은 자리로 다시 보내니 접은 모양으로 당겼다 나와 그 사이에 LIMO 몸통을 찍음)
         tries = []; dxy_fix = [0.0, 0.0]
         for k in range(int(req.get('tries', 3))):
-            dxy, info = self.overview_locate(ov, ref_px, obj, rid, k)
+            dxy, info = self.overview_locate(ov, ref_px, obj, rid, k, key='%s_px' % preset.replace('_', ''))
             tries.append(info)
             if dxy is None:
                 return {'ok': False, 'tries': tries, 'why': info.get('why')}
