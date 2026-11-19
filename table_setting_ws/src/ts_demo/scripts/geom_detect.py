@@ -241,10 +241,14 @@ def beam_passes(F, p, margin=0.08):
     return False
 
 
-def find_holders(F, spec=None):
-    """다리 3~4개가 등록 다리 간격 직사각형을 이루는 후보. 반환 [{'center', 'yaw'(긴 변 방향, ±90° 안), 'n_legs', 'sides', 'rms', 'score'}]."""
+def find_holders(F, spec=None, kind='holder'):
+    """다리 3~4개가 등록 다리 간격 직사각형을 이루는 후보 (kind = holder / table, 같은 모델에 다리 간격만 다름).
+    반환 [{'center', 'yaw'(긴 변 방향, ±90° 안), 'n_legs', 'sides', 'rms', 'score'}]."""
     spec = spec or DEFAULT_SPEC
-    hs = spec['holder']
+    hs = dict(spec['holder'])
+    hs.update({k: v for k, v in (spec.get(kind) or {}).items() if v is not None})
+    if not hs.get('legs'):
+        return []
     Lr, Wr = float(hs['legs'][0]), float(hs['legs'][1])
     tol = float(hs['tol_m'])
     legs = F['legs']
@@ -305,7 +309,7 @@ def find_holders(F, spec=None):
                 key = 'L' if abs(dm - Lr) < 1e-6 else ('W' if abs(dm - Wr) < 1e-6 else 'D')
                 sides.setdefault(key, []).append(float(np.linalg.norm(C[q1] - C[q2])))
             ws = [legs[p[1]]['w'] for p in pairs]
-            cand = {'kind': 'holder', 'center': t.tolist(), 'yaw': wrap(th) if abs(wrap(th)) <= math.pi / 2 else wrap(th + math.pi),
+            cand = {'kind': kind, 'center': t.tolist(), 'yaw': wrap(th) if abs(wrap(th)) <= math.pi / 2 else wrap(th + math.pi),
                     'n_legs': len(pairs), 'legs': [C[p[1]].tolist() for p in pairs], 'rms': rms,
                     'sides': {k: round(float(np.mean(v)), 3) for k, v in sides.items()}, 'leg_w': round(float(np.mean(ws)), 3),
                     'reject': why, 'score': len(pairs) * 10 - rms * 100}
@@ -500,19 +504,30 @@ def find_rects(F, spec=None):
 
 
 def leg_feats(F, spec=None):
-    """보조: 스커트가 없을 때 종이컵 다리 4개 무늬 (find_holders) -> find_rects 와 같은 꼴 (판 크기 직사각형)."""
+    """종이컵 다리 4개 직사각형 모델 (11/19 오후 리드: 식기함·식탁 모두 스커트 없이 검은 상자 상판 + 네 모서리 종이컵 다리).
+    라이다 덩어리를 종이컵 원으로 맞춘 중심 3~4 개가 다리 간격 직사각형 (식기함 legs, 식탁 legs) 을 이루면 그 가구. 상판 직사각형은
+    다리 중심 직사각형과 가운데·방향이 같고 크기만 size (= 다리 간격 + 2 x 상판이 다리 중심보다 나온 양). 원 중심은 비스듬히 봐도 덜
+    흔들리고 두 종류의 짧은 변(31 vs 52 cm 추정)이 크게 달라 애매가 없다. 직선 윤곽(find_rects) 과 같은 꼴로 낸다."""
     spec = spec or DEFAULT_SPEC
-    hs = spec['holder']
-    if not hs.get('legs'):
-        return []
     out = []
-    dims = [float(v) for v in hs.get('size', hs.get('board', [0.60, 0.40]))]
-    for h in find_holders(F, spec):
-        if h['reject']:
+    used = []
+    cands = []
+    for kind in ('holder', 'table'):
+        ks = spec.get(kind) or {}
+        if not ks.get('legs') or not ks.get('size'):
             continue
-        c = {'kind': 'holder', 'center': h['center'], 'yaw': h['yaw'], 'dims': dims, 'how': 'legs', 'sides': h['sides'], 'reject': None, 'strict': True}
-        out.append({'how': 'legs', 'sides': h['sides'], 'cands': [c], 'ok': [c], 'kind': 'holder', 'n_legs': h['n_legs']})
-        break
+        dims = [float(v) for v in ks['size']]
+        for h in find_holders(F, spec, kind):
+            if h['reject']:
+                continue
+            cands.append((h['score'], kind, dims, h))
+    for _, kind, dims, h in sorted(cands, key=lambda x: -x[0]):
+        cen = np.asarray(h['center'])
+        if any(np.linalg.norm(cen - u) < 0.25 for u in used):
+            continue                       # 같은 다리 무리를 두 종류로 쓰지 않음 (점수 높은 쪽)
+        used.append(cen)
+        c = {'kind': kind, 'center': h['center'], 'yaw': h['yaw'], 'dims': dims, 'how': 'legs', 'sides': h['sides'], 'reject': None, 'strict': True}
+        out.append({'how': 'legs', 'sides': h['sides'], 'cands': [c], 'ok': [c], 'kind': kind, 'n_legs': h['n_legs']})
     return out
 
 

@@ -3054,7 +3054,7 @@ class Runner:
                 return
 
     # ---- 크기로 등록한 물체 옆 평행 주차 (가르치지 않음)
-    def side_line(self, name, n=5):
+    def side_line(self, name, n=7):
         """지금 옆 곧은 면 (판 긴 변) 여러 장 가운데값 {'phi', 'd', 'n'} 또는 None. 판 옆에 바짝 서면 면 앞뒤 끝은 시야 밖·비스듬해
         길이는 못 재지만 방향과 간격은 정확하다 (11/18 실측 scan14~16)."""
         b = base_name(name)
@@ -3070,9 +3070,25 @@ class Runner:
                 pts = np.stack([self.c['lidar_x'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
                 e = fit_edge(pts, side=s, d_range=(max(0.05, want - 0.15), want + 0.2))
                 if e is not None and e['n'] >= 6:
+                    # 스커트 없는 상자 상판 + 종이컵 다리 (11/19 오후): 라이다 평면이 상판 아래 끝 근처라 어떤 장은 상판 면 대신 그 아래
+                    # 다리 줄이 보인다. 다리 줄 = 점이 다리 덩어리 둘로 끊김 (사이 0.15 m 넘게 빔) -> 다리 바깥면은 상판 면보다
+                    # (상판 - 다리 간격)/2 - 컵 반지름 만큼 안쪽이므로 그만큼 빼서 상판 면 거리로 (예전: 두 줄이 섞여 간격 5.4 cm 로 잼)
+                    u_ = np.array([math.cos(e['phi']), math.sin(e['phi'])])
+                    n_ = np.array([-u_[1], u_[0]])
+                    on = pts[np.abs(pts @ n_ - e['d']) < 0.02]
+                    al = np.sort(on @ u_)
+                    kind = self.kind_of(name)
+                    ks = self.spec.get(kind) or {}
+                    if len(al) >= 4 and float(np.max(np.diff(al))) > 0.15 and ks.get('legs'):
+                        inset = (min(ks['size']) - min(ks['legs'])) / 2 - float(self.spec['holder'].get('leg_r', 0.029))
+                        e = dict(e, d=e['d'] - s * inset, legs=True)
                     fs.append(e)
             time.sleep(0.1)
-        if len(fs) < max(2, n // 2):
+        fs = [e for e in fs if abs(math.degrees(e['phi'])) < 15.0]     # 나란히 선 판 옆면: 크게 비스듬한 선은 다리끼리 이은 대각선 등
+        box = [e for e in fs if not e.get('legs')]
+        if len(box) >= 2:
+            fs = box                          # 상판 면이 보인 장이 있으면 그것만 (다리 줄은 상판 면이 안 보일 때만)
+        if len(fs) < 2:
             return None
         return {'phi': float(np.median([e['phi'] for e in fs])), 'd': float(np.median([e['d'] for e in fs])), 'n': len(fs), 's': s,
                 'want': want}

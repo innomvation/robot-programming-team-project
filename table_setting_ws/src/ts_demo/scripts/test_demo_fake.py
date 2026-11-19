@@ -151,11 +151,19 @@ def layout_type(W):
     return 'ㄱ자' if ang > 60 else '흩어짐'
 
 
-def set_noskirt(W):
-    """식기함을 스커트 없는 검은 상판(12~16.2 cm) + 흰 종이컵 다리 4개로 (라이다 끝점 흔들림은 ray_scan)."""
-    c, y = W['holder']
+LEGS = {'holder': (0.497, 0.312), 'table': (0.547, 0.522), 'table2': (0.547, 0.522)}   # 다리 중심 간격 (식기함 11/18 실측, 식탁 추정)
+
+
+def set_noskirt(W, keys=('holder',)):
+    """가구를 스커트 없는 검은 상자 상판 + 흰 종이컵 다리 4개로 (11/19 오후 현장 사진: 식기함·식탁 모두).
+    라이다 평면이 상판 아래 끝 근처라 스캔마다 '상판 면(끝점 흔들림)' 이나 '다리 4 개' 중 하나가 보인다 (ray_scan)."""
     W['style'] = 'noskirt'
-    W['cups'] = [(np.asarray(q, float), 0.029) for q in dr.rect_corners(c, y, (0.497, 0.312))]
+    W['noskirt'] = set(W.get('noskirt') or ()) | set(keys)
+    W['cups_by'] = dict(W.get('cups_by') or {})
+    for k in keys:
+        c, y = W[k]
+        W['cups_by'][k] = [(np.asarray(q, float), 0.029) for q in dr.rect_corners(c, y, LEGS[k])]
+    W['cups'] = [q for v in W['cups_by'].values() for q in v]
 
 
 def live1119_world():
@@ -166,8 +174,8 @@ def live1119_world():
          'table2': (np.array([4.0, 1.6]), math.radians(0.0))}
     st = [float(v) for v in os.environ.get('FAKE_START', '0,0,0').split(',')]
     W.update(ok=True, why='', legs=[], people=[], start=(st[0], st[1], math.radians(st[2])), desks=[])
-    if os.environ.get('FAKE_HOLDER') == 'noskirt':   # 11/19 실물: 스커트 없이 검은 상판 + 종이컵 다리 4개 (다리 간격 0.497 x 0.312)
-        set_noskirt(W)
+    if os.environ.get('FAKE_FURN', 'box') != 'skirt':   # 11/19 실물: 스커트 없이 검은 상자 상판 + 종이컵 다리 4개
+        set_noskirt(W, ('holder', 'table', 'table2'))
     W['type'] = layout_type(W)
     return W
 
@@ -204,6 +212,8 @@ def make_world(rng, mode=None):
             if R is None:
                 continue
             W.update(R)
+            if os.environ.get('FAKE_FURN', 'box') != 'skirt':
+                set_noskirt(W, ('holder', 'table', 'table2'))
             return W
         legs = []
         for key in ('table', 'table2'):              # 의자: 자리 아닌 두 변 앞 0.28 m
@@ -249,6 +259,8 @@ def make_world(rng, mode=None):
                 people.append((p0, p1, rng.uniform(0.4, 0.6), rng.uniform(0, 100)))
                 break
         W.update(legs=legs, people=people, start=start, desks=[np.array(dc)])
+        if os.environ.get('FAKE_FURN', 'box') != 'skirt':   # 기본 = 검은 상자 상판 + 종이컵 다리 (11/19 현장). 예전 스커트 장면은 FAKE_FURN=skirt
+            set_noskirt(W, ('holder', 'table', 'table2'))
         return W
     raise RuntimeError('배치를 못 만듦')
 
@@ -360,6 +372,8 @@ def make_map_world(rng, mode, map_path):
                 continue
         dr.save_yaml(map_path, {'frame': 'home', 'furniture': fur})
         W2['map_mode'] = mode
+        if W2.get('noskirt'):            # 옮긴 가구의 다리도 다시
+            set_noskirt(W2, tuple(W2['noskirt']))
         return W2
     raise RuntimeError('맵 시험 배치를 못 만듦')
 
@@ -411,7 +425,22 @@ def ray_scan(W, pose, origin=(0.103, 0.0), fov=FOV, inc=INC, rmax=8.0, noise=0.0
         r[ok] = np.minimum(r[ok], t[ok])
     jit = W.get('style') == 'noskirt'
     jit_hit = np.zeros(n, bool)
+    legs_mode = {k: bool(rng.uniform() < float(os.environ.get('FAKE_LIDAR_LEGS', '0.5'))) for k in (W.get('noskirt') or ())}
+    for k, on in legs_mode.items():          # 이 스캔은 상판 아래로 다리 4 개가 보임 (상판 면은 안 보임)
+        if not on:
+            continue
+        for L, rad in W['cups_by'][k]:
+            oc = O - np.array(L)
+            b = d @ oc
+            cc = oc @ oc - rad ** 2
+            disc = b * b - cc
+            hit = disc > 0
+            t = -b - np.sqrt(np.where(hit, disc, 0))
+            ok = hit & (t > 0)
+            r[ok] = np.minimum(r[ok], t[ok])
     for A, B, black, key in world_segments(W):
+        if legs_mode.get(key):
+            continue
         e = B - A
         den = d[:, 0] * e[1] - d[:, 1] * e[0]
         w = A - O
@@ -420,7 +449,7 @@ def ray_scan(W, pose, origin=(0.103, 0.0), fov=FOV, inc=INC, rmax=8.0, noise=0.0
             sgm = (w[0] * d[:, 1] - w[1] * d[:, 0]) / den
         ok = (np.abs(den) > 1e-9) & (t > 0) & (sgm >= 0) & (sgm <= 1)
         hit_r = np.where(ok, t, np.inf)
-        if jit and key == 'holder':
+        if jit and key in (W.get('noskirt') or ()):
             # 스커트 없는 검은 상판 (11/19 실물 15:09): 라이다가 4 cm 두께 상판 모서리를 스쳐 끝점이 흔들림 ->
             # 스캔마다 면 양 끝을 무작위로 못 잼 + 거리 흔들림 6 mm
             # 흔들림은 비스듬히 볼수록 큼 (정면이면 거의 없음): 면 가운데를 보는 입사각으로 0 ~ 10 cm x (1 - cos)
@@ -472,7 +501,7 @@ def furn_boxes(W):
         if key not in W:
             continue
         c, y = W[key]
-        lo = 0.12 if (key == 'holder' and W.get('style') == 'noskirt') else 0.0
+        lo = 0.075 if key in (W.get('noskirt') or ()) else 0.0     # 상자 상판 아래 끝 (종이컵 다리 7.5 cm)
         out.append((np.asarray(c, float), float(y), dims, lo, TOP_H, True))
     return out
 
@@ -520,7 +549,7 @@ def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG, want_gray=Fals
         gray = np.where(closer, 35.0 if blk else 150.0, gray)
         isfloor &= ~closer
     cyl = [(L, r, 0.45, 90.0) for L, r in W.get('legs', [])] + [(L, r, 0.9, 90.0) for L, r in people_legs(W, t, pose)]
-    cyl += [(L, r, 0.12, 230.0) for L, r in W.get('cups', [])]       # 스커트 없는 식기함의 흰 종이컵 다리 (깊이 잘 나옴)
+    cyl += [(L, r, 0.075, 230.0) for L, r in W.get('cups', [])]      # 스커트 없는 가구의 흰 종이컵 다리 (깊이 잘 나옴)
     for L, rad, hgt, gv in cyl:
         oc = np.array([o[0] - L[0], o[1] - L[1]])
         a2 = dx * dx + dy * dy
