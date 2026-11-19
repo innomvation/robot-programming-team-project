@@ -813,6 +813,25 @@ class Vision(Node):
                 return D, checks, None
         return None, checks, '%d 번 옮겨 봐도 %.0f mm 안으로 안 맞음 → 내려가지 않음' % (nmax, tol)
 
+    @staticmethod
+    def scene_shift(ref_path, img, min_inliers=25):
+        """기준 사진 → 지금 사진 장면 맞추기. 반환 (H: 지금 → 기준 좌표, 맞은 특징점 수). 못 맞추면 (None, 수)."""
+        ref = cv2.imread(ref_path)
+        if ref is None:
+            return None, 0
+        orb = cv2.ORB_create(2000)
+        g1, g2 = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY), cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        k1, d1 = orb.detectAndCompute(g1, None); k2, d2 = orb.detectAndCompute(g2, None)
+        if d1 is None or d2 is None:
+            return None, 0
+        ms = sorted(cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(d2, d1), key=lambda m: m.distance)[:400]
+        if len(ms) < min_inliers:
+            return None, len(ms)
+        src = np.float32([k2[m.queryIdx].pt for m in ms]).reshape(-1, 1, 2); dst = np.float32([k1[m.trainIdx].pt for m in ms]).reshape(-1, 1, 2)
+        H, mask = cv2.findHomography(src, dst, cv2.RANSAC, 4.0)
+        n = int(mask.sum()) if mask is not None else 0
+        return (H if H is not None and n >= min_inliers else None), n
+
     def overview_pick(self, req):
         """전체 보기로 잡기 (11/20 리드 방식): 리드가 잡아 준 식기함 전체가 보이는 높은 자세에서 사진 한 장 → 그 컵이 기준에서 몇 cm 옮겨졌는지
         → 리드가 잡아 준 쥐기 자세를 그만큼 옮겨 → 그 위 14 cm 로 가서 수직으로 내려가 쥐고 → 수직으로 올라와 → 접기.
@@ -842,10 +861,22 @@ class Vision(Node):
         f, boxes = self.feature(obj, img, 'yolo', near=tuple(ref_px))
         if f is None:
             return {'ok': False, 'why': '전체 보기에서 %s 를 못 찾음 (상자 %s)' % (obj, boxes[:3])}
-        bx = f['box']; p_now = complex((bx[0] + bx[2]) / 2, -(bx[1] + bx[3]) / 2); p_ref = complex(ref_px[0], -ref_px[1])
+        bx = f['box']; u, v = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
+        # 보는 자세가 매번 조금씩 달라 (처짐) 장면 전체가 밀려 보인다 (11/20 실물: 컵은 그대로인데 접시·수저통까지 37 px 아래 → 컵이 3.3 cm 옮겨진 것으로 잘못 봄).
+        # 기준 사진과 지금 사진을 특징점(ORB)으로 맞춰 장면 전체의 밀림(호모그래피)을 구하고, 컵 위치를 기준 사진 좌표로 옮긴 뒤 비교한다.
+        # 컵은 화면에서 작아서 RANSAC 이 바깥값으로 빼고, 식기함 판·접시·수저통이 기준이 된다
+        H, nin = self.scene_shift(os.path.join(TEACH_DIR, ov.get('photo', 'overview_ref.jpg')), img)
+        if H is not None:
+            pt = cv2.perspectiveTransform(np.array([[[u, v]]], np.float32), H)[0][0]; u2, v2 = float(pt[0]), float(pt[1])
+        else:
+            u2, v2 = u, v
+        p_now = complex(u2, -v2); p_ref = complex(ref_px[0], -ref_px[1])
         dw = a * (p_now - p_ref)
         dxy = [dw.real, dw.imag]; dist = abs(dw)
-        info = {'px_now': [round(p_now.real, 1), round(-p_now.imag, 1)], 'px_ref': ref_px, 'moved_cm': [round(dxy[0] * 100, 1), round(dxy[1] * 100, 1)]}
+        info = {'px_raw': [round(u, 1), round(v, 1)], 'px_in_ref': [round(u2, 1), round(v2, 1)], 'px_ref': ref_px, 'scene_inliers': nin,
+                'moved_cm': [round(dxy[0] * 100, 1), round(dxy[1] * 100, 1)]}
+        if H is None:
+            return dict(info, ok=False, why='기준 사진과 지금 사진을 맞추지 못함 (특징점 %s) → 보는 자세·조명 확인' % nin)
         if dist > float(req.get('max_move', 0.06)):
             return dict(info, ok=False, why='컵이 기준에서 %.1f cm 옮겨져 있음 (한도 %.0f cm) → LIMO 를 옮겨야 함' % (dist * 100, float(req.get('max_move', 0.06)) * 100))
         try:
