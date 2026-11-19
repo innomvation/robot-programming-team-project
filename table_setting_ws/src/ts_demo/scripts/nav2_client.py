@@ -358,6 +358,8 @@ class Nav2Link:
         try:
             while True:
                 rn.check_stop()
+                if getattr(rn, 'preempt', None) is not None and rn.preempt():
+                    raise dr.Abort('새 목표가 와서 앞 목표 취소')       # 목표 대기 모드 (goto): 새 목표로 바꿈
                 ok, why = rn.arm_idle()
                 if not ok and not rn.pending_arm:
                     raise dr.Abort('주행 안 함: ' + why)

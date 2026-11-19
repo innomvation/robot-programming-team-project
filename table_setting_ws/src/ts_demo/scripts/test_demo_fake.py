@@ -1045,6 +1045,21 @@ class FakeIO:
         return False
 
     # 주문·상태 (serve --fake): FAKE_ORDER 는 2 s 뒤에, FAKE_ORDER2 는 실행 중 40 s 뒤에 (거절 확인)
+    def next_goal(self):
+        """FAKE_GOALS='x,y,deg;x,y,deg' : 목표 대기 모드 시험용, 20 s(가짜) 마다 하나씩 (출발 자리 틀 = map)."""
+        gs = [g for g in os.environ.get('FAKE_GOALS', '').split(';') if g.strip()]
+        k = int((time.time() - self.t_start) // 20.0)
+        sent = getattr(self, '_goals_sent', 0)
+        if sent < len(gs) and k >= sent:
+            self._goals_sent = sent + 1
+            x, y, d = [float(v) for v in gs[sent].split(',')]
+            return (time.time(), 'map', x, y, math.radians(d))
+        if sent >= len(gs) and gs and time.time() - self.t_start > 20.0 * (len(gs) + 4):
+            r = getattr(self, 'runner', None)
+            if r is not None:
+                r._goto_quit = True
+        return None
+
     def next_order(self):
         now = time.time() - self.t_start
         for k, at in (('FAKE_ORDER0', 1.0), ('FAKE_ORDER', 2.5), ('FAKE_ORDER2', 40.0)):

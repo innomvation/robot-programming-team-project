@@ -1135,6 +1135,9 @@ class RosIO:
         self.lo.create_subscription(Image, cfg['depth_topic'], lambda m: self.d.__setitem__('depth', (time.time(), m)), qos_profile_sensor_data)
         self.lo.create_subscription(CameraInfo, cfg['depth_info_topic'], lambda m: self.d.__setitem__('K', list(m.k)), qos_profile_sensor_data)
         self.d['orders'] = []
+        self.d['goals'] = []                              # 목표 대기 모드 (goto): /ts/nav/goal PoseStamped (map 또는 odom 틀)
+        from geometry_msgs.msg import PoseStamped
+        self.lo.create_subscription(PoseStamped, '/ts/nav/goal', self._on_goal, 10)
         self.d['assigns'] = []
         self.status_pubs = []
         for n in (self.lo,):                  # 멈춤·주문은 어느 쪽에서 보내도 받는다 (앱 rosbridge 가 호스트/컨테이너 어디든)
@@ -1276,6 +1279,19 @@ class RosIO:
 
     def clear_stop(self):
         self.d['stop'] = False
+
+    def _on_goal(self, m):
+        q = m.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        self.d['goals'].append((time.time(), m.header.frame_id or 'map', float(m.pose.position.x), float(m.pose.position.y), yaw))
+
+    def next_goal(self):
+        """가장 최근 목표 하나 (앞 것은 버림) 또는 None."""
+        if not self.d['goals']:
+            return None
+        g = self.d['goals'][-1]
+        self.d['goals'].clear()
+        return g
 
     def next_order(self):
         return self.d['orders'].pop(0) if self.d['orders'] else None
@@ -5447,6 +5463,74 @@ class Runner:
         self.event('summary', ok=ok, results=self.results, items=recs, total_s=round(time.time() - self.t0, 1))
         return ok
 
+    def goto_loop(self):
+        """목표 대기 모드 (리드 11/19 저녁, RViz 에서 클릭해 보내기): 가구로 위치를 맞추고 (map->odom TF 는 Nav2 다리가 계속 냄)
+        /ts/nav/goal (PoseStamped, frame map 또는 odom) 을 받으면 그리로 간다 (nav.backend nav2 = Nav2 NavigateToPose).
+        새 목표가 오면 앞 목표를 취소하고 바꾼다. /ts/demo/stop 이면 멈추고 다시 기다린다. 안전 규칙 그대로 (몸-가구 1.2 cm, 막힘 정지,
+        Nav2 진행 없음 30 s). Ctrl-C 로 끝."""
+        c = self.c
+        if not self.set_anchor(c['start']):
+            self.log('출발 자리 %s 기록이 없음 -> odom 그대로' % c['start'])
+        o = self.io.odom_pose()
+        c0 = compose(self.anchor, o)[:2] if o is not None else (0.0, 0.0)
+        self.grid = OccGrid(float(c['geom'].get('grid_res_m', 0.05)), float(c['geom'].get('grid_size_m', 20.0)), c0)
+        if not self.map_load():
+            self.geo_load()
+        if any(v.get('from_map') for v in self.reg.values()):
+            self.start_localize()
+        self.log('== 목표 대기 (goto): /ts/nav/goal (PoseStamped, frame map|odom) 을 기다림. 멈춤 /ts/demo/stop, 끝 Ctrl-C. 이동: %s' % (
+            'Nav2' if self.nav2 is not None else '실행기 길 고르기 (nav.backend legacy)'))
+        pending = [None]
+
+        def preempt():
+            g = self.io.next_goal() if hasattr(self.io, 'next_goal') else None
+            if g is not None:
+                pending[0] = g
+                return True
+            return False
+        self.preempt = preempt
+        t_look = 0.0
+        while True:
+            if getattr(self, '_goto_quit', False):
+                return 0
+            g = pending[0] or (self.io.next_goal() if hasattr(self.io, 'next_goal') else None)
+            pending[0] = None
+            if self.io.stop_requested():
+                self.halt()
+                self.io.clear_stop()
+                self.log('멈춤 받음 -> 정지, 다시 목표를 기다림')
+            if g is None:
+                if time.time() - t_look > 3.0:              # 기다리는 동안 보이는 가구로 위치 고치기 (map->odom 이 맞게)
+                    try:
+                        self.geo_look(n=3, quiet=True)
+                    except Abort:
+                        pass
+                    t_look = time.time()
+                time.sleep(0.1)
+                continue
+            _, frame, x, y, yaw = g
+            goal = (x, y, yaw)
+            if frame.endswith('odom'):
+                goal = compose(self.anchor, goal)          # odom 틀 -> 실행기(map) 틀
+            self.log('== 새 목표 (%s): (%.2f, %.2f, %+.0f°) -> 실행기 틀 (%.2f, %.2f, %+.0f°)' % (
+                frame, x, y, math.degrees(yaw), goal[0], goal[1], math.degrees(goal[2])))
+            self.event('goto_goal', frame=frame, goal=[goal[0], goal[1], goal[2]])
+            try:
+                self.geo_drive(goal, final_yaw=True)
+                self.log('  목표 도착')
+                self.event('goto_done', ok=True)
+            except Abort as e:
+                self.halt()
+                if '새 목표' in str(e):
+                    self.log('  새 목표가 와서 앞 목표 취소')
+                    continue
+                if '멈춤' in str(e):
+                    self.io.clear_stop()
+                    self.log('  멈춤 받음 -> 정지, 다시 목표를 기다림')
+                    continue
+                self.log('  목표 못 감: %s' % e)
+                self.event('goto_done', ok=False, why=str(e))
+
     def plan_here(self):
         """지금 자리에서 보이는 식탁 옆면으로 1명 자리 배치를 계산해 로그 (읽기만). 그 물건 바로 옆에 서려면 면을 따라 얼마나 가야 하나."""
         for line in plan_lines(self.c, self.lcfg, self.io.scan_raw()):
@@ -5849,6 +5933,8 @@ def main():
     sv.add_argument('--live', action='store_true', help='바퀴·팔·음성 명령을 실제로 보냄 (없으면 DRY)')
     sv.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_ORDER 로 주문)')
     sub.add_parser('check')
+    gt = sub.add_parser('goto', help='목표 대기: /ts/nav/goal (PoseStamped) 을 받으면 그리로 (Nav2). 위치는 가구로 맞춤')
+    gt.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_GOALS="x,y,deg;..." 로 목표)')
     mp = sub.add_parser('map', help='맵 만들기·보기 (읽기만): save = 지금 보이는 가구를 맵 파일로, show = 보기')
     mp.add_argument('what', choices=['save', 'show'])
     mp.add_argument('--fake', action='store_true')
@@ -5860,12 +5946,14 @@ def main():
     dt.add_argument('--fake', action='store_true', help='가짜 세상 스캔으로 (ROS 없음)')
     args = ap.parse_args()
     cfg, lcfg = load_cfgs(args)
-    if args.cmd in ('run', 'detect', 'serve', 'refl', 'map') and args.fake:
+    if args.cmd == 'goto' and not getattr(args, 'fake', False):
+        cfg.setdefault('nav', {})['backend'] = 'nav2'       # 목표 대기는 Nav2 로 (리드 11/19)
+    if args.cmd in ('run', 'detect', 'serve', 'refl', 'map', 'goto') and args.fake:
         import test_demo_fake
         io = test_demo_fake.FakeIO(cfg, lcfg)
         live = True
     else:
-        live = args.cmd in ('run', 'serve') and args.live
+        live = (args.cmd in ('run', 'serve') and args.live) or args.cmd == 'goto'
         io = RosIO(cfg, live)
     try:
         if args.cmd == 'pose':
@@ -5880,6 +5968,21 @@ def main():
             return cmd_map(cfg, lcfg, io, args.what)
         if args.cmd == 'refl':
             return cmd_refl(cfg, lcfg, io, args.reset)
+        if args.cmd == 'goto':
+            os.makedirs(os.path.join(os.path.expanduser(cfg['log_root'])), exist_ok=True)
+            gdir = os.path.join(os.path.expanduser(cfg['log_root']), datetime.now().strftime('%Y%m%d_%H%M%S_goto'))
+            os.makedirs(gdir, exist_ok=True)
+            rn = Runner(cfg, lcfg, io, True, gdir)
+
+            def on_sig_g(*_):
+                rn._goto_quit = True
+                io.send(0.0, 0.0)
+            signal.signal(signal.SIGINT, on_sig_g)
+            signal.signal(signal.SIGTERM, on_sig_g)
+            try:
+                return rn.goto_loop()
+            finally:
+                rn.halt()
         if args.cmd == 'serve':
             return cmd_serve(cfg, lcfg, io, live)
         logdir = os.path.join(os.path.expanduser(cfg['log_root']), datetime.now().strftime('%Y%m%d_%H%M%S') + ('_live' if live else '_dry'))
