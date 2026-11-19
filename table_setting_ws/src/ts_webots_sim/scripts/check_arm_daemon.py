@@ -514,24 +514,30 @@ def main():
           'dxl12 온도 %s, Present Load %s' % (al['temp_c'].get('dxl12'), al['other'].get('dxl12')))
     home()
     motor('dxl12 temp 50\n')
+    warned = alarm_is('warn')
+    al = req({'cmd': 'status'})['alarm']
+    code, r, _ = cli('run', 'A 1.0 %s' % HOME_Q)
+    check('13c0 온도 50 C (45~55) → 경고만 (state warn, warnings 에 dxl12 50), run 은 됨, temp_max_c 50',
+          warned and 'dxl12 50' in ' '.join(al['warnings']) and al['temp_max_c'] == 50 and code == 0, str(al['warnings']))
+    motor('dxl12 temp 58\n')
     alarm_is('alarm')
     n0 = rx()
     code, r, _ = cli('run', 'A 1.0 [0.2,-0.6,0.3,0.3,0.0]')
-    check('13c 온도 50 C >= 45 → 새 run 이유와 함께 거부, 아무것도 안 보냄',
-          code == 2 and '온도 경보' in r.get('refused', '') and 'dxl12 50' in r.get('refused', '') and rx() == n0,
+    check('13c 온도 58 C >= 55 → 새 run 이유와 함께 거부, 아무것도 안 보냄',
+          code == 2 and '온도 경보' in r.get('refused', '') and 'dxl12 58' in r.get('refused', '') and rx() == n0,
           r.get('refused', ''))
-    motor('dxl12 temp 44\n')
+    motor('dxl12 temp 53\n')
     time.sleep(1.0)
     still = req({'cmd': 'status'})['alarm']['state']
     motor('dxl12 temp 41\n')
     cleared = alarm_is('ok')
     code, r, _ = cli('run', 'A 1.0 %s' % HOME_Q)
-    check('13d 44 C 는 아직 경보 (되풀이 방지 3 C), 42 C 이하로 식으면 풀리고 run 됨',
-          still == 'alarm' and cleared and code == 0, '44 C: %s' % still)
+    check('13d 53 C 는 아직 경보 (되풀이 방지 3 C), 52 C 이하로 식으면 풀리고 run 됨',
+          still == 'alarm' and cleared and code == 0, '53 C: %s' % still)
     p = subprocess.Popen([PY, os.path.join(HERE, 'arm_cli.py'), '--addr', ADDR, '--json', 'run', 'A 6.0 [0.8,-0.2,0.4,0.2,0.0]'],
                          env=ENV, stdout=subprocess.PIPE, text=True)
     time.sleep(2.0)
-    motor('dxl12 temp 46\n')
+    motor('dxl12 temp 56\n')
     out, _ = p.communicate(10)
     r = json.loads(out.strip().splitlines()[-1])
     time.sleep(0.5)
@@ -767,7 +773,7 @@ def traj_tests():
     # 14h 경보 중 거부, 실행 중 경보 → 멈추고 (경보 때문에 다시 멈추지 않고) 접기
     mf = os.path.join(LOG, 'motor14.txt')
     with open(mf, 'w') as f:
-        f.write('dxl12 temp 50\n')
+        f.write('dxl12 temp 58\n')
     start_fake(FAKE_INIT=FOLD_INIT, FAKE_DJS='1', FAKE_MOTOR_FILE=mf)
     wait_for(lambda: req({'cmd': 'status'})['alarm']['state'] == 'alarm', 8, 0.1)
     n0 = rx()
@@ -781,10 +787,10 @@ def traj_tests():
     th.start()
     time.sleep(4.0)
     with open(mf, 'w') as f:
-        f.write('dxl12 temp 47\n')
+        f.write('dxl12 temp 57\n')
     th.join(90)
     r = box.get('r', {})
-    check('14h 경보 중 traj 거부 (아무것도 안 보냄), 실행 중 47 C → 멈춤 (code 4) 후 접기 (경보 중에도 접기는 끝까지)',
+    check('14h 경보 중 traj 거부 (아무것도 안 보냄), 실행 중 57 C → 멈춤 (code 4) 후 접기 (경보 중에도 접기는 끝까지)',
           ok1 and r.get('code') == 4 and '온도 경보' in why(r) and r['fold']['done'] and near_fold(r['q']),
           '%s / %s / 접기 %s' % (why(r1)[:30], why(r)[:40], r.get('fold')))
     with open(mf, 'w') as f:

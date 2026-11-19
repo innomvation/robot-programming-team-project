@@ -791,3 +791,15 @@ RViz 와 휴대폰 앱에서 손목 카메라가 본 식기를 고르고, 고른
 - `scan` 결과의 위치가 실제 자리와 맞는지.
 - 가르친 자리에서 3 cm 넘게 떨어진 컵에서 쥐기 확인이 통과하는지 (팔 처짐이 자리마다 달라서).
 - 손-눈 보정 다시 맞추기의 부호와 크기 (데스크탑 계산으로는 화면 30 px 가 약 3 mm 다).
+
+### 9-23. 팔 모터 온도 읽기와 경보 기준 (11/19 메인 요청·리드 결정)
+- **왜:** 데몬 경보가 'unknown' 이었다. ID12 과부하 이력이 있는데 온도를 못 읽고 있었다. 원인은 팔 드라이버 설정(`open_manipulator` 컨테이너 `/root/ros2_ws/src/open_manipulator/open_manipulator_description/ros2_control/omx_f.ros2_control.xacro`)의 dxl11~16 에 `Present Temperature`·`Hardware Error Status` 상태 항목이 없어서, `/dynamic_joint_states` 에 값이 안 나왔기 때문이다. 데몬은 이미 그 토픽에서 두 값을 기다리고 있었다.
+- **고친 것:** 6개 모터의 `Present Velocity` 다음 줄에 두 항목을 넣었다 (모터 모델 파일: 주소 146 Present Temperature, 70 Hardware Error Status). 원본은 LIMO `~/ts_backup/temp_2121/omx_f.ros2_control.xacro.orig` 에 있다. ROBOTIS 컨테이너 안의 파일이라 저장소에는 없다. 컨테이너를 새로 만들면 다시 넣어야 한다.
+- **서비스로 읽기는 안 됨:** `/dynamixel_hardware_interface/get_dxl_data` 로 읽어 보니 시간 초과였다. 그래서 드라이버 주기 읽기에 넣었다.
+- **경보 기준 (리드 결정, 메인 제안):**
+  - 45 °C 이상은 경고만 낸다: status `alarm.state = warn`, `warnings`, 실행은 그대로.
+  - 55 °C 이상은 새 실행을 거부하고, 실행 중이면 멈추고 접는다.
+  - 52 °C 이하로 식으면 풀린다.
+  - 예전 규칙은 45 °C 에서 멈춤이었다. XL430·XL330 기본 온도 상한은 72 °C 다.
+- **status:** `/ts/arm/status` 의 `alarm` 에 `temp_c` (모터별), `temp_max_c`, `warnings`, `temp_warn_c` 45, `temp_stop_c` 55 가 들어간다.
+- **시험:** 가짜 팔 검사의 온도 항목(13c0·13c·13d·13e·14h)이 새 기준으로 통과했다. 14c·14d 실패는 11/19 상태 기록에 이미 있던 것으로, 온도와 무관하다 (쥔 채 접지 않음 규칙).

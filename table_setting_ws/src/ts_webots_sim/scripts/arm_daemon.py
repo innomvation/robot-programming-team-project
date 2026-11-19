@@ -52,7 +52,7 @@ DEFAULTS = {
     'alarm_topic': '/dynamic_joint_states', 'temp_interfaces': ['Present Temperature'],
     'hw_error_interfaces': ['Hardware Error Status'],
     'show_interfaces': ['Present Load', 'Present PWM', 'Present Current'],
-    'temp_warn_c': 45.0, 'temp_clear_margin_c': 3.0, 'stop_on_hw_error': True, 'alarm_fresh_s': 3.0,
+    'temp_warn_c': 45.0, 'temp_stop_c': 55.0, 'temp_clear_margin_c': 3.0, 'stop_on_hw_error': True, 'alarm_fresh_s': 3.0,
     'ros_traj_topic': '/ts/arm/traj', 'traj_timeout_max_s': 120.0, 'traj_fold_pause_s': 0.5, 'traj_judge_settle_s': 0.3,
     'rec_dir': '/tmp/armd_rec', 'rec_mjpeg_url': 'http://127.0.0.1:8090/stream.mjpg', 'rec_fps': 30.0,
     'rec_task': 'pick up the object', 'rec_max_s': 150.0,
@@ -227,7 +227,7 @@ class ArmDaemon:
         self.running = False       # 검사를 다 지나 단계를 실행 중 (경보 stop 은 이때만: 거부될 run 에 유지 궤적을 보내지 않게)
         self.alarm_lock = threading.Lock()
         self.motor = None          # (t, {이름: 온도 C}, {이름: 오류 비트}, {이름: {인터페이스: 값}}) — /dynamic_joint_states
-        self.temp_alarm = False    # 온도 경보 (temp_warn_c 이상에서 켜지고, temp_warn_c - temp_clear_margin_c 이하에서 꺼짐)
+        self.temp_alarm = False    # 온도 경보 (temp_stop_c 이상에서 켜지고, temp_stop_c - temp_clear_margin_c 이하에서 꺼짐). temp_warn_c 는 알리기만
         self.temp_hot = {}
         self.hw_bad = {}
         if self.d['alarm_topic']:
@@ -348,7 +348,10 @@ class ArmDaemon:
 
     def alarm_state(self):
         """state: ok / alarm / unknown (값이 안 옴 → run 을 막지 않음). 값이 끊겨도 이미 켜진 경보는 새 값이 올 때까지 유지."""
-        warn, clear = float(self.d['temp_warn_c']), float(self.d['temp_warn_c']) - float(self.d['temp_clear_margin_c'])
+        # 11/19 리드 결정 (메인 제안): 45 C 는 경고만 (status 의 warnings, 실행은 그대로), 55 C 에서 거부·멈춤·접기, 52 C 이하로 식으면 풀림.
+        # (예전: 45 C 에서 멈춤. XL430/XL330 기본 온도 상한 72 C)
+        warn_only, warn = float(self.d['temp_warn_c']), float(self.d['temp_stop_c'])
+        clear = warn - float(self.d['temp_clear_margin_c'])
         now = time.monotonic()
         with self.alarm_lock:
             m = self.motor
@@ -374,9 +377,14 @@ class ArmDaemon:
                 reasons.append('하드웨어 오류 %s=0x%02X (%s) - 원인 제거 후 모터 재부팅' % (n, e, ', '.join(bits)))
             if reasons and not fresh:
                 reasons = [r + ' [값 끊김, 마지막 값 기준]' for r in reasons]
-            return {'state': 'alarm' if reasons else ('ok' if fresh else 'unknown'), 'reasons': reasons,
+            tc = dict(m[1]) if (m and fresh) else {}
+            warnings = ['온도 높음 %s (>= %.0f C 경고만, %.0f C 에서 멈춤)' % (', '.join('%s %d C' % kv for kv in sorted(tc.items()) if kv[1] >= warn_only), warn_only, warn)] \
+                if tc and max(tc.values()) >= warn_only and not self.temp_alarm else []
+            state = 'alarm' if reasons else ('unknown' if not fresh else ('warn' if warnings else 'ok'))
+            return {'state': state, 'reasons': reasons, 'warnings': warnings,
+                    'temp_max_c': max(tc.values()) if tc else None,
                     'age_s': None if m is None else round(now - m[0], 2),
-                    'temp_known': bool(m and m[1]), 'hw_error_known': bool(m and m[2]), 'temp_warn_c': warn,
+                    'temp_known': bool(m and m[1]), 'hw_error_known': bool(m and m[2]), 'temp_warn_c': warn_only, 'temp_stop_c': warn,
                     'temp_c': dict(m[1]) if m else {}, 'hw_error': dict(m[2]) if m else {},
                     'other': dict(m[3]) if m else {}}
 
