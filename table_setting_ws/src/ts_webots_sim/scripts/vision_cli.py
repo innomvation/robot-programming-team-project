@@ -59,18 +59,34 @@ def main():
     req.setdefault('id', '%s_%s' % (req['cmd'][:6], time.strftime('%H%M%S')))
     got = {}
     n.create_subscription(String, '/ts/arm/vision', lambda m: got.__setitem__('v', m.data), 10)
+    # 대기열에 받아 둔 경우 등 상태(/ts/arm/vision)에 아직 안 나와도, 이벤트에 이 id 가 나오면 닿은 것
+    n.create_subscription(String, '/ts/arm/vision_events', lambda m: got.__setitem__('ev_ids', got.get('ev_ids', set()) | {json.loads(m.data).get('id')}) if m.data.startswith('{') else None, 10)
     pub = n.create_publisher(String, '/ts/arm/vision_req', 10)
     t0 = time.time()
     while 'v' not in got and time.time() - t0 < 10:      # 노드가 보일 때까지 (상태는 0.2 s 마다 나온다)
         rclpy.spin_once(n, timeout_sec=0.1)
     if 'v' not in got:
         print(json.dumps({'ok': False, 'why': '/ts/arm/vision 이 안 들어옴 (wrist_vision.sh status)'}, ensure_ascii=False)); return 1
-    pub.publish(String(data=json.dumps(req)))
+    # 받는 쪽이 /ts/arm/vision_req 에 연결되기 전에 보내면 요청이 사라진다 (11/20 자동 루틴 3회차: 노드가 요청을 못 받아 300 s 기다림).
+    # 연결을 기다리고, 노드 상태에 이 id 가 나올 때까지 1 s 마다 다시 보낸다 (노드는 같은 id 를 두 번 실행하지 않음)
+    while pub.get_subscription_count() == 0 and time.time() - t0 < 10:
+        rclpy.spin_once(n, timeout_sec=0.1)
+    msg = String(data=json.dumps(req))
+    pub.publish(msg); t_sent, n_sent = time.time(), 1
     print('보냄: %s' % json.dumps(req, ensure_ascii=False), flush=True)
-    timeout, note = float(os.environ.get('VC_TIMEOUT', 240)), None
+    timeout, note, acked = float(os.environ.get('VC_TIMEOUT', 240)), None, False
     try:
         while time.time() - t0 < timeout:
             rclpy.spin_once(n, timeout_sec=0.1)
+            if not acked:
+                try:
+                    acked = json.loads(got.get('v') or '{}').get('id') == req['id'] or req['id'] in got.get('ev_ids', set())
+                except ValueError:
+                    pass
+                if not acked and time.time() - t_sent > 1.0:
+                    if n_sent >= 15:
+                        print(json.dumps({'ok': False, 'why': '노드가 요청을 15번 다 못 받음 (wrist_vision.sh status)'}, ensure_ascii=False)); return 1
+                    pub.publish(msg); t_sent, n_sent = time.time(), n_sent + 1
             try:
                 v = json.loads(got.get('v') or '{}')
             except ValueError:

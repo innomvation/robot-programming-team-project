@@ -12,7 +12,10 @@ st = {}; n.create_subscription(String, '/ts/arm/status', lambda m: st.update(jso
 def spin(t):
     t0 = time.time()
     while time.time() - t0 < t: rclpy.spin_once(n, timeout_sec=0.05)
-spin(2.0)
+t0 = time.time()
+while not st.get('q') and time.time() - t0 < 10: spin(0.2)
+if not st.get('q'): sys.exit('팔 상태가 안 옴 → 그만둠')
+if 0.2 < float(st.get('g') or 0) < 0.55: sys.exit('그리퍼 %.2f: 무언가 쥐고 있음 → 그만둠 (먼저 놓기)' % float(st['g']))   # 11/20 사고
 gq = T['grasp_ref']['q']; run = time.strftime('%H%M%S')
 go = vr.overview_go('rg_%s_go' % run, ov['q'], st['q']); pt.publish(String(data=json.dumps(go)))
 t0 = time.time()

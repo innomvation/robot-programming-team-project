@@ -174,6 +174,15 @@ class Vision(Node):
         except ValueError:
             self.last = {'id': None, 'ok': False, 'why': 'JSON 이 아님', 't': time.time()}; return
         with self.qlock:
+            # 같은 id 를 다시 받으면 무시 (11/20: vision_cli 가 닿았는지 확인될 때까지 같은 요청을 다시 보낸다 → 두 번 실행 막기)
+            seen = getattr(self, 'seen_ids', None)
+            if seen is None:
+                seen = self.seen_ids = []
+            rid = req.get('id')
+            if rid is not None and rid in seen:
+                return
+            if rid is not None:
+                seen.append(rid); del seen[:-50]
             if self.busy:
                 # 바쁘면 하나는 받아 두었다가 지금 것이 끝나면 바로 한다 (11/19 실행기 요청). 둘째부터는 거부하되 무엇 때문에 바쁜지 알린다
                 cur = self.last or {}
@@ -963,6 +972,10 @@ class Vision(Node):
         sp, max_move, gmin = float(req.get('speed', 0.5)), float(req.get('max_move', 0.05)), float(T.get('grip_held_min', 0.30))
         self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')               # 모델을 먼저 올림
         self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
+        g_now = (self.arm or {}).get('g')
+        if g_now is not None and 0.2 < float(g_now) < 0.55:
+            # 쥔 채로 전체 보기로 가면 접은 모양으로 당길 때 물건이 LIMO 에 부딪히거나, 컵 위에서 그리퍼를 열어 떨어뜨린다 (11/20 실물)
+            return {'ok': False, 'why': '그리퍼 %.2f: 무언가 쥐고 있음 → 먼저 놓기 (overview_place) 또는 사람이 빼기' % float(g_now)}
         ovq = [round(float(v), 4) for v in ov['q']]
         if max(abs(x - y) for x, y in zip(self.arm['q'], ovq)) > 0.08:
             go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ov['q'], list(self.arm['q']), speed=sp)
@@ -998,6 +1011,10 @@ class Vision(Node):
                 info.update(held=held, grip=r.get('grip_pos'))
                 if held:
                     return {'ok': True, 'held': True, 'n_tries': k + 1, 'tries': tries, 'grasp_q': gq}
+                g_end = r.get('grip_pos')
+                if g_end is not None and float(g_end) > 0.05:
+                    # '못 잡음' 인데 그리퍼가 끝까지 안 닫힘 = 무언가 걸려 있을 수 있음 → 다시 하지 않고 멈춤 (11/20 실물: 그대로 다시 하다 컵 위에서 그리퍼를 열어 떨어뜨림)
+                    return {'ok': False, 'held': None, 'n_tries': k + 1, 'tries': tries, 'why': '못 잡음 판정인데 그리퍼 %.2f (끝까지 안 닫힘) → 걸려 있을 수 있어 멈춤, 사람이 확인' % float(g_end)}
                 # 빈손으로 접힘 → 다음 시도는 처음부터 (전체 보기로)
                 go = vr.overview_go('%s_go%d' % (rid, k + 1), ov['q'], list(self.arm['q']), speed=sp)
                 self.traj_pub.publish(String(data=json.dumps(go)))
