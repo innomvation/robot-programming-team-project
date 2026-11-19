@@ -887,6 +887,16 @@ class Vision(Node):
         if f is None:
             return None, {'why': '전체 보기에서 %s 를 못 찾음 (상자 %s)' % (obj, boxes[:3])}
         bx = f['box']; u, v = (bx[0] + bx[2]) / 2, (bx[1] + bx[3]) / 2
+        self.und([[0.0, 0.0]])                     # 렌즈 보정 파일을 먼저 읽는다 (안 읽은 채 확인하면 없는 것으로 보고 옛 방식으로 갔다, 11/20)
+        if ov.get('direct') and self._CAL and ov.get('map_u') and key:
+            # 기준 사진을 실제 실행과 같은 자세(명령한 전체 보기 자세에서 멈춘 뒤)로 찍었으면 카메라 차이를 뺄 필요가 없다 (11/20 근본 원인:
+            # 처음 기준 사진은 손으로 잡아 준 자세에서 움직이는 도중에 찍혀 실행 때마다 장면이 37~50 px 밀려 보였다). 왜곡만 빼고 바로 비교 →
+            # 식기함·LIMO 가 실제로 옮겨진 만큼이 그대로 나온다
+            m = ov['map_u']; a_ = complex(*m['a']); rp = m[key]
+            pu = self.und([[u, v]])[0]
+            dw = a_ * (complex(pu[0], -pu[1]) - complex(rp[0], -rp[1]))
+            return [dw.real, dw.imag], {'px_raw': [round(u, 1), round(v, 1)], 'px_und': [round(float(pu[0]), 1), round(float(pu[1]), 1)],
+                                        'q_now': [round(x, 4) for x in self.arm['q']], 'moved_cm': [round(dw.real * 100, 1), round(dw.imag * 100, 1)], 'how': 'direct'}
         he = self.hand_eye()
         if he is not None and self._CAL and ov.get('map_u') and ov.get('q_actual') and key:
             # 카메라가 처진 만큼만 뺀다 (11/20): 기준 사진을 찍을 때와 지금의 실제 관절값으로 카메라 위치 차이를 계산하고 (손-눈 보정),
