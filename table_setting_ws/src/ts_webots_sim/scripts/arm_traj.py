@@ -493,12 +493,16 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max, holding=False):
     fq = [float(v) for v in fold_q]
     fold = None
     if q_prev is not None:
-        Tf = seg_time_auto(q_prev, fq, c, float(c['traj_fold_speed']))
         if max(abs(a - b) for a, b in zip(q_prev, fq)) > 1e-3:
-            bad = check_segment(q_prev, fq, Tf, c, '끝 접기 (마지막 → 접은 자세)', jump=False)
-            if bad:
-                raise TrajRefused(bad + ' — 접은 자세로 가는 웨이포인트를 끝에 직접 넣기')
-            fold = {'q': fq, 'T': Tf}
+            fqs, fts, prev = fold_points(q_prev, fq), [], q_prev     # 올리고 → 돌기 (11/20 사고)
+            for q in fqs:
+                Tq = seg_time_auto(prev, q, c, float(c['traj_fold_speed']))
+                bad = check_segment(prev, q, Tq, c, '끝 접기 (마지막 → 접은 자세)', jump=False)
+                if bad:
+                    raise TrajRefused(bad + ' — 접은 자세로 가는 웨이포인트를 끝에 직접 넣기')
+                fts.append(Tq)
+                prev = q
+            fold = {'q': fq, 'qs': fqs, 'Ts': fts, 'T': sum(fts)}
     # 매끄러운 궤적 (팔 묶음마다 정지 → 정지): 속도·가속 한계 (자동 시간 구간은 늘려서 맞춤), 보간 경로 바닥·몸통 검사
     for st in steps:
         if st['kind'] != 'arm':
@@ -526,13 +530,17 @@ def plan(req, q_now, g_now, fold_q, c, gripper_open_max, holding=False):
         _, st['vels'], st['accs'] = sm.points()
     if fold:
         try:
-            sm, tt = fit_smooth(q_prev, [fq], [fold['T']], [True], c, ['끝 접기'])
+            acc, cum = 0.0, []
+            for x in fold['Ts']:
+                acc += x
+                cum.append(acc)
+            sm, tt = fit_smooth(q_prev, fold['qs'], cum, [True] * len(cum), c, ['끝 접기'] * len(cum))
         except TrajRefused as e:
             raise TrajRefused('끝 접기 (마지막 → 접은 자세): %s' % e)
         bad = smooth_path_bad(sm, c, '끝 접기 (마지막 → 접은 자세)')
         if bad:
             raise TrajRefused(bad + ' — 접은 자세로 가는 웨이포인트를 끝에 직접 넣기')
-        fold.update(T=tt[0], smooth=sm, vels=sm.points()[1], accs=sm.points()[2])
+        fold.update(T=tt[-1], Ts=[b - a for a, b in zip([0.0] + tt[:-1], tt)], smooth=sm, vels=sm.points()[1], accs=sm.points()[2])
     est = sum(s['times'][-1] if s['kind'] == 'arm' else s.get('T', s.get('s', 0.0)) for s in steps)
     est += (hold_s if end == 'hold' else 0.0) + (fold['T'] if fold else 0.0)
     obj = get('object')
@@ -552,6 +560,23 @@ def hold_judge(g, obj, c, override=None):
     return g >= float(th), '그리퍼 %.3f %s 기준 %.2f (%s)' % (g, '>=' if g >= float(th) else '<', float(th), obj)
 
 
+def fold_points(q_from, fold_q, max_step=1.0, turn_eps=0.1):
+    """접은 자세로 돌아가는 점들 (11/20 실물 사고: 낮은 보기 자세에서 접은 자세로 한 번에 가며 joint1 이 팔을 들기 전에 돌아,
+    손목 카메라 머리가 컵 높이에서 옆으로 쓸며 컵·수저통을 넘어뜨림). joint1 이 turn_eps 넘게 바뀌면 리드 방식으로:
+    ① 지금 joint1·joint5 그대로 접은 모양으로 올리기 → ② 그 높이에서 돌기(접은 자세). 각 이동은 관절 max_step rad 이하로 나눈다."""
+    fq = [float(v) for v in fold_q]
+    q = [float(v) for v in q_from]
+    via = [q[0]] + fq[1:4] + [q[4]]
+    targets = ([via] if abs(q[0] - fq[0]) > turn_eps and max(abs(a - b) for a, b in zip(q, via)) > 1e-3 else []) + [fq]
+    out, prev = [], q
+    for t in targets:
+        n = int(max(abs(a - b) for a, b in zip(prev, t)) / max_step) + 1
+        for k in range(1, n + 1):
+            out.append([a + (b - a) * k / n for a, b in zip(prev, t)])
+        prev = t
+    return out
+
+
 def reverse_path(passed, q_now, start_q, fold_q, c):
     """멈춘 뒤 접기 경로: 지금 → 지나온 웨이포인트를 거꾸로 → 시작 자세 → 접은 자세. 각 구간은 이미 검사한 구간의 역방향.
     시작 자세 → 접은 자세는 검사해서 통과할 때만 (아니면 시작 자세에서 멈춤, 경고). 반환 ([q...], [T...], 경고 또는 None)."""
@@ -566,13 +591,15 @@ def reverse_path(passed, q_now, start_q, fold_q, c):
     warn = None
     fq = [float(v) for v in fold_q]
     if max(abs(a - b) for a, b in zip(prev, fq)) > 1e-3:
-        T = seg_time_auto(prev, fq, c, float(c['traj_fold_speed']))
-        bad = check_segment(prev, fq, T, c, '시작 자세 → 접은 자세', jump=False)
-        if bad:
-            warn = '접은 자세까지 못 감 (%s) → 시작 자세에서 멈춤' % bad
-        else:
-            qs.append(fq)
+        for q in fold_points(prev, fq):                  # 올리고 → 돌기 (낮은 곳에서 돌지 않음)
+            T = seg_time_auto(prev, q, c, float(c['traj_fold_speed']))
+            bad = check_segment(prev, q, T, c, '시작 자세 → 접은 자세', jump=False)
+            if bad:
+                warn = '접은 자세까지 못 감 (%s) → 시작 자세에서 멈춤' % bad
+                break
+            qs.append(q)
             ts.append(T)
+            prev = q
     return qs, ts, warn
 
 

@@ -649,7 +649,7 @@ class Vision(Node):
         if not T.get('look'):
             return {'ok': False, 'why': '%s 에 보기 자세(look)가 없음 → 리드가 손으로 잡아 준 뒤 {"cmd":"taught_set","preset":"%s","key":"look"} 먼저' % (os.path.basename(tp), preset)}
         refs = {'xref': req.get('xref', 'xc'), 'yref': req.get('yref', 'yc')}
-        pj1, pdr = float(req.get('probe_j1', 0.06)), -abs(float(req.get('probe_dr', 0.015)))   # 앞뒤는 컵 반대쪽(뒤)으로만 옮긴다 (11/20)
+        pj1, pdr = float(req.get('probe_j1', 0.06)), float(req.get('probe_dr', 0.015))   # 앞(+)으로 옮겨 잼 — 리드 11/20 '위쪽이나 앞쪽으로' (뒤로 빼려면 음수)
         self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
         self.arm_wait(lambda a: not a.get('busy') and not a.get('locked'), 10, '팔이 바쁨/잠김')
         fs = []
@@ -658,6 +658,7 @@ class Vision(Node):
             # 두 번째부터는 리드 방식으로 옮긴다: joint1 이 바뀌면 운반 모양으로 올라가 돌고 내려온다 (11/20: 낮은 곳에서 돌아 컵·수저통을 쳤다)
             tr = (vr.taught_look('%s_%d' % (rid, k), T, self.look_q(T, 'look', lq), start_q=list(self.arm['q'])) if k == 0 else
                   vr.taught_shift('%s_%d' % (rid, k), T, list(self.arm['q']), self.look_q(T, 'look', lq)))
+            self.settled(tr, T)
             (self.traj_pub.publish(String(data=json.dumps(tr))) if k == 0 else self.send_chained(tr))
             self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 60, '보기 자세 도착', rid=tr['id'])
             self.arm_settle()
@@ -737,7 +738,7 @@ class Vision(Node):
                 'seen': None if f is None else {k: f[k] for k in ('x', 'y', 'conf') if k in f},
                 'next': 'taught_calib (물체를 잡히는 자리에 두고)' if key == 'look' else ''}
 
-    def reach_exact(self, T, key, q_target, rid, tp=None, tol=0.012, n=2):
+    def reach_exact(self, T, key, q_target, rid, tp=None, tol=0.012, n=3, gain=1.2):
         """보기 자세에 '실제로' 서게 한다 (임시책 A1 ② 처짐 보상, 11/20 실물: look 에서 joint2·3·4 가 0.02~0.04 rad 씩 같은 쪽으로 처져
         카메라가 컵에 붙어 기준을 못 잡음). 도착 뒤 실제 자세를 읽어 목표와의 차이만큼 더 준 목표로 다시 보낸다 (최대 n 번).
         찾은 보정값은 자세 파일 sag[key] 에 남겨 다음에는 처음부터 더해 보낸다. 반환 (실제 자세, 남은 최대 오차)."""
@@ -747,7 +748,7 @@ class Vision(Node):
         for i in range(n):
             if err <= tol:
                 break
-            off = [o + (a - b) for o, a, b in zip(off, q_target, q)]
+            off = [o + gain * (a - b) for o, a, b in zip(off, q_target, q)]   # 처진 만큼보다 조금 더 (1.2 배) 올려 보낸다 (리드 11/20)
             cmd = [round(a + o, 4) for a, o in zip(q_target, off)]
             tr = vr._taught_req('%s_sag%d' % (rid, i), [{'q': cmd, 'tag': key + '_fix'}], T=T, hold_s=6.0)
             # 명령값은 처질 것을 미리 더한 값이라 팔은 그만큼 못 미친 채 선다 (그게 목표) → 허용 오차 대신 '멈췄으면 도착' 으로 (11/20 실물: 0.064 > 0.06 로 실패)
@@ -763,6 +764,13 @@ class Vision(Node):
             except OSError:
                 pass
         return q, round(err, 4)
+
+    @staticmethod
+    def settled(tr, T, key='look'):
+        """처짐 보정을 더한 목표로 가는 traj: 팔은 그만큼 못 미친 채 서는 게 정상이라 '멈췄으면 도착' 으로 (11/20 실물: 0.069 > 0.06 시간 초과)."""
+        if (T.get('sag') or {}).get(key):
+            tr['arrive'] = 'settled'
+        return tr
 
     def look_q(self, T, key, q):
         """보기 자세 명령값 = 가르친 자세 + 기억한 처짐 보정."""
@@ -786,6 +794,7 @@ class Vision(Node):
             except ValueError as e:
                 return None, checks, '보기 자세를 %s 만큼 옮길 수 없음: %s' % (D, e)
             tr = vr.taught_shift('%s_v%d_%d' % (rid, k, v), T, list(self.arm['q']), self.look_q(T, 'look', lq))   # 옆으로 옮길 땐 올라가 돌고 내려옴
+            self.settled(tr, T)
             self.send_chained(tr)
             self.arm_wait(lambda a: a.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 30, '옮긴 보기 자세 도착', rid=tr['id'])
             D2, _, why = self.taught_see(T, obj, D)
@@ -827,6 +836,7 @@ class Vision(Node):
                 # 리드가 보여 준 길 (look → pre → down → grasp) 로 내려간다. 처음이면 운반 자세에서, 다시 잡을 때는 물러난 pre 에서 look 으로 간다
                 lq = list(T['look'])
                 go = vr.taught_look('%s_look%d' % (rid, k), T, self.look_q(T, 'look', lq), start_q=None if from_pre else list(self.arm['q']))
+                self.settled(go, T)
                 (self.send_chained(go) if from_pre else self.traj_pub.publish(String(data=json.dumps(go))))
                 self.arm_wait(lambda a: a.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(a['q'], lq)) < 0.2, 60, '보기 자세 도착', rid=go['id'])
                 self.arm_settle()

@@ -839,7 +839,7 @@ class ArmDaemon:
             if p['fold'] is None:
                 info.update(done=True, why='이미 접은 자세')
                 return info
-            qs, ts, warn = [p['fold']['q']], [p['fold']['T']], None
+            qs, ts, warn = list(p['fold'].get('qs') or [p['fold']['q']]), list(p['fold'].get('Ts') or [p['fold']['T']]), None
         else:
             qs, ts, warn = arm_traj.reverse_path(passed, q, q_start, fold_q, self.tc)
             if not qs:
@@ -1025,11 +1025,13 @@ class ArmDaemon:
                 return
             inside = all(e <= t for e, t in zip(err, tol))
             if settled and q is not None:
-                if prev_q is not None and now - prev_t >= 0.05:
-                    vel = max(abs(a - b) for a, b in zip(q, prev_q)) / (now - prev_t)
-                    still_since = (still_since if still_since is not None else now) if vel < v_eps else None
+                # 속도는 0.3 s 떨어진 두 자세로 잰다: 0.05 s 간격이면 엔코더 흔들림(±0.0015 rad)만으로 0.03 rad/s 가 나와
+                # 멈춤 판정이 안 났다 (11/20 실물). prev_q 는 0.3 s 마다 갱신
+                if prev_q is None:
                     prev_q, prev_t = list(q), now
-                elif prev_q is None:
+                elif now - prev_t >= 0.3:
+                    vel = max(abs(a - b) for a, b in zip(q, prev_q)) / (now - prev_t)
+                    still_since = (still_since if still_since is not None else prev_t) if vel < v_eps else None
                     prev_q, prev_t = list(q), now
                 if (not inside and now >= T and still_since is not None and now - still_since >= max(settle, 0.3)
                         and all(e <= t * mult for e, t in zip(err, tol))):
@@ -1251,8 +1253,9 @@ class ArmDaemon:
             self.log('이어 받은 traj id=%s 가 거부됨 (%s) → 든 자세로' % (rid, res.get('why')))
             q, _, _, _ = self.state()
             fq = [float(v) for v in self.d['fold_q']]
-            n = 1 if q is None else max(1, int(max(abs(a - b) for a, b in zip(q, fq)) / 0.9) + 1)     # 한 번에 0.9 rad 넘지 않게 나눠 간다
-            wps = [{'q': fq if q is None else [q[j] + (fq[j] - q[j]) * k / n for j in range(5)], 'tag': 'fold%d' % k} for k in range(1, n + 1)]
+            # 올리고 → 돌기, 0.9 rad 씩 나눠서 (11/20 사고: 낮은 곳에서 joint1 을 돌리며 접어 컵·수저통을 쳤다)
+            pts = [fq] if q is None else arm_traj.fold_points(q, fq, max_step=0.9)
+            wps = [{'q': [round(v, 4) for v in pq], 'tag': 'fold%d' % k} for k, pq in enumerate(pts, 1)]
             self._ros_run(json.dumps({'id': '%s_fold' % rid, 'waypoints': wps, 'speed_scale': 0.7}), 'traj')
 
     def _fold_warning(self, res):
