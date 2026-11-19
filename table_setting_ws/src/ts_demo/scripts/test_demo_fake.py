@@ -62,7 +62,8 @@ SEED = int(os.environ.get('FAKE_SEED', '1'))
 RNG = np.random.default_rng(SEED)
 FOV, INC = 110.0, 0.8846
 HOLDER_TRUE = (0.59, 0.39)
-TABLE_TRUE = (0.651, 0.609)
+TABLE_D = float(os.environ.get('FAKE_TABLE_D', '0'))   # 식탁 실제 크기를 설정 추정값과 다르게 (다리 간격·상판 모두 +D m): 실행기가 스스로 재는지
+TABLE_TRUE = (0.651 + TABLE_D, 0.609 + TABLE_D)
 ARM_REACH = float(os.environ.get('FAKE_ARM_REACH', '0.05'))   # 팔(손목 화면 맞추기)이 앞뒤로 고칠 수 있는 양 (가정)
 CHAIR_R, CHAIR_S = 0.012, 0.40
 GRAZE_DROP_DEG = None          # (예전 고정 60°) -> 거리에 따른 실측 모델 (ray_scan)
@@ -151,7 +152,7 @@ def layout_type(W):
     return 'ㄱ자' if ang > 60 else '흩어짐'
 
 
-LEGS = {'holder': (0.497, 0.312), 'table': (0.547, 0.522), 'table2': (0.547, 0.522)}   # 다리 중심 간격 (식기함 11/18 실측, 식탁 추정)
+LEGS = {'holder': (0.497, 0.312), 'table': (0.547 + TABLE_D, 0.522 + TABLE_D), 'table2': (0.547 + TABLE_D, 0.522 + TABLE_D)}   # 다리 중심 간격 (식기함 11/18 실측, 식탁 추정)
 
 
 def set_noskirt(W, keys=('holder',)):
@@ -736,6 +737,8 @@ class FakeIO:
         cfg['poses_path'] = os.path.join(tmp, 'poses.yaml')
         cfg['log_root'] = os.path.join(tmp, 'logs')
         cfg.setdefault('geom', {})['objects_path'] = os.path.join(tmp, 'objects.yaml')
+        # 실행기가 잰 가구 크기 기억: FAKE_LEARNED 를 주면 그 파일 (실행 사이에 이어짐), 아니면 이번 실행만
+        cfg['geom']['learned_path'] = os.environ.get('FAKE_LEARNED') or os.path.join(tmp, 'furniture_geom.yaml')
         lcfg['stations_path'] = os.path.join(tmp, 'stations.yaml')
         self.map_mode = os.environ.get('FAKE_MAP', '')
         cfg.setdefault('geom', {})['map_path'] = os.path.join(tmp, 'map.yaml')
