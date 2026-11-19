@@ -18,7 +18,8 @@ import sys
 
 import rclpy
 import rclpy.executors
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from rclpy.node import Node
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Empty, String
@@ -91,6 +92,13 @@ class FakeLimo(Node):
         self.create_subscription(String, '/ts/order', self.on_order, 10)
         self.create_subscription(Empty, '/ts/demo/stop', self.on_stop, 10)
         self.create_subscription(String, '/ts/demo/assign', self.on_assign, 10)
+        # 목표 보내기·위치 맞추기 (Nav2 표준 입구). 가짜에서는 map = home 이라 map->odom = ODOM_IN_HOME
+        self.create_subscription(PoseStamped, '/goal_pose', self.on_goal, 10)
+        self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 10)
+        self.p_plan = self.create_publisher(Path, '/plan', 10)
+        self.p_m2o = self.create_publisher(PoseStamped, '/ts/localizer/map_to_odom', 10)
+        self.nav = None                             # Nav2 목표 (map = home 기준 x, y, yaw)
+        self.create_timer(0.5, self.tick_nav_topics)
         self.assign = os.environ.get('FAKE_ASSIGN', 'default')
         if self.assign == 'fixed':          # 미리 정해진 지도 (리드 확정 기본): tA=1번, tB=2번, 안내 띠 없음
             for o in OBJECTS:
@@ -163,7 +171,40 @@ class FakeLimo(Node):
     def table_id(self, n):
         return next((o['id'] for o in OBJECTS if o['kind'] == 'table' and o['number'] == n), None)
 
+    def on_goal(self, m):
+        q = m.pose.orientation
+        self.nav = (m.pose.position.x, m.pose.position.y, 2 * math.atan2(q.z, q.w))
+        self.get_logger().info('goal %s %.2f %.2f %.2f' % (m.header.frame_id, *self.nav))
+        if self.state == 'running':
+            self.state = 'stopped'                  # 진짜도 목표 대기 모드 (데모와 동시에 안 돎)
+
+    def on_initialpose(self, m):
+        q = m.pose.pose.orientation
+        self.x, self.y, self.yaw = m.pose.pose.position.x, m.pose.pose.position.y, 2 * math.atan2(q.z, q.w)
+        self.get_logger().info('initialpose %s %.2f %.2f %.2f cov %.2f %.2f %.2f' % (
+            m.header.frame_id, self.x, self.y, self.yaw, m.pose.covariance[0], m.pose.covariance[7], m.pose.covariance[35]))
+
+    def tick_nav_topics(self):
+        st = self.get_clock().now().to_msg()
+        t = PoseStamped()
+        t.header.stamp, t.header.frame_id = st, 'map'
+        ox, oy, oyaw = ODOM_IN_HOME
+        t.pose.position.x, t.pose.position.y = ox, oy
+        t.pose.orientation.z, t.pose.orientation.w = math.sin(oyaw / 2), math.cos(oyaw / 2)
+        self.p_m2o.publish(t)
+        path = Path()
+        path.header.stamp, path.header.frame_id = st, 'map'
+        if self.nav:
+            for k in range(11):                     # 곧은 길 (map 기준)
+                ps = PoseStamped()
+                ps.header.frame_id = 'map'
+                ps.pose.position.x = self.x + (self.nav[0] - self.x) * k / 10
+                ps.pose.position.y = self.y + (self.nav[1] - self.y) * k / 10
+                path.poses.append(ps)
+        self.p_plan.publish(path)
+
     def on_stop(self, _):
+        self.nav = None                             # 정지는 Nav2 목표도 취소 (LIMO ts_nav_bridge 와 같게)
         self.stops = getattr(self, 'stops', 0) + 1
         self.get_logger().info('stop received %d' % self.stops)     # 연결 시험이 몇 번 닿았는지 센다
         if self.state != 'stopped':
@@ -213,6 +254,20 @@ class FakeLimo(Node):
                 if self.i >= len(PLAN):
                     self.state = 'done'
                     self.speak('세팅을 마쳤습니다')
+        if self.nav and self.state != 'running':
+            g = self.nav
+            dx, dy = g[0] - self.x, g[1] - self.y
+            d = math.hypot(dx, dy)
+            want = math.atan2(dy, dx) if d > 0.03 else g[2]
+            err = math.atan2(math.sin(want - self.yaw), math.cos(want - self.yaw))
+            if abs(err) > 0.03:
+                self.yaw += max(-TURN * dt, min(TURN * dt, err))
+            elif d > 0.03:
+                step = min(SPEED * dt, d)
+                self.x += step * math.cos(self.yaw); self.y += step * math.sin(self.yaw)
+            else:
+                self.get_logger().info('goal reached %.2f %.2f %.2f' % (self.x, self.y, self.yaw))
+                self.nav = None
         o = Odometry()
         o.header.stamp = self.get_clock().now().to_msg()
         o.header.frame_id, o.child_frame_id = 'odom', 'base_link'

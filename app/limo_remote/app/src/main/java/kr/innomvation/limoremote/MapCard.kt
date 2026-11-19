@@ -3,6 +3,8 @@ package kr.innomvation.limoremote
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
@@ -66,13 +68,17 @@ import kotlin.math.sin
  */
 private val GOAL = Color(0xFFB98CFF)   // 지금 가는 곳 (점선 끝). 식기함 색과 헷갈리지 않게 따로
 private val PLAN = Color(0xFF3DDC97)   // 이동 경로 /plan (RViz Path 처럼 초록)
+private val MYGOAL = Color(0xFFFF5FA2) // 앱이 보낸 목표 (분홍 화살표)
+private val INITC = Color(0xFF4FC3F7)  // 위치 맞추기 미리보기 (하늘색)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
             assign: String = "", canAssign: Boolean = false, onAssign: (String, Int) -> Unit = { _, _ -> },
             onAssignAll: (Map<Int, String>) -> Unit = {}, onAuto: () -> Unit = {},
-            marks: List<Mark> = emptyList(), plan: List<Pose2> = emptyList()) {
+            marks: List<Mark> = emptyList(), plan: List<Pose2> = emptyList(),
+            goal: Pose2? = null, hasMapTf: Boolean = true,
+            onGoal: (Pose2) -> Unit = {}, onInitialPose: (Pose2) -> Unit = {}, onCancelGoal: () -> Unit = {}) {
     val cs = MaterialTheme.colorScheme
     val view = remember { View() }                       // 마지막으로 그린 화면 ↔ 세계 변환 (누른 곳 찾기용)
     var picking by remember { mutableStateOf<SceneObject?>(null) }
@@ -81,6 +87,17 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
     val measurer = rememberTextMeasurer()
     val gridC = cs.outline.copy(alpha = 0.35f)
     // 두 손가락으로 줌·옮기기. 손대면 지도가 그 자리에 고정되고(LIMO 를 안 따라감), 두 번 탭하면 LIMO 중심 자동으로 돌아감
+    // 길게 눌러 끌기: 목표 보내기 / 위치 맞추기. 누른 점 = 자리, 끈 방향 = LIMO 가 볼 방향
+    var initMode by remember { mutableStateOf(false) }
+    var drag by remember { mutableStateOf<Pair<Pair<Double, Double>, Pair<Double, Double>?>?>(null) }   // (누른 점, 지금 손가락) 세계 좌표
+    var pending by remember { mutableStateOf<Pose2?>(null) }   // 확인 창에 띄울 자세
+    fun dragPose(): Pose2? {
+        val d = drag ?: return null
+        val (a, b) = d
+        val yaw = if (b != null && Math.hypot(b.first - a.first, b.second - a.second) > 0.08) Math.atan2(b.second - a.second, b.first - a.first)
+            else pose?.let { Math.atan2(a.second - it.y, a.first - it.x) } ?: 0.0     // 안 끌었으면 LIMO 에서 그 점을 보는 방향
+        return Pose2(a.first, a.second, yaw)
+    }
     var manual by remember { mutableStateOf<Triple<Double, Double, Float>?>(null) }   // (가운데 x, y, 축척 px/m)
     SectionCardPublic("실시간 위치", trailing = {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -107,12 +124,29 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
             OutlinedButton(onClick = onAuto, enabled = canAssign, modifier = Modifier.weight(1f)) { Text("자동 번호", fontSize = 14.sp) }
             OutlinedButton(onClick = { pickAll = true }, enabled = canAssign, modifier = Modifier.weight(1f)) { Text("한꺼번에 지정", fontSize = 14.sp) }
         }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !initMode, onClick = { initMode = false }, label = { Text("목표 보내기") })
+            FilterChip(selected = initMode, onClick = { initMode = true }, label = { Text("위치 맞추기") })
+            Spacer(Modifier.weight(1f))
+            if (goal != null) OutlinedButton(onClick = onCancelGoal, colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Stop)) {
+                Text("목표 취소", fontSize = 14.sp)
+            }
+        }
+        Text(if (initMode) "지도를 길게 눌러 LIMO 가 있는 자리를 고르고, 끌어서 LIMO 가 보는 방향을 정하세요"
+            else "지도를 길게 눌러 갈 자리를 고르고, 끌어서 도착 방향을 정하세요", fontSize = 12.sp, color = cs.onSurfaceVariant)
         Box(Modifier.fillMaxWidth().aspectRatio(1.1f).clip(MaterialTheme.shapes.medium).background(cs.surfaceVariant.copy(alpha = 0.5f))) {
             Canvas(Modifier.fillMaxWidth().aspectRatio(1.1f).pointerInput(tables) {
-                detectTapGestures(onDoubleTap = { manual = null }) { off ->
+                detectTapGestures(onDoubleTap = { manual = null }, onLongPress = { }) { off ->
                     val (wx, wy) = view.toWorld(off)
                     tables.firstOrNull { it.contains(wx, wy) }?.let { picking = it }
                 }
+            }.pointerInput(Unit) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { off -> drag = view.toWorld(off) to null },
+                    onDrag = { ch, _ -> ch.consume(); drag = drag?.let { it.first to view.toWorld(ch.position) } },
+                    onDragEnd = { pending = dragPose(); drag = null },
+                    onDragCancel = { drag = null },
+                )
             }.pointerInput(Unit) {
                 // 두 손가락일 때만 (한 손가락 끌기는 화면 스크롤로 남겨 둠)
                 awaitEachGesture {
@@ -144,6 +178,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
                 scene.goal?.let { add(it.x, it.y) }
                 marks.forEach { add(it.x, it.y) }
                 plan.forEach { add(it.x, it.y) }
+                goal?.let { add(it.x, it.y) }
                 val pad = 0.5
                 var minX = xs.min() - pad; var maxX = xs.max() + pad; var minY = ys.min() - pad; var maxY = ys.max() + pad
                 // LIMO 가 있으면 LIMO 를 한가운데에 두고, 물체·경로가 다 들어가게 양쪽을 같은 폭으로 넓힘 (리드 11/19)
@@ -267,6 +302,26 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
                     drawCircle(Color.White, 2.5.dp.toPx(), gp)
                 }
 
+                // 7) 앱이 보낸 목표 (분홍 화살표) + 길게 눌러 끄는 중인 미리보기
+                fun poseArrow(p: Pose2, col: Color, dashed: Boolean) {
+                    val a = P(p.x, p.y)
+                    val b = P(p.x + cos(p.yaw) * 0.35, p.y + sin(p.yaw) * 0.35)
+                    drawCircle(col, 9.dp.toPx(), a, style = Stroke(2.5.dp.toPx(), pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(8f, 6f)) else null))
+                    drawCircle(col, 3.dp.toPx(), a)
+                    drawLine(col, a, b, 3.dp.toPx(), cap = StrokeCap.Round)
+                    val ang = Math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
+                    val h = 9.dp.toPx()
+                    val head = Path().apply {
+                        moveTo(b.x, b.y)
+                        lineTo((b.x - h * cos(ang - 0.5)).toFloat(), (b.y - h * sin(ang - 0.5)).toFloat())
+                        lineTo((b.x - h * cos(ang + 0.5)).toFloat(), (b.y - h * sin(ang + 0.5)).toFloat()); close()
+                    }
+                    drawPath(head, col)
+                }
+                goal?.let { poseArrow(it, MYGOAL, false); label(measurer, "목표", P(it.x, it.y) + Offset(10.dp.toPx(), 6.dp.toPx()), MYGOAL, bold = true) }
+                dragPose()?.let { poseArrow(it, if (initMode) INITC else MYGOAL, true) }
+                pending?.let { poseArrow(it, if (initMode) INITC else MYGOAL, true) }
+
                 // 8) LIMO (몸 0.32 x 0.22 m + 앞 방향 화살표)
                 if (pose != null) {
                     val ctr = P(pose.x, pose.y)
@@ -296,8 +351,29 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
         // 항목이 많아 좁은 폰에서 넘치면 다음 줄로 (글자가 세로로 깨지지 않게)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Legend(Palette.Running, "LIMO"); Legend(Palette.Accent, "식기함"); Legend(Palette.Ok, "식탁")
-            Legend(GOAL, "목적지"); Legend(PLAN, "경로")
+            Legend(GOAL, "목적지"); Legend(PLAN, "경로"); Legend(MYGOAL, "목표")
         }
+    }
+
+    pending?.let { p ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(if (initMode) "LIMO 가 여기 있다고 알릴까요?" else "이 자리로 보낼까요?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("화살표 = " + (if (initMode) "LIMO 가 보는 방향" else "도착했을 때 LIMO 가 볼 방향"), fontSize = 14.sp)
+                    if (!hasMapTf) Text("위치 추정 값(map→odom)이 아직 안 와서 map = odom 으로 계산합니다", fontSize = 12.sp, color = Palette.Warn)
+                    if (!initMode) Text("멈추려면 '목표 취소' 또는 비상 정지", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { if (initMode) onInitialPose(p) else onGoal(p); pending = null }, enabled = canAssign,
+                    colors = ButtonDefaults.buttonColors(containerColor = if (initMode) INITC else MYGOAL)) {
+                    Text(if (initMode) "위치 맞추기" else "보내기", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("취소") } },
+        )
     }
 
     if (pickAll) {

@@ -15,6 +15,9 @@ object Topics {
     const val SCENE = "/ts/demo/scene"          // std_msgs/String  JSON 식기함·식탁 위치·갈 곳 (제안, 아래 Scene)
     const val MARKERS = "/ts/demo/markers"      // visualization_msgs/MarkerArray  RViz 와 같은 표시용 도형 (odom 틀, 실행기 2 Hz)
     const val ARM_MARKERS = "/ts/arm/object_markers"   // visualization_msgs/MarkerArray  팔 세션의 식기 도형
+    const val FURNITURE_MARKERS = "/ts/localizer/furniture_markers"   // MarkerArray  위치 추정 노드가 아는 가구 (실행기 꺼져도 1 Hz)
+    const val GOAL_POSE = "/goal_pose"          // geometry_msgs/PoseStamped (frame map)  Nav2 목표 (RViz 2D Goal Pose 와 같음)
+    const val INITIAL_POSE = "/initialpose"     // geometry_msgs/PoseWithCovarianceStamped (frame map)  위치 맞추기 (RViz 2D Pose Estimate)
     const val MAP_TO_ODOM = "/ts/localizer/map_to_odom"   // geometry_msgs/PoseStamped (frame map) = TF map→odom, 2 Hz. map 틀 경로를 odom 으로
     const val PLAN = "/plan"                    // nav_msgs/Path  RViz 와 같은 이동 경로
 
@@ -23,6 +26,7 @@ object Topics {
     const val MARKER_ARRAY = "visualization_msgs/MarkerArray"
     const val PATH = "nav_msgs/Path"
     const val POSE_STAMPED = "geometry_msgs/PoseStamped"
+    const val POSE_COV_STAMPED = "geometry_msgs/PoseWithCovarianceStamped"
 
     const val STRING = "std_msgs/String"
     const val EMPTY = "std_msgs/Empty"

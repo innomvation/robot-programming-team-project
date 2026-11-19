@@ -152,6 +152,36 @@ object RosMsg {
         else -> pose?.let { Frame2(it.x, it.y, it.yaw) }
     }
 
+    /**
+     * 앱 지도(home 기준) 자세 → map 자세. home→odom 은 frame(odom→home)의 거꾸로, odom→map 은 TF map→odom
+     * (/ts/localizer/map_to_odom = odom 의 map 기준 자세) 그대로. map→odom 을 아직 못 받았으면 map = odom.
+     */
+    fun displayToMap(p: Pose2, frame: Frame2, mapToOdom: Frame2?): Pose2 {
+        val odom = frame.inverse().apply(p)
+        return mapToOdom?.apply(odom) ?: odom
+    }
+
+    /** map 자세 → 앱 지도(home 기준) 자세 (displayToMap 의 거꾸로) */
+    fun mapToDisplay(p: Pose2, frame: Frame2, mapToOdom: Frame2?): Pose2 = frame.apply(mapToOdom?.inverse()?.apply(p) ?: p)
+
+    /** geometry_msgs/Pose JSON (평면) */
+    fun poseJson(p: Pose2): JSONObject = JSONObject()
+        .put("position", JSONObject().put("x", p.x).put("y", p.y).put("z", 0.0))
+        .put("orientation", JSONObject().put("x", 0.0).put("y", 0.0).put("z", sin(p.yaw / 2)).put("w", cos(p.yaw / 2)))
+
+    /** stamp 0 = "가장 최근 TF 로" (RViz 와 같음) */
+    fun header(frame: String): JSONObject = JSONObject().put("frame_id", frame).put("stamp", JSONObject().put("sec", 0).put("nanosec", 0))
+
+    /** /goal_pose 메시지 (PoseStamped, frame map) */
+    fun goalMsg(p: Pose2): JSONObject = JSONObject().put("header", header("map")).put("pose", poseJson(p))
+
+    /** /initialpose 메시지 (PoseWithCovarianceStamped, frame map). 공분산 x·y 0.25, yaw 0.07 (메인 세션 요청) */
+    fun initialPoseMsg(p: Pose2): JSONObject {
+        val cov = org.json.JSONArray(); repeat(36) { cov.put(0.0) }
+        cov.put(0, 0.25); cov.put(7, 0.25); cov.put(35, 0.07)
+        return JSONObject().put("header", header("map")).put("pose", JSONObject().put("pose", poseJson(p)).put("covariance", cov))
+    }
+
     /** nav_msgs/Path → 점들 (많으면 300 개 안으로 솎음) */
     fun path(p: JSONObject): List<Pose2> {
         val arr = p.optJSONArray("poses") ?: return emptyList()

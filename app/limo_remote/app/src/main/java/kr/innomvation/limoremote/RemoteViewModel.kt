@@ -41,6 +41,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val plan: StateFlow<Pair<String, List<Pose2>>> = _plan
     private val _mapToOdom = MutableStateFlow<Frame2?>(null)   // TF map→odom (위치 추정 노드)
     val mapToOdom: StateFlow<Frame2?> = _mapToOdom
+    private val _locMarks = MutableStateFlow<List<Mark>>(emptyList())   // 위치 추정 노드가 아는 가구
+    val locMarks: StateFlow<List<Mark>> = _locMarks
+    private val _goal = MutableStateFlow<Pose2?>(null)   // 앱이 보낸 목표 (map 기준). 닿거나 취소하면 지움
+    val goal: StateFlow<Pose2?> = _goal
     private val _armMarks = MutableStateFlow<List<Mark>>(emptyList())   // 식기 도형 (팔 세션)
     val armMarks: StateFlow<List<Mark>> = _armMarks
 
@@ -58,6 +62,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         bridge.advertise(Topics.ORDER, Topics.STRING)
         bridge.advertise(Topics.STOP, Topics.EMPTY)
         bridge.advertise(Topics.ASSIGN, Topics.STRING)
+        bridge.advertise(Topics.GOAL_POSE, Topics.POSE_STAMPED)
+        bridge.advertise(Topics.INITIAL_POSE, Topics.POSE_COV_STAMPED)
         bridge.subscribe(Topics.STATUS, Topics.STRING) { m ->
             val st = DemoStatus.parse(m.optString("data"))
             val prev = _status.value
@@ -83,8 +89,17 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val o = _pose.value
             if (sc.robot != null && o != null) _frame.value = Frame2.between(o, sc.robot)
         }
+        // 보낸 목표에 닿으면 (15 cm 안) 목표 표시를 지움
+        viewModelScope.launch {
+            _pose.collect { p ->
+                val g = _goal.value ?: return@collect
+                val gd = RosMsg.mapToDisplay(g, Frame2(), _mapToOdom.value)   // map → odom
+                if (p != null && Math.hypot(p.x - gd.x, p.y - gd.y) < 0.15) _goal.value = null
+            }
+        }
         // RViz 와 같은 그림: 표시용 도형(실행기 2 Hz)·이동 경로. 둘 다 0.5 초에 한 번만 받는다
         bridge.subscribe(Topics.MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _marks.value = RosMsg.markers(m) }
+        bridge.subscribe(Topics.FURNITURE_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _locMarks.value = RosMsg.markers(m) }
         bridge.subscribe(Topics.ARM_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _armMarks.value = RosMsg.markers(m) }
         bridge.subscribe(Topics.MAP_TO_ODOM, Topics.POSE_STAMPED, throttleMs = 200) { m ->
             RosMsg.poseStamped(m)?.let { _mapToOdom.value = Frame2(it.x, it.y, it.yaw) }
@@ -103,6 +118,31 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val ok = bridge.publish(Topics.ORDER, JSONObject().put("data", text))
         if (ok) _trail.value = emptyList()      // 새 주문부터 지나온 길을 새로 그림
         _notice.value = if (ok) "${now()} 주문 보냄: $text" else "주문 못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    /** 지도에서 고른 목표(앱 지도 = home 기준)를 map 으로 바꿔 /goal_pose 로 보냄 */
+    fun sendGoal(display: Pose2) {
+        val p = RosMsg.displayToMap(display, _frame.value, _mapToOdom.value)
+        val ok = bridge.publish(Topics.GOAL_POSE, RosMsg.goalMsg(p))
+        if (ok) _goal.value = p
+        _notice.value = if (ok) "${now()} 목표 보냄: (%.2f, %.2f) m, %.0f°".format(p.x, p.y, Math.toDegrees(p.yaw)) +
+            (if (_mapToOdom.value == null) " — 위치 추정 값이 아직 없어 map = odom 으로 보냄" else "")
+        else "목표 못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    /** 위치 맞추기: LIMO 가 지금 지도의 이 자리·방향에 있다고 /initialpose 로 알림 */
+    fun sendInitialPose(display: Pose2) {
+        val p = RosMsg.displayToMap(display, _frame.value, _mapToOdom.value)
+        val ok = bridge.publish(Topics.INITIAL_POSE, RosMsg.initialPoseMsg(p))
+        _notice.value = if (ok) "${now()} 위치 맞추기 보냄: (%.2f, %.2f) m, %.0f°".format(p.x, p.y, Math.toDegrees(p.yaw))
+        else "위치 못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    /** 목표 취소: Nav2 액션 취소는 9093 에서 막혀 있어 /ts/demo/stop 으로 (LIMO 쪽 ts_nav_bridge 가 Nav2 목표를 취소) */
+    fun cancelGoal() {
+        val ok = bridge.publish(Topics.STOP, JSONObject())
+        if (ok) _goal.value = null
+        _notice.value = if (ok) "${now()} 목표 취소 보냄 (정지)" else "취소 못 보냄: LIMO 와 연결이 끊겨 있습니다 — LIMO 본체 정지 버튼"
     }
 
     /**
