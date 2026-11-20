@@ -172,6 +172,13 @@ def annotate(args) -> None:
         raise ValueError("Require 0 <= start-frame <= seed-frame < stop-frame <= video length")
     if args.target_end_frame is not None and not args.seed_frame < args.target_end_frame <= stop:
         raise ValueError("Require seed-frame < target-end-frame <= stop-frame")
+    if args.handoff_width_ratio is not None:
+        if not 0 < args.handoff_width_ratio <= 1:
+            raise ValueError("Require 0 < handoff-width-ratio <= 1")
+        if args.target_end_frame is not None:
+            raise ValueError("Choose either target-end-frame or handoff-width-ratio")
+    if args.handoff_consecutive < 1:
+        raise ValueError("Require handoff-consecutive >= 1")
     corrections = load_corrections(args.corrections)
     if any(frame < start or frame >= stop for frame in corrections):
         raise ValueError("Correction frame outside selected range")
@@ -194,6 +201,9 @@ def annotate(args) -> None:
         raise RuntimeError("Could not create MP4 writer")
     previous: Detection | None = None
     selected_point: tuple[int, int] | None = None
+    cue_end_frame = args.target_end_frame
+    cue_end_reason = "confirmed_grasp" if cue_end_frame is not None else None
+    close_streak = 0
     records: list[dict] = []
     review_frames: list[int] = []
     samples = []
@@ -206,8 +216,8 @@ def annotate(args) -> None:
                 continue
             target = None
             status = "before_selection"
-            if args.target_end_frame is not None and frame_index >= args.target_end_frame:
-                status = "after_target_grasp"
+            if cue_end_frame is not None and frame_index >= cue_end_frame:
+                status = "after_target_handoff"
             elif frame_index >= args.seed_frame:
                 candidates = model_detections(model, frame, args.confidence, args.image_size, args.device)
                 point = corrections.get(frame_index)
@@ -230,6 +240,14 @@ def annotate(args) -> None:
                         previous = None  # Do not silently reacquire another identical object.
                 else:
                     status = "lost"
+                if target is not None and args.handoff_width_ratio is not None:
+                    width_ratio = (target.box[2] - target.box[0]) / width
+                    close_streak = close_streak + 1 if width_ratio >= args.handoff_width_ratio else 0
+                    if close_streak >= args.handoff_consecutive:
+                        cue_end_frame = frame_index + 1
+                        cue_end_reason = "box_width_ratio"
+                elif target is None:
+                    close_streak = 0
             if status in ("lost", "ambiguous"):
                 review_frames.append(frame_index)
             marked = draw_target(frame, target)
@@ -239,7 +257,8 @@ def annotate(args) -> None:
                 "video_frame_index": frame_index - start,
                 "timestamp_s": round(frame_index / fps, 6),
                 "status": status,
-                "target_visible": target is not None,
+                "target_visible": None if status == "after_target_handoff" else target is not None,
+                "target_marked": target is not None,
                 "box_xyxy": list(target.box) if target else None,
                 "confidence": round(target.confidence, 6) if target else None,
             }
@@ -253,9 +272,9 @@ def annotate(args) -> None:
         writer.release()
     if not records:
         raise ValueError("No video frames processed")
-    # A training-ready episode must have a goal at the actual policy start and
-    # an unambiguous goal cue at every frame, including the final grasp frames.
-    acceptable = {"selected", "tracked", "corrected", "after_target_grasp"}
+    # A training-ready episode must have a goal at policy start and an
+    # unambiguous cue until handoff; later frames use the unmarked camera image.
+    acceptable = {"selected", "tracked", "corrected", "after_target_handoff"}
     ready = start == 0 and args.seed_frame == 0 and stop == total and all(r["status"] in acceptable for r in records)
     manifest = {
         "schema_version": 1,
@@ -273,6 +292,10 @@ def annotate(args) -> None:
         "fps": fps,
         "selected_frame": args.seed_frame,
         "target_end_frame": args.target_end_frame,
+        "cue_end_frame": cue_end_frame,
+        "cue_end_reason": cue_end_reason,
+        "handoff_width_ratio": args.handoff_width_ratio,
+        "handoff_consecutive": args.handoff_consecutive if args.handoff_width_ratio is not None else None,
         "selected_point_xy": list(selected_point) if selected_point else None,
         "training_ready": ready,
         "marked_video": "target_marked.mp4",
@@ -284,9 +307,11 @@ def annotate(args) -> None:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
     summary = {
         "total_processed": len(records),
-        "marked": sum(r["target_visible"] for r in records),
+        "marked": sum(r["target_marked"] for r in records),
         "before_selection": sum(r["status"] == "before_selection" for r in records),
         "uncertain_frames": review_frames,
+        "cue_end_frame": cue_end_frame,
+        "cue_end_reason": cue_end_reason,
         "training_ready": ready,
         "reason_if_not_ready": None if ready else "Late selection, incomplete clip, or missing/uncertain target frames",
         "human_review_required": True,
@@ -409,6 +434,10 @@ def main() -> None:
     a.add_argument("--stop-frame", type=int)
     a.add_argument("--seed-frame", type=int, default=0, help="Frame where the target is first visible")
     a.add_argument("--target-end-frame", type=int, help="First frame after confirmed grasp; marker is omitted after this frame")
+    a.add_argument("--handoff-width-ratio", type=float,
+                   help="Stop marking after the selected box spans this fraction of image width for consecutive frames")
+    a.add_argument("--handoff-consecutive", type=int, default=3,
+                   help="Consecutive wide target boxes required for automatic handoff (default: 3)")
     a.add_argument("--point", type=int, nargs=2, metavar=("X", "Y"), help="Headless alternative to clicking")
     a.add_argument("--corrections", type=Path, help="JSON list of {frame, point:[x,y]} to reselect after loss")
     a.add_argument("--confidence", type=float, default=0.20)
