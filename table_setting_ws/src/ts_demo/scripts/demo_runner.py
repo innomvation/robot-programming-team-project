@@ -1824,10 +1824,18 @@ class Runner:
         return best[1] if best else None
 
     def remember_block(self, P, p, t):
-        """막은 점 (LIMO 틀) 을 세상 틀로 잠깐 기억 (blocked 참고)."""
+        """막은 점 (LIMO 틀) 을 세상 틀로 잠깐 기억 (blocked 참고). 이미 기억한 점 (기억에서 다시 나온 점) 은 다시 넣지 않는다:
+        예전에는 기억 점이 막힘 검사에 다시 들어가 새 시각으로 또 기억되어 영원히 안 풀렸다 (가짜 세상: 판 면 잡음 점 2 개로 한 번 멈추면
+        '막힘이 10 s 동안 안 풀림' 으로 중단, 기억 점만 수십 개로 불어남). 같은 곳을 라이다가 계속 보면 잡음으로 조금씩 다른 점이라 새로 들어간다."""
         P = np.asarray(P, float).reshape(-1, 2)[:200]
         ca, sa = math.cos(p[2]), math.sin(p[2])
-        self.block_mem.append((t, np.stack([p[0] + ca * P[:, 0] - sa * P[:, 1], p[1] + sa * P[:, 0] + ca * P[:, 1]], axis=1)))
+        W = np.stack([p[0] + ca * P[:, 0] - sa * P[:, 1], p[1] + sa * P[:, 0] + ca * P[:, 1]], axis=1)
+        if self.block_mem:
+            M = np.vstack([P_ for _, P_ in self.block_mem])
+            dmin = np.min(np.linalg.norm(W[:, None, :] - M[None, :, :], axis=2), axis=1)
+            W = W[dmin > 0.003]
+        if len(W):
+            self.block_mem.append((t, W))
 
     def block_points(self, v, w):
         """지금 장애물 검사 구역(직진 통로 / 회전 원) 안 라이다 점 (세상 좌표)."""
