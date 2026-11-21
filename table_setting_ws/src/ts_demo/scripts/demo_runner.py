@@ -6053,6 +6053,10 @@ class Runner:
         if b == self.c['holder']:
             self.at_holder = False
         d = (self.c.get('depart_at') or {}).get(b) or self.c.get('depart') or {}
+        if self.at_board and self.geo_on() and self.reg.get(self.reg_key_of(name)):
+            # 빠지는 거리를 지금 다시 잼: 주차 때 (빈손) 잰 값은 집은 뒤 회전 반지름 (쥔 물체만큼 + carry_extra_m) 을 안 넣어
+            # 빠진 뒤 첫 회전이 판 모서리에 막혀 '회전이 쓸고 지나갈 곳에 점' 을 되풀이하다 중단 (가짜 세상 11/22 밤, 숟가락 쥔 뒤)
+            self.note_exit_geo(name)
         m = max(float(d.get('m', 0.55)), self.exit_need.get(b, 0.0))
         sp = self.pose()
         if self.at_board and b in self.poses and self.eg(b):
