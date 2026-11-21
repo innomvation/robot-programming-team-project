@@ -1543,6 +1543,7 @@ class Runner:
         self._last_dry = 0.0
         self.lidar_mask = []                   # [(시작°, 끝°)] 쥔 물체가 가리는 라이다 각도 (pick 뒤 잼)
         self.side_wall = None                  # (쪽 s, 거리 m): 판 옆을 따라 곧게 갈 때 그 판 면(이 거리 바깥 점)은 장애물에서 뺀다
+        self.board_line = None                 # 옆 판 면 {'L': odom 틀 직선, 'end': 판 앞 끝 odom xy, 'band': 앞 검사에서 뺄 폭 또는 None} (_blocked)
         self.at_board = False                  # 판 옆까지 들어갔나 (다시 주차할 때 앞으로 빠져야 하나)
         self.carrying = False                  # 쥔 물체가 있으면 라이다 carry_self_r 안 점은 무시 (safe_move.py 규칙)
         self.learned = {}                      # 가구 종류별로 잰 다리 간격·상판 크기 (geom learned_path, 크기로 찾기)
@@ -1695,10 +1696,36 @@ class Runner:
         gmin = float((self.c.get('geom') or {}).get('side_min_gap_m', 0.012))
         half_min = 0.11 + gmin                          # 몸 반폭 + 최소 간격 (리드 11/19: 몸-가구 최소 1.2 cm)
         pts_all = pts                                  # 몸 옆 검사는 거르기 전 점 전부로 (옆에 둔 가구 자체가 몸 옆 1.2 cm 안이면 멈춰야 함)
+        side_excl = np.zeros(len(pts_all), bool)
         srect = None
         if self.side_wall is not None:                 # 간격 3 cm 로 나란히 선 판 옆면은 통로(±0.13) 경계에 걸린다 -> 그 면 바깥 점은 뺌
             sw, dist = self.side_wall
-            pts = pts[~(pts[:, 1] * sw > max(half_min, dist - 0.025))]   # 몸 반폭 + 최소 간격 바깥이면 곧게 갈 때 안 닿음
+            bl = self.board_line
+            if bl is not None:
+                # 옆 판 면을 직선 하나로 잰 값 (옆면 따라가기 추적값, 빠질 때 잰 옆면, odom 틀): 판 점은 LIMO 틀 고정 거리가 아니라 이 면 기준으로 가른다.
+                o_ = self.io.odom_pose()
+                d_, ph_ = self._line_from_odom(bl['L'], o_)
+                xe_ = compose(inv(o_), (bl['end'][0], bl['end'][1], 0.0))[0] if bl.get('end') is not None else 9.0
+
+                def sd_of(P):                                  # 판 면에서 LIMO 쪽 거리 (판 너머 -)
+                    return sw * (d_ + P[:, 0] * math.tan(ph_) - P[:, 1]) * math.cos(ph_)
+                # 몸 옆 검사: 판 면에서 board_noise_m 안 점은 판 면 잡음 (상판 모서리 끝점 흔들림, 한 점이 1~2 cm 튐) -> 판과의 간격은 직선 값으로
+                # 보는 검사 (_side_follow 몸 모서리 간격, side_guard) 가 맡는다. 예전: 간격 3 cm 로 선 뒤 판 점 2 개가 1.5 cm 튀면 '몸 옆 1.0 cm 에 점'
+                # 으로 멈춤 (따라가기가 3 cm 까지 수렴한 뒤 가짜 세상에서 자주, 참 거리는 판에서 1.3~1.6 cm 바깥 = 잡음)
+                noise = float((self.c.get('side_follow') or {}).get('board_noise_m', 0.025))
+                side_excl = (sd_of(pts_all) < noise) & (pts_all[:, 0] < xe_ + 0.05)
+                if bl.get('band') is not None:
+                    # 옆면 따라가기 (11/22 밤): 판 면은 LIMO 와 나란하지 않을 수 있다 (간격을 줄이며 판 쪽으로 몇 ° 비스듬). 예전처럼 LIMO 틀의
+                    # 고정 거리로 빼면 판 쪽으로 기운 만큼 앞쪽 판 점이 통로(±0.13) 안 0.12 근처로 들어와 '앞 0.2 m 에 점 (y ±0.12)' 으로 멈췄다.
+                    # 따라가기는 간격을 위에서 목표로 넘침 없이 줄이므로 몸이 쓸고 지나갈 곳은 판 면에서 목표 간격 바깥뿐이다 -> 판 면에서
+                    # band (목표 간격, 잡음보다 작지 않게) 안 (또는 판 너머) 이고 판 앞 끝 + 5 cm 안인 점 = 판 자체·판과 몸 길 사이 -> 앞에서 뺀다.
+                    pts = pts[~((sd_of(pts) < bl['band']) & (pts[:, 0] < xe_ + 0.05))]
+                else:
+                    pts = pts[~(pts[:, 1] * sw > max(0.11, dist - 0.025))]
+            else:
+                # 곧게 나란히 갈 때: 판 면 (dist) 에서 2.5 cm 안쪽까지는 판. 예전 하한 (몸 반폭 + 최소 간격 0.122) 은 그 사이 판 점
+                # (0.115~0.122, 통로 0.13 안) 을 앞 장애물로 남겼다. 하한은 몸 반폭 0.11 (곧게 가도 안 닿는 곳)
+                pts = pts[~(pts[:, 1] * sw > max(0.11, dist - 0.025))]
             # 들어가기 (판 옆을 나란히 가는 구간): 옆에 둔 등록 가구 직사각형 안(+2 cm) 의 점은 그 가구 자체 (상판 모서리·다리·
             # 끝점 섞인 빔) -> 앞 장애물에서 뺀다. 그 밖의 새 물체에는 그대로 멈춘다 (11/19 16:05 실물: 판 끝 옆에서
             # '라이다·가구 점 앞 0.08 m' 로 정지 -> 중단, 앞은 비어 있었음)
@@ -1726,6 +1753,7 @@ class Runner:
                 # 몸 옆 (뒤 끝 ~ 앞 끝) 몸 반폭 + 최소 간격 안: 판 옆을 나란히 갈 때(side_wall)·옆에 둔 가구 안쪽 점 빼기와 상관없이 본다
                 # (11/19 저녁 가짜 세상: 그 규칙들로 옆 판 점이 모두 빠져 판 옆에서 앞으로 빠지다 몸이 판에 닿음)
                 side = (pts_all[:, 0] > -float(c['body_front_m'])) & (pts_all[:, 0] <= c['body_front_m'] - 0.02) & (np.abs(pts_all[:, 1]) < half_min)
+                side &= ~side_excl
                 if side.sum() >= 2:
                     self.remember_block(pts_all[side], p_now, now_t)
                     p = pts_all[side][np.argmin(np.abs(pts_all[side][:, 1]))]
@@ -5890,12 +5918,34 @@ class Runner:
             # 판 옆: 지금 방향이 아니라 옆면 방향(주차 뒤 옆면으로 맞춘 자리 방향)으로 곧게. 1~2° 비스듬한 채 0.57 m 가면 몸 옆이 2 cm 판 쪽으로
             # 밀려 최소 간격 1.2 cm 검사에 걸림 (가짜 세상 11/19 밤, 간격 줄이기 뒤 빠지기)
             sp = (sp[0], sp[1], self.station_pose(b)[2])
+        bl = self.board_line_now(name) if self.at_board else None
+        if bl is not None:
+            # 잰 옆면 방향으로 (등록 자리 방향이 틀렸어도 판과 나란히 빠짐)
+            sp = (sp[0], sp[1], la.wrap(self.pose()[2] + self._line_from_odom(bl['L'], self.io.odom_pose())[1]))
         self.log('== %s 에서 같은 줄로 %.2f m 앞으로 (판 옆을 벗어난 뒤 회전)' % (name, m))
         self.side_wall = self.wall_of(b)
+        self.board_line = bl
         try:
             self._guarded(self.straight_to, compose(sp, (m, 0.0, 0.0))[:2], sp[2], sp)
         finally:
             self.side_wall = None
+            self.board_line = None
+
+    def board_line_now(self, name):
+        """판 옆에 선 채 옆 판 면을 여러 장으로 재서 _blocked 가 쓸 odom 틀 직선으로 (빠질 때 몸 옆 검사에서 판 면 잡음을 가르려고).
+        판 앞 끝 = 등록 가구의 이쪽 옆면 앞 모서리. 못 재면 None (예전 규칙)."""
+        b = base_name(name)
+        if not self.eg(b) or not self.reg.get(self.reg_key_of(name)):
+            return None
+        L = self.side_line(name, n=5)
+        if L is None:
+            return None
+        o = self.io.odom_pose()
+        p = self.pose()
+        r = self.reg[self.reg_key_of(name)]
+        rel = sorted([compose(inv(p), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])], key=lambda q: abs(q[1]))[:2]
+        fx = max(rel, key=lambda q: q[0])
+        return {'L': self._line_to_odom(L['d'], L['phi'], o), 'end': self._odom_xy(compose(p, (fx[0], fx[1], 0.0))), 'band': None}
 
     def wall_of(self, b):
         """판 옆면 (쪽, 거리): 식탁은 설정 간격, 식기함은 다리 기록 (가장 가까운 다리 - 판 돌출)."""
