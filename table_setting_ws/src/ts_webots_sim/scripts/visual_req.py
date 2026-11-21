@@ -454,6 +454,46 @@ def high_above(grasp_q, tip_h=0.50):
     raise ValueError('쥔 자리 위로 높이 0.42 m 도 못 올림: %s' % err)
 
 
+def start_above(grasp_q, tip_z, dps=(0.0, -0.1, 0.1, -0.2, 0.2)):
+    """녹화 시작 자세 (11/21 팀장·정후 통화, approach): 쥐기 자세 손끝 바로 위 (바닥 x, y 그대로), 손끝 높이 tip_z (base_link m, 판 높이 + h).
+    숙임·손목 굴림은 쥐기 자세 그대로가 먼저 → 카메라가 물체마다 같은 각도로 내려다본다. 안 되면 숙임만 조금씩 바꿔 본다.
+    높이·x·y 는 바꾸지 않는다 (above_grasp 처럼 당기거나 낮추면 녹화 시작이 물체마다 달라짐). 반환 (q, 바꾼 숙임 rad). 안 되면 ValueError."""
+    import omx_ik
+    x, y, z = omx_ik.fk(list(grasp_q))
+    if tip_z < z + 0.04:
+        raise ValueError('시작 높이 %.3f 가 쥐기 손끝 %.3f 보다 4 cm 넘게 위가 아님 (h 를 키울 것)' % (tip_z, z))
+    pitch = grasp_q[1] + grasp_q[2] + grasp_q[3]
+    err = None
+    for dp in dps:
+        try:
+            return [round(v, 4) for v in omx_ik.ik_q5(x, y, tip_z, grasp_q[4], pitch + dp)], dp
+        except ValueError as e:
+            err = e
+    raise ValueError('쥐기 자리 (%.3f, %.3f) 바로 위 높이 %.3f 에 안 닿음: %s' % (x, y, tip_z, err))
+
+
+def approach_go(rid, q_from, start_q, open_g=0.70, hold_s=10.0, speed=0.5, obj='cup'):
+    """전체 보기 자세 → 녹화 시작 자세 (그리퍼 연 채, overview_descend 의 '컵 위' 까지와 같은 길) → hold (chain).
+    hold 안에 이어 받는 traj 가 없으면 데몬이 스스로 접는다 (들기 → 당기기 → 돌리기, 팔을 뻗은 채 10 s 넘게 두지 않음)."""
+    wps = subdivide([{'q': list(q_from)}, {'q': list(start_q), 'tag': 'rec_start', 'g': open_g, 'g_move': True}], 0.9)[1:]
+    return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': float(hold_s), 'chain': True, 'object': obj,
+            'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 90}
+
+
+def grip_check(rid, cycles=3, open_g=0.60, close_g=-0.14, still_s=1.5, wiggle_s=5.0):
+    """그리퍼 점검 (11/21 정후: 그리퍼 오른쪽이 덜걱거림). 팔은 움직이지 않고 그리퍼만 열기 → 멈춰 있기 → 닫기 → 멈춰 있기 → 흔들기 창 을 cycles 번.
+    흔들기 창(wiggle) 동안 사람이 오른쪽 손가락을 손으로 살짝 흔든다 → 모터 위치가 변하면 기어·모터 쪽 유격, 안 변하면 링크·나사 쪽 유격."""
+    wps = []
+    for k in range(int(cycles)):
+        wps += [{'g': open_g, 'grip_t': 1.0, 'tag': 'open%d' % k}, {'wait': still_s, 'tag': 'open_still%d' % k},
+                {'g': close_g, 'grip_t': 1.2, 'tag': 'close%d' % k}, {'wait': still_s, 'tag': 'close_still%d' % k}]
+        if wiggle_s > 0:
+            wps.append({'wait': wiggle_s, 'tag': 'wiggle%d' % k})
+    wps.append({'check': True, 'tag': 'empty_check'})     # 빈손 판단 → 데몬이 '쥐고 있을 수 있음' 을 풀고 정상으로 접는다 (없으면 '쥔 채라 접지 않음')
+    return {'id': rid, 'waypoints': wps, 'speed_scale': 1.0, 'end': 'fold', 'body_margin': 0.0,
+            'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 120}
+
+
 def overview_grasp(rid, ov_q, grasp_q, lift=0.14, open_g=0.70, speed=0.5, obj='cup'):
     """전체 보기 자세 → (높이) 컵 14 cm 위 → 수직으로 내려가 쥐기 → 판단 → 수직으로 다시 올라옴 → 접기 (올리고 → 돌기).
     grasp_q 는 사진으로 옮긴 쥐기 자세. 사람이 보여 준 쥐기 자세와 그 위 수직 길만 쓴다 (낮은 곳에서 옆으로 움직이지 않음)."""

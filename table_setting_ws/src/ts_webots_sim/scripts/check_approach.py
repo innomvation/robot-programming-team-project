@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""손목 노드의 approach (녹화 시작 자세로 가기) 와 grip_check (그리퍼 점검) 를 데스크탑에서 돌려 본다: 가짜 팔 + 진짜 팔 데몬 + 노드 (카메라·YOLO·TF 없이).
+usage (ROS 2 Jazzy 를 source 한 셸, 이 폴더에서): python3 check_approach.py
+가르친 파일은 LIMO 에만 있어서, cup_2_taught.json 의 grasp 를 grasp_ref 로, pre 를 전체 보기 자세로 쓴 가짜 파일을 만든다.
+보는 것: ① dry 시작 자세 ② 실제 가기 → 시작 자세 도착·hold 뒤 데몬이 스스로 접음 ③ 안 닿는 물체 → need_move ④ 쥔 채 거부 ⑤ grip_check 요약.
+실물·화면 안 씀. 도메인 86, 포트 47881."""
+import os, sys, json, time, subprocess, threading, tempfile, shutil
+HERE = os.path.dirname(os.path.abspath(__file__))
+S = tempfile.mkdtemp(prefix='check_appr_')
+os.makedirs(S + '/teach')
+T = json.load(open(os.path.join(HERE, '..', 'config', 'visual_teach', 'cup_2_taught.json')))
+T['grasp_ref'] = {'q': T['grasp']}
+json.dump(T, open(S + '/teach/cup_1_taught.json', 'w'))
+json.dump({'q': T['pre']}, open(S + '/teach/overview_ref.json', 'w'))
+FOLD = '0.0,-0.798,0.983,0.939,0.0,-0.1'
+env = dict(os.environ, ROS_DOMAIN_ID='86', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST', ROBOT_MODE='real', RIO_ARM_TOPIC='/leader/joint_trajectory',
+           RIO_GRIPPER='arm_joint', REAL_CONFIRMED='1', PYTHONUNBUFFERED='1', ARMD_LISTEN='tcp:127.0.0.1:47881', FAKE_OBJECT='',
+           FAKE_INIT=FOLD)
+env.pop('ROS_LOCALHOST_ONLY', None)
+os.environ.update(env); os.environ['WV_TEACH_DIR'] = S + '/teach'; os.environ['WV_OUT_DIR'] = S + '/out'
+ps = [subprocess.Popen([sys.executable, 'fake_arm_controller.py'], cwd=HERE, env=env, stdout=open(S + '/fake.log', 'w'), stderr=subprocess.STDOUT),
+      subprocess.Popen([sys.executable, 'arm_daemon.py'], cwd=HERE, env=env, stdout=open(S + '/daemon.log', 'w'), stderr=subprocess.STDOUT)]
+fails = []
+
+
+def check(name, cond, extra=''):
+    print(('통과 ' if cond else '실패 ') + name, extra, flush=True)
+    if not cond:
+        fails.append(name)
+
+
+try:
+    sys.path.insert(0, HERE)
+    import rclpy
+    from rclpy.node import Node
+    from rclpy.executors import MultiThreadedExecutor
+    import omx_ik
+    import wrist_vision_node as W
+    rclpy.init()
+    gx, gy, _ = omx_ik.fk(T['grasp'])
+
+    class FakeMarkers:            # 저장된 물체 목록 (odom = base_link 로 둠)
+        def __init__(self):
+            self.lock = threading.Lock(); self.surface_z = None; self.picking = None
+            self.tracks = {'paper_cup#1': {'id': 'paper_cup#1', 'obj': 'cup', 'odom': (gx + 0.02, gy - 0.01, 0.0, 0.0), 'frame': 'odom', 'state': 'seen', 'where': 'holder'},
+                           'paper_cup#2': {'id': 'paper_cup#2', 'obj': 'cup', 'odom': (gx, gy + 0.45, 0.0, 0.0), 'frame': 'odom', 'state': 'seen', 'where': 'holder'}}
+
+        def find(self, tid):
+            t = self.tracks.get(tid)
+            return dict(t) if t else None
+
+        def to_base(self, frame, x, y, z):
+            return (x, y, z)
+
+    class V(W.Vision):
+        def __init__(self):        # 카메라·YOLO 없이 노드 부분만
+            Node.__init__(self, 'wv_test')
+            from std_msgs.msg import String
+            from sensor_msgs.msg import CompressedImage
+            self.pub = self.create_publisher(String, '/ts/arm/vision', 10)
+            self.traj_pub = self.create_publisher(String, '/ts/arm/traj', 10)
+            self.photo_pub = self.create_publisher(CompressedImage, '/ts/arm/wrist_photo', 20)
+            self.phase_pub = self.create_publisher(String, '/ts/arm/vision_events', 20)
+            self.create_subscription(String, '/ts/arm/status', self.on_arm, 10)
+            self.create_subscription(String, '/ts/arm/result', self.on_result, 10)
+            self.create_subscription(String, '/ts/arm/events', self.on_arm_event, 50)
+            self.arm = None; self.arm_t = 0.0; self.results = {}; self.watch = {}; self.queued = None; self.phases = {}; self.arm_events = {}
+            self.frame = None; self.lock = threading.Lock(); self.qlock = threading.Lock(); self.busy = False; self.bad = 0
+            self.last = {'id': 'ap1', 't': time.time()}; self.still_since = None; self.last_motion = 0.0
+            self.model = None; self.state = {}; self.markers = FakeMarkers()
+
+        def feature(self, *a, **k):
+            return None, []
+
+        def locate_target(self, target, obj, rid, k, tol=0.06, clear=0.08):   # 사진 대신 저장 자리를 그대로 '다시 찾음'
+            Tt, gref, preset = self.nearest_taught(target['xy'])
+            ax, ay = self.anchor_of(preset, gref)
+            w = target['xy']
+            return [w[0] - ax, w[1] - ay], {'target': target['id'], 'seen_xy': [round(w[0], 3), round(w[1], 3)], 'how': 'fake'}, Tt, gref, preset
+
+    v = V(); ex = MultiThreadedExecutor(); ex.add_node(v); threading.Thread(target=ex.spin, daemon=True).start()
+    t0 = time.time()
+    while (v.arm is None or not v.arm.get('q')) and time.time() - t0 < 20:
+        time.sleep(0.2)
+    print('팔 상태 받음', v.arm and v.arm.get('q'), flush=True)
+
+    r = v.approach({'id': 'ap_dry', 'object_id': 'paper_cup#1', 'dry': True})
+    sq = r.get('start_q')
+    tip = omx_ik.fk(sq) if sq else None
+    check('① dry 시작 자세', r.get('ok') and tip is not None and abs(tip[2] - (W.Vision.BOARD_Z_FIXED + 0.22)) < 0.005,
+          json.dumps({k: r.get(k) for k in ('start_q', 'warnings', 'why')}, ensure_ascii=False) + ' tip %s' % (tip and [round(x, 3) for x in tip]))
+    if r.get('ok'):
+        print('   meta', json.dumps({k: r['meta'][k] for k in ('obj_rel_tip_xy', 'obj_rel_tip_rt', 'joint1', 'board_z', 'board_z_src', 'tip_start_xyz')}, ensure_ascii=False))
+    r2 = v.approach({'id': 'ap_bz', 'object_id': 'paper_cup#1', 'dry': True, 'board_z': 0.10})
+    check('①b 이상한 깊이 board_z → 고정값', r2.get('ok') and r2['meta']['board_z_src'] == 'fixed' and r2['warnings'], str(r2.get('warnings')))
+    r3 = v.approach({'id': 'ap_bz2', 'object_id': 'paper_cup#1', 'dry': True, 'board_z': W.Vision.BOARD_Z_FIXED + 0.01})
+    check('①c 깊이 board_z 1 cm 차이 → 그 값', r3.get('ok') and r3['meta']['board_z_src'] == 'depth')
+
+    r = v.approach({'id': 'ap1', 'object_id': 'paper_cup#1', 'hold_s': 4, 'speed': 1.0})
+    q_at = v.arm.get('q')
+    check('② 시작 자세 도착', r.get('ok') and max(abs(a - b) for a, b in zip(q_at, r['start_q'])) < 0.15 and os.path.exists(r.get('meta_path', '')),
+          json.dumps({k: r.get(k) for k in ('start_q', 'hold_s', 'why', 'warnings')}, ensure_ascii=False))
+    print('   순간', v.phases.get('ap1'))
+    t1 = time.time()
+    while time.time() - t1 < 60 and (v.arm.get('busy') or (r.get('traj') not in v.results)):
+        time.sleep(0.3)
+    fold = [0.0, -0.798, 0.983, 0.939, 0.0]
+    res = v.results.get(r.get('traj')) or {}
+    check('②b hold 뒤 데몬이 스스로 접음', max(abs(a - b) for a, b in zip(v.arm['q'], fold)) < 0.15 and (res.get('fold') or {}).get('done'),
+          'q %s fold %s' % (v.arm['q'], res.get('fold')))
+
+    r = v.approach({'id': 'ap_far', 'object_id': 'paper_cup#2', 'speed': 1.0})
+    check('③ 안 닿는 물체 → need_move', not r.get('ok') and 'need_move' in r, json.dumps({k: r.get(k) for k in ('why', 'need_move')}, ensure_ascii=False)[:300])
+    t1 = time.time()
+    while v.arm.get('busy') and time.time() - t1 < 40:
+        time.sleep(0.3)
+    time.sleep(1.0)
+    r = v.approach({'id': 'ap_x', 'object_id': 'nope#9'})
+    check('④ 모르는 id 거부', not r.get('ok'), r.get('why', ''))
+
+    # 지금 자세가 전체 보기면 grip_check 는 접은 자세가 아니라 거부해야 함
+    if max(abs(a - b) for a, b in zip(v.arm['q'], fold)) > 0.15:
+        rr = v.grip_check({'id': 'gc0'})
+        check('⑤a 접은 자세가 아니면 grip_check 거부', not rr.get('ok'), rr.get('why', ''))
+        go = {'id': 'fold_now', 'waypoints': [{'q': fold, 't': 4.0}], 'end': 'fold', 'body_margin': 0.0}
+        v.traj_pub.publish(W.String(data=json.dumps(go)))
+        t1 = time.time()
+        while time.time() - t1 < 40 and ('fold_now' not in v.results or v.arm.get('busy')):
+            time.sleep(0.3)
+    rr = v.grip_check({'id': 'gc1', 'wiggle_s': 1.0})
+    s = rr.get('summary') or {}
+    check('⑤ grip_check 3회 기록', rr.get('ok') and len(s.get('open_end', [])) == 3 and len(s.get('close_end', [])) == 3,
+          json.dumps(s, ensure_ascii=False)[:600])
+    print('   파일', rr.get('files'))
+    print('데몬 거부 줄 %d, 로그 %s' % (sum('거부' in ln for ln in open(S + '/daemon.log')), S))
+    print('결과: %s' % ('모두 통과' if not fails else '실패 %s' % fails))
+finally:
+    for p in ps:
+        p.terminate()
+    for p in ps:
+        p.wait(5)

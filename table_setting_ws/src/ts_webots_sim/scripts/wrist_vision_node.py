@@ -8,6 +8,8 @@ look·detect·teach 는 결과만 낸다 (팔은 ROS MCP 가 움직임). pick �
                              "src": "yolo"|"blob", "wait_motion": true, "timeout_s": 25}
         look   = (wait_motion 이면 팔이 움직였다 멈출 때까지 기다린 뒤) 한 장 찍어 특징을 찾고 servo 한 걸음 계산. reset = 새 자리에서 처음 볼 때
         detect = 지금 한 장에서 특징만
+        approach = 녹화 시작 자세로 {"object_id": ...}: 그 물체 바로 위 판 높이 + h 에서 멈춤 (모방학습 녹화를 거기서 시작, 11/21)
+        grip_check = 그리퍼만 열기·닫기 3회, 위치·전류·유격 기록 (11/21)
         get    = 모든 물건 공통 입구 {"object": ...}: 그 물건에 있는 자료(손으로 가르친 자세 > 카메라 기준)로 같은 규칙(닿는지 검사·need_move·쥐자마자 판단·다시 잡기)으로 잡는다
         taught_pick = 사람이 손으로 잡아 준 자세(config/visual_teach/<preset>_taught.json)로 잡기. 쥐자마자 그리퍼 값으로 판단, 못 잡았으면 옮겨서 다시 (LIMO 혼자).
         calib  = 물체가 제자리에 있을 때 그 물체(preset)의 기준 화면과 화면→팔 관계를 한 번에 잰다 (보기 3번, 그 뒤 스스로 든 자세로). 새 물체는 이것부터.
@@ -1565,6 +1567,233 @@ class Vision(Node):
         json.dump(t, open(tp, 'w'), indent=1, ensure_ascii=False)
         return {'ok': True, 'taught': tp, 'target': t['target']}
 
+    # ---- 녹화 시작 자세로 가기 (11/21 팀장·정후 통화: IK 로 물체 바로 위까지 자동, 거기서부터 사람이 리더 팔로 집는 부분만 녹화)
+    BOARD_Z_FIXED = -0.145 + 0.16       # 식기함 판 높이 (base_link m). object_markers.surface_z 가 있으면 그것 (가르친 쥐기 자세에서 잰 값)
+    BOARD_Z_TOL = 0.03                  # 깊이로 잰 board_z 가 고정값과 이만큼 넘게 다르면 믿지 않고 고정값을 쓴다
+
+    def board_z(self, req):
+        """(판 높이, 출처, 경고). 깊이로 잰 req['board_z'] 가 고정값 ±3 cm 안이면 그것, 아니면 고정값."""
+        fixed = float(getattr(getattr(self, 'markers', None), 'surface_z', None) or self.BOARD_Z_FIXED)
+        bz = req.get('board_z')
+        if bz is None:
+            return fixed, 'fixed', None
+        bz = float(bz)
+        if abs(bz - fixed) > self.BOARD_Z_TOL:
+            return fixed, 'fixed', '깊이 board_z %.3f 가 고정값 %.3f 와 %.0f cm 넘게 달라 고정값을 씀 (확인 필요)' % (bz, fixed, self.BOARD_Z_TOL * 100)
+        return bz, 'depth', None
+
+    def others_in_view(self, q, tid, bz, margin=20):
+        """시작 자세 q 의 손목 화면 (640×480, 가장자리 margin px 안쪽까지) 에 들어오는 다른 식기 id 목록. 손-눈 보정·카메라 보정이 없으면 None."""
+        he = self.hand_eye()
+        self.und([[0.0, 0.0]])
+        m = getattr(self, 'markers', None)
+        if he is None or not self._CAL or m is None:
+            return None
+        out = []
+        with m.lock:
+            tracks = {k: dict(v) for k, v in m.tracks.items()}
+        for k, t in tracks.items():
+            if k == tid or t.get('state') != 'seen' or t.get('where') != 'holder':
+                continue
+            b = m.to_base(t['frame'], *t['odom'][:3])
+            if b is None:
+                continue
+            try:
+                u, v = self.cam_project(he, q, [b[0], b[1], bz])
+            except (ZeroDivisionError, ValueError, FloatingPointError):
+                continue
+            if -margin <= u <= 640 + margin and -margin <= v <= 480 + margin:
+                out.append(k)
+        return out
+
+    def approach(self, req):
+        """녹화 시작 자세로 가서 멈춘다. {"cmd": "approach", "object_id": "paper_cup#1", "h": 0.22, "board_z": 선택(깊이, base_link m),
+        "hold_s": 10, "dry": false, "only_target": true, "speed": 0.5}
+        ① scan 목록의 그 물체를 전체 보기 사진에서 다시 찾는다 (get 과 같은 locate_target: 옆 물체 8 cm·안 닿음 need_move 거부 그대로)
+        ② 가르친 쥐기 자세를 그 자리로 옮긴다 (shift_by_world = get 의 쥐기 직전 단계와 같은 자세)
+        ③ 그 손끝 바로 위, 손끝 높이 = 판 높이 board_z + h 로 IK (숙임·손목 굴림 그대로) → 물체마다 같은 높이·같은 각도로 내려다봄
+        ④ 다른 식기가 그 자세의 손목 화면에 들어오면 거부 (only_target, 손-눈 보정으로 투영)
+        ⑤ 데몬 traj: 전체 보기 → 시작 자세 (그리퍼 연 채) → hold (최대 10 s, chain). 그 안에 넘겨받지 않으면 데몬이 스스로 접는다.
+        dry: 움직이지 않고 저장된 자리로 시작 자세만 계산 (리더 팔을 미리 맞출 때). 결과 meta 는 에피소드 메타로 그대로 남긴다."""
+        import omx_ik
+        import visual_req as vr
+        rid, tid = req.get('id') or 'appr', req.get('object_id')
+        if not tid:
+            return {'ok': False, 'why': 'object_id 가 필요 (scan 결과의 id, 예 paper_cup#1)'}
+        target = self.target_of(tid)
+        if 'why' in target:
+            return dict(target, ok=False)
+        obj, dry = target['obj'], bool(req.get('dry'))
+        h, open_g, sp = float(req.get('h', 0.22)), float(req.get('open_g', 0.70)), float(req.get('speed', 0.5))
+        hold_s = max(0.0, min(10.0, float(req.get('hold_s', 10.0))))
+        bz, bz_src, bz_warn = self.board_z(req)
+        warnings = [bz_warn] if bz_warn else []
+        st = self.arm or {}
+        al = st.get('alarm') or {}
+        if not dry:
+            if al.get('state') == 'alarm':        # 55 °C·하드웨어 오류: 데몬도 거부하지만 전체 보기로 가기 전에 먼저 멈춘다
+                return {'ok': False, 'why': '팔 경보: %s' % ' / '.join(al.get('reasons') or [])}
+            warnings += list(al.get('warnings') or [])
+            if al.get('state') == 'unknown':
+                warnings.append('모터 온도 값이 안 옴 (alarm unknown) → ID12 온도를 따로 확인')
+        ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
+        if dry:
+            T, gref, preset = self.nearest_taught(target['xy'])
+            if T is None:
+                return {'ok': False, 'why': '%s 를 쥘 가르친 자세(grasp_ref)가 없음' % obj}
+            ax, ay = self.anchor_of(preset, gref)
+            seen_xy, info = list(target['xy']), {'how': 'stored'}
+            d = [seen_xy[0] - ax, seen_xy[1] - ay]
+        else:
+            self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
+            self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
+            g_now = (self.arm or {}).get('g')
+            if g_now is not None and 0.2 < float(g_now) < 0.55:
+                return {'ok': False, 'why': '그리퍼 %.2f: 무언가 쥐고 있음 → 먼저 놓기' % float(g_now)}
+            ovq = [round(float(v), 4) for v in ov['q']]
+            if max(abs(x - y) for x, y in zip(self.arm['q'], ovq)) > 0.08:
+                go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ov['q'], list(self.arm['q']), speed=sp)
+                self.traj_pub.publish(String(data=json.dumps(go)))
+                ovq = go['waypoints'][-1]['q']
+                self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
+            d, info, T, gref, preset = self.locate_target(target, obj, rid, 0)
+            if d is None:
+                return dict({'ok': False, 'why': info.get('why'), 'locate': info}, **({'need_move': info['need_move']} if 'need_move' in info else {}))
+            seen_xy = info['seen_xy']
+        try:
+            gq = vr.shift_by_world(gref, d)
+            sq, dp = vr.start_above(gq, bz + h)
+        except ValueError as e:
+            ax, ay = self.anchor_of(preset, gref)
+            return {'ok': False, 'why': '녹화 시작 자세를 못 만듦 (팔이 안 닿음): %s' % e, 'need_move': self.need_move_to(ax + d[0], ay + d[1])}
+        if abs(dp) > 1e-9:
+            warnings.append('쥐기 숙임 그대로는 안 닿아 숙임을 %+.1f rad 바꿈 (카메라 각도가 가르친 것과 다름)' % dp)
+        others = self.others_in_view(sq, tid, bz)
+        if others is None:
+            warnings.append('손-눈·카메라 보정이 없어 다른 물체가 화면에 들어오는지 확인 못 함')
+        elif others and req.get('only_target', True):
+            return {'ok': False, 'why': '시작 자세 손목 화면에 다른 식기 %s 가 들어옴 → 녹화하지 않음 (only_target=false 로 무시 가능)' % others, 'start_q': sq}
+        tip = omx_ik.fk(list(sq))
+        jx, jy = omx_ik.J1[0], omx_ik.J1_Y
+        a = math.atan2(tip[1] - jy, tip[0] - jx)
+        rel = (seen_xy[0] - tip[0], seen_xy[1] - tip[1])
+        trk = self.markers.find(tid) or {}
+        meta = {'t': round(time.time(), 3), 'id': rid, 'object_id': tid, 'kind': obj, 'start_q': sq, 'start_g': open_g,
+                'grasp_q': [round(v, 4) for v in gq], 'preset': preset, 'board_z': round(bz, 4), 'board_z_src': bz_src, 'h': h,
+                'tip_start_xyz': [round(v, 4) for v in tip], 'obj_base_xy': [round(v, 4) for v in seen_xy],
+                'obj_rel_tip_xy': [round(v, 4) for v in rel],
+                # 팔 축 기준 (앞 = 손끝이 뻗은 방향, 왼 = 그 왼쪽): joint1 값이 달라도 같은 기준으로 비교하려고
+                'obj_rel_tip_rt': [round(rel[0] * math.cos(a) + rel[1] * math.sin(a), 4), round(-rel[0] * math.sin(a) + rel[1] * math.cos(a), 4)],
+                'joint1': sq[0], 'pitch_change': dp, 'obj_odom': trk.get('odom'), 'others_in_view': others, 'locate': info, 'dry': dry}
+        if dry:
+            return {'ok': True, 'dry': True, 'start_q': sq, 'meta': meta, 'warnings': warnings}
+        tr = vr.approach_go('%s_s' % rid, ovq, sq, open_g=open_g, hold_s=hold_s, speed=sp, obj=obj)
+        self.send_chained(tr)
+        self.arm_wait(lambda s_: s_.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(s_['q'], sq)) < 0.12, 60, '녹화 시작 자세 도착', rid=tr['id'])
+        meta['q_arrived'] = [round(float(v), 4) for v in self.arm['q']]
+        meta['g_arrived'] = self.arm.get('g')
+        with self.lock:
+            img = None if self.frame is None else self.frame.copy()
+        if img is not None:
+            self.save('%s_start.jpg' % rid, img)
+            meta['start_photo'] = '%s_start.jpg' % rid
+        os.makedirs(os.path.join(OUT_DIR, 'approach'), exist_ok=True)
+        mp = os.path.join(OUT_DIR, 'approach', '%s.json' % rid)
+        with open(mp, 'w') as f:
+            json.dump(meta, f, ensure_ascii=False, indent=1)
+        self.last_approach = dict(meta, path=mp)
+        self.emit(rid, 'at_start', traj=tr['id'], hold_s=hold_s)
+        return {'ok': True, 'at_start': True, 'start_q': sq, 'traj': tr['id'], 'hold_s': hold_s, 'meta_path': mp, 'meta': meta,
+                'warnings': warnings, 'note': 'hold_s 안에 넘겨받지 않으면 데몬이 스스로 접음'}
+
+    def grip_check(self, req):
+        """그리퍼 점검 (11/21 정후: 오른쪽이 덜걱거림). 팔은 접은 자세 그대로, 그리퍼만 열기·닫기 cycles(3) 번.
+        {"cmd": "grip_check", "cycles": 3, "wiggle_s": 5, "open_g": 0.60, "close_g": -0.14}
+        기록: 단계마다 끝 위치·명령과의 차이·멈춰 있을 때 흔들림, 전류 (드라이버가 Present Current 를 낼 때만), 흔들기 창의 위치 변화 (유격).
+        흔들기 창(wiggle) 동안 사람이 오른쪽 손가락을 살짝 흔든다. 결과는 OUT_DIR/grip_check/<id>.json, 표본은 .csv."""
+        import visual_req as vr
+        from sensor_msgs.msg import JointState
+        rid = req.get('id') or 'gchk'
+        st = self.arm or {}
+        if st.get('busy') or st.get('locked'):
+            return {'ok': False, 'why': '팔이 바쁨/잠김'}
+        if (st.get('alarm') or {}).get('state') == 'alarm':
+            return {'ok': False, 'why': '팔 경보: %s' % ' / '.join(st['alarm'].get('reasons') or [])}
+        fq = vr._cfg()[1]
+        if not st.get('q') or max(abs(a - b) for a, b in zip(st['q'], fq)) > 0.15:
+            return {'ok': False, 'why': '팔이 접은 자세가 아님 → 먼저 접기 (그리퍼만 움직이는 점검이라 접은 자세에서만)'}
+        g_now = st.get('g')
+        if g_now is not None and 0.2 < float(g_now) < 0.55:
+            return {'ok': False, 'why': '그리퍼 %.2f: 무언가 쥐고 있음 → 먼저 빼기' % float(g_now)}
+        open_g, close_g = float(req.get('open_g', 0.60)), float(req.get('close_g', -0.14))
+        samples, js_lock = [], threading.Lock()
+
+        def cur():
+            o = ((self.arm or {}).get('alarm') or {}).get('other') or {}
+            for k in ('dxl16', 'gripper_joint_1'):
+                if k in o and 'Present Current' in o[k]:
+                    return o[k]['Present Current']
+            return None
+
+        def on_js(m):
+            if 'gripper_joint_1' in m.name:
+                with js_lock:
+                    samples.append((time.time(), float(m.position[m.name.index('gripper_joint_1')]), cur(), 'js'))
+        sub = self.create_subscription(JointState, '/joint_states', on_js, 50)
+        tr = vr.grip_check('%s_g' % rid, int(req.get('cycles', 3)), open_g, close_g, float(req.get('still_s', 1.5)), float(req.get('wiggle_s', 5.0)))
+        self.traj_pub.publish(String(data=json.dumps(tr)))
+        t0 = time.time()
+        try:
+            while time.time() - t0 < float(tr['timeout_s']):
+                if tr['id'] in self.results and not (self.arm or {}).get('busy'):
+                    break
+                with js_lock:
+                    if not samples or samples[-1][3] != 'js' or time.time() - samples[-1][0] > 0.3:   # /joint_states 가 안 오면 status (5 Hz) 로
+                        g = (self.arm or {}).get('g')
+                        if g is not None:
+                            samples.append((time.time(), float(g), cur(), 'status'))
+                time.sleep(0.2)
+        finally:
+            self.destroy_subscription(sub)
+        res = self.results.get(tr['id']) or {}
+        ev = [e for e in self.arm_events.get(tr['id'], []) if e.get('phase') == 'step_start']
+        # 데몬 tag 는 '웨이포인트 3 (close0)' 꼴 → 괄호 안 이름만
+        edges = [(e['t'], (e.get('tag') or '').rsplit('(', 1)[-1].rstrip(')')) for e in ev] + [(time.time(), 'end')]
+        phases = {}
+        for (ta, tag), (tb, _) in zip(edges, edges[1:]):
+            xs = [s for s in samples if ta <= s[0] < tb]
+            if not xs:
+                continue
+            ps = [s[1] for s in xs]; cs = [s[2] for s in xs if s[2] is not None]
+            tail = [s[1] for s in xs if s[0] >= tb - 0.5] or ps[-1:]
+            phases[tag] = {'n': len(xs), 'end_pos': round(sum(tail) / len(tail), 4), 'range': round(max(ps) - min(ps), 4),
+                           'cur_mean': round(sum(cs) / len(cs), 1) if cs else None, 'cur_max': max(cs, key=abs) if cs else None}
+        n = int(req.get('cycles', 3))
+
+        def col(pre, key):
+            return [phases[pre + str(k)][key] for k in range(n) if pre + str(k) in phases]
+        opens, closes = col('open_still', 'end_pos'), col('close_still', 'end_pos')
+        summ = {'open_end': opens, 'close_end': closes,
+                'open_err': [round(v - open_g, 4) for v in opens], 'close_err': [round(v - close_g, 4) for v in closes],
+                'open_spread': round(max(opens) - min(opens), 4) if opens else None,
+                'close_spread': round(max(closes) - min(closes), 4) if closes else None,
+                'still_jitter_max': max(col('open_still', 'range') + col('close_still', 'range') or [None]),
+                'wiggle_range': col('wiggle', 'range'), 'close_cur_mean': col('close_still', 'cur_mean'),
+                'current_known': any(s[2] is not None for s in samples), 'src': sorted({s[3] for s in samples})}
+        summ['read'] = ('흔들기 창 위치 변화 %s rad: 0.02 넘게 변하면 모터·기어 쪽 유격, 손가락이 눈에 띄게 흔들렸는데 거의 안 변하면 링크·나사 쪽 유격 (나사 조이기)'
+                        % summ['wiggle_range'])
+        os.makedirs(os.path.join(OUT_DIR, 'grip_check'), exist_ok=True)
+        base = os.path.join(OUT_DIR, 'grip_check', '%s_%s' % (rid, time.strftime('%m%d_%H%M%S')))
+        with open(base + '.csv', 'w') as f:
+            f.write('t,g,current,src\n')
+            for s in samples:
+                f.write('%.3f,%.4f,%s,%s\n' % (s[0], s[1], '' if s[2] is None else s[2], s[3]))
+        out = {'ok': bool(res.get('ok')), 'summary': summ, 'phases': phases, 'traj_result': {k: res.get(k) for k in ('ok', 'code', 'why', 'fail')},
+               'files': [base + '.json', base + '.csv']}
+        with open(base + '.json', 'w') as f:
+            json.dump(out, f, ensure_ascii=False, indent=1)
+        return out
+
     def run(self, req, t0):
         cmd, obj, src = req.get('cmd', 'look'), req.get('object', 'plate'), req.get('src', 'yolo')
         if req.get('object_id') and getattr(self, 'markers', None) is not None:
@@ -1575,6 +1804,10 @@ class Vision(Node):
             return {'ok': False, 'why': '모르는 물체 %r (%s)' % (obj, ', '.join(MODELS))}
         if cmd == 'get':
             return self.get(req)
+        if cmd == 'approach':
+            return self.approach(req)
+        if cmd == 'grip_check':
+            return self.grip_check(req)
         if cmd == 'pick':
             return self.pick(req, t0)
         if cmd == 'place':
