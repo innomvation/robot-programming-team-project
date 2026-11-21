@@ -4866,7 +4866,7 @@ class Runner:
                 start, x_near, x0 = self.side_start(name)
                 sp = self.station_pose(name)
                 e0 = compose(inv(start), self.pose())
-                if abs(e0[1]) > float(SF.get('redrive_side_m', 0.05)) or abs(e0[0]) > float(SF.get('redrive_fwd_m', 0.15)):
+                if abs(e0[1]) > float(SF.get('redrive_side_m', 0.08)) or abs(e0[0]) > float(SF.get('redrive_fwd_m', 0.15)):
                     self.log('  고친 자세로 출발점과 앞뒤 %+.1f cm, 옆 %+.1f cm -> 출발점으로 다시' % (100 * e0[0], 100 * e0[1]))
                     self.geo_drive(start, near_to=sp)
                 self._guarded(self.rotate_to, sp[2], sp)
