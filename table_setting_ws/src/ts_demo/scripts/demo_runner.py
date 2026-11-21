@@ -666,7 +666,7 @@ def seat_sides(t, holder_c):
             a = t['yaw'] + (math.pi / 2 if long_i == 0 else 0.0) + (0 if sg > 0 else math.pi)
             n_out = np.array([math.cos(a), math.sin(a)])
             sides.append((c + n_out * dims[1 - long_i] / 2, n_out, dims[long_i]))
-        i1 = min(range(2), key=lambda i: float(np.linalg.norm(sides[i][0] - holder_c)))
+        i1 = seat1_index(t, sides, holder_c)
         return {1: sides[i1], 2: sides[1 - i1]}
     for k in range(4):
         a = t['yaw'] + k * math.pi / 2
@@ -674,8 +674,18 @@ def seat_sides(t, holder_c):
         depth = dims[0] / 2 if k % 2 == 0 else dims[1] / 2
         length = dims[1] if k % 2 == 0 else dims[0]
         sides.append((c + n_out * depth, n_out, length))
-    i1 = min(range(4), key=lambda i: float(np.linalg.norm(sides[i][0] - holder_c)))
+    i1 = seat1_index(t, sides, holder_c)
     return {1: sides[i1], 2: sides[(i1 + 2) % 4]}
+
+
+def seat1_index(t, sides, holder_c):
+    """자리 1 변: 처음 그 식탁에 주차한 뒤에는 그때 변 (바깥 방향 seat1_n 에 가장 가까운 변, lock_seats) 그대로, 그 전에는 식기함에 가장 가까운 변.
+    고정하지 않으면 식기함 등록이 '옮겨짐' 으로 30 cm 쯤 바뀌는 순간 가장 가까운 변이 옆 변으로 넘어가 다음 물건을 다른 변에 놓았다
+    (가짜 세상 11/22 밤 고정 배치: 젓가락을 90° 옆 변에 놓고도 성공으로 셈, 식탁이 65x61 로 거의 정사각형이고 식기함이 비스듬히 앞)."""
+    lock = t.get('seat1_n')
+    if lock is not None:
+        return min(range(len(sides)), key=lambda i: abs(la.wrap(math.atan2(sides[i][1][1], sides[i][1][0]) - float(lock))))
+    return min(range(len(sides)), key=lambda i: float(np.linalg.norm(sides[i][0] - holder_c)))
 
 
 def lane_free(sp, look_m, others, extra=None, target=None):
@@ -3289,6 +3299,16 @@ class Runner:
         self.learn_geom()
         return seen
 
+    def lock_seats(self, key):
+        """그 식탁에 처음 주차했을 때의 자리 1 변 (바깥 방향, 세상 각) 을 등록에 적어 고정 (seat1_index). 다시 등록하면 (옮겨진 식탁) 새로 정함."""
+        t = self.reg.get(key)
+        h = self.reg.get('holder')
+        if not t or t.get('seat1_n') is not None or not h:
+            return
+        n1 = seat_sides(t, np.asarray(h['center'], float))[1][1]
+        t['seat1_n'] = round(float(math.atan2(n1[1], n1[0])), 5)
+        self.log('  %s 자리 1 변 고정 (바깥 방향 %+.0f°)' % (self.label(key), math.degrees(t['seat1_n'])))
+
     def unc_explains(self, kind, key, c, yo, hows):
         """등록 key 를 c, yo 에서 본 것이 LIMO 자세 불확실성으로 설명되나 (3 시그마) + 같은 종류 다른 등록이 헷갈릴 만큼 가깝지 않나.
         한 끝 후보만이면 안 씀 (길이 방향 위치가 불확실)."""
@@ -4762,6 +4782,7 @@ class Runner:
         self.unc_set(0.02, 0.5)                     # 판 옆면으로 좌우·방향 확인 (앞뒤는 odom 이지만 짧음)
         if kind == 'table' and self.reg.get(self.reg_key_of(name)):
             self.reg[self.reg_key_of(name)]['used'] = True       # 이 식탁 번호는 이제 안 바꿈
+            self.lock_seats(self.reg_key_of(name))
         getattr(self.io, 'parked', lambda n: None)(name)
         res = {'stage': 'park_' + name, 'ok': True, 's': round(time.time() - t, 1), 'err': err, 'gap_cm': round(100 * gap, 1),
                'move_s': round(getattr(self, 'tm_move', 0.0), 1), 'park_s': round(time.time() - t - getattr(self, 'tm_move', 0.0), 1)}
@@ -5233,6 +5254,7 @@ class Runner:
         self.unc_set(0.02, 0.5)
         if kind == 'table' and self.reg.get(self.reg_key_of(name)):
             self.reg[self.reg_key_of(name)]['used'] = True
+            self.lock_seats(self.reg_key_of(name))
         getattr(self.io, 'parked', lambda n: None)(name)
         res = {'stage': 'park_' + name, 'ok': True, 's': round(time.time() - t, 1), 'gap_cm': round(100 * gap_f, 1),
                'yaw_deg': round(math.degrees(phi_f), 1), 'stop': stop_how, 'move_s': round(self.tm_move, 1),
