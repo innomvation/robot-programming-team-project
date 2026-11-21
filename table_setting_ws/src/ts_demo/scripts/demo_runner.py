@@ -4846,12 +4846,20 @@ class Runner:
         self.pub_scene()
         if not self.side_relocal(name, '출발 전'):
             self.side_look(name)
-        start, x_near, x0 = self.side_start(name)
         sp = self.station_pose(name)
-        try:
-            self.geo_drive(start, near_to=sp)
-        except NoPath as e:
-            return self._fail_park(name, str(e), t)
+        backs = [float(SF.get('start_back_m', 0.25))] + [float(x) for x in (SF.get('start_back_min') or [0.25, 0.15]) if float(x) < float(SF.get('start_back_m', 0.25))]
+        self.side_back = None
+        for k_b, bk in enumerate(backs):
+            start, x_near, x0 = self.side_start(name, bk)
+            try:
+                self.geo_drive(start, near_to=sp)
+                self.side_back = bk
+                break
+            except NoPath as e:
+                if k_b + 1 >= len(backs):
+                    return self._fail_park(name, str(e), t)
+                # 판 뒤가 좁은 배치 (무작위 배치에서 다른 가구가 판 뒤 끝 0.5 m 안): 출발점을 판 쪽으로 당겨 다시 (따라갈 길이는 줄어듦)
+                self.log('  출발점 (판 뒤 끝보다 %.0f cm 뒤) 으로 길이 없음 -> %.0f cm 뒤로 당겨 다시' % (100 * bk, 100 * backs[k_b + 1]))
         self.tm_move = time.time() - t
         old = self.c['yaw_tol_deg']
         self.c['yaw_tol_deg'] = 1.0
@@ -4863,7 +4871,7 @@ class Runner:
                 # 어느 쪽이든 고친 값으로 출발점을 다시 계산해 옆 redrive_side_m·앞뒤 redrive_fwd_m 넘게 틀리면 다시 가서 돎 (판 뒤라 회전 가능).
                 # 예전: 등록을 고친 경우에는 자세가 그대로라 다시 안 가서 판에서 35 cm 떨어져 출발 -> 실패. 그보다 작은 옆 오차는 따라가기가 줄인다
                 # (몇 cm 옮기려고 돌고-가고-돌면 큰 회전 두 번의 odom 오차가 오히려 커짐: 가짜 세상 0.09 m 다시 가기 뒤 6° 틀어짐)
-                start, x_near, x0 = self.side_start(name)
+                start, x_near, x0 = self.side_start(name, self.side_back)
                 sp = self.station_pose(name)
                 e0 = compose(inv(start), self.pose())
                 if abs(e0[1]) > float(SF.get('redrive_side_m', 0.08)) or abs(e0[0]) > float(SF.get('redrive_fwd_m', 0.15)):
@@ -4967,8 +4975,8 @@ class Runner:
         self.unc_set(0.03, 2.0)
         return True
 
-    def side_start(self, name):
-        """park_side 출발점: 판 긴 옆면과 나란히, 옆면에서 start_gap_m, 판 뒤 끝보다 start_back_m 뒤 (몸 앞 끝 기준). -> (자세, 판 뒤 끝 x, 출발 x)."""
+    def side_start(self, name, back=None):
+        """park_side 출발점: 판 긴 옆면과 나란히, 옆면에서 start_gap_m, 판 뒤 끝보다 start_back_m (또는 back) 뒤 (몸 앞 끝 기준). -> (자세, 판 뒤 끝 x, 출발 x)."""
         b = base_name(name)
         g = self.eg(b) or {}
         r = self.reg.get(self.reg_key_of(name))
@@ -4977,7 +4985,7 @@ class Runner:
         sp = self.station_pose(name)
         loc = [compose(inv(sp), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
         x_near = min(q[0] for q in sorted(loc, key=lambda q: abs(q[1]))[:2])
-        x0 = x_near - float(self.c['body_front_m']) - float(SF.get('start_back_m', 0.08))
+        x0 = x_near - float(self.c['body_front_m']) - float(SF.get('start_back_m', 0.08) if back is None else back)
         start = compose(sp, (x0, -sw * (float(SF.get('start_gap_m', 0.13)) - self.side_gap(b)), 0.0))   # 자리 줄에서 판 반대쪽으로
         return start, x_near, x0
 
