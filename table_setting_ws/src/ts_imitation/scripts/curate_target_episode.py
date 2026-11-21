@@ -10,71 +10,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
-from dataclasses import dataclass
 from pathlib import Path
 
-
-@dataclass(frozen=True)
-class Detection:
-    box: tuple[int, int, int, int]
-    confidence: float
-
-
-def intersection_over_union(a: tuple[int, ...], b: tuple[int, ...]) -> float:
-    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
-    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
-    overlap = max(0, x2 - x1) * max(0, y2 - y1)
-    area_a = max(0, a[2] - a[0]) * max(0, a[3] - a[1])
-    area_b = max(0, b[2] - b[0]) * max(0, b[3] - b[1])
-    return overlap / max(1, area_a + area_b - overlap)
-
-
-def containing_detection(detections: list[Detection], x: int, y: int) -> Detection | None:
-    inside = [d for d in detections if d.box[0] <= x <= d.box[2] and d.box[1] <= y <= d.box[3]]
-    # Smallest box is most specific when overlapping proposals both contain the click.
-    return min(inside, key=lambda d: (d.box[2] - d.box[0]) * (d.box[3] - d.box[1]), default=None)
-
-
-def associate(previous: Detection, candidates: list[Detection]) -> tuple[Detection | None, str]:
-    """Match a previously selected box conservatively; never silently switch identity."""
-    px = (previous.box[0] + previous.box[2]) / 2
-    py = (previous.box[1] + previous.box[3]) / 2
-    pw = max(1, previous.box[2] - previous.box[0])
-    ph = max(1, previous.box[3] - previous.box[1])
-    ranked: list[tuple[float, Detection]] = []
-    for candidate in candidates:
-        box = candidate.box
-        cw, ch = max(1, box[2] - box[0]), max(1, box[3] - box[1])
-        size_ratio = (cw * ch) / (pw * ph)
-        if not 0.35 <= size_ratio <= 2.8:
-            continue
-        overlap = intersection_over_union(previous.box, box)
-        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        distance = math.hypot((cx - px) / pw, (cy - py) / ph)
-        if overlap < 0.12 or distance > 0.8:
-            continue
-        ranked.append((overlap - 0.15 * distance, candidate))
-    if not ranked:
-        return None, "lost"
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < 0.12:
-        return None, "ambiguous"
-    return ranked[0][1], "tracked"
-
-
-def draw_target(image, detection: Detection | None):
-    """Shared rendering contract for offline conversion and future live ACT input."""
-    import cv2
-
-    marked = image.copy()
-    if detection is None:
-        return marked
-    x1, y1, x2, y2 = detection.box
-    cv2.rectangle(marked, (x1, y1), (x2, y2), (0, 255, 0), 2)
-    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-    cv2.drawMarker(marked, (cx, cy), (0, 255, 0), cv2.MARKER_CROSS, 12, 2)
-    return marked
+from target_marking import (  # 표시·추적 규칙은 실시간 실행(act_target_server.py)과 같은 파일을 쓴다
+    Detection,
+    associate,
+    containing_detection,
+    draw_target,
+    model_detections,
+)
 
 
 def dataset_paths(dataset: Path, episode: int) -> tuple[dict, Path, Path, int]:
@@ -90,19 +34,6 @@ def dataset_paths(dataset: Path, episode: int) -> tuple[dict, Path, Path, int]:
     if not video.is_file() or not parquet.is_file():
         raise FileNotFoundError(f"Missing episode {episode}: {video} or {parquet}")
     return info, video, parquet, chunk
-
-
-def model_detections(model, frame, confidence: float, image_size: int, device: str | None) -> list[Detection]:
-    kwargs = dict(conf=confidence, imgsz=image_size, verbose=False)
-    if device:
-        kwargs["device"] = device
-    result = model.predict(frame, **kwargs)[0]
-    if result.boxes is None:
-        return []
-    return [
-        Detection(tuple(round(v) for v in box.xyxy[0].tolist()), float(box.conf[0]))
-        for box in result.boxes
-    ]
 
 
 def choose_interactively(frame, candidates: list[Detection], frame_index: int) -> tuple[int, int]:
