@@ -403,6 +403,18 @@ def _corner_has_known_side(f, kinds):
     return False
 
 
+def resolvable(f, spec=None):
+    """애매 특징을 구역(고정 배치)·깊이로 가를 수 있나 (리드 11/22): 두 끝이 진짜 끝인 한 변('side'), 또는 진짜 길이 변이 기대 길이와
+    맞는 모서리만. 한 끝 후보('end')·잘린 변('partial')·두 변이 다 잘린 모서리는 안 됨 (11/19 20:04: 그런 것으로는 새로 등록하지 않음)."""
+    if f.get('how') == 'side':
+        return True
+    if f.get('how') != 'corner':
+        return False
+    spec = spec or DEFAULT_SPEC
+    kinds = {k: ([float(v) for v in spec[k]['size']], float(spec[k].get('tol_m', 0.03))) for k in ('holder', 'table') if spec.get(k, {}).get('size')}
+    return _corner_has_known_side(f, kinds)
+
+
 def find_rects(F, spec=None):
     """곧은 옆면(스커트) 직사각형 윤곽으로 식기함·식탁을 판별한다.
     직선 조각 -> 직각으로 만나는 두 조각(모서리) 또는 두 끝이 진짜 끝인 한 조각 -> 변 길이를 등록 치수(± tol)와 맞춘다.

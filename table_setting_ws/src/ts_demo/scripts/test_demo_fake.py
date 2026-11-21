@@ -226,6 +226,26 @@ def live1119_world():
     return W
 
 
+def layout_world(rng):
+    """고정 배치 (리드 11/22, 실행기 prior 설정과 같은 틀, 출발 자리 home = 원점 +x 앞): 식기함 = 앞 왼쪽 (1.05, 0.75) 긴 변 90°
+    (긴 변 60 이 LIMO 를 봄), 식탁 = 앞 오른쪽 더 멀리 (2.3, -1.05). 손으로 놓은 것처럼 둘 다 ±0.3 m, ±20° 무작위 (식탁 방향은 0° ±20°).
+    LIMO 도 손으로 놓아 참 출발이 home 에서 ±5 cm, ±8° 틀림 (실행기는 home 이라고 믿음). 2번 식탁은 라이다 밖 (자리 1 개 시연).
+    의자 1 개는 구역 밖 왼쪽 뒤, 사람 1 명이 구역 밖 뒤쪽을 지나감. FAKE_LAYOUT_JIT=0.3,20 으로 흔들림 크기를 바꿈."""
+    jm, jd = [float(v) for v in os.environ.get('FAKE_LAYOUT_JIT', '0.3,20').split(',')]
+    W = {'holder': (np.array([1.05, 0.75]) + rng.uniform(-jm, jm, 2), math.radians(90.0 + rng.uniform(-jd, jd))),
+         'table': (np.array([2.3, -1.05]) + rng.uniform(-jm, jm, 2), math.radians(rng.uniform(-jd, jd))),
+         'table2': (np.array([30.0, 30.0]), 0.0)}
+    W.update(ok=True, why='', start=(0.0, 0.0, 0.0), desks=[])
+    W['true_start'] = (float(rng.uniform(-0.05, 0.05)), float(rng.uniform(-0.05, 0.05)), math.radians(float(rng.uniform(-8, 8))))
+    cc = np.array([-0.6, 1.4]) + rng.uniform(-0.2, 0.2, 2)
+    W['legs'] = [(q, CHAIR_R) for q in dr.rect_corners(cc, rng.uniform(0, math.pi), (CHAIR_S - 0.04, CHAIR_S - 0.04))]
+    W['people'] = [(np.array([-1.2, -1.5]), np.array([-1.2, 2.0]), 0.4, float(rng.uniform(0, 100)))]
+    if os.environ.get('FAKE_FURN', 'box') != 'skirt':
+        set_noskirt(W, ('holder', 'table'))
+    W['type'] = 'layout'
+    return W
+
+
 def make_world(rng, mode=None):
     """무작위 배치 하나 (벽 없음, 4 x 5 m 바닥). 식기함·식탁 2개 아무 위치·방향 (0~360°), 출발도 무작위.
     mode 'ok' = 리드 최소 조건을 맞춘 배치만, 'bad' = 못 맞춘 배치만 (불가능 배치 시험), 'scenario' = 예전 시뮬 배치 ±0.3 m.
@@ -233,6 +253,8 @@ def make_world(rng, mode=None):
     mode = mode or os.environ.get('FAKE_LAYOUT', 'ok')
     if os.environ.get('FAKE_SCENE') == 'live1119':
         return live1119_world()
+    if os.environ.get('FAKE_SCENE') == 'layout':
+        return layout_world(rng)
     for _ in range(20000):
         W = {}
         if mode == 'scenario':
@@ -557,7 +579,7 @@ def furn_boxes(W):
             continue
         c, y = W[key]
         lo = 0.09 if key in (W.get('noskirt') or ()) else 0.0      # 상자 상판 아래 끝 = 종이컵 다리 높이 (설정 board_z)
-        out.append((np.asarray(c, float), float(y), dims, lo, TOP_H, True))
+        out.append((np.asarray(c, float), float(y), dims, lo, (W.get('top_h') or {}).get(key, TOP_H), key not in (W.get('white_top') or ())))
     return out
 
 
@@ -605,7 +627,9 @@ def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG, want_gray=Fals
         isfloor &= ~closer
     cyl = [(L, r, 0.45, 90.0) for L, r in W.get('legs', [])] + [(L, r, 0.9, 90.0) for L, r in people_legs(W, t, pose)]
     cyl += [(L, r, 0.09, 230.0) for L, r in W.get('cups', [])]      # 스커트 없는 가구의 흰 종이컵 다리 (깊이 잘 나옴)
-    for L, rad, hgt, gv in cyl:
+    cyl = [(L, r, h, g, 0.0) for L, r, h, g in cyl]
+    cyl += [(L, r, b + h, 230.0, b) for L, r, b, h in W.get('top_items', [])]   # 상판 위 식기 (밑 높이 b, 높이 h) - 깊이 단서 시험
+    for L, rad, hgt, gv, base in cyl:
         oc = np.array([o[0] - L[0], o[1] - L[1]])
         a2 = dx * dx + dy * dy
         b = dx * oc[0] + dy * oc[1]
@@ -614,7 +638,7 @@ def render_depth(W, pose, t=0.0, floor='normal', step=2, rng=RNG, want_gray=Fals
         with np.errstate(invalid='ignore'):
             tc = (-b - np.sqrt(np.where(disc > 0, disc, 0))) / a2
         hc = CAM_H + up * tc
-        hit = np.where((disc > 0) & (tc > 0) & (hc >= 0) & (hc <= hgt), tc, np.inf)
+        hit = np.where((disc > 0) & (tc > 0) & (hc >= base) & (hc <= hgt), tc, np.inf)
         closer = hit < Z
         Z = np.where(closer, hit, Z)
         black &= ~closer
@@ -788,8 +812,12 @@ class FakeIO:
             self.W = make_world(RNG)
         dr.save_yaml(cfg['poses_path'], {'poses': {'home': [round(float(x), 4) for x in self.W['start']]}})   # 출발 자리만 기록
         dr.save_yaml(lcfg['stations_path'], {'stations': {}})                                               # 가르친 자리 없음
-        self.true = self.W['start']
+        self.true = self.W.get('true_start') or self.W['start']
         self.odom = dr.compose(self.W['start'], (0.05, -0.03, math.radians(3.0)))   # 출발 때 이미 틀린 odom
+        # 고정 배치 (prior): 실행기 설정의 틀을 따르는 장면 (layout, live1119 식기함) 에서만 켬. 무작위 배치는 그 틀이 아님. FAKE_PRIOR=0/1 로 바꿈
+        fp = os.environ.get('FAKE_PRIOR', '')
+        on = (fp == '1') if fp else os.environ.get('FAKE_SCENE') in ('layout', 'live1119')
+        cfg.setdefault('prior', {})['enabled'] = bool(on and cfg.get('prior', {}).get('enabled', True))
         kd = os.environ.get('FAKE_KIDNAP', '')
         if kd:                                    # 손으로 옮긴 출발: 실행기는 home 이라고 믿음 (자리 기록은 그대로)
             self.true = kidnap_pose(self.W, kd, RNG)
@@ -1642,3 +1670,86 @@ if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'holder4':
     print('통과 %d / %d (옆면 고르기 맞음 %d, 미확인 %d, 틀림 %d)' % (sum(x['pass'] for x in R), len(R),
           *[sum(x['decision'] == k for x in R) for k in ('맞음', '미확인', '틀림')]))
     sys.exit(0 if all(x['pass'] for x in R) else 1)
+
+
+# ---- 깊이 둘째 단서 (리드 11/22) 시험: 애매한 후보 직사각형 안 깊이 점으로 식기함/식탁을 가르나 (주행 없음)
+def depthcue_scenes(verbose=True):
+    cfg = dr.load_yaml(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'demo_runner.yaml'))
+    D = cfg['prior']['depth_cue']
+
+    class Stub:
+        pass
+
+    def vote(W, pose, kind_rect, floor='normal', cue=None):
+        st = Stub()
+        st.c = dict(cfg)
+        if cue:
+            st.c = dict(cfg, prior=dict(cfg['prior'], depth_cue=dict(D, **cue)))
+        z = render_depth(W, pose, 0.0, floor=floor, rng=np.random.default_rng(0))
+        st.io = type('IO', (), {'depth_frame': lambda self_: (z, list(FAKE_K))})()
+        st.pose = lambda: pose
+        c, y, dims = kind_rect
+        return dr.Runner.depth_vote(st, {'center': np.asarray(c, float), 'yaw': y, 'dims': dims})
+    hc, tc = np.array([1.0, 0.0]), np.array([1.1, 0.0])
+    cups = [(hc + np.array([dx, dy]), 0.035, TOP_H, 0.10) for dx in (-0.1, 0.1) for dy in (-0.15, 0.0, 0.15)]
+    res = []
+
+    def chk(name, got, want):
+        res.append((name, got == want))
+        if verbose:
+            print('%-58s %s  기대 %s, 결과 %s' % (name, '통과' if got == want else '실패', want, got))
+    Wh = {'holder': (hc, math.pi / 2), 'legs': [], 'people': [], 'top_items': cups}
+    chk('식기함 위 식기 (종이컵 6 개) 1 m 앞 -> 식기함', vote(Wh, (0.0, 0.0, 0.0), (hc, math.pi / 2, [0.6, 0.4])), 'holder')
+    Wt = {'table': (tc, 0.0), 'legs': [], 'people': []}
+    chk('빈 식탁, 윗면 높이 같음 (16.2 vs 16.7) -> 못 가름', vote(Wt, (0.0, 0.0, 0.0), (tc, 0.0, [0.65, 0.61])), None)
+    Wt2 = dict(Wt, top_h={'table': 0.25}, white_top={'table'})
+    chk('빈 식탁 윗면 25 cm (밝은 판, 설정 table_top_z 0.25) -> 식탁', vote(Wt2, (-0.4, 0.0, 0.0), (tc, 0.0, [0.65, 0.61]), cue={'table_top_z': 0.25}), 'table')
+    Wh2 = dict(Wh, top_items=[], top_h={'holder': 0.167}, white_top={'holder'})
+    chk('빈 식기함 윗면 16.7 (밝은 판, 식탁 25 로 설정) -> 식기함', vote(Wh2, (-0.4, 0.0, 0.0), (hc, math.pi / 2, [0.6, 0.4]), cue={'table_top_z': 0.25}), 'holder')
+    W0 = {'legs': [], 'people': []}
+    chk('밝은 바닥 (깊이 0 많음), 가구 없음 -> 못 가름 (11/19 오인 방지)', vote(W0, (0.0, 0.0, 0.0), (hc, math.pi / 2, [0.6, 0.4]), floor='bright'), None)
+    chk('바닥만 (보통), 가구 없음 -> 못 가름', vote(W0, (0.0, 0.0, 0.0), (hc, math.pi / 2, [0.6, 0.4])), None)
+    return res
+
+
+def zone_unit(verbose=True):
+    """고정 배치 구역 가르기 계산 시험 (주행 없음): 출발 자세 틀 구역, 방향, 한 끝 후보, 구역 밖 무시."""
+    cfg = dr.load_yaml(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'demo_runner.yaml'))
+    st = type('St', (), {})()
+    st.c, st.prior_T, st.pose_known, st.prior_relax = cfg, (0.0, 0.0, 0.0), True, set()
+    st.spec = dr.geo_spec(cfg)
+    R = dr.Runner
+    for m in ('prior_kind', 'in_zone', 'prior_yaw_ok', 'outside_ok', 'zone_pick', 'prior_center'):
+        setattr(st, m, getattr(R, m).__get__(st))
+    res = []
+
+    def chk(name, got, want):
+        res.append((name, got == want))
+        if verbose:
+            print('%-58s %s  기대 %s, 결과 %s' % (name, '통과' if got == want else '실패', want, got))
+    side = {'how': 'side', 'sides': {'a': (0.60, True)}}
+    end = {'how': 'end', 'sides': {'a': (0.53, False)}}
+    short_end = {'how': 'end', 'sides': {'a': (0.38, False)}}
+    W = lambda k, x, y, yaw, strict=True: {'kind': k, 'center': np.array([x, y]), 'yaw': math.radians(yaw), 'strict': strict}   # noqa: E731
+    hz = [W('holder', 1.0, 0.8, 92), W('table', 1.1, 0.8, 0)]
+    chk('60 cm 변, 식기함 후보만 식기함 구역 -> 식기함', [w['kind'] for w in st.zone_pick(hz, side) or []], ['holder'])
+    tz = [W('holder', 2.2, -1.0, 0), W('table', 2.3, -1.1, 0)]
+    chk('60 cm 변, 식탁 구역 -> 식탁 (식기함 후보도 구역 밖)', [w['kind'] for w in st.zone_pick([tz[1], W('holder', 2.2, -0.2 + 0.4, 0)], side) or []], ['table'])
+    chk('식기함 후보 방향이 대략 방향과 80° 다름 -> 못 가름', st.zone_pick([W('holder', 1.0, 0.8, 10)], side), None)
+    chk('한 끝 후보 53 cm (긴 변) -> 식기함', [w['kind'] for w in st.zone_pick([W('holder', 1.0, 0.8, 95)], end) or []], ['holder'])
+    chk('한 끝 후보 38 cm (짧은 변일 수 있음) -> 못 가름', st.zone_pick([W('holder', 1.0, 0.8, 95)], short_end), None)
+    chk('두 구역 밖 -> 못 가름', st.zone_pick([W('holder', -1.0, 0.0, 90), W('table', -1.1, 0.0, 0)], side), None)
+    chk('구역 밖 식기함 같은 윤곽 무시', st.outside_ok('holder', (3.0, 2.0)), False)
+    chk('구역 밖 식탁은 받음 (outside low, 2번 식탁 등)', st.outside_ok('table', (3.0, 2.0)), True)
+    st.prior_T = (0.5, 0.2, math.radians(30))
+    c = st.prior_center('holder')
+    chk('출발 자세가 돌아도 구역이 따라감 (대략 자리 구역 안)', bool(st.in_zone('holder', c, 0.0)), True)
+    st.prior_relax.add('holder')
+    chk('마지막 수단 뒤에는 구역 밖도 받음', st.outside_ok('holder', (5.0, 5.0)), True)
+    return res
+
+
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] in ('depthcue', 'zone'):
+    R = depthcue_scenes() if sys.argv[1] == 'depthcue' else zone_unit()
+    print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
+    sys.exit(0 if all(x[1] for x in R) else 1)
