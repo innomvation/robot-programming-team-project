@@ -4779,11 +4779,17 @@ class Runner:
         sp = self.station_pose(name)
         loc = [compose(inv(sp), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
         x_far = max(q[0] for q in sorted(loc, key=lambda q: abs(q[1]))[:2])
-        k_y0, k_h = float(SF.get('k_y', 5.0)), float(SF.get('k_head', 2.0))
-        steer = math.radians(float(SF.get('max_steer_deg', 12.0)))
+        # 따라가기 제어는 '간 거리' 기준으로 설계 (속도와 상관없이 같은 길에서 수렴): 간격 오차 y (m, 멀면 +), 판 쪽으로 돈 각 a 이면
+        # 간 거리 s 에 대해 dy/ds = -a, 목표 각 a_ref = atan(k_s y), 굽음 da/ds = (a_ref - a) / L_h  (w = v x 굽음).
+        # 선형화하면 y'' + y'/L_h + k_s y / L_h = 0 -> L_h = D/2, k_s = 1/(2D) 이면 임계 감쇠 (넘침 없음), 오차가 D 갈 때마다 1/e.
+        # 예전 식 (시간 기준 k_head 2 /s, k_y 를 v 로 줄임, 앞 보기 0.2 m) 은 v 0.2 에서 1/e 거리가 약 0.7 m 라 판 길이 안에 다 못 줄였다
+        # (가짜 세상 11/22: 출발 13 cm -> 끝 4.5~7 cm, 식탁 놓기 '간격이 큼' 으로 거절).
+        D_ = float(SF.get('conv_m', 0.15))
+        L_h, k_s = D_ / 2.0, 1.0 / (2.0 * D_)
+        steer = math.radians(float(SF.get('max_steer_deg', 20.0)))
+        w_max = float(SF.get('max_w', 0.6))
         gmin = float((self.c.get('geom') or {}).get('side_min_gap_m', 0.012))
         v_cmd = float(SF.get('v', 0.06))
-        v_ref = float(SF.get('k_y_v_ref', 0.08))
         self.side_wall = (sw, want)
         self.at_board = True
         last_src, t_log = None, 0.0
@@ -4828,17 +4834,14 @@ class Runner:
                 if left <= 0.003:
                     self.send(0.0, 0.0)
                     break
-                # 면 틀: 방향 오차 th = -phi (LIMO 가 면보다 돈 각), 간격 오차 (판 쪽 +) 를 0.2 m 앞에서 없애는 쪽으로
-                # 앞 la_m 에서의 간격으로 (lookahead): 판 쪽으로 비스듬할수록 앞 간격이 작아져 미리 펴짐 -> 판에 다가가며 넘치지 않음
-                # (가짜 세상 첫 시험: 지금 간격만 보면 10° 로 다가가다 몸 앞 모서리가 판에 붙음)
+                # 면 틀: 방향 오차 th = -phi (LIMO 가 면보다 돈 각). 임계 감쇠라 판 쪽으로 넘치지 않는다 (예전 앞 보기 항 대신, 위 설명)
                 th = -m['phi']                                  # LIMO 가 면보다 돈 각 (왼쪽 +)
                 th_w = sw * th                                  # 판 쪽으로 돈 각 (+ = 판 쪽)
-                la_m = float(SF.get('lookahead_m', 0.25))
-                err = (gap_now - la_m * math.tan(th_w)) - gap
+                err = gap_now - gap
                 v = max(0.02, min(v_cmd, self.park_v(left)))       # 11/22: 0.2 로 들어가 남은 거리로 줄임 (마지막 0.12 m 0.1 아래)
-                k_y = k_y0 * min(1.0, v_ref / max(v, 1e-3))        # 빠를 때 감쇠비 유지 (follow_line 식)
-                th_ref = max(-steer, min(steer, math.atan(k_y * err)))   # 판 쪽 + (멀면 판 쪽으로)
-                w = max(-0.3, min(0.3, k_h * la.wrap(sw * th_ref - th)))
+                th_ref = max(-steer, min(steer, math.atan(k_s * err)))   # 판 쪽 + (멀면 판 쪽으로)
+                v_now = max(0.03, abs(getattr(self, '_v_out', (v, 0.0))[0]))   # 지금 실제로 보낸 속도 (가속 한계 뒤) 로 굽음 -> 각속도
+                w = max(-w_max, min(w_max, sw * v_now * la.wrap(th_ref - th_w) / L_h))
                 self.send(v, w)
                 self.motion_track()
                 if time.time() - t1 > float(self.c['step_time_s']):
