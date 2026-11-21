@@ -1686,7 +1686,8 @@ class Runner:
             if srect is not None:
                 pts = pts[~in_rect(pts, *srect, pad=0.02)]
         c = self.c
-        if v > float(c['depth_check_min_v']) or (v > 0 and self.lidar_mask):
+        if (v > float(c['depth_check_min_v']) and self.side_wall is None) or (v > 0 and self.lidar_mask):
+            # 판 옆을 나란히 갈 때 (주차 들어가기, 11/22 부터 0.2 m/s) 는 예전처럼 라이다만 (판 옆 3 cm 를 깊이 장애물로 볼 수 있음)
             f = self.io.depth_frame()
             if f is None:
                 return '깊이 카메라가 안 옴 (빠른 주행에는 라이다 + 깊이 둘 다 필요)'
@@ -1697,7 +1698,7 @@ class Runner:
         if abs(v) > 1e-4:
             if v > 0:
                 # 남은 직진 거리를 알면 그만큼 + 정지 여유만 본다 (11/19 재현 씨앗 88: 줄 맞추는 곳 3 cm 고치기가 0.24 m 앞 의자 다리에 막혀 중단)
-                reach = float(c['obstacle_m'])
+                reach = self.stop_reach(v)        # 속도에 맞춘 정지 거리 (0.25 m 아래로는 안 줄임)
                 if self._move_left is not None:
                     reach = min(reach, max(0.0, self._move_left) + float(c.get('stop_margin_m', 0.06)))
                 m = (pts[:, 0] > c['body_front_m'] - 0.02) & (pts[:, 0] < c['body_front_m'] + reach)
@@ -1981,10 +1982,22 @@ class Runner:
         self.unc = [max(0.02, 0.7 * self.unc[0]), max(math.radians(1.0), 0.7 * self.unc[1])]
 
     def send(self, v, w):
-        """모든 바퀴 명령은 여기로: 멈춤·시간·팔 busy·장애물 검사 뒤 보낸다. DRY 면 로그만."""
+        """모든 바퀴 명령은 여기로: 멈춤·시간·팔 busy·장애물 검사 뒤 보낸다. DRY 면 로그만.
+        속도 올리기는 speed.accel_mps2 (쥐었을 때 carry_accel_mps2) 한계 (리드 11/22: 빨라진 만큼 출발을 부드럽게). 줄이기·정지는 바로."""
+        now = time.time()
+        v_last, t_last = getattr(self, '_v_out', (0.0, now))
         if v == 0.0 and w == 0.0:
+            self._v_out = (0.0, now)
             self.io.send(0.0, 0.0)
             return
+        sp = self.c.get('speed') or {}
+        a = float(sp.get('carry_accel_mps2', 0.2) if self.carrying else sp.get('accel_mps2', 0.5))
+        if a > 0 and abs(v) > abs(v_last) + 1e-6:
+            base = v_last if v_last * v > 0 else 0.0
+            lim = abs(base) + a * max(0.0, min(0.25, now - t_last))
+            if abs(v) > lim:
+                v = math.copysign(max(lim, 0.02), v)
+        self._v_out = (v, now)
         try:
             self.check_stop()
         except Abort:
@@ -2011,6 +2024,7 @@ class Runner:
         self.io.send(v, w)
 
     def halt(self):
+        self._v_out = (0.0, time.time())
         for _ in range(10):
             self.io.send(0.0, 0.0)
             time.sleep(0.03)
@@ -2195,8 +2209,10 @@ class Runner:
         """속도 계획 (리드 11/19: 넓은 곳 빠르게, 가구 가까이 천천히): 목표 near_m 안 = near, 등록 가구 윤곽에서 speed.near_furniture_m 안
         또는 쥔 물체가 라이다를 가리면 = 보통 (max_linear), 그 밖 = 빠르게 (speed.fast_*). 장애물 정지 거리는 그대로라 빠를 때는 깊이 카메라도 본다."""
         p = self.pose()
+        self._lim_near = False
         if near_to is not None and math.hypot(p[0] - near_to[0], p[1] - near_to[1]) < self.c['near_m']:
-            return self.c['near_linear'], self.c['near_angular']
+            self._lim_near = True              # 주차 들어가기: 속도는 남은 거리로 (park_v)
+            return float((self.c.get('park_speed') or {}).get('entry_linear', self.c['near_linear'])), self.c['near_angular']
         sp = self.c.get('speed') or {}
         if sp.get('fast_linear') and self.geo_on() and not self.lidar_mask and self.side_wall is None and not self.at_board:
             near = float(sp.get('near_furniture_m', 1.0))
@@ -2204,6 +2220,24 @@ class Runner:
             if far:
                 return float(sp['fast_linear']), float(sp.get('fast_angular', self.c['max_angular']))
         return self.c['max_linear'], self.c['max_angular']
+
+    def park_v(self, left):
+        """주차 들어가기 속도 (리드 11/22): entry_linear (0.2) 로 들어가다 남은 거리로 줄여 마지막 final_m (0.12 m) 만 final_linear (0.1) 아래.
+        예전 '목표 0.5 m 안은 0.08 평평하게' 대신."""
+        P = self.c.get('park_speed') or {}
+        ve, vf = float(P.get('entry_linear', 0.2)), float(P.get('final_linear', 0.1))
+        fm, k = float(P.get('final_m', 0.12)), float(P.get('k', 1.0))
+        left = abs(float(left))
+        if left > fm:
+            return min(ve, vf + k * (left - fm))
+        return max(0.02, min(vf, 0.8 * left + 0.02))
+
+    def stop_reach(self, v):
+        """속도 v 의 장애물 정지 거리 (리드 11/22: 빠를수록 멀리 봄): max(obstacle_m, latency_s v + v^2 / 2a + stop_margin_m)."""
+        S = self.c.get('stop') or {}
+        v = abs(float(v))
+        return max(float(self.c['obstacle_m']), float(S.get('latency_s', 0.2)) * v + v * v / (2.0 * float(S.get('brake_mps2', 0.6)))
+                   + float(self.c.get('stop_margin_m', 0.06)))
 
     def rotate_to(self, yaw, near_to=None):
         try:
@@ -2260,6 +2294,10 @@ class Runner:
             else:
                 ok = 0
                 vmax, wmax = self._lims(near_to)
+                if getattr(self, '_lim_near', False):
+                    vmax = min(vmax, self.park_v(along))
+                if self.carrying:                 # 쥐었을 때: 남은 거리로 부드럽게 줄임 (최고 속도는 그대로)
+                    vmax = min(vmax, max(0.03, math.sqrt(2.0 * float((c.get('speed') or {}).get('carry_decel_mps2', 0.3)) * abs(along))))
                 if reverse:
                     vmax = min(vmax, c['near_linear'])
                 v = max(-vmax, min(vmax, c['k_lin'] * along))
@@ -4692,10 +4730,11 @@ class Runner:
         sp = self.station_pose(name)
         loc = [compose(inv(sp), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
         x_far = max(q[0] for q in sorted(loc, key=lambda q: abs(q[1]))[:2])
-        k_y, k_h = float(SF.get('k_y', 5.0)), float(SF.get('k_head', 2.0))
+        k_y0, k_h = float(SF.get('k_y', 5.0)), float(SF.get('k_head', 2.0))
         steer = math.radians(float(SF.get('max_steer_deg', 12.0)))
         gmin = float((self.c.get('geom') or {}).get('side_min_gap_m', 0.012))
         v_cmd = float(SF.get('v', 0.06))
+        v_ref = float(SF.get('k_y_v_ref', 0.08))
         self.side_wall = (sw, want)
         self.at_board = True
         last_src, t_log = None, 0.0
@@ -4747,9 +4786,10 @@ class Runner:
                 th_w = sw * th                                  # 판 쪽으로 돈 각 (+ = 판 쪽)
                 la_m = float(SF.get('lookahead_m', 0.25))
                 err = (gap_now - la_m * math.tan(th_w)) - gap
+                v = max(0.02, min(v_cmd, self.park_v(left)))       # 11/22: 0.2 로 들어가 남은 거리로 줄임 (마지막 0.12 m 0.1 아래)
+                k_y = k_y0 * min(1.0, v_ref / max(v, 1e-3))        # 빠를 때 감쇠비 유지 (follow_line 식)
                 th_ref = max(-steer, min(steer, math.atan(k_y * err)))   # 판 쪽 + (멀면 판 쪽으로)
                 w = max(-0.3, min(0.3, k_h * la.wrap(sw * th_ref - th)))
-                v = max(0.02, min(v_cmd, 0.8 * left + 0.02))
                 self.send(v, w)
                 self.motion_track()
                 if time.time() - t1 > float(self.c['step_time_s']):
@@ -4888,8 +4928,8 @@ class Runner:
                     time.sleep(0.05)
                     continue
                 vmax, wmax = self._lims(near_to)
-                v = max(0.02, min(vmax, float(c['near_linear']), c['k_lin'] * left))
-                th_ref = -math.atan(k_y * e[1])
+                v = max(0.02, min(vmax, self.park_v(left), c['k_lin'] * left))
+                th_ref = -math.atan(k_y * min(1.0, 0.08 / v) * e[1])     # 빠를 때 감쇠비 유지 (11/22 속도 올림)
                 th_ref = max(-steer, min(steer, th_ref))
                 w = max(-wmax, min(wmax, k_h * la.wrap(th_ref - e[2])))
                 self.send(v, w)

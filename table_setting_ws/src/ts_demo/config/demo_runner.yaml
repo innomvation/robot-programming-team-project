@@ -47,9 +47,20 @@ layout:
 
 # 주행 (넓은 곳 / 목표 50 cm 안)
 speed:                         # 속도 계획 (리드 11/19): 등록 가구에서 near_furniture_m 밖·쥔 물체가 라이다를 안 가릴 때만 빠르게 (깊이 카메라도 봄)
-  fast_linear: 0.25
-  fast_angular: 0.6
+  fast_linear: 0.40            # 11/22 리드 '모두 빠르게': 0.25 -> 0.40 (넓은 곳)
+  fast_angular: 0.8            #   0.6 -> 0.8
   near_furniture_m: 1.0
+  accel_mps2: 0.5              # 속도 올리기 한계 (빨라진 만큼 출발이 튀지 않게). 줄이기·정지는 바로
+  carry_accel_mps2: 0.2        # 물체를 쥐었을 때 올리기 한계 (최고 속도는 그대로, 리드 11/22: 가속만 부드럽게)
+  carry_decel_mps2: 0.3        # 쥐었을 때 남은 거리로 줄이기: v <= sqrt(2 a 남은 거리) (목표 앞에서 급정지 안 함)
+park_speed:                    # 주차 들어가기 (목표 near_m 안, 옆면 따라가기·줄 따라가기): 리드 11/22 0.2 m/s 로 들어가 마지막 0.10~0.15 m 만 ~0.1 m/s
+  entry_linear: 0.20           #   (예전: near_m 0.5 안 전부 0.08 m/s 평평하게). v = min(entry, final + k (남은 - final_m)), 남은 final_m 안은 final 에서 0 으로
+  final_linear: 0.10
+  final_m: 0.12
+  k: 1.0
+stop:                          # 장애물 정지 거리를 속도에 맞춤: max(obstacle_m, latency_s v + v^2 / (2 brake_mps2) + stop_margin_m)
+  latency_s: 0.2               #   라이다 한 장 + 판단 + 바퀴 반응 (가정, 확인 필요). 0.4 m/s 면 0.08 + 0.13 + 0.06 = 0.27 m
+  brake_mps2: 0.6
 overlap: {enabled: true}       # 동작 겹치기 (팔 feature/arm-daemon d5b2d3f, arm_daemon.md 9-19): /ts/arm/vision_events 'clear' (팔이 가구에서 빠짐) 받는 즉시
                                #   다음 이동, 결과(쥠 판단·사진)는 다음 팔 요청 전에 받음. 집기는 'grasped' (held 가 false 아님) 도 있어야. 쥔 물체 라이다 가림 정지 규칙은 그대로
 nav:                           # 가는 길·장애물 피하기 (11/19 리드: 직접 짠 길 고르기 대신 Nav2). 목표 자세·주차는 그대로 실행기
@@ -60,11 +71,11 @@ nav:                           # 가는 길·장애물 피하기 (11/19 리드: 
   depth_step: 8                # 깊이 영상 8 칸마다 점 하나 (640x480 -> 최대 4800 점, 5 Hz)
   depth_max_m: 2.5
   furniture_pad_m: 0.0         # 등록 가구 윤곽을 costmap 에 넣을 때 키울 양 (inflation 이 따로 키움)
-max_linear: 0.15
-max_angular: 0.4
-near_m: 0.5
-near_linear: 0.08             # 11/19: 0.05 -> 0.08 (주차 41 s 중 들어가기 0.55~1.35 m 를 0.05 m/s 로 가는 것이 가장 김. 판 옆 3 cm 곧게 가기는 0.08 에서도 각도 0.3° 안)
-near_angular: 0.2
+max_linear: 0.30               # 가구 가까이 (near_furniture_m 안). 11/22 리드: 0.15 -> 0.30
+max_angular: 0.6               #   0.4 -> 0.6
+near_m: 0.5                    # 목표 이 안 = 주차 들어가기 속도 (park_speed)
+near_linear: 0.08             # 후진 (뒤 라이다 없음, max_reverse_m 안 짧게만) 최고 속도
+near_angular: 0.3              # 11/22: 0.2 -> 0.3
 min_angular: 0.12              # 실물은 느린 회전에 반응이 늦음 (메인 세션 safe_move.py 0.12~0.35 rad/s 로 27° -> 25.6°, 11/18)
 k_lin: 1.0
 k_ang: 1.5
@@ -113,7 +124,8 @@ park_mode: side_follow          # 11/19 저녁 리드: 식기함·식탁 옆 주
 side_follow:
   start_gap_m: 0.13            # 출발점: 판 긴 옆면과 나란히, 옆면에서 13 cm (몸 옆 기준), 판 뒤 끝보다 start_back_m 뒤 (몸 앞 끝 기준)
   start_back_m: 0.25           #   (따라가며 간격을 줄일 거리를 주려고 판 뒤 끝보다 25 cm 뒤에서 시작)
-  v: 0.06                      # 따라가는 속도 (m/s)
+  v: 0.20                      # 따라가는 최고 속도 (m/s). 11/22 리드: 0.06 -> 0.20, 남은 거리로 줄임 (park_speed: 마지막 0.12 m 는 0.1 아래)
+  k_y_v_ref: 0.08              # k_y 는 이 속도 기준: 빠르면 k_y x v_ref / v 로 줄여 감쇠비를 같게 (zeta = sqrt(k_head / (4 k_y v)) = 1.12)
   k_y: 5.0                     # 목표 방향 = 면 방향 + atan(k_y * 간격 오차) 쪽 (follow_line 과 같은 식, 감쇠비 1.12 @ v 0.08)
   k_head: 2.0
   max_steer_deg: 12.0

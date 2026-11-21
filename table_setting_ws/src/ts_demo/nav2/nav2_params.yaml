@@ -48,7 +48,7 @@ controller_server:
       primary_controller: "nav2_mppi_controller::MPPIController"
       angular_dist_threshold: 0.785
       forward_sampling_distance: 0.5
-      rotate_to_heading_angular_vel: 0.6 # 0.4 -> 0.6 (= wz_max): 180° 를 5 s 에 (목표 0.7 m 를 20 s 안)
+      rotate_to_heading_angular_vel: 0.8 # 0.4 -> 0.6 -> 0.8 (= wz_max, 11/22 리드 '모두 빠르게'): 180° 를 4 s 에
       # 주의 (11/19 18:59 실물, Nav2 Jazzy 소스 nav2_rotation_shim_controller.cpp): 회전을 simulate_ahead_time 만큼 미리 그려 보고
       # 발자국 비용이 max_cost_threshold(기본 LETHAL) 이상이면 NoValidControl 을 내고, computeVelocityCommands 가 그것을 잡아
       # 이번 길의 회전을 그만두고(path_updated_ = false) MPPI 에 넘긴다 -> MPPI 가 w 0.03~0.07 로 천천히 돎. 길이 1 Hz 로 새로
@@ -57,14 +57,14 @@ controller_server:
       simulate_ahead_time: 1.0
       rotate_to_goal_heading: false     # 마지막 방향은 실행기
       motion_model: "DiffDrive"
-      time_steps: 40                    # 40 x 0.05 = 2.0 s 앞 (0.22 m/s 면 0.44 m). 50 -> 40: Jetson 부하 (11/19 주기 떨어짐)
+      time_steps: 40                    # 40 x 0.05 = 2.0 s 앞 (0.35 m/s 면 0.7 m). 50 -> 40: Jetson 부하 (11/19 주기 떨어짐)
       model_dt: 0.05
       batch_size: 600                   # 1000 -> 600 (11/19 실물 20 Hz 못 지킴 91 번). 문서 기본 1000 @ 30 Hz 는 데스크탑 CPU 기준
       iteration_count: 1
-      vx_max: 0.22                      # 실행기 fast_linear 0.25 보다 조금 낮게 (사람·의자 사이)
+      vx_max: 0.35                      # 11/22 리드: 0.22 -> 0.35 (실행기 fast_linear 0.40 보다 조금 낮게, 사람·의자 사이)
       vx_min: 0.0                       # 후진은 BT BackUp(0.15 m) 으로만: LIMO 뒤에는 라이다가 없다 (max_reverse_m 규칙)
       vy_max: 0.0
-      wz_max: 0.6                       # 실행기 fast_angular 와 같게
+      wz_max: 0.8                       # 실행기 fast_angular 와 같게 (11/22: 0.6 -> 0.8)
       ax_max: 0.5
       ax_min: -0.5
       ay_max: 0.0
