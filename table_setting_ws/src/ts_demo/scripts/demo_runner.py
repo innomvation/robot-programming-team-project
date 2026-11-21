@@ -3160,6 +3160,15 @@ class Runner:
                         seen.add(kind)
                         fixes.append((key, c, r['yaw'] + dy, r, d, dy, hows, len(best)))
                         continue
+                    if self.unc_explains(kind, key, c, r['yaw'] + dy, hows):
+                        # 0.5 m·15° 를 넘어도 지금 자세 불확실성 (회전할수록 커짐) 으로 설명되고 그 종류 등록이 그것 하나뿐이면 같은 가구 -> 자세를 고친다.
+                        # 가짜 세상 11/22 밤: 식기함·식탁을 오가며 경유점으로 390° 쯤 돌면 odom 회전 +5 % 로 방향이 19° 틀려, 식탁이 등록 위치에서
+                        # 0.70 m·19° 로 보여 '다시 등록' -> 자리가 0.55 m 옮겨져 출발점에서 옆면을 못 보고 중단 (불확실성 3 시그마는 58°)
+                        self.log('  %s 등록 위치와 %.2f m, %+.0f° 다름 - 자세 불확실성 (%.0f cm, %.0f°) 안이고 그 종류는 하나뿐 -> 같은 가구로 보고 LIMO 자세 고침' % (
+                            gd.NAME[kind], d, math.degrees(dy), 100 * self.unc[0], math.degrees(self.unc[1])))
+                        seen.add(kind)
+                        fixes.append((key, c, r['yaw'] + dy, r, d, dy, hows, len(best)))
+                        continue
                     if d <= float(G.get('max_fix_m', 0.5)):
                         continue       # 가까운데 방향만 크게 다름 = 멀리서 본 방향 잡음 -> 이번 것은 버림 (등록 위치 그대로)
                     if kind == 'holder' and r.get('confirmed'):
@@ -3276,6 +3285,23 @@ class Runner:
             self.try_map_relocalize()
         self.learn_geom()
         return seen
+
+    def unc_explains(self, kind, key, c, yo, hows):
+        """등록 key 를 c, yo 에서 본 것이 LIMO 자세 불확실성으로 설명되나 (3 시그마) + 같은 종류 다른 등록이 헷갈릴 만큼 가깝지 않나.
+        한 끝 후보만이면 안 씀 (길이 방향 위치가 불확실)."""
+        if not (set(hows) - {'end'}):
+            return False
+        r = self.reg[key]
+        C = compose((r['center'][0], r['center'][1], r['yaw']), inv((c[0], c[1], yo)))
+        P = self.pose()
+        ok, dp, dyw = self.unc_gate(P, compose(C, P))
+        if not ok:
+            return False
+        d = float(np.linalg.norm(np.asarray(c) - np.asarray(r['center'])))
+        for k2, v in self.reg.items():
+            if k2 != key and v.get('kind') == kind and float(np.linalg.norm(np.asarray(c) - np.asarray(v['center']))) < d + 0.5:
+                return False                 # 같은 종류 둘 (식탁 두 개) 중 어느 것인지 헷갈림 -> 예전 규칙 (다시 등록)
+        return True
 
     def drop_moved(self, fixes, tol=0.08):
         """여러 가구가 보일 때 서로의 거리가 등록(맵)과 다른 것 = 옮겨진 가구. 하나씩 빼 보며 나머지가 tol 안으로 맞으면 뺀 것이 옮겨진 것.
@@ -4815,6 +4841,10 @@ class Runner:
             name, 100 * start_gap, 100 * (x_near - x0 - float(self.c['body_front_m'])), 100 * gap))
         self.cur_goal = (name, tuple(sp))
         self.pub_scene()
+        if not self.side_relocal(name, '출발 전'):
+            self.side_look(name)
+        start, x_near, x0 = self.side_start(name)
+        sp = self.station_pose(name)
         try:
             self.geo_drive(start, near_to=sp)
         except NoPath as e:
@@ -4824,12 +4854,115 @@ class Runner:
         self.c['yaw_tol_deg'] = 1.0
         try:
             self._guarded(self.rotate_to, sp[2], sp)
+            # 출발점에서 그 가구가 윤곽으로도 옆면으로도 안 보이면 (자세가 크게 틀림) 판 뒤 모서리를 비스듬히 보는 자리로 가서 다시 본다
+            if self.live and (self.side_relocal(name, '출발점') or self.side_look(name, force=True)):
+                # 출발점에서 다시 본 가구로 자세를 고쳤거나 (odom 이 틀림) 등록 위치를 고쳤다 (가구 둘의 등록이 서로 틀어져 있었음 = '옮겨짐'):
+                # 어느 쪽이든 고친 값으로 출발점을 다시 계산해 옆 redrive_side_m·앞뒤 redrive_fwd_m 넘게 틀리면 다시 가서 돎 (판 뒤라 회전 가능).
+                # 예전: 등록을 고친 경우에는 자세가 그대로라 다시 안 가서 판에서 35 cm 떨어져 출발 -> 실패. 그보다 작은 옆 오차는 따라가기가 줄인다
+                # (몇 cm 옮기려고 돌고-가고-돌면 큰 회전 두 번의 odom 오차가 오히려 커짐: 가짜 세상 0.09 m 다시 가기 뒤 6° 틀어짐)
+                start, x_near, x0 = self.side_start(name)
+                sp = self.station_pose(name)
+                e0 = compose(inv(start), self.pose())
+                if abs(e0[1]) > float(SF.get('redrive_side_m', 0.05)) or abs(e0[0]) > float(SF.get('redrive_fwd_m', 0.15)):
+                    self.log('  고친 자세로 출발점과 앞뒤 %+.1f cm, 옆 %+.1f cm -> 출발점으로 다시' % (100 * e0[0], 100 * e0[1]))
+                    self.geo_drive(start, near_to=sp)
+                self._guarded(self.rotate_to, sp[2], sp)
+        except NoPath as e:
+            return self._fail_park(name, str(e), t)
         finally:
             self.c['yaw_tol_deg'] = old
         if not self.live:
             self.results.append({'stage': 'park_' + name, 'ok': None, 'dry': True})
             return True
         return self._side_follow(name, t)
+
+    def side_relocal(self, name, where):
+        """옆면 따라가기 전에 그 가구를 여러 장 보고 (geo_look) LIMO 자세를 가구 기준으로 고친다 (11/22 밤). 보였으면 True.
+        큰 회전 뒤 odom 방향 오차 (가짜 세상 회전 +5 %: 160° 돌면 8°) 가 그대로 남아 식탁에서 식기함으로 돌아올 때 식기함 기준 자세가
+        20~30 cm·10~20° 틀린 채 출발점에 섰고, 옆면 따라가기가 판에서 30~50 cm 떨어져 비스듬히 시작해 실패·막힘 (FAKE_RELERR 로 확인).
+        이동 중 고치기 (motion_track) 는 가까이서 보이는 윤곽이 대부분 한 끝·애매 (식탁 짧은 변 61 ≈ 식기함 긴 변 60) 라 거의 못 고쳤다.
+        geo_look 은 등록 위치 근처의 애매·한 끝 윤곽도 그 가구로 받아 여러 장으로 고친다."""
+        if not self.live or not self.geo_on():
+            return False
+        p0 = self.pose()
+        seen = self.geo_look(n=int((self.c.get('side_follow') or {}).get('relocal_scans', 4)), quiet=True)
+        p1 = self.pose()
+        dp, dy = math.hypot(p1[0] - p0[0], p1[1] - p0[1]), math.degrees(la.wrap(p1[2] - p0[2]))
+        kind = self.kind_of(name)
+        if kind not in seen:
+            if where == '출발점':
+                return self.side_line_relocal(name)
+            self.log('  %s: %s 가 안 보여 자세 그대로 (등록 기준)' % (where, gd.NAME[kind]))
+            return False
+        self.log('  %s: %s 다시 봄 -> LIMO 자세 %.1f cm, %+.1f° 고침' % (where, gd.NAME[kind], 100 * dp, dy))
+        return True
+
+    def side_look(self, name, force=False):
+        """자세 불확실성이 클 때 (경유점으로 여러 번 돈 뒤: odom 회전 오차가 쌓임) 출발점으로 바로 가지 않고, 판 뒤 모서리를 비스듬히 (두 면이
+        보이게) 보는 자리에 먼저 서서 그 가구를 여러 장 본다 (geo_look, 불확실성 안이면 0.5 m·15° 넘게 틀려도 같은 가구로 받음).
+        판 바로 뒤 (출발점) 에서는 뒤 끝면 61 cm 가 식기함 긴 변 60 과 애매하고 옆면은 아주 비스듬해 판별이 자주 안 됐다
+        (가짜 세상 11/22 밤: 식탁 출발점에서 '윤곽도 옆면도 안 보임' 으로 0.5 m·20° 틀린 채 따라가기)."""
+        SF = self.c.get('side_follow') or {}
+        if not self.live or not self.geo_on():
+            return False
+        if not force and self.unc[0] < float(SF.get('look_unc_m', 0.10)) and self.unc[1] < math.radians(float(SF.get('look_unc_deg', 6.0))):
+            return False
+        g = self.eg(base_name(name)) or {}
+        sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        start, x_near, x0 = self.side_start(name)
+        lk = compose(start, (-float(SF.get('look_back_m', 0.5)), -sw * float(SF.get('look_out_m', 0.45)), 0.0))
+        cn = compose(start, (x_near - x0, sw * (0.11 + float(SF.get('start_gap_m', 0.13))), 0.0))   # 판 뒤 모서리 (출발점 틀)
+        lk = (lk[0], lk[1], math.atan2(cn[1] - lk[1], cn[0] - lk[0]))
+        self.log('  %s -> 판 뒤 모서리를 비스듬히 보는 자리에서 %s 확인' % (
+            '출발점에서 안 보임' if force else '자세 불확실성 %.0f cm·%.0f°' % (100 * self.unc[0], math.degrees(self.unc[1])), gd.NAME[self.kind_of(name)]))
+        try:
+            self.geo_drive(lk, near_to=self.station_pose(name))
+        except NoPath as e_:
+            self.log('  보는 자리로 못 감 (%s) -> 그대로 출발점으로' % e_)
+            return False
+        self.side_relocal(name, '보는 자리')
+        return True                          # 자리를 옮겼다 -> 부른 쪽이 출발점으로 다시 감
+
+    def side_line_relocal(self, name):
+        """출발점에서 가구 윤곽 판별이 안 될 때 (식탁 뒤 끝면 61 cm 는 식기함 긴 변 60 과 애매, 옆면은 비스듬해 일부만): 옆 판 면을 라이다로
+        여러 장 재서 서로 맞는 3 장 넘게의 가운데값이 등록 가구 면과 옆 0.35 m·25° 안이면 그 차이만큼 LIMO 옆·방향을 고친다 (앞뒤는 못 고침).
+        가짜 세상 11/22 밤: 식탁 출발점에서 '식탁 안 보임' 으로 자세 그대로 출발 -> 판에서 20~38 cm·20° 로 시작해 간격 5.5~13 cm 로 끝남."""
+        b = base_name(name)
+        g = self.eg(b) or {}
+        sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        sp = self.station_pose(name)
+        M = []
+        for _ in range(8):
+            m = self.side_measure(name, sp, sw)
+            if m is not None and m['src'] != '등록 가구' and m.get('model'):
+                M.append(m)
+            time.sleep(0.1)
+        best = []
+        for a_ in M:
+            grp = [q for q in M if abs(q['d'] - a_['d']) < 0.02 and abs(la.wrap(q['phi'] - a_['phi'])) < math.radians(3.0)]
+            if len(grp) > len(best):
+                best = grp
+        if len(best) < 3:
+            self.log('  출발점: %s 윤곽도 옆면도 안 보여 자세 그대로 (등록 기준)' % gd.NAME[self.kind_of(name)])
+            return False
+        d = float(np.median([q['d'] for q in best]))
+        phi = float(np.median([q['phi'] for q in best]))
+        for k in range(2):                  # 방향을 고치면 등록 면까지 거리도 조금 바뀜 -> 두 번
+            ms = self.side_measure(name, sp, sw) if k else best[-1]
+            dm, pm = (ms or {}).get('model') or (None, None)
+            if dm is None:
+                return False
+            bd, bphi = d - dm, la.wrap(phi - pm)
+            if k == 0 and (abs(bd) > 0.35 or abs(bphi) > math.radians(25.0)):
+                self.log('  출발점: 옆면 (간격 %.1f cm, %+.1f°) 이 등록 가구 면과 %.0f cm·%.0f° 다름 -> 다른 물체로 보고 자세 그대로' % (
+                    100 * (sw * d - 0.11), math.degrees(phi), 100 * bd, math.degrees(bphi)))
+                return False
+            if k == 0:
+                self.log('  출발점: %s 윤곽 판별은 안 되지만 옆면 %d 장 (간격 %.1f cm, %+.1f°) -> 등록 가구 면에 맞게 LIMO 옆 %+.1f cm, %+.1f° 고침' % (
+                    gd.NAME[self.kind_of(name)], len(best), 100 * (sw * d - 0.11), math.degrees(phi), -100 * bd, -math.degrees(bphi)))
+            self.set_anchor_pose(compose(self.pose(), (0.0, -bd, -bphi)))     # LIMO 는 안 움직임: 잰 면 (d, phi) 그대로, 등록 면만 다시 계산
+        self.unc_set(0.03, 2.0)
+        return True
 
     def side_start(self, name):
         """park_side 출발점: 판 긴 옆면과 나란히, 옆면에서 start_gap_m, 판 뒤 끝보다 start_back_m 뒤 (몸 앞 끝 기준). -> (자세, 판 뒤 끝 x, 출발 x)."""
