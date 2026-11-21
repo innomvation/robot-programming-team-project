@@ -682,15 +682,16 @@ class FakeFeed(dr.EdgeFeed):
             time.sleep(0.1)
 
     @staticmethod
-    def holder_goals(rn):
-        """실행기가 고른 식기함 옆면 순서 (events 의 holder_side: rel 0 처음 = near, 1 = front, 2 = far, 3 = back) 와 묶은 순서."""
+    def holder_goals(rn, what='rel'):
+        """실행기가 고른 식기함 옆면 순서 (events 의 holder_side: rel 0 처음 = near, 1 = front, 2 = far, 3 = back) 와 묶은 순서.
+        what='sw' 면 그때 판 쪽 (left / right, pick.allow_right)."""
         out = []
         try:
             with open(rn.fev.name) as f:
                 for ln in f:
                     e = json.loads(ln)
                     if e.get('kind') == 'holder_side':
-                        out.append(['near', 'front', 'far', 'back'][int(e['rel'])])
+                        out.append(['near', 'front', 'far', 'back'][int(e['rel'])] if what == 'rel' else ('left' if float(e.get('sw', 1.0)) > 0 else 'right'))
         except (OSError, ValueError, AttributeError):
             pass
         return out
@@ -796,7 +797,11 @@ class FakeIO:
         cfg['via'] = {}
         cfg['depart_at'] = {}
         for kv in [x for x in os.environ.get('FAKE_PICK', '').split(',') if '=' in x]:     # 실행기 pick 설정 바꾸기 (가짜 팔과 맞출 때)
-            cfg.setdefault('pick', {})[kv.split('=')[0]] = float(kv.split('=')[1])
+            k_, v_ = kv.split('=', 1)
+            try:
+                cfg.setdefault('pick', {})[k_] = float(v_)
+            except ValueError:
+                cfg.setdefault('pick', {})[k_] = v_
         cfg['poses_path'] = os.path.join(tmp, 'poses.yaml')
         cfg['log_root'] = os.path.join(tmp, 'logs')
         cfg.setdefault('geom', {})['objects_path'] = os.path.join(tmp, 'objects.yaml')
@@ -1419,19 +1424,20 @@ class FakeIO:
                                      'table2': [list(map(float, self.W['table2'][0])), self.W['table2'][1]], 'start': list(self.W['start'])},
                            'reg': reg, 'obj_off': self.obj_off, 'gets': self.gets, 'n_scan': self.n_scan,
                            'holder_parks': [k for k in self.parks if k['name'] == 'holder'],
-                           'holder_goals': self.holder_goals(rn), 'need_move': self.n_need, 'map_mode': self.map_mode,
+                           'holder_goals': self.holder_goals(rn), 'holder_sw': self.holder_goals(rn, 'sw'), 'need_move': self.n_need, 'map_mode': self.map_mode,
                            'moved': self.W.get('moved'), 'clutter': self.W.get('clutter', 'stress'), 'merged_reg': any(v.get('merged') for v in rn.reg.values())}, f, ensure_ascii=False, default=float)
 
     @staticmethod
-    def holder_goals(rn):
-        """실행기가 고른 식기함 옆면 순서 (events 의 holder_side: rel 0 처음 = near, 1 = front, 2 = far, 3 = back) 와 묶은 순서."""
+    def holder_goals(rn, what='rel'):
+        """실행기가 고른 식기함 옆면 순서 (events 의 holder_side: rel 0 처음 = near, 1 = front, 2 = far, 3 = back) 와 묶은 순서.
+        what='sw' 면 그때 판 쪽 (left / right, pick.allow_right)."""
         out = []
         try:
             with open(rn.fev.name) as f:
                 for ln in f:
                     e = json.loads(ln)
                     if e.get('kind') == 'holder_side':
-                        out.append(['near', 'front', 'far', 'back'][int(e['rel'])])
+                        out.append(['near', 'front', 'far', 'back'][int(e['rel'])] if what == 'rel' else ('left' if float(e.get('sw', 1.0)) > 0 else 'right'))
         except (OSError, ValueError, AttributeError):
             pass
         return out
@@ -1620,14 +1626,23 @@ HOLDER4 = [
 ]
 
 
-def holder4(names=None, seeds=(1,), verbose=True):
+# 식기함 오른쪽 주차 (리드 11/22 pick.allow_right): 같은 물체 배치에서 판을 LIMO 오른쪽에 두고도 설 수 있게. 옆면 고르기는 그대로,
+#   쥔 것도 같아야 함 (가짜 팔은 양쪽 다 닿음). 어느 쪽에 섰는지 (holder_sw) 는 기록만 (짧은 길 쪽)
+HOLDER4R = [(n + '_right', c, dict(e, FAKE_PICK=','.join(x for x in (e.get('FAKE_PICK', ''), 'allow_right=1') if x)), i, g, w)
+            for n, c, e, i, g, w in HOLDER4 if n in ('zone_near', 'zone_far', 'zone_front', 'group_two_sides')]
+# 늘 오른쪽 (pick.side_choice right): 판을 LIMO 오른쪽에 둔 옆면 따라가기·옮겨 서기가 실제로 되는지
+HOLDER4R += [(n + '_rightonly_right', c, dict(e, FAKE_PICK=','.join(x for x in (e.get('FAKE_PICK', ''), 'allow_right=1', 'side_choice=right') if x)), i, g, w)
+             for n, c, e, i, g, w in HOLDER4 if n in ('zone_near', 'zone_far')]
+
+
+def holder4(names=None, seeds=(1,), verbose=True, cases=None):
     """식기함 네 옆면 가짜 세상 시험 (live1119 배치, --steps holder,pick): 경우마다 demo_runner run --fake 를 따로 돌려
     쥔 물체·옆면 순서와 식기함 주차 수를 기대와 비교."""
     import subprocess
     here = os.path.dirname(os.path.abspath(__file__))
     out_dir = tempfile.mkdtemp(prefix='ts_holder4_')
     procs = []
-    for name, cups, env, items, wgoal, want in HOLDER4:
+    for name, cups, env, items, wgoal, want in (cases or HOLDER4):
         if names and name not in names:
             continue
         for sd in seeds:
@@ -1653,8 +1668,8 @@ def holder4(names=None, seeds=(1,), verbose=True):
         ok = goals == wgoal and got == want
         res.append({'case': name, 'seed': sd, 'pass': ok, 'decision': dec, 'got': got, 'want': want, 'goals': goals, 'log': lg})
         if verbose:
-            print('%-20s 씨앗 %d %s  옆면 고르기 %s %s (기대 %s) | 쥠 %s (기대 %s)%s' % (
-                name, sd, '통과' if ok else '실패', dec, goals, wgoal, got, want,
+            print('%-20s 씨앗 %d %s  옆면 고르기 %s %s%s (기대 %s) | 쥠 %s (기대 %s)%s' % (
+                name, sd, '통과' if ok else '실패', dec, goals, (' 판 쪽 %s' % d.get('holder_sw')) if name.endswith('_right') else '', wgoal, got, want,
                 '' if ok else '  ' + lg + ' ' + str(d.get('abort') or '')))
     return res
 
@@ -1663,10 +1678,10 @@ if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'sides':
     R = sides_unit()
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)
-if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'holder4':
-    # python3 test_demo_fake.py holder4 [이름,이름] [씨앗 개수]  (TS_NAV_DIR 필요할 수 있음)
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] in ('holder4', 'holder4right'):
+    # python3 test_demo_fake.py holder4 [이름,이름] [씨앗 개수]  (TS_NAV_DIR 필요할 수 있음). holder4right = pick.allow_right 켠 경우
     R = holder4(sys.argv[2].split(',') if len(sys.argv) > 2 and sys.argv[2] != 'all' else None,
-                tuple(range(1, 1 + int(sys.argv[3]))) if len(sys.argv) > 3 else (1,))
+                tuple(range(1, 1 + int(sys.argv[3]))) if len(sys.argv) > 3 else (1,), cases=HOLDER4R if sys.argv[1] == 'holder4right' else None)
     print('통과 %d / %d (옆면 고르기 맞음 %d, 미확인 %d, 틀림 %d)' % (sum(x['pass'] for x in R), len(R),
           *[sum(x['decision'] == k for x in R) for k in ('맞음', '미확인', '틀림')]))
     sys.exit(0 if all(x['pass'] for x in R) else 1)

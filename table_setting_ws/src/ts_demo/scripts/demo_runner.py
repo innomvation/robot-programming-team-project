@@ -1550,6 +1550,7 @@ class Runner:
         self.cam_ref = {}                      # 자리별 카메라로 맞춘 모서리 (그때 자세, 분산 m²): 카메라가 못 보는 가까운 점에서 라이다 거르기
         self.holder_s = float((eg_of(cfg, cfg.get('holder', 'holder')) or {}).get('s0_m', 0.0))   # 식기함 옆면 위 앞뒤 위치 s (LIMO 앞 +)
         self.holder_gap = None                 # 식기함 옆면 간격 목표를 줄였을 때 그 값 (None = edge_geom.gap_m)
+        self.holder_sw = None                  # 식기함에 설 때 판 쪽 (+1 왼쪽, -1 오른쪽). None = edge_geom.holder.side (pick.allow_right 일 때만 바뀜)
         self.holder_n = None                   # 식기함 어느 옆면에 서나 = 그 옆면 바깥 방향 각 (기록 틀). None = 처음 옆면 (geo_station_poses 자리)
         self.scan_pose = None                  # 마지막 scan 때 LIMO 자세 (기록 틀)
         self.holder_known = {}                 # 마지막 scan 에서 본 식기함 위 물체 전부 {id: {kind, w (기록 틀)}}: 옆면 고르기·묶기에 씀
@@ -2096,7 +2097,7 @@ class Runner:
         if b not in self.poses:
             return None
         g = self.eg(b) or {}
-        sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        sw = self.cfg_hsw()                                            # poses[holder] 는 설정 쪽으로 계산한 자리
         return la.wrap(float(self.poses[b][2]) - sw * math.pi / 2)    # 판이 LIMO sw 쪽 -> 바깥 = 반대쪽
 
     def cur_side(self):
@@ -2110,9 +2111,13 @@ class Runner:
         g = self.eg(b) or {}
         S = self.hsides()
         n0 = self.side0_n()
-        if g.get('kind') != 'holder' or self.holder_n is None or not S or n0 is None or side_index(S, self.holder_n) == side_index(S, n0):
+        if g.get('kind') != 'holder' or not S or n0 is None:
             return None
-        sd = S[side_index(S, self.holder_n)]
+        n = self.holder_n if self.holder_n is not None else n0
+        flipped = self.holder_sw is not None and self.holder_sw != self.cfg_hsw()     # 같은 옆면이라도 판을 오른쪽에 두면 다시 계산
+        if side_index(S, n) == side_index(S, n0) and not flipped:
+            return None
+        sd = S[side_index(S, n)]
         c = np.asarray(self.reg['holder']['center'], float)
         q = c + sd['u'] * (sd['D'] + 0.11 + float(g.get('gap_m', 0.03))) + sd['f'] * float(g.get('s0_m', 0.0))
         return (float(q[0]), float(q[1]), math.atan2(sd['f'][1], sd['f'][0]))
@@ -2735,7 +2740,51 @@ class Runner:
         g = eg_of(self.c, b)
         if g is not None and b in self.seat_side:
             g = dict(g, side=self.seat_side[b])       # 식탁 자리는 들어가는 줄이 비는 방향으로 (geo_station_poses)
+        if g is not None and g.get('kind') == 'holder' and self.holder_sw is not None:
+            g = dict(g, side='left' if self.holder_sw > 0 else 'right')   # 식기함 오른쪽 주차 (pick.allow_right, 리드 11/22)
         return g
+
+    def cfg_hsw(self):
+        """설정의 식기함 판 쪽 (edge_geom.holder.side: left +1, right -1)."""
+        g = eg_of(self.c, self.c['holder']) or {}
+        return -1.0 if g.get('side', 'right') == 'right' else 1.0
+
+    def pick_sw(self, k, s_, p=None):
+        """식기함 옆면 k 에 설 때 판을 LIMO 왼쪽/오른쪽 어느 쪽에 둘까 (리드 11/22 pick.allow_right): 꺼져 있으면 설정 쪽 그대로 (None, s_).
+        켜져 있으면 두 방향 다 후보 (물체 p 를 알면 그 방향에서 앞뒤로 닿는 것만, s 는 그 방향 기준으로 다시 계산) 중 출발점
+        (park_side 시작점) 이 지금 자리에서 가까운 쪽 (짧은 길). -> (holder_sw, s)"""
+        P = self.c.get('pick') or {}
+        if not P.get('allow_right') or self.reg.get('holder') is None or k is None:
+            return None, s_
+        b = self.c['holder']
+        hr = self.reg['holder']
+        c = np.asarray(hr['center'], float)
+        s0 = float((eg_of(self.c, b) or {}).get('s0_m', 0.0))
+        here = np.array(self.pose()[:2])
+        old = (self.holder_sw, self.holder_n, self.holder_s, self.holder_gap)
+        opts = []
+        try:
+            for sw in (self.cfg_hsw(), -self.cfg_hsw()):
+                sd = holder_sides(hr, sw)[k]
+                if p is not None:
+                    ok_d, ok_a, s2 = side_reach(sd, c, p, P, self.taught_x)
+                    if not ok_a:
+                        continue
+                else:
+                    s2 = s0
+                self.holder_sw, self.holder_n, self.holder_s, self.holder_gap = sw, float(sd['n']), s2, None
+                st = self.side_start(b)[0]
+                opts.append((float(np.linalg.norm(np.array(st[:2]) - here)), sw, s2))
+        finally:
+            self.holder_sw, self.holder_n, self.holder_s, self.holder_gap = old
+        if not opts:
+            return None, s_
+        if str(P.get('side_choice', 'shorter')) == 'right' and any(o[1] < 0 for o in opts):
+            opts = [o for o in opts if o[1] < 0]          # 오른쪽만 (팔 오른쪽 시험용)
+        d, sw, s2 = min(opts, key=lambda o: o[0])
+        self.log('  식기함 %s 에 판을 LIMO %s 에 두고 섬 (출발점까지 %.2f m%s)' % (
+            self.side_label(k), '왼쪽' if sw > 0 else '오른쪽', d, ', 다른 쪽 %.2f m' % max(o[0] for o in opts) if len(opts) > 1 else ''))
+        return (None if sw == self.cfg_hsw() else sw), s2
 
     def reg_key_of(self, name):
         """자리 이름 -> 등록 가구 이름 ('table2_seat1@cup' -> 'table2', 'holder' -> 'holder')."""
@@ -5917,12 +5966,15 @@ class Runner:
             if b not in self.poses:
                 return False, 'holder_not_found'
             self.log('  식기함을 크기로 못 찾음 -> 기록한 자리 %s 로 (보조)' % b)
-        plan = (self.holder_plan(it) if it else []) or [(None, float((self.eg(b) or {}).get('s0_m', 0.0)))]
-        for n, s_ in plan:
-            self.holder_n, self.holder_s = n, s_
+        self.holder_sw = None
+        plan = (self.holder_plan(it) if it else []) or [(None, float((self.eg(b) or {}).get('s0_m', 0.0)), None)]
+        for n, s_, p_ in plan:
+            self.holder_n, self.holder_s, self.holder_sw = n, s_, None
+            sw_, s_ = self.pick_sw(self.cur_side(), s_, p_)
+            self.holder_sw, self.holder_s = sw_, s_
             if n is not None or len(plan) > 1:
                 self.log('  지난 scan 위치로 %s 에 섬 (s %+.2f m)' % (self.side_label(), s_))
-            self.event('holder_side', side=self.cur_side(), rel=self.side_rel(), s=s_, how='park')
+            self.event('holder_side', side=self.cur_side(), rel=self.side_rel(), s=s_, how='park', sw=1.0 if self.holder_sw is None else self.holder_sw)
             if self.go_station(b):
                 self.at_holder = True
                 return True, 'ok'
@@ -5944,14 +5996,14 @@ class Runner:
         cur = self.cur_side()
         blocked = self.blocked_sides()
         cands = [side_candidates(S, c, p_, P, self.taught_x, blocked=blocked) for p_ in ps]
-        for cl in cands:
+        for cl, p_ in zip(cands, ps):
             for k, s_ in cl:
                 if k == cur:
-                    return [(self._n_of(k), s_)]
+                    return [(self._n_of(k), s_, p_)]
         best = min(((cl, p_) for cl, p_ in zip(cands, ps) if cl), key=lambda x: side_xy(S[x[0][0][0]], c, x[1])[0], default=None)
         if best is None:
             return []
-        return [(self._n_of(k), s_) for k, s_ in best[0][:2]]
+        return [(self._n_of(k), s_, best[1]) for k, s_ in best[0][:2]]
 
     def holder_scan(self, it):
         """팔 scan 한 번 -> 식기함 위의 그 물건 종류 물체 [{id, kind, xyz, reach: {ok, along_x_m, along_x_to_taught_m}}].
@@ -6193,13 +6245,15 @@ class Runner:
             self.log('  %s 는 %s 에서 집기 (구역 %s, s %+.2f m, 팔 가르친 자리 x %.3f)' % (
                 tgt['id'], self.side_label(k), self.side_label(zone_side(S, hc, p)), s_, self.taught_x))
             self.event('holder_switch', id=tgt['id'], ok=True, side=int(k), s=s_, start=self._with_side(self._n_of(k), lambda: self.side_start(b)[0]))
-            self.event('holder_side', side=int(k), rel=self.side_rel(k), s=s_, how='switch')
             self.stage('to_holder')
             if self.at_board:
                 self.depart(b)
                 self.at_board = False
             self.at_holder = False
-            self.holder_n, self.holder_s, self.holder_gap = self._n_of(k), s_, None
+            self.holder_n, self.holder_s, self.holder_gap, self.holder_sw = self._n_of(k), s_, None, None
+            sw_, s_ = self.pick_sw(k, s_, p)
+            self.holder_sw, self.holder_s = sw_, s_
+            self.event('holder_side', side=int(k), rel=self.side_rel(k), s=s_, how='switch', sw=1.0 if self.holder_sw is None else self.holder_sw)
             if self.go_station(b):
                 parked = True
                 break
@@ -6286,6 +6340,8 @@ class Runner:
         c, ic = self.c, self.c['items'][it]
         if c['pick'].get('cmd', 'get') == 'get':     # 모든 물건 공통 집기 입구 (feature/arm-daemon)
             req = {'cmd': 'get', 'object_id': o['id'], 'mode': 'carry'} if o else {'cmd': 'get', 'object': ic['object'], 'mode': 'carry'}
+            if (c.get('pick') or {}).get('allow_right'):          # 식기함 오른쪽 주차 (팔은 거울 시연으로 오른쪽을 배울 예정, 리드 11/22)
+                req['side'] = (self.eg(c['holder']) or {}).get('side', 'left')
         else:                                         # 예비: 예전 preset 방식
             req = {'cmd': 'pick', 'object': ic['object'], 'preset': ic['preset'], 'tol_px': int(c['pick'].get('tol_px', 25)), 'mode': 'carry'}
         self.stage('pick')

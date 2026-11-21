@@ -332,6 +332,9 @@ pick:                          # 식기함에서 집기 (리드 11/19 밤): 옆�
                                #   들어가는 줄이 막히면 그 옆면은 막힘 -> 다음 옆면 (모두 막히면 side_blocked, next other)
   reselect_m: 0.10             # 다른 옆면에서 다시 scan 한 뒤 종류 + 위치(이 안)로 대상을 다시 고름 (돌아가는 동안 id 가 바뀔 수 있음)
   group_by_side: true          # 물건 여럿이면 지난 scan 위치로 같은 옆면에서 닿는 물건끼리 묶어 먼저 (옆면 바꾸기 줄임). 한 자리(seat) 안에서만 순서를 바꿈
+  allow_right: false           # 리드 11/22: true 면 식기함 옆면에 판을 LIMO 오른쪽에 두고도 섬 (팔이 거울 시연으로 오른쪽을 배운 뒤). 옆면마다 두 방향 중
+                               #   park_side 출발점이 가까운 쪽 (짧은 길). get 요청에 side (left|right) 를 실어 보냄. 기본 false = 늘 edge_geom.holder.side
+  side_choice: shorter         # allow_right 일 때: shorter = 출발점이 가까운 쪽 | right = 되면 늘 오른쪽 (팔 오른쪽 시험용)
 place: {side: right, z_top: 0.162, at: tip}   # 보내는 것: {cmd: place, object, preset, side, x, y (주차 뒤 계산), z_top, at}
 #   11/18 실물 성공: place right x 0.078 ~ 0.16, y -0.27 ~ -0.32, z_top 0.162, at tip (간격 약 8~10 cm 일 때)
 arm_timeout_s: 150
