@@ -71,6 +71,10 @@ class SideTooClose(Abort):
     """판 옆을 나란히 가다가 옆 간격이 최소 간격 아래로 줄어 멈춤 (주차면 빠졌다가 다시, 아니면 중단)."""
 
 
+class SideLost(Exception):
+    """옆면 따라가기 중 옆면을 못 잼 (그 주차만 실패)."""
+
+
 class Blocked(Exception):
     def __init__(self, why, v=0.0, w=0.0):
         super().__init__(why)
@@ -138,7 +142,7 @@ def depth_to_legs(z, K, cfg, lcfg, step=2):
     return legs, floor
 
 
-def fit_edge(pts, side=-1.0, max_side=1.0, tol=0.015, gap=0.25, rng=None, d_range=None):
+def fit_edge(pts, side=-1.0, max_side=1.0, tol=0.015, gap=0.25, rng=None, d_range=None, max_deg=40.0):
     """라이다 점 (N,2) base_link 에서 LIMO 옆(side -1 = 오른쪽)의 곧은 면(식탁 옆면·치마) 하나를 찾는다 (RANSAC 직선 + 끊긴 곳 나누기).
     d_range = (최소, 최대) |선까지 거리|: 이 밖의 직선(벽 등)은 후보에서 뺀다 (기대한 간격 근처의 면만).
     반환 {'phi': 선 방향(rad, LIMO x 기준, ±90° 안), 'd': 원점에서 선까지 부호 있는 거리(왼쪽 +), 'front': 앞 끝점, 'back': 뒤 끝점, 'n', 'rms'} 또는 None."""
@@ -156,7 +160,7 @@ def fit_edge(pts, side=-1.0, max_side=1.0, tol=0.015, gap=0.25, rng=None, d_rang
         if L < 0.05:
             continue
         u = v / L
-        if abs(u[1]) > math.sin(math.radians(40)):          # LIMO 와 대략 나란한 면만
+        if abs(u[1]) > math.sin(math.radians(max_deg)):     # LIMO 와 대략 나란한 면만
             continue
         if u[0] < 0:
             u = -u
@@ -203,6 +207,21 @@ def fit_edge(pts, side=-1.0, max_side=1.0, tol=0.015, gap=0.25, rng=None, d_rang
     return {'phi': math.atan2(u[1], u[0]), 'd': float(c @ nrm), 'front': (c + u * (proj[-1] + hf)).tolist(),
             'back': (c + u * (proj[0] - hb)).tolist(), 'n': int(len(Qs)), 'rms': float(np.sqrt(np.mean(res ** 2))),
             'front_sp': 2 * hf, 'back_sp': 2 * hb}
+
+
+def edge_extent(e):
+    """fit_edge 결과 직선의 보인 길이 (뒤 끝 ~ 앞 끝, m)."""
+    return float(np.hypot(e['front'][0] - e['back'][0], e['front'][1] - e['back'][1]))
+
+
+def edge_gap_max(P, e, tol=0.02):
+    """직선 tol 안 점들을 직선 따라 늘어놓았을 때 가장 큰 빈 곳 (m). 다리 줄 (상판 아래 다리 둘) 이면 0.15 m 넘음."""
+    u = np.array([math.cos(e['phi']), math.sin(e['phi'])])
+    n = np.array([-u[1], u[0]])
+    on = np.asarray(P, float).reshape(-1, 2)
+    on = on[np.abs(on @ n - e['d']) < tol]
+    al = np.sort(on @ u)
+    return float(np.max(np.diff(al))) if len(al) >= 2 else 0.0
 
 
 def edge_mid(cur, length=None):
@@ -4458,14 +4477,20 @@ class Runner:
         s = -1.0 if g.get('side', 'right') == 'right' else 1.0
         want = 0.11 + self.side_gap(b)
         fs = []
-        for _ in range(n):
+        for k_scan in range(2 * n):
+            # 다리만 보이는 장 (상판 아래) 은 판 옆에 바짝 서면 앞 다리 하나만 시야 안이라 옆면을 못 잰다 -> 상판이 보인 장이 3 장 모이도록
+            # n 장 넘게 (최대 2n) 본다. 예전 7 장 고정: 가짜 세상 (장마다 50 % 다리만) 에서 잘 선 뒤에도 1 장만 남아 '옆면이 안 보임' 으로 놓기 거절
+            if k_scan >= n and len([e for e in fs if abs(math.degrees(e['phi'])) < 15.0 and not e.get('legs')]) >= 3:
+                break
             sr = self.io.scan_raw()
             if sr is not None:
                 a, r = sr
                 ok = np.isfinite(r) & (r > 0.05) & (r < 1.6)
                 pts = np.stack([self.c['lidar_x'] + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
-                e = fit_edge(pts, side=s, d_range=(max(0.05, want - 0.15), want + 0.2))
-                if e is not None and e['n'] >= 6:
+                # 나란히 선 판 옆면만 찾는다 (15° 안: 넓게 찾으면 판 앞 끝면·다리끼리 이은 비스듬한 선이 점이 더 많아 뽑혀 버려졌다,
+                # 가짜 세상 7 장 중 1 장만 남아 '옆면이 안 보임'). 끊긴 곳 0.6 m: 다리만 보이는 장의 다리 둘 (0.5~0.55 m 떨어짐) 을 한 직선으로
+                e = fit_edge(pts, side=s, d_range=(max(0.05, want - 0.15), want + 0.2), max_deg=15.0, gap=0.6)
+                if e is not None and e['n'] >= 6 and edge_extent(e) >= 0.15:
                     # 스커트 없는 상자 상판 + 종이컵 다리 (11/19 오후): 라이다 평면이 상판 아래 끝 근처라 어떤 장은 상판 면 대신 그 아래
                     # 다리 줄이 보인다. 다리 줄 = 점이 다리 덩어리 둘로 끊김 (사이 0.15 m 넘게 빔) -> 다리 바깥면은 상판 면보다
                     # (상판 - 다리 간격)/2 - 컵 반지름 만큼 안쪽이므로 그만큼 빼서 상판 면 거리로 (예전: 두 줄이 섞여 간격 5.4 cm 로 잼)
@@ -4479,11 +4504,22 @@ class Runner:
                         inset = (min(ks['size']) - min(ks['legs'])) / 2 - float(self.spec['holder'].get('leg_r', 0.029))
                         e = dict(e, d=e['d'] - s * inset, legs=True)
                     fs.append(e)
+                else:
+                    # 다리만 보이는 장 (상판 아래, 가짜 세상 장마다 50 %): 다리 둘은 0.5 m 떨어진 짧은 호 둘이라 직선 맞추기가 끊긴 곳에서 나뉘어
+                    # 거의 늘 실패한다 -> 다리 직사각형 + 등록 크기로 옆면 (side_measure 와 같은 방법). 예전에는 이런 장을 버려 7 장 중 상판이
+                    # 보인 장이 1 장 이하면 잘 선 뒤에도 '직선(식탁 옆면)이 안 보임' 으로 놓기를 거절했다 (가짜 세상 고정 배치 6 번 중 2 번)
+                    reg = self.reg.get(self.reg_key_of(name))
+                    lr = self.legs_side_edge(name, a, r, s, reg) if reg is not None else None
+                    if lr is not None and abs(abs(lr['d']) - want) < 0.2:
+                        fs.append({'phi': lr['phi'], 'd': lr['d'], 'n': lr['n'], 'rect': True})
             time.sleep(0.1)
         fs = [e for e in fs if abs(math.degrees(e['phi'])) < 15.0]     # 나란히 선 판 옆면: 크게 비스듬한 선은 다리끼리 이은 대각선 등
-        box = [e for e in fs if not e.get('legs')]
+        box = [e for e in fs if not e.get('legs') and not e.get('rect')]
+        rect = [e for e in fs if e.get('rect')]
         if len(box) >= 2:
             fs = box                          # 상판 면이 보인 장이 있으면 그것만 (다리 줄은 상판 면이 안 보일 때만)
+        elif len(box) + len(rect) >= 2:
+            fs = box + rect                   # 상판 면 + 다리 직사각형 (다리 줄 직선은 상판 면과 1~1.5 cm 다를 수 있어 뺌)
         if len(fs) < 2:
             return None
         return {'phi': float(np.median([e['phi'] for e in fs])), 'd': float(np.median([e['d'] for e in fs])), 'n': len(fs), 's': s,
@@ -4683,25 +4719,17 @@ class Runner:
         out = None
         Q = P[(P[:, 1] * sw > 0.05) & (P[:, 1] * sw < 0.45) & (P[:, 0] > -0.35) & (P[:, 0] < 0.75)]
         e = fit_edge(Q, side=sw, d_range=(0.08, 0.40)) if len(Q) >= 6 else None
-        if e is not None and e['n'] >= 6 and abs(math.degrees(e['phi'])) < 25:
-            out = {'d': float(e['d']), 'phi': float(e['phi']), 'front': float(e['front'][0]), 'src': '라이다 옆면', 'n': int(e['n'])}
+        if e is not None and e['n'] >= 6 and abs(math.degrees(e['phi'])) < 25 and edge_extent(e) >= 0.15:
+            # 한 다리 호 (5~6 cm) 만으로 맞춘 직선은 판 옆면이 아니다 (상판보다 1 cm 안쪽 다리 앞면, 방향도 흔들림) -> 길이 0.15 m 넘는 직선만.
+            # 다리 둘을 이은 직선 (가운데가 0.15 m 넘게 빔) 은 다리 앞면 = 상판 면보다 안쪽 -> side_line 과 같이 그만큼 판 쪽으로 옮겨 상판 면으로
+            # (예전: 이 두 경우가 섞여 추적한 옆면이 참보다 1~1.5 cm 멀어 판 점이 '몸 옆 1 cm' 로 보임)
+            d_e = float(e['d'])
+            ks = self.spec.get(self.kind_of(name)) or {}
+            if ks.get('legs') and edge_gap_max(Q, e) > 0.15:
+                d_e -= sw * ((min(ks['size']) - min(ks['legs'])) / 2 - float(self.spec['holder'].get('leg_r', 0.029)))
+            out = {'d': d_e, 'phi': float(e['phi']), 'front': float(e['front'][0]), 'src': '라이다 옆면', 'n': int(e['n'])}
         if out is None and reg is not None:
-            F = gd.extract(float(a[0]), float(a[1] - a[0]), r, self.c['lidar_x'], self.spec)
-            for h in gd.find_holders(F, self.spec, self.kind_of(name)):
-                if h['reject']:
-                    continue
-                ks = self.spec.get(self.kind_of(name)) or {}
-                dims = [float(x) for x in (reg.get('dims') or ks.get('size'))]
-                cs = [np.asarray(q, float) for q in rect_corners(h['center'], h['yaw'], dims)]
-                near = sorted(cs, key=lambda q: abs(q[1]))[:2]
-                if not all(q[1] * sw > 0 for q in near):
-                    continue
-                a_, b_ = near
-                phi = math.atan2(b_[1] - a_[1], b_[0] - a_[0])
-                phi = la.wrap(phi) if abs(la.wrap(phi)) <= math.pi / 2 else la.wrap(phi + math.pi)
-                d = float(a_[1] - math.tan(phi) * a_[0])
-                out = {'d': d, 'phi': phi, 'front': float(max(a_[0], b_[0])), 'src': '다리 직사각형', 'n': h['n_legs']}
-                break
+            out = self.legs_side_edge(name, a, r, sw, reg)
         if out is None and ms is not None:
             out = {'d': sw * ms[0], 'phi': ms[1], 'front': None, 'src': '등록 가구', 'n': 0}
         elif out is not None and ms is not None and abs(abs(out['d']) - ms[0]) > 0.05:
@@ -4709,6 +4737,25 @@ class Runner:
         if out is not None and ms is not None:
             out['model'] = (sw * ms[0], ms[1])          # 등록 가구 + odom 으로 계산한 값 (라이다 값과의 차이 = 등록·odom 오차)
         return out
+
+    def legs_side_edge(self, name, a, r, sw, reg):
+        """다리 3~4 개 직사각형 (상판 아래 다리만 보이는 장) + 등록 크기로 그 쪽(sw) 옆면: {'d', 'phi', 'front', 'src', 'n'} 또는 None."""
+        F = gd.extract(float(a[0]), float(a[1] - a[0]), r, self.c['lidar_x'], self.spec)
+        for h in gd.find_holders(F, self.spec, self.kind_of(name)):
+            if h['reject']:
+                continue
+            ks = self.spec.get(self.kind_of(name)) or {}
+            dims = [float(x) for x in (reg.get('dims') or ks.get('size'))]
+            cs = [np.asarray(q, float) for q in rect_corners(h['center'], h['yaw'], dims)]
+            near = sorted(cs, key=lambda q: abs(q[1]))[:2]
+            if not all(q[1] * sw > 0 for q in near):
+                continue
+            a_, b_ = near
+            phi = math.atan2(b_[1] - a_[1], b_[0] - a_[0])
+            phi = la.wrap(phi) if abs(la.wrap(phi)) <= math.pi / 2 else la.wrap(phi + math.pi)
+            d = float(a_[1] - math.tan(phi) * a_[0])
+            return {'d': d, 'phi': phi, 'front': float(max(a_[0], b_[0])), 'src': '다리 직사각형', 'n': h['n_legs']}
+        return None
 
     def park_side(self, name):
         """옆면 따라가기 주차 (리드 11/19 저녁, 라이다만): A) 판 긴 옆면과 평행, 옆면에서 start_gap_m, 판 뒤 끝보다 조금 뒤인 출발점까지
@@ -4762,6 +4809,26 @@ class Runner:
         start = compose(sp, (x0, -sw * (float(SF.get('start_gap_m', 0.13)) - self.side_gap(b)), 0.0))   # 자리 줄에서 판 반대쪽으로
         return start, x_near, x0
 
+    def _line_to_odom(self, d, phi, o):
+        """LIMO 틀 직선 y = d + x tan(phi) -> odom 틀 (그 위 한 점, 방향). o = 그 순간 odom 자세."""
+        q = compose(o, (0.0, d, 0.0))
+        return (q[0], q[1], la.wrap(o[2] + phi))
+
+    def _line_from_odom(self, L, o):
+        """odom 틀 직선 (점, 방향) -> 지금 LIMO 틀 (d, phi)."""
+        phi = la.wrap(L[2] - o[2])
+        if abs(phi) > math.pi / 2:
+            phi = la.wrap(phi + math.pi)
+        q = compose(inv(o), (L[0], L[1], 0.0))
+        return q[1] - q[0] * math.tan(phi), phi
+
+    def _odom_xy(self, P):
+        """자리 기록 틀 점 -> odom 틀 (anchor 를 뺌)."""
+        return compose(inv(self.anchor), (P[0], P[1], 0.0))[:2]
+
+    def _line_close(self, a, b, gm, gd_):
+        return abs(a[0] - b[0]) < gm and abs(la.wrap(a[1] - b[1])) < gd_
+
     def _side_follow(self, name, t, stop_lidar=True):
         """park_side 의 B·C 단계 (판 옆면과 나란히 선 뒤): 옆면 간격·평행을 지키며 앞으로 가다 자리(station_pose)의 앞뒤에서 멈추고 확인.
         식기함에서 팔이 알려 준 만큼 앞으로 옮겨 설 때 (holder_restop) 도 이것만 쓴다 (멈출 자리만 바뀜, 같은 안전 규칙).
@@ -4793,26 +4860,73 @@ class Runner:
         self.side_wall = (sw, want)
         self.at_board = True
         last_src, t_log = None, 0.0
-        bias = None
         stop_how = 'odom'
+        # 옆면 추적 (11/22 밤): 라이다 장마다 잰 옆면을 그대로 쓰지 않고 odom 틀의 직선 하나로 따라간다. 새 장은 추적값(odom 으로 옮긴 예측)과
+        # gate_m·gate_deg 안일 때만 받고 (반쯤 섞음), 아니면 버린다. 예전에는 (1) 판 끝 가까이에서 직선 맞추기가 다른 선(앞 끝면·다리 줄)을
+        # 잡아 끝 확인이 10 cm·12~18° 로 튀어 실패 (실제 5 cm·1° 안), (2) 라이다를 못 본 장에 '라이다 - 등록' 차이를 걸러 내지 않고 더해
+        # 반대쪽 다리 직사각형(47 cm 차이)을 잡은 채 판 쪽으로 꺾었다. 시작은 등록 가구와 init_m·init_deg 안이면서 서로 맞는 장 3 개로.
+        gm_, gdeg_ = float(SF.get('gate_m', 0.03)), math.radians(float(SF.get('gate_deg', 4.0)))
+        im_, ideg_ = float(SF.get('init_m', 0.10)), math.radians(float(SF.get('init_deg', 10.0)))
+        trk, cand, n_rej, t_trk0 = None, [], 0, time.time()
         try:
             t1 = time.time()
             while True:
                 e_sp = compose(inv(sp), self.pose())           # 등록 자리 틀 (odom)
+                o_now = self.io.odom_pose()
                 m = self.side_measure(name, sp, sw)
                 if m is None:
-                    raise Abort('옆면도 등록 가구 면도 못 잼 (스캔 없음)')
-                # 라이다로 옆면을 못 본 장(등록 가구 값만)은 등록·odom 오차가 그대로 들어가 2~3 cm 튐 (가짜 세상 11/21: 라이다 4.8 -> 등록 2.3 cm 로
-                # 최소 간격 검사에 걸려 주차 실패). 마지막으로 라이다로 본 장의 '라이다 - 등록' 차이를 등록 값에 더해 쓴다
+                    # 스캔이 없거나, 옆에 라이다 옆면도 없고 등록 가구도 옆에 없음 (등록·자세가 크게 틀림): 이번 주차만 실패 (전체 중단 아님)
+                    self.send(0.0, 0.0)
+                    raise SideLost('옆면도 등록 가구 면도 못 잼 (라이다에 옆면 없음, 등록 가구가 옆에 없음)')
+                lid = m['src'] != '등록 가구'
+                if trk is None:
+                    ok_m = True
+                    if lid:
+                        ok_m = m.get('model') is None or self._line_close((m['d'], m['phi']), m['model'], im_, ideg_)
+                        late = time.time() - t_trk0 > float(SF.get('init_wait_s', 1.0))     # 등록과 크게 다르면 (자세가 틀림) 서로 맞는 장만으로
+                        if ok_m or late:
+                            cand.append(self._line_to_odom(m['d'], m['phi'], o_now))
+                            cand = cand[-3:]
+                            C_ = [self._line_from_odom(L_, o_now) for L_ in cand]
+                            if len(C_) == 3 and all(self._line_close(a_, b_, gm_, gdeg_) for a_ in C_ for b_ in C_):
+                                d0 = float(np.median([c_[0] for c_ in C_]))
+                                p0 = float(np.median([c_[1] for c_ in C_]))
+                                trk = self._line_to_odom(d0, p0, o_now)
+                                self.log('  옆면 추적 시작: 간격 %.1f cm, 면 각도 %+.1f°%s' % (100 * (sw * d0 - 0.11), math.degrees(p0),
+                                         '' if ok_m else ' (등록 가구와 %.0f cm 넘게 다름: 서로 맞는 라이다 3 장으로)' % (100 * im_)))
+                    use = None
+                    if trk is None and not ok_m and m.get('model') is not None:
+                        # 추적 시작 전, 등록 가구와 크게 다른 장 (다른 직사각형·선) 은 제어·간격 검사에 쓰지 않고 등록 가구 값으로 (몸 옆 점 검사는 그대로)
+                        use = dict(m, d=m['model'][0], phi=m['model'][1], src='등록 가구', front=None)
+                else:
+                    pd_ = self._line_from_odom(trk, o_now)
+                    if lid and self._line_close((m['d'], m['phi']), pd_, gm_, gdeg_):
+                        nd = 0.5 * (pd_[0] + m['d'])
+                        nphi = la.wrap(pd_[1] + 0.5 * la.wrap(m['phi'] - pd_[1]))
+                        trk = self._line_to_odom(nd, nphi, o_now)
+                        n_rej = 0
+                        use = dict(m, d=nd, phi=nphi)
+                    else:
+                        if lid:
+                            n_rej += 1
+                            if n_rej in (1, 10):
+                                self.log('  옆면 (%s) 간격 %.1f cm, %+.1f° 는 추적 %.1f cm, %+.1f° 와 달라 버림 (%d 장째)' % (
+                                    m['src'], 100 * (sw * m['d'] - 0.11), math.degrees(m['phi']), 100 * (sw * pd_[0] - 0.11), math.degrees(pd_[1]), n_rej))
+                        use = dict(m, d=pd_[0], phi=pd_[1], src='추적 (odom)', front=None)
+                if use is None:                                # 추적 시작 전 (처음 몇 장): 그 장 그대로
+                    use = m
+                m = use
                 if m['src'] != '등록 가구' and m.get('model'):
-                    bias = (m['d'] - m['model'][0], la.wrap(m['phi'] - m['model'][1]))
-                    # 라이다로 본 옆면으로 LIMO 자세(옆·방향)를 조금씩 고친다: 등록 가구 모델 점(몸 옆 1.2 cm 검사에 들어감)이 등록·odom 오차만큼
+                    # 추적한 옆면으로 LIMO 자세(옆·방향)를 조금씩 고친다: 등록 가구 모델 점(몸 옆 1.2 cm 검사에 들어감)이 등록·odom 오차만큼
                     # 판 쪽으로 밀려 '몸 옆 1.0 cm 에 점' 으로 멈추던 것 (가짜 세상 live1119 13번 중 3번, 라이다 옆면은 4 cm)
-                    if abs(bias[0]) < 0.06 and abs(bias[1]) < math.radians(6.0):
+                    bias = (m['d'] - m['model'][0], la.wrap(m['phi'] - m['model'][1]))
+                    if trk is not None and abs(bias[0]) < 0.06 and abs(bias[1]) < math.radians(6.0):
                         k_ = float(SF.get('pose_fix_gain', 0.3))
                         self.set_anchor_pose(compose(self.pose(), (0.0, -k_ * bias[0], -k_ * bias[1])))
-                elif m['src'] == '등록 가구' and bias is not None:
-                    m = dict(m, d=m['d'] + bias[0], phi=la.wrap(m['phi'] + bias[1]), src='등록 가구+라이다 보정')
+                # 앞·몸 옆 장애물 검사가 판 면 점을 가르는 기준 = 이 옆면. 판 앞 끝 (자리 틀 x_far) 너머 점은 빼지 않음
+                self.board_line = {'L': trk if trk is not None else self._line_to_odom(m['d'], m['phi'], o_now),
+                                   'end': self._odom_xy(compose(sp, (x_far, sw * want, 0.0))),
+                                   'band': max(gap, float(SF.get('board_noise_m', 0.025)))}
                 gap_now = sw * m['d'] - 0.11
                 gap_corner = gap_now - float(self.c['body_front_m']) * abs(math.tan(m['phi']))   # 비스듬하면 몸 앞·뒤 모서리가 더 가까움
                 if gap_corner < gmin:
@@ -4821,7 +4935,7 @@ class Runner:
                 # 앞뒤: 라이다로 본 판 앞 끝 (옆면 직선 앞 끝·다리) 이 자리에서의 판 앞 끝 x_far 에 오면 멈춤. 못 보면 등록 + odom
                 left_odom = -e_sp[0]
                 left = left_odom
-                if stop_lidar and m.get('front') is not None and m['src'] != '등록 가구' and m['front'] < 0.7:
+                if stop_lidar and m.get('front') is not None and m['src'] not in ('등록 가구', '추적 (odom)') and m['front'] < 0.7:
                     left_l = m['front'] - x_far
                     if abs(left_l - left_odom) < float(SF.get('front_agree_m', 0.10)):
                         left, stop_how = left_l, m['src']
@@ -4863,14 +4977,33 @@ class Runner:
             self.side_wall = None
             # 막힘은 기다림 (사람) 뒤 다시: _guarded 와 같은 규칙으로 한 번 더
             return self._fail_park(name, '옆면 따라가다 막힘: %s' % e_, t)
+        except SideLost as e_:
+            self.halt()
+            return self._fail_park(name, str(e_), t)
         finally:
             self._move_left = None
             self.side_wall = None
+            self.board_line = None
+
+        def meas_ok():
+            """끝 확인용 한 장: 추적값과 gate 안인 라이다 옆면만 (판 끝에서 다른 선을 잡은 장은 버림). 추적이 없으면 그 장 그대로."""
+            m_ = self.side_measure(name, sp, sw)
+            if m_ is None or trk is None:
+                return m_
+            pd2 = self._line_from_odom(trk, self.io.odom_pose())
+            if m_['src'] != '등록 가구' and self._line_close((m_['d'], m_['phi']), pd2, gm_, gdeg_):
+                return m_
+            return None
         # 멈춘 뒤 면과 비스듬하면 작게 돌려 나란히 (몇 ° 라 몸 모서리가 1~2 cm 움직임, 회전이 쓸고 지나갈 곳 검사로 막힘)
         self.side_wall = (sw, want)
         try:
-            m0 = self.side_measure(name, sp, sw)
-            if m0 is not None and abs(math.degrees(m0['phi'])) > float(SF.get('end_yaw_deg', 2.0)) and abs(math.degrees(m0['phi'])) < 15:
+            m0 = meas_ok()
+            if m0 is None and trk is not None:
+                d2, p2 = self._line_from_odom(trk, self.io.odom_pose())
+                m0 = {'d': d2, 'phi': p2, 'src': '추적 (odom)'}
+            # 25° 까지 (예전 15°): 크게 비스듬히 끝나도 (출발 자세가 크게 틀림) 나란히 돌려 두어야 빠질 때 같은 줄로 곧게 앞으로 간다
+            # (예전: 20° 로 끝난 채 자리 방향으로 빠지다 판 끝이 앞 통로에 들어와 '막힘 10 s' 중단). 회전이 쓸고 지나갈 곳 검사는 그대로
+            if m0 is not None and abs(math.degrees(m0['phi'])) > float(SF.get('end_yaw_deg', 2.0)) and abs(math.degrees(m0['phi'])) < 25:
                 old = self.c['yaw_tol_deg']
                 self.c['yaw_tol_deg'] = 1.0
                 try:
@@ -4884,10 +5017,17 @@ class Runner:
         # 확인 (라이다 옆면): 성공 = 간격 0.5~8 cm, 방향 ±5°, 앞뒤 ±5 cm
         self.side_wall = (sw, want)
         try:
-            ms_ = [self.side_measure(name, sp, sw) for _ in range(5)]
+            ms_ = [meas_ok() for _ in range(5)]
         finally:
             self.side_wall = None
-        ms_ = [x for x in ms_ if x is not None and x['src'] != '등록 가구'] or [x for x in ms_ if x is not None]
+        # 확인은 라이다로 본 옆면만 (등록 가구 값은 확인이 아님): 예전에는 라이다 옆면이 한 장도 없으면 등록 가구 값으로 '간격 3.2 cm' 성공이라 했고,
+        # 자세가 0.5 m·20° 틀린 날 (가짜 세상: 경유점으로 여러 번 돈 뒤) 판과 먼 곳에 선 채 성공 -> 놓기 단계까지 감 (참 앞뒤 54 cm)
+        ms_ = [x for x in ms_ if x is not None and x['src'] != '등록 가구']
+        if not ms_ and trk is not None:
+            # 5 장 모두 추적과 다름 (판 끝에서 다른 선): 추적값 (마지막으로 받은 라이다 옆면 + 짧은 odom) 으로 확인
+            d2, p2 = self._line_from_odom(trk, self.io.odom_pose())
+            ms_ = [{'d': d2, 'phi': p2, 'src': '추적 (odom)'}]
+            self.log('  끝 확인 5 장이 모두 추적한 옆면과 달라 추적값으로 확인')
         if not ms_:
             return self._fail_park(name, '판 옆면이 안 보임', t)
         gap_f = float(np.median([sw * x['d'] - 0.11 for x in ms_]))
