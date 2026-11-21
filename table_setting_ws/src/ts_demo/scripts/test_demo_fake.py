@@ -869,6 +869,43 @@ class FakeIO:
             SEED, hc[0], hc[1], math.degrees(hy), tc[0], tc[1], math.degrees(ty), self.W['start'][0], self.W['start'][1],
             math.degrees(self.W['start'][2]), tmp, time.k))
 
+    @property
+    def runner(self):
+        return self.__dict__.get('_runner')
+
+    @runner.setter
+    def runner(self, rn):
+        """FAKE_RELERR=1: 실행기 로그 중 이동·주차 줄 뒤에 '실행기가 믿는 가구 기준 자세 - 참 가구 기준 자세' 를 붙여 찍음 (진단용)."""
+        self.__dict__['_runner'] = rn
+        if not os.environ.get('FAKE_RELERR') or rn is None:
+            return
+        log0 = rn.log
+
+        def log(msg):
+            log0(msg)
+            if any(k in msg for k in ('이동:', '== ', '따라가기 끝', '참 주차', '줄 맞추는 곳')):
+                try:
+                    print('[fake] 가구 기준 자세 오차: %s' % self.rel_err(rn), flush=True)
+                except Exception as e_:  # noqa: BLE001
+                    print('[fake] 가구 기준 자세 오차 못 셈: %s' % e_, flush=True)
+        rn.log = log
+
+    def rel_err(self, rn):
+        """가장 가까운 가구마다 (실행기 추정 LIMO 자세 in 등록 가구 틀) - (참 LIMO in 참 가구 틀): 앞뒤·옆 cm, 각 °."""
+        est = dr.compose(rn.anchor, self.odom)
+        out = []
+        for key in ('holder', 'table'):
+            c, y = self.W[key]
+            regs = [v_ for k_, v_ in rn.reg.items() if np.linalg.norm(np.asarray(v_['center']) - np.asarray(c)) < 0.8]
+            if not regs:
+                continue
+            r = regs[0]
+            yr = dr.yaw_near(r['yaw'], y, math.pi)
+            t_ = dr.compose(dr.inv((c[0], c[1], y)), self.true)
+            e_ = dr.compose(dr.inv((r['center'][0], r['center'][1], yr)), est)
+            out.append('%s (%+.1f, %+.1f cm, %+.1f°)' % (key, 100 * (e_[0] - t_[0]), 100 * (e_[1] - t_[1]), math.degrees(la_wrap(e_[2] - t_[2]))))
+        return ', '.join(out) or '-'
+
     def _body_clear(self):
         """LIMO 몸 사각형 (앞 0.161, 뒤 0.161, 옆 0.11) 과 식기함·식탁 윤곽 선분 사이 최소 거리 (점 표본)."""
         p = self.true
