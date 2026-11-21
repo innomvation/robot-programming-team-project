@@ -788,6 +788,97 @@ def geo_station_poses(cfg, reg, extra=None):
     return out, notes, sides, bad, look_of
 
 
+# ---- 식기함 네 옆면 (리드 11/22): 벽 없는 곳이라 네 옆면 어디로든 들어갈 수 있다. 물체마다 어느 옆면에 서서 집을지 고른다.
+#      LIMO 는 늘 옆면과 나란히, 판이 LIMO 쪽 sw (edge_geom.holder.side, left = +1) 에 오게 선다 -> 팔 가르친 자세·보정 그대로.
+def holder_sides(h, sw=1.0):
+    """등록 식기함 h {center, yaw, dims} -> 네 옆면 [{k, n (바깥 방향 각), u (바깥 단위), f (그 옆면에 설 때 LIMO 앞 방향 단위),
+    L (옆면 길이), D (가운데 ~ 옆면 거리)}]. k 짝수 = dims[0] 방향 끝면 (60x40 이면 짧은 옆면), 홀수 = 긴 옆면 (seat_sides 와 같은 틀)."""
+    dims = [float(v) for v in h['dims']]
+    out = []
+    for k in range(4):
+        a = float(h['yaw']) + k * math.pi / 2
+        u = np.array([math.cos(a), math.sin(a)])
+        f = np.array([-sw * u[1], sw * u[0]])         # u 를 sw*90° 돌림: 판(-u) 이 LIMO sw 쪽
+        out.append({'k': k, 'n': la.wrap(a), 'u': u, 'f': f, 'L': dims[1] if k % 2 == 0 else dims[0],
+                    'D': dims[0] / 2 if k % 2 == 0 else dims[1] / 2})
+    return out
+
+
+def side_index(sides, n):
+    """바깥 방향 각 n 에 가장 가까운 옆면 번호 (등록 위치가 고쳐져 yaw 가 조금 바뀌거나 π 뒤집혀도 같은 실제 옆면)."""
+    return min(range(len(sides)), key=lambda i: abs(la.wrap(sides[i]['n'] - n)))
+
+
+def side_xy(side, c, p):
+    """물체 p (세상) 의 그 옆면 기준 (깊이 = 옆면에서 판 안쪽으로 수직 거리, 옆면 위 앞뒤 = 옆면 가운데에서 LIMO 앞 방향 +)."""
+    d = np.asarray(p, float) - np.asarray(c, float)
+    return float(side['D'] - d @ side['u']), float(d @ side['f'])
+
+
+def zone_side(sides, c, p):
+    """가장 가까운 옆면 (구역 나누기): 네 모서리에서 45° 선으로 나눈 사다리꼴(긴 옆면)·삼각형(짧은 옆면) = 수직 거리가 가장 작은 옆면."""
+    return min(range(len(sides)), key=lambda i: side_xy(sides[i], c, p)[0])
+
+
+def side_s_lim(side, P):
+    """그 옆면에서 LIMO 가운데가 옆면 가운데에서 갈 수 있는 앞뒤 한계 |s| (옆면 길이 / 2 - pick.side_end_m). 짧은 옆면(40 cm) 은 0.10."""
+    return max(0.0, side['L'] / 2 - float(P.get('side_end_m', 0.10)))
+
+
+def side_reach(side, c, p, P, taught_x=0.0):
+    """팔 닿기 예측 (그 옆면에 섰을 때): -> (깊이 됨, 앞뒤 됨, s). 깊이 = pick.reach_depth_m 안,
+    앞뒤 = 가르친 쥐기 자리(LIMO 앞 taught_x) 로 옮길 s 가 한계 안이거나 넘친 양이 pick.reach_along_m 안. s 는 한계로 자름."""
+    depth, along = side_xy(side, c, p)
+    lim = side_s_lim(side, P)
+    s_want = along - float(taught_x)
+    s = max(-lim, min(lim, s_want))
+    return (depth <= float(P.get('reach_depth_m', 0.16)), abs(s_want - s) <= float(P.get('reach_along_m', 0.05)), s)
+
+
+def side_candidates(sides, c, p, P, taught_x=0.0, exclude=(), blocked=()):
+    """물체 p 를 집을 옆면 후보 (가까운 옆면부터): 구역 옆면은 앞뒤만 되면 (깊이는 팔이 판단), 다른 옆면은 깊이·앞뒤 둘 다 되어야.
+    짧은 옆면은 앞뒤 범위가 좁아 (s 한계 0.10) 모서리 쪽 물체는 빠지고 다음 옆면으로. exclude·blocked 옆면은 뺌. -> [(k, s)]"""
+    z = zone_side(sides, c, p)
+    out = []
+    for i in sorted(range(len(sides)), key=lambda i: side_xy(sides[i], c, p)[0]):
+        if i in exclude or i in blocked:
+            continue
+        ok_d, ok_a, s = side_reach(sides[i], c, p, P, taught_x)
+        if ok_a and (ok_d or i == z):
+            out.append((i, s))
+    return out
+
+
+def plan_side_order(jobs, sides, c, P, cur, taught_x=0.0, blocked=()):
+    """같은 옆면에서 집을 수 있는 물건끼리 묶어 옆면 바꾸기를 줄이는 순서 (리드 11/22). jobs = [(열쇠, [물체 위치, ...])] (원래 순서).
+    지금 옆면 cur 에서 되는 것 먼저 (원래 순서대로) -> 남은 것 중 가장 많은 물건이 되는 옆면 (같으면 남은 첫 물건의 첫 후보) 으로 ...
+    위치를 모르는 물건은 맨 뒤 (원래 순서). -> [(열쇠, 옆면 번호 또는 None)]"""
+    can = {}
+    for key, ps in jobs:
+        ks = []
+        for p in ps:
+            for k, _ in side_candidates(sides, c, p, P, taught_x, blocked=blocked):
+                if k not in ks:
+                    ks.append(k)
+        can[key] = ks
+    left = [key for key, _ in jobs if can[key]]
+    out = []
+    side = cur
+    while left:
+        here = [key for key in left if side is not None and side in can[key]]
+        if not here:
+            cnt = {}
+            for key in left:
+                for k in can[key]:
+                    cnt[k] = cnt.get(k, 0) + 1
+            first = can[left[0]][0]
+            side = max(cnt, key=lambda k: (cnt[k], k == first))
+            continue
+        out += [(key, side) for key in here]
+        left = [key for key in left if key not in here]
+    return out + [(key, None) for key, _ in jobs if not can[key]]
+
+
 def cluster_obs(obs, pos_m=0.08, yaw_deg=10.0, min_n=2):
     """geo_scan 후보들을 같은 가구끼리 묶는다 (종류·크기·위치·방향). 반환 [{'kind','center','yaw','dims','n'}] (min_n 장 넘게 본 것만)."""
     out = []
@@ -1405,7 +1496,7 @@ class RosIO:
 KO = {'plate': '접시', 'cup': '컵', 'spoon': '숟가락', 'chopsticks': '젓가락'}
 ARM_KIND = {'cup': 'paper_cup', 'plate': 'plate', 'spoon': 'spoon', 'chopsticks': 'chopsticks'}   # 팔 /ts/arm/objects 의 kind (id 앞부분)
 # 이유 코드 -> 다음에 할 일 제안 (리드 11/19 밤: 도움 요청 없음. 다른 물체 -> 미룸 -> 포기). 다시 하기는 BT(feature/bt-ppa-redesign) 가 정함
-NEXT_OF = {'no_object': 'other', 'unreachable': 'other', 'still_unreachable': 'other', 'restop_too_far': 'other', 'unreachable_here': 'other',
+NEXT_OF = {'no_object': 'other', 'unreachable': 'other', 'side_blocked': 'other', 'lost_target': 'other', 'still_unreachable': 'other', 'restop_too_far': 'other', 'unreachable_here': 'other',
            'need_move': 'defer', 'pick_fail': 'defer', 'scan_fail': 'defer', 'park_fail': 'defer', 'restop_fail': 'defer', 'closer_fail': 'defer',
            'holder_not_found': 'give_up'}
 
@@ -1431,7 +1522,9 @@ class Runner:
         self.side_wall = None                  # (쪽 s, 거리 m): 판 옆을 따라 곧게 갈 때 그 판 면(이 거리 바깥 점)은 장애물에서 뺀다
         self.at_board = False                  # 판 옆까지 들어갔나 (다시 주차할 때 앞으로 빠져야 하나)
         self.carrying = False                  # 쥔 물체가 있으면 라이다 carry_self_r 안 점은 무시 (safe_move.py 규칙)
-        self.learned = {}                      # 직선 자리: 처음 맞춘 뒤의 실제 자세 (기록한 자세가 틀렸어도 다음 번엔 여기로)
+        self.learned = {}                      # 가구 종류별로 잰 다리 간격·상판 크기 (geom learned_path, 크기로 찾기)
+        self.learned_pose = {}                 # 직선 자리: 처음 맞춘 뒤의 실제 자세 (기록한 자세가 틀렸어도 다음 번엔 여기로).
+                                               #   self.learned 와 따로 (식기함 자리 이름이 'holder' 가 된 뒤 가구 종류 'holder' 기록과 겹쳐 자세 대신 dict 를 읽었음)
         self.exit_need = {}                    # 자리별: 판 옆에서 빠져 회전해도 되는 앞으로 갈 거리 (주차 때 잼)
         self.layout = []                       # 놓은 물건별 계산 기록
         self.st_off = {}                       # 자리별 모서리 보정 (앞뒤 m, 좌우 m, 방향 rad)
@@ -1447,6 +1540,10 @@ class Runner:
         self.cam_ref = {}                      # 자리별 카메라로 맞춘 모서리 (그때 자세, 분산 m²): 카메라가 못 보는 가까운 점에서 라이다 거르기
         self.holder_s = float((eg_of(cfg, cfg.get('holder', 'holder')) or {}).get('s0_m', 0.0))   # 식기함 옆면 위 앞뒤 위치 s (LIMO 앞 +)
         self.holder_gap = None                 # 식기함 옆면 간격 목표를 줄였을 때 그 값 (None = edge_geom.gap_m)
+        self.holder_n = None                   # 식기함 어느 옆면에 서나 = 그 옆면 바깥 방향 각 (기록 틀). None = 처음 옆면 (geo_station_poses 자리)
+        self.scan_pose = None                  # 마지막 scan 때 LIMO 자세 (기록 틀)
+        self.holder_known = {}                 # 마지막 scan 에서 본 식기함 위 물체 전부 {id: {kind, w (기록 틀)}}: 옆면 고르기·묶기에 씀
+        self.taught_x = float((cfg.get('pick') or {}).get('taught_x_m', 0.0))   # 팔 가르친 쥐기 자리의 LIMO 앞 x (scan reach 로 다시 잼)
         self.at_holder = False                 # 식기함 옆에 서 있음 (holder_park 성공 ~ depart). 앱 /ts/fetch scan 은 이때만
         self.fetch_id = None                   # 앱 '물체 골라 배달' (/ts/fetch): 이 id 만 집음
         self.on_stage = None                   # 단계가 바뀔 때 부름 (fetch 상태: to_holder|scan|pick|to_table|place)
@@ -1917,11 +2014,16 @@ class Runner:
         b = base_name(name)
         if b not in self.poses:
             raise Abort('자리 %s 의 자세가 기록 안 됨 (demo.sh pose %s)' % (b, b))
-        p = tuple(self.learned.get(b) or self.poses[b])
-        if b in self.st_learn:        # 지난 주차에서 옆면으로 잰 간격 차이 (다시 주차할 때 반영)
-            p = compose(p, (self.st_learn[b][0], self.st_learn[b][1], 0.0))
-        if b in self.st_off:          # 줄 맞추는 곳에서 잰 판 모서리로 고친 양 (자리 틀 앞뒤, 좌우)
-            p = compose(p, self.st_off[b])
+        p = tuple(self.learned_pose.get(b) or self.poses[b])
+        hp = self.holder_side_pose(b)
+        if hp is not None:
+            # 처음 옆면이 아닌 식기함 옆면 (리드 11/22 네 옆면): 등록 위치로 계산. 처음 옆면에서 잰 보정(st_learn·st_off)은 그 옆면 것이라 안 씀
+            p = hp
+        else:
+            if b in self.st_learn:        # 지난 주차에서 옆면으로 잰 간격 차이 (다시 주차할 때 반영)
+                p = compose(p, (self.st_learn[b][0], self.st_learn[b][1], 0.0))
+            if b in self.st_off:          # 줄 맞추는 곳에서 잰 판 모서리로 고친 양 (자리 틀 앞뒤, 좌우)
+                p = compose(p, self.st_off[b])
         it = item_of(name)
         g = self.eg(b)
         if g and g.get('kind') == 'holder':
@@ -1934,6 +2036,57 @@ class Runner:
         if name.endswith('#pre'):
             p = compose(p, (-self.approach(b), 0.0, 0.0))
         return p
+
+    # ---- 식기함 네 옆면 (리드 11/22)
+    def hsides(self):
+        """지금 등록한 식기함의 네 옆면 (holder_sides). 식기함이 등록 안 됐으면 []."""
+        hr = self.reg.get('holder')
+        if not hr:
+            return []
+        g = self.eg(self.c['holder']) or {}
+        return holder_sides(hr, -1.0 if g.get('side', 'right') == 'right' else 1.0)
+
+    def side0_n(self):
+        """처음 옆면 (geo_station_poses 가 고른 자리 poses[holder]) 의 바깥 방향 각. 자리가 없으면 None."""
+        b = self.c['holder']
+        if b not in self.poses:
+            return None
+        g = self.eg(b) or {}
+        sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        return la.wrap(float(self.poses[b][2]) - sw * math.pi / 2)    # 판이 LIMO sw 쪽 -> 바깥 = 반대쪽
+
+    def cur_side(self):
+        """지금(또는 갈) 식기함 옆면 번호 (hsides 안). 식기함이 등록 안 됐으면 None."""
+        S = self.hsides()
+        n = self.holder_n if self.holder_n is not None else self.side0_n()
+        return side_index(S, n) if S and n is not None else None
+
+    def holder_side_pose(self, b):
+        """식기함 자리 b 가 처음 옆면이 아닌 옆면이면 그 옆면 자리 (옆면 가운데 + s0_m, 간격 gap_m) 를 등록 위치로 계산. 아니면 None."""
+        g = self.eg(b) or {}
+        S = self.hsides()
+        n0 = self.side0_n()
+        if g.get('kind') != 'holder' or self.holder_n is None or not S or n0 is None or side_index(S, self.holder_n) == side_index(S, n0):
+            return None
+        sd = S[side_index(S, self.holder_n)]
+        c = np.asarray(self.reg['holder']['center'], float)
+        q = c + sd['u'] * (sd['D'] + 0.11 + float(g.get('gap_m', 0.03))) + sd['f'] * float(g.get('s0_m', 0.0))
+        return (float(q[0]), float(q[1]), math.atan2(sd['f'][1], sd['f'][0]))
+
+    def side_rel(self, k=None):
+        """옆면 k 가 처음 옆면에서 몇 번째인가 (0 처음, 1 처음 자리 LIMO 앞쪽 끝면, 2 반대쪽, 3 처음 자리 뒤쪽 끝면). 모르면 0."""
+        S = self.hsides()
+        k = self.cur_side() if k is None else k
+        n0 = self.side0_n()
+        return int(round(la.wrap(S[k]['n'] - n0) / (math.pi / 2))) % 4 if S and k is not None and n0 is not None else 0
+
+    def side_label(self, k=None):
+        S = self.hsides()
+        k = self.cur_side() if k is None else k
+        if k is None:
+            return '처음 옆면'
+        return '%s 옆면 %d (%s)' % ('짧은' if S[k]['L'] < max(x['L'] for x in S) - 1e-6 else '긴', k,
+                                   ['처음', '처음 자리 앞쪽 끝', '반대쪽', '처음 자리 뒤쪽 끝'][self.side_rel(k)])
 
     def side_gap(self, b):
         """자리 b 의 옆면 간격 목표 (바퀴 바깥 ~ 판). 식기함은 물체가 옆으로 멀 때 줄인 값 (holder_closer)."""
@@ -3482,7 +3635,7 @@ class Runner:
         for k, v in P.items():
             old = self.poses.get(k)
             self.poses[k] = v
-            self.learned.pop(k, None)
+            self.learned_pose.pop(k, None)
             if quiet:
                 continue
             self.log('  자리 %s 계산: (%.2f, %.2f, %+.0f°)%s' % (k, v[0], v[1], math.degrees(v[2]),
@@ -4139,6 +4292,8 @@ class Runner:
             out = {'d': sw * ms[0], 'phi': ms[1], 'front': None, 'src': '등록 가구', 'n': 0}
         elif out is not None and ms is not None and abs(abs(out['d']) - ms[0]) > 0.05:
             out['note'] = '등록과 %.1f cm 다름' % (100 * (abs(out['d']) - ms[0]))
+        if out is not None and ms is not None:
+            out['model'] = (sw * ms[0], ms[1])          # 등록 가구 + odom 으로 계산한 값 (라이다 값과의 차이 = 등록·odom 오차)
         return out
 
     def park_side(self, name):
@@ -4155,14 +4310,10 @@ class Runner:
         if r is None:
             return self._fail_park(name, '%s 가 등록 안 됨' % self.reg_key_of(name), t)
         SF = self.c.get('side_follow') or {}
-        sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
         gap = self.side_gap(b)
         sp = self.station_pose(name)
-        loc = [compose(inv(sp), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
-        x_near = min(q[0] for q in sorted(loc, key=lambda q: abs(q[1]))[:2])
+        start, x_near, x0 = self.side_start(name)
         start_gap = float(SF.get('start_gap_m', 0.13))
-        x0 = x_near - float(self.c['body_front_m']) - float(SF.get('start_back_m', 0.08))
-        start = compose(sp, (x0, -sw * (start_gap - gap), 0.0))   # 자리 줄(간격 gap) 에서 판 반대쪽으로 (start_gap - gap)
         self.log('== %s 옆면 따라가기 주차: 출발점 (판 옆면에서 %.0f cm, 판 뒤 끝보다 %.0f cm 뒤) -> 옆면 간격 %.0f cm 로 따라 들어감 (라이다만)' % (
             name, 100 * start_gap, 100 * (x_near - x0 - float(self.c['body_front_m'])), 100 * gap))
         self.cur_goal = (name, tuple(sp))
@@ -4182,6 +4333,20 @@ class Runner:
             self.results.append({'stage': 'park_' + name, 'ok': None, 'dry': True})
             return True
         return self._side_follow(name, t)
+
+    def side_start(self, name):
+        """park_side 출발점: 판 긴 옆면과 나란히, 옆면에서 start_gap_m, 판 뒤 끝보다 start_back_m 뒤 (몸 앞 끝 기준). -> (자세, 판 뒤 끝 x, 출발 x)."""
+        b = base_name(name)
+        g = self.eg(b) or {}
+        r = self.reg.get(self.reg_key_of(name))
+        SF = self.c.get('side_follow') or {}
+        sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
+        sp = self.station_pose(name)
+        loc = [compose(inv(sp), (q[0], q[1], 0.0))[:2] for q in rect_corners(r['center'], r['yaw'], r['dims'])]
+        x_near = min(q[0] for q in sorted(loc, key=lambda q: abs(q[1]))[:2])
+        x0 = x_near - float(self.c['body_front_m']) - float(SF.get('start_back_m', 0.08))
+        start = compose(sp, (x0, -sw * (float(SF.get('start_gap_m', 0.13)) - self.side_gap(b)), 0.0))   # 자리 줄에서 판 반대쪽으로
+        return start, x_near, x0
 
     def _side_follow(self, name, t, stop_lidar=True):
         """park_side 의 B·C 단계 (판 옆면과 나란히 선 뒤): 옆면 간격·평행을 지키며 앞으로 가다 자리(station_pose)의 앞뒤에서 멈추고 확인.
@@ -4207,6 +4372,7 @@ class Runner:
         self.side_wall = (sw, want)
         self.at_board = True
         last_src, t_log = None, 0.0
+        bias = None
         stop_how = 'odom'
         try:
             t1 = time.time()
@@ -4215,6 +4381,17 @@ class Runner:
                 m = self.side_measure(name, sp, sw)
                 if m is None:
                     raise Abort('옆면도 등록 가구 면도 못 잼 (스캔 없음)')
+                # 라이다로 옆면을 못 본 장(등록 가구 값만)은 등록·odom 오차가 그대로 들어가 2~3 cm 튐 (가짜 세상 11/21: 라이다 4.8 -> 등록 2.3 cm 로
+                # 최소 간격 검사에 걸려 주차 실패). 마지막으로 라이다로 본 장의 '라이다 - 등록' 차이를 등록 값에 더해 쓴다
+                if m['src'] != '등록 가구' and m.get('model'):
+                    bias = (m['d'] - m['model'][0], la.wrap(m['phi'] - m['model'][1]))
+                    # 라이다로 본 옆면으로 LIMO 자세(옆·방향)를 조금씩 고친다: 등록 가구 모델 점(몸 옆 1.2 cm 검사에 들어감)이 등록·odom 오차만큼
+                    # 판 쪽으로 밀려 '몸 옆 1.0 cm 에 점' 으로 멈추던 것 (가짜 세상 live1119 13번 중 3번, 라이다 옆면은 4 cm)
+                    if abs(bias[0]) < 0.06 and abs(bias[1]) < math.radians(6.0):
+                        k_ = float(SF.get('pose_fix_gain', 0.3))
+                        self.set_anchor_pose(compose(self.pose(), (0.0, -k_ * bias[0], -k_ * bias[1])))
+                elif m['src'] == '등록 가구' and bias is not None:
+                    m = dict(m, d=m['d'] + bias[0], phi=la.wrap(m['phi'] + bias[1]), src='등록 가구+라이다 보정')
                 gap_now = sw * m['d'] - 0.11
                 gap_corner = gap_now - float(self.c['body_front_m']) * abs(math.tan(m['phi']))   # 비스듬하면 몸 앞·뒤 모서리가 더 가까움
                 if gap_corner < gmin:
@@ -5105,9 +5282,9 @@ class Runner:
                 da = along_of(self.c['items'][it]['uv'], s) - along_of(self.c['items']['plate']['uv'], s) if it else 0.0
                 now = compose(self.pose(), (-e.get('fwd_m', 0.0), -e.get('left_m', 0.0), -math.radians(e.get('turn_deg', 0.0))))
                 seat = compose(now, (-da, 0.0, 0.0))
-                old = tuple(self.learned.get(b) or self.poses[b])
+                old = tuple(self.learned_pose.get(b) or self.poses[b])
                 diff = compose(inv(old), seat)
-                self.learned[b] = seat
+                self.learned_pose[b] = seat
                 self.log('  식탁 자리 배움: 기록보다 앞뒤 %+.1f cm, 좌우 %+.1f cm, %+.1f°' % (diff[0] * 100, diff[1] * 100, math.degrees(diff[2])))
             self.set_anchor_pose(compose(self.station_pose(name), (e.get('fwd_m', 0.0), e.get('left_m', 0.0), math.radians(e.get('turn_deg', 0.0)))))
         res = {'stage': 'park_' + name, 'ok': True, 's': round(time.time() - t, 1), 'err': e,
@@ -5360,22 +5537,54 @@ class Runner:
     # ---- 식기함에서 집기 (리드 11/19 밤): 물건마다 정한 주차 자리 없이 식기함 자리 하나 + 옆면 위 앞뒤 위치 s.
     #      옆면 가운데에 서서 scan -> 목표 물체 고르기 -> 안 닿으면 팔이 알려 준 만큼 옆면 따라 옮겨 서기 -> 다시 scan -> get object_id.
     #      함수마다 '한 번 시도하고 (성공, 이유 코드) 를 돌려줌'. 다시 하기 반복은 여기 두지 않는다 (BT 가 맡음).
-    def holder_park(self):
-        """식기함 옆면 가운데(s0_m) 근처에 park_side (물건과 상관없음). 출발점·멈출 자리는 식기함 등록 위치에서 계산 (geo_station_poses)."""
+    def holder_park(self, it=None):
+        """식기함 옆면에 park_side (한 번 시도 -> (성공, 이유 코드)). 어느 옆면·어느 s 인지는 holder_plan (리드 11/22 네 옆면):
+        지난 scan 으로 그 물건 위치를 알면 마지막 옆면에서 닿으면 그 옆면, 아니면 그 물체 구역 옆면 (막히면 다음 옆면).
+        모르면 처음 옆면 (geo_station_poses 가 고른 긴 옆면) 가운데 s0_m. 출발점·멈출 자리는 식기함 등록 위치에서 계산."""
         b = self.c['holder']
-        self.holder_s = float((self.eg(b) or {}).get('s0_m', 0.0))
+        if self.at_holder and self.at_board:
+            self.log('  이미 식기함 옆 (%s, s %+.2f m) -> 그 자리에서 scan' % (self.side_label(), self.holder_s))
+            return True, 'ok'
         self.holder_gap = None
         if self.geo_on() and not self.geo_ensure('holder'):
             if b not in self.poses:
                 return False, 'holder_not_found'
             self.log('  식기함을 크기로 못 찾음 -> 기록한 자리 %s 로 (보조)' % b)
-        if not self.go_station(b):
+        plan = (self.holder_plan(it) if it else []) or [(None, float((self.eg(b) or {}).get('s0_m', 0.0)))]
+        for n, s_ in plan:
+            self.holder_n, self.holder_s = n, s_
+            if n is not None or len(plan) > 1:
+                self.log('  지난 scan 위치로 %s 에 섬 (s %+.2f m)' % (self.side_label(), s_))
+            self.event('holder_side', side=self.cur_side(), rel=self.side_rel(), s=s_, how='park')
+            if self.go_station(b):
+                self.at_holder = True
+                return True, 'ok'
             if self.at_board:              # 판 옆까지 들어갔다가 실패: 그 자리에서 돌지 않게 먼저 같은 줄로 빠진다
                 self.depart(b)
                 self.at_board = False
-            return False, 'park_fail'
-        self.at_holder = True
-        return True, 'ok'
+        return False, 'park_fail'
+
+    def holder_plan(self, it):
+        """지난 scan 으로 아는 그 물건 종류 물체 -> 설 옆면 후보 [(바깥 방향 각 또는 None = 처음 옆면, s)] (앞 것부터, 많아야 2 개).
+        마지막 옆면(cur_side) 에서 닿는 물체가 있으면 그 옆면 하나 (옆면 바꾸지 않음). 위치를 모르면 []."""
+        S = self.hsides()
+        want = ARM_KIND.get(self.c['items'][it]['object'], self.c['items'][it]['object'])
+        ps = [v['w'] for i, v in self.holder_known.items() if v['kind'] == want and (not self.fetch_id or i == self.fetch_id)]
+        if not S or not ps:
+            return []
+        P = self.c.get('pick') or {}
+        c = np.asarray(self.reg['holder']['center'], float)
+        cur = self.cur_side()
+        blocked = self.blocked_sides()
+        cands = [side_candidates(S, c, p_, P, self.taught_x, blocked=blocked) for p_ in ps]
+        for cl in cands:
+            for k, s_ in cl:
+                if k == cur:
+                    return [(self._n_of(k), s_)]
+        best = min(((cl, p_) for cl, p_ in zip(cands, ps) if cl), key=lambda x: side_xy(S[x[0][0][0]], c, x[1])[0], default=None)
+        if best is None:
+            return []
+        return [(self._n_of(k), s_) for k, s_ in best[0][:2]]
 
     def holder_scan(self, it):
         """팔 scan 한 번 -> 식기함 위의 그 물건 종류 물체 [{id, kind, xyz, reach: {ok, along_x_m, along_x_to_taught_m}}].
@@ -5404,16 +5613,30 @@ class Runner:
             objs = [{'id': i, 'kind': str(i).split('#')[0], 'state': 'seen', 'where': 'holder'} for i in out.get('seen') or []]
         reach = out.get('reach') or {}
         want = ARM_KIND.get(self.c['items'][it]['object'], self.c['items'][it]['object'])
+        self.scan_pose = self.pose()
         res = []
+        known, ax = {}, []
         for o in objs:
             if o.get('state', 'seen') != 'seen' or o.get('where', 'holder') != 'holder':
                 continue
+            if o.get('xyz') is not None:      # 식기함 위 물체 전부 (다른 종류도): 옆면 고르기·같은 옆면끼리 묶기에 씀
+                w_ = list(compose(self.anchor, (float(o['xyz'][0]), float(o['xyz'][1]), 0.0))[:2])
+                known[o.get('id')] = {'kind': o.get('kind') or str(o.get('id', '')).split('#')[0], 'w': w_}
+                r_ = reach.get(o.get('id')) or o.get('reach') or {}
+                if r_.get('along_x_to_taught_m') is not None:    # 팔 가르친 쥐기 자리의 LIMO 앞 x = 물체 x - 가르친 자리까지
+                    ax.append(compose(inv(self.scan_pose), (w_[0], w_[1], 0.0))[0] - float(r_['along_x_to_taught_m']))
             if (o.get('kind') or str(o.get('id', '')).split('#')[0]) != want:
                 continue
             if self.fetch_id and o.get('id') != self.fetch_id:
                 continue                   # 앱이 고른 물체만
-            res.append(dict(o, reach=dict(reach.get(o.get('id')) or o.get('reach') or {})))
-        self.log('  scan (s %+.2f m, 간격 %.1f cm): %s' % (self.holder_s, 100 * self.side_gap(self.c['holder']), ', '.join(
+            o = dict(o, reach=dict(reach.get(o.get('id')) or o.get('reach') or {}))
+            if o.get('xyz') is not None:      # /ts/arm/objects 는 odom -> 기록 틀
+                o['w'] = list(compose(self.anchor, (float(o['xyz'][0]), float(o['xyz'][1]), 0.0))[:2])
+            res.append(o)
+        self.holder_known = known
+        if ax:
+            self.taught_x = float(np.median(ax))
+        self.log('  scan (%s, s %+.2f m, 간격 %.1f cm): %s' % (self.side_label(), self.holder_s, 100 * self.side_gap(self.c['holder']), ', '.join(
             '%s %s' % (o['id'], 'ok' if o['reach'].get('ok') else 'along %s / 가르친 자리 %s' % (o['reach'].get('along_x_m'), o['reach'].get('along_x_to_taught_m')))
             for o in res) or '없음'))
         self.event('holder_scan', item=it, s=self.holder_s, gap=self.side_gap(self.c['holder']), objects=res)
@@ -5426,36 +5649,223 @@ class Runner:
         v = r.get('along_x_to_taught_m')
         return float(r['along_x_m']) if v is None and r.get('along_x_m') is not None else (None if v is None else float(v))
 
-    @classmethod
-    def choose_target(cls, objs, skip=()):
-        """목표 물체 고르기 -> (물체, 'ok'|'move'|'far'|'unknown'|'no_object').
-        ok = reach.ok (가르친 자리에 가까운 것 먼저) > move = 옆면 따라 옮기면 닿음 (옮길 양이 가장 작은 것) > unknown = reach 없음 (팔이 판단)
-        > far = 옆으로 멂 (along_x None, 옆면에 더 붙어야 함)."""
-        c = [o for o in objs if o.get('id') not in skip]
-        big = lambda o: abs(cls.move_of(o)) if cls.move_of(o) is not None else 9.0    # noqa: E731
-        for how, test in (('ok', lambda r: r.get('ok')), ('move', lambda r: r and not r.get('ok') and r.get('along_x_m') is not None),
-                          ('unknown', lambda r: not r), ('far', lambda r: r and not r.get('ok') and r.get('along_x_m') is None)):
-            got = sorted([o for o in c if test(o.get('reach') or {})], key=big)
-            if got:
-                return got[0], how
-        return None, 'no_object'
+    def s_lim(self):
+        """지금 식기함 옆면에서 LIMO 가운데가 옆면 가운데에서 갈 수 있는 앞뒤 한계 |s| (긴 옆면 60 cm 0.20, 짧은 옆면 40 cm 0.10)."""
+        S = self.hsides()
+        k = self.cur_side()
+        P = self.c.get('pick') or {}
+        if k is not None:
+            return side_s_lim(S[k], P)
+        return max(0.0, float((self.eg(self.c['holder']) or {}).get('length_m', 0.60)) / 2 - float(P.get('side_end_m', 0.10)))
 
     def restop_of(self, o):
-        """목표 물체에 닿게 옮길 양: 가장 검증된 자리(along_x_to_taught_m) 로 가되 옆면 위 s 가 pick.max_s_m 을 넘으면
-        가장 작은 이동(along_x_m). 둘 다 넘으면 None (그 물체는 건너뜀)."""
+        """목표 물체에 닿게 옮길 양: 가장 검증된 자리(along_x_to_taught_m) 로 가되 옆면 위 s 가 한계(s_lim)를 넘으면
+        가장 작은 이동(along_x_m). 둘 다 넘으면 None (다른 옆면 후보가 있으면 그쪽, 없으면 건너뜀)."""
         r = o.get('reach') or {}
-        lim = float((self.c.get('pick') or {}).get('max_s_m', 0.20))
+        lim = self.s_lim()
         for v in (r.get('along_x_to_taught_m'), r.get('along_x_m')):
             if v is not None and abs(self.holder_s + float(v)) <= lim + 1e-6:
                 return float(v)
         return None
+
+    def pick_choice(self, objs, skip=(), allow_other=True, done=()):
+        """목표 물체 고르기 -> (물체, how). 지금 옆면에서 되는 것 먼저 (리드 11/22: 지금 옆면 우선, 옮기지 않음):
+        ok (가르친 자리에 가까운 것) > move (옆면 따라 옮기면 닿음, s 한계 안, 옮길 양이 작은 것) > unknown (reach 없음, 팔이 판단)
+        > closer (옆으로 멂, 그 물체 구역이 지금 옆면이고 간격을 아직 안 줄임 -> close_gap_m 로 다시 붙음)
+        > other (다른 옆면 후보가 있음, 가장 가까운 옆면이 가까운 물체) > too_far (옮길 양이 한계 밖) > far (옆으로 멂) > no_object.
+        done: 이 옆면에서 이미 한 것 ('move', 'closer') -> 다시 고르지 않음 (그래도 안 닿으면 다른 옆면 후보로)."""
+        c = [o for o in objs if o.get('id') not in skip]
+        R = lambda o: o.get('reach') or {}    # noqa: E731
+        ok = [o for o in c if R(o).get('ok')]
+        if ok:
+            return min(ok, key=lambda o: abs(self.move_of(o) or 0.0)), 'ok'
+        mv = [o for o in c if R(o) and R(o).get('along_x_m') is not None and self.restop_of(o) is not None]
+        if mv and 'move' not in done:
+            return min(mv, key=lambda o: abs(self.restop_of(o))), 'move'
+        unk = [o for o in c if not R(o)]
+        if unk:
+            return unk[0], 'unknown'
+        S, k = self.hsides(), self.cur_side()
+        hc = np.asarray(self.reg['holder']['center'], float) if S else None
+        far = [o for o in c if R(o).get('along_x_m') is None]
+        P = self.c.get('pick') or {}
+        gmin = float((self.c.get('geom') or {}).get('side_min_gap_m', 0.012))
+        if 'closer' not in done and self.side_gap(self.c['holder']) > max(float(P.get('close_gap_m', 0.015)), gmin + 0.002) + 1e-3:
+            # 구역이 지금 옆면이거나, 지금 옆면에서 닿는다고 예측되는 물체 (지금 옆면 우선: 다른 옆면으로 가기 전에 간격부터 줄여 봄)
+            own = [o for o in far if o.get('w') is None or k is None or zone_side(S, hc, o['w']) == k
+                   or all(side_reach(S[k], hc, o['w'], P, self.taught_x)[:2])]
+            if own:
+                return own[0], 'closer'
+        if allow_other and S and k is not None:
+            blocked = self.blocked_sides(exclude={k})
+            oth = [(side_candidates(S, hc, o['w'], P, self.taught_x, exclude={k}, blocked=blocked), o) for o in c if o.get('w') is not None]
+            oth = [x for x in oth if x[0]]
+            if oth:
+                return min(oth, key=lambda x: side_xy(S[x[0][0][0]], hc, x[1]['w'])[0])[1], 'other'
+            for kk, why in blocked.items():
+                self.log('  다른 옆면 후보 없음: %s 막힘 (%s)' % (self.side_label(kk), why))
+            for o in c:
+                if o.get('w') is not None:
+                    self.log('  %s 옆면별 (깊이, 앞뒤) m: %s' % (o['id'], ', '.join('%d (%.2f, %+.2f)' % ((i,) + side_xy(S[i], hc, o['w'])) for i in range(len(S)))))
+        if any(R(o).get('along_x_m') is not None for o in c):
+            return next(o for o in c if R(o).get('along_x_m') is not None), 'too_far'
+        return (far[0], 'far') if far else (None, 'no_object')
+
+    # ---- 식기함 다른 옆면으로 돌아가 집기 (리드 11/22 네 옆면, 11/19 밤 '반대쪽 긴 옆면' 을 일반화). 어느 옆면이든 판이 LIMO 왼쪽
+    #      (edge_geom.holder.side) 이 되게 들어가므로 팔 가르친 자세·보정 그대로 (팔 세션 확인: 판 높이 같음, 간격 약 3 cm, 다시 scan 이 조건)
+    def _n_of(self, k):
+        """옆면 번호 -> holder_n 값 (처음 옆면이면 None: 그 자리 보정 st_learn·st_off 를 그대로 씀)."""
+        S = self.hsides()
+        n0 = self.side0_n()
+        return None if n0 is not None and side_index(S, n0) == k else float(S[k]['n'])
+
+    def _with_side(self, n, fn):
+        old = (self.holder_n, self.holder_s, self.holder_gap)
+        self.holder_n, self.holder_s, self.holder_gap = n, float((self.eg(self.c['holder']) or {}).get('s0_m', 0.0)), None
+        try:
+            return fn()
+        finally:
+            self.holder_n, self.holder_s, self.holder_gap = old
+
+    def approach_side(self, n):
+        """식기함 옆면 (바깥 방향 각 n, None = 처음 옆면) 의 park_side 출발점 {x, y, yaw_deg} (기록 틀 = 출발 자리 home 기준).
+        식기함이 등록 안 됐으면 None."""
+        if self.reg.get('holder') is None or self.c['holder'] not in self.poses:
+            return None
+        st = self._with_side(n, lambda: self.side_start(self.c['holder'])[0])
+        return {'x': round(float(st[0]), 3), 'y': round(float(st[1]), 3), 'yaw_deg': round(math.degrees(la.wrap(st[2])), 1)}
+
+    def approach_opposite(self, opp=True):
+        """반대쪽 긴 옆면 출발점 (BT places.yaml holder_spots.*.approach_opposite 와 같은 꼴, feature/bt-ppa-redesign bt_nodes 의 이름).
+        opp=False 면 처음 옆면 출발점 (approach). 네 옆면 모두는 approach_side."""
+        n0 = self.side0_n()
+        if n0 is None:
+            return None
+        return self.approach_side(la.wrap(n0 + math.pi) if opp else None)
+
+    def scan_world(self, rmax=3.0):
+        """지금 라이다 점 (기록 틀, N x 2). 스캔이 없으면 None."""
+        sr = self.io.scan_raw()
+        if sr is None:
+            return None
+        a, r = np.asarray(sr[0], float), np.asarray(sr[1], float)
+        ok = np.isfinite(r) & (r > 0.05) & (r < rmax)
+        p = self.pose()
+        x, y = float(self.c['lidar_x']) + r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])
+        return np.stack([p[0] + x * math.cos(p[2]) - y * math.sin(p[2]), p[1] + x * math.sin(p[2]) + y * math.cos(p[2])], axis=1)
+
+    def side_free(self, k, pts=None):
+        """식기함 옆면 k 로 들어가 설 수 있나 -> (가능, 이유). 들어가는 줄이 다른 가구·지역 지도에 막히거나, 옆면 바깥 통로
+        (옆면 길이 + 양쪽 0.3 m, 옆면에서 0.08 ~ pick.side_lane_m) 에 다른 가구·지도 막힌 칸·지금 라이다 점(의자·사람) 이 있으면 안 됨."""
+        b = self.c['holder']
+        hr = self.reg.get('holder')
+        S = self.hsides()
+        if hr is None or not S:
+            return False, '식기함 등록 안 됨'
+        sd = S[k]
+        sp = self._with_side(self._n_of(k), lambda: self.station_pose(b))
+        others = [(np.asarray(v['center'], float), float(v['yaw']), [float(x) for x in v['dims']]) for kk, v in self.reg.items() if kk != 'holder']
+        hrect = (np.asarray(hr['center'], float), float(hr['yaw']), [float(x) for x in hr['dims']])
+        look = float(self.st_look.get(b, (self.c.get('geom') or {}).get('look_m', {}).get('holder', 1.15)))
+        if not lane_free(sp, min(look, 0.7), others, self.grid_blocked if self.grid is not None else None, hrect):
+            return False, '들어가는 줄이 막힘'
+        wid = float((self.c.get('pick') or {}).get('side_lane_m', 0.6))
+        mid = hrect[0] + sd['u'] * sd['D']
+        for x in np.arange(-sd['L'] / 2 - 0.3, sd['L'] / 2 + 0.3 + 1e-6, 0.05):
+            for y in np.arange(0.08, wid + 1e-6, 0.05):
+                q = mid + sd['f'] * x + sd['u'] * y
+                if any(seg_hits_rect(q, q + np.array([1e-6, 0.0]), o[0], o[1], o[2], 0.0) for o in others) or self.grid_blocked(q):
+                    return False, '옆면 바깥 %.2f m 에 가구·지도 장애물 (통로 %.2f m 필요)' % (y, wid)
+        if pts is not None and len(pts):
+            d = np.asarray(pts, float) - mid
+            lx, ly = d @ sd['f'], d @ sd['u']
+            n_hit = int(((np.abs(lx) <= sd['L'] / 2 + 0.3) & (ly >= 0.08) & (ly <= wid)).sum())
+            if n_hit >= 3:
+                return False, '옆면 바깥 통로에 라이다 점 %d 개 (의자·사람?)' % n_hit
+        return True, ''
+
+    def blocked_sides(self, exclude=()):
+        """막힌 식기함 옆면 {번호: 이유} (side_free). exclude (지금 서 있는 옆면 등) 는 안 봄."""
+        S = self.hsides()
+        pts = self.scan_world() if S else None
+        out = {}
+        for k in range(len(S)):
+            if k in exclude:
+                continue
+            ok, why = self.side_free(k, pts)
+            if not ok:
+                out[k] = why
+        return out
+
+    @staticmethod
+    def by_pos(objs, p, tol):
+        """목록에서 위치 p (기록 틀) 에 tol 안으로 가장 가까운 물체 (돌아가는 동안 id 가 바뀔 수 있어 종류 + 위치로 다시 고름)."""
+        c = [(float(np.linalg.norm(np.asarray(o['w'], float) - np.asarray(p, float))), o) for o in objs if o.get('w') is not None]
+        c = [x for x in c if x[0] <= tol]
+        return min(c, key=lambda x: x[0])[1] if c else None
+
+    def holder_switch(self, tgt, it):
+        """다른 식기함 옆면으로 돌아가 집을 준비 -> (성공, 이유 코드, 새 scan 목록 (대상이 맨 앞)). 후보 옆면 (side_candidates:
+        가까운 옆면부터, 지금 옆면·막힌 옆면 뺌) 마다: 같은 줄로 빠짐 -> 그 옆면 출발점으로 (길 고르기) -> park_side (간격 목표 gap_m)
+        -> 주차 실패면 다음 후보. 선 뒤 다시 scan -> 종류 + 위치(pick.reselect_m 안)로 대상 다시 고름."""
+        b = self.c['holder']
+        P = self.c.get('pick') or {}
+        S = self.hsides()
+        k0 = self.cur_side()
+        hc = np.asarray(self.reg['holder']['center'], float)
+        p = np.asarray(tgt['w'], float)
+        blocked = self.blocked_sides(exclude={k0})
+        cands = side_candidates(S, hc, p, P, self.taught_x, exclude={k0}, blocked=blocked)
+        for k, why in blocked.items():
+            self.log('  %s 막힘: %s' % (self.side_label(k), why))
+        if not cands:
+            self.event('holder_switch', id=tgt['id'], ok=False, blocked={int(k): w for k, w in blocked.items()})
+            return False, ('side_blocked' if blocked else 'unreachable'), []
+        parked = False
+        for k, s_ in cands[:2]:
+            self.log('  %s 는 %s 에서 집기 (구역 %s, s %+.2f m, 팔 가르친 자리 x %.3f)' % (
+                tgt['id'], self.side_label(k), self.side_label(zone_side(S, hc, p)), s_, self.taught_x))
+            self.event('holder_switch', id=tgt['id'], ok=True, side=int(k), s=s_, start=self._with_side(self._n_of(k), lambda: self.side_start(b)[0]))
+            self.event('holder_side', side=int(k), rel=self.side_rel(k), s=s_, how='switch')
+            self.stage('to_holder')
+            if self.at_board:
+                self.depart(b)
+                self.at_board = False
+            self.at_holder = False
+            self.holder_n, self.holder_s, self.holder_gap = self._n_of(k), s_, None
+            if self.go_station(b):
+                parked = True
+                break
+            if self.at_board:
+                self.depart(b)
+                self.at_board = False
+        if not parked:
+            return False, 'park_fail', []
+        self.at_holder = True
+        fid, self.fetch_id = self.fetch_id, None
+        try:
+            objs, code = self.holder_scan(it)
+        finally:
+            self.fetch_id = fid
+        if code != 'ok':
+            return False, code, []
+        tol = float(P.get('reselect_m', 0.10))
+        t2 = self.by_pos(objs, p, tol)
+        if t2 is None:
+            self.log('  새 옆면 scan 에서 %.0f cm 안에 같은 종류 물체가 없음' % (100 * tol))
+            return False, 'lost_target', []
+        self.log('  목표 물체 %s (%s, 전 id %s)' % (t2['id'], self.side_label(), tgt['id']))
+        if fid:
+            self.fetch_id = t2['id']
+            return True, 'ok', [t2]
+        return True, 'ok', [t2] + [o for o in objs if o is not t2]
 
     def holder_restop(self, ds):
         """식기함 옆면을 따라 ds (LIMO 앞 +) 옮겨 선다 = 자리 s 만 바꾼 park_side. 앞으로는 옆면 따라가기(간격·평행 유지),
         뒤로는 max_reverse_m 안이면 곧게 후진, 더 멀면 같은 줄로 빠졌다가 새 s 로 다시 park_side."""
         b = self.c['holder']
         P = self.c.get('pick') or {}
-        if ds is None or abs(ds) > float(P.get('max_restop_m', 0.40)) or abs(self.holder_s + ds) > float(P.get('max_s_m', 0.20)) + 1e-6:
+        if ds is None or abs(ds) > float(P.get('max_restop_m', 0.40)) or abs(self.holder_s + ds) > self.s_lim() + 1e-6:
             return False, 'restop_too_far'
         self.holder_s += ds
         self.log('  식기함 옆면 따라 %+.1f cm 옮겨 서기 (s %+.2f m)' % (100 * ds, self.holder_s))
@@ -5515,6 +5925,8 @@ class Runner:
         self.last_arm = {}
         self.carry_base = self.scan_stack()           # 운반 자세 가림 비교 기준 = 집기 바로 전
         if self.arm(req, 'pick_' + it):
+            if o:
+                self.holder_known.pop(o.get('id'), None)
             return True, 'ok'
         nm = (self.last_arm or {}).get('need_move')
         if isinstance(nm, dict):
@@ -5522,47 +5934,47 @@ class Runner:
         return False, ('need_move' if isinstance(nm, dict) else 'pick_fail')
 
     def holder_pick(self, it, can_move=True):
-        """식기함 옆에 선 채로 그 물건을 집기까지 한 번 시도 -> (성공, 이유 코드).
-        scan -> 고르기 -> (옆으로 멀면) 간격 줄여 다시 붙고 scan, 그래도 멀면 그 물체는 건너뛰고 다른 물체
-        -> (앞뒤가 안 맞으면) 옆면 따라 옮겨 서고 scan -> get object_id."""
+        """식기함 옆에 선 채로 그 물건을 집기까지 한 번 시도 -> (성공, 이유 코드). scan -> 고르기 (pick_choice) 를 되풀이:
+        ok -> get / move -> 옆면 따라 옮겨 서고 scan / closer -> 간격 줄여 다시 붙고 scan / other -> 다른 옆면으로 (holder_switch, 한 번)
+        -> 그 옆면에서 다시 move·closer 가능. 옮겨 서기·간격 줄이기는 옆면마다 한 번씩."""
         objs, code = self.holder_scan(it)
         if code == 'dry':
             return self.pick_get({'id': self.fetch_id} if self.fetch_id else None, it)
         if code != 'ok':
             return False, code
-        tgt, how = self.choose_target(objs)
-        if how in ('move', 'far') and not can_move:
-            return False, 'unreachable_here'
-        if how == 'far':
-            ok, code = self.holder_closer()
-            if not ok:
-                return False, code
-            objs, code = self.holder_scan(it)
-            if code != 'ok':
-                return False, code
-            t2 = next((o for o in objs if o.get('id') == tgt['id']), None)
-            skip = {tgt['id']} if t2 is None or (t2['reach'] and not t2['reach'].get('ok') and t2['reach'].get('along_x_m') is None) else set()
-            if skip:
-                self.log('  %s 는 간격을 줄여도 옆으로 멂 -> 건너뛰고 다른 물체' % tgt['id'])
-            tgt, how = self.choose_target(objs, skip)
-            if how in ('far', 'no_object'):
+        done = set()
+        for _ in range(8):
+            tgt, how = self.pick_choice(objs, allow_other='other' not in done, done=done)
+            if how in ('ok', 'unknown'):
+                self.log('  목표 물체 %s (%s, %s)' % (tgt['id'], how, self.side_label()))
+                return self.pick_get(tgt, it)
+            if how in ('no_object', 'too_far', 'far') and done:     # 옮겨 서기·간격 줄이기·옆면 바꾸기를 했는데도 안 닿음
+                return False, 'still_unreachable'
+            if how == 'no_object':
+                return False, 'no_object'
+            if how == 'too_far':
+                return False, 'restop_too_far'
+            if how == 'far':
                 return False, 'unreachable'
-        if how == 'move':
-            ok, code = self.holder_restop(self.restop_of(tgt))
+            if not can_move:
+                return False, 'unreachable_here'
+            done.add(how)
+            if how == 'move':
+                ok, code = self.holder_restop(self.restop_of(tgt))
+            elif how == 'closer':
+                ok, code = self.holder_closer()
+            else:
+                ok, code, objs = self.holder_switch(tgt, it)
+                done.difference_update({'move', 'closer'})      # 새 옆면에서는 다시 옮겨 서기·간격 줄이기 가능
+                if not ok:
+                    return False, code
+                continue
             if not ok:
                 return False, code
             objs, code = self.holder_scan(it)
             if code != 'ok':
                 return False, code
-            t2 = next((o for o in objs if o.get('id') == tgt['id']), None)
-            if t2 is None or not (t2['reach'].get('ok') or not t2['reach']):
-                tgt, how = self.choose_target(objs)
-                if how != 'ok':
-                    return False, 'still_unreachable'
-            else:
-                tgt, how = t2, 'ok' if t2['reach'] else 'unknown'
-        self.log('  목표 물체 %s (%s)' % (tgt['id'], how))
-        return self.pick_get(tgt, it)
+        return False, 'still_unreachable'
 
     def item_fail(self, it, why, rec, code=None):
         rec.update(ok=False, why=why, code=code, next=NEXT_OF.get(code, 'defer') if code else None)
@@ -5645,6 +6057,27 @@ class Runner:
                 self.log('  놓기 실패 -> 한 번 더')
         return False, pl
 
+    def order_jobs(self, queue):
+        """남은 일 순서 (리드 11/22): 지금 자리(seat) 의 일들을 식기함 옆면별로 묶어 옆면 바꾸기를 줄인다 (plan_side_order,
+        지난 scan 으로 안 위치). 마지막 옆면에서 되는 물건 먼저, 같은 묶음 안은 원래 순서. 위치를 모르거나 pick.group_by_side 가 꺼지면 그대로."""
+        P = self.c.get('pick') or {}
+        S = self.hsides()
+        if not P.get('group_by_side', True) or not self.holder_known or not S or len(queue) < 2:
+            return queue
+        n = next((i for i, j in enumerate(queue) if j[0] != queue[0][0]), len(queue))
+        head, tail = queue[:n], queue[n:]
+        jobs = []
+        for i, (_, it) in enumerate(head):
+            want = ARM_KIND.get(self.c['items'][it]['object'], self.c['items'][it]['object'])
+            jobs.append((i, [v['w'] for v in self.holder_known.values() if v['kind'] == want]))
+        order = plan_side_order(jobs, S, np.asarray(self.reg['holder']['center'], float), P, self.cur_side(), self.taught_x,
+                                blocked=set(self.blocked_sides()))
+        new = [head[i] for i, _ in order]
+        if new != head:
+            self.log('  식기함 옆면별로 묶은 순서: %s' % ', '.join('%s(%s)' % (head[i][1], '?' if k is None else k) for i, k in order))
+            self.event('order_jobs', order=[[head[i][1], k] for i, k in order])
+        return new + tail
+
     def do_item(self, it, steps, last, seat=(1, 1)):
         c = self.c
         ab = self.absorbed_by(seat[0])
@@ -5663,7 +6096,7 @@ class Runner:
         self.log('======== %s (식기함 %s -> %s)' % (it, holder, tname))
         if 'holder' in steps:
             self.step('holder', it, '%s 가지러 식기함으로' % KO.get(it, it))
-            ok, code = self.holder_park()
+            ok, code = self.holder_park(it)
             if not ok:
                 return self.item_fail(it, '식기함 주차' if code == 'park_fail' else '식기함을 못 찾음 (기록한 자리도 없음)', rec, code)
             rec['holder_s'] = round(time.time() - t0, 1)
@@ -5675,9 +6108,10 @@ class Runner:
             ok, code = self.holder_pick(it, can_move='holder' in steps and self.live)
             rec['pick_s'] = round(time.time() - t1, 1)
             rec['pick_code'] = code
-            rec['holder_at'] = {'s_m': round(self.holder_s, 3), 'gap_m': round(self.side_gap(holder), 3)}
+            rec['holder_at'] = {'s_m': round(self.holder_s, 3), 'gap_m': round(self.side_gap(holder), 3), 'side': self.cur_side(),
+                                'side_name': self.side_label()}
             if not ok:
-                if 'holder' in steps:
+                if 'holder' in steps and self.at_holder:     # 다른 옆면으로 가다 주차 실패면 이미 판 옆이 아님
                     self.depart(holder)
                 return self.item_fail(it, '집기 (%s)' % code, rec, code)
             base = self.carry_base
@@ -5779,9 +6213,13 @@ class Runner:
         ok = True
         recs = []
         try:
-            for k, (seat, it) in enumerate(jobs):
+            queue = list(jobs)
+            while queue:
+                if 'holder' in steps and 'pick' in steps:
+                    queue = self.order_jobs(queue)
+                seat, it = queue.pop(0)
                 try:
-                    r = self.do_item(it, steps, k == len(jobs) - 1, seat)
+                    r = self.do_item(it, steps, not queue, seat)
                     r['seat'] = seat[1]
                 except Abort as e:
                     if '기록 안 됨' in str(e) or '안 가르침' in str(e):
@@ -6411,11 +6849,23 @@ def handle_fetch(cfg, lcfg, io, live, desk, msg, last):
     at_holder = bool(rn0 is not None and rn0.at_holder and o_now is not None and o0 is not None and
                      math.hypot(o_now[0] - o0[0], o_now[1] - o0[1]) < 0.03 and abs(la.wrap(o_now[2] - o0[2])) < math.radians(2.0))
     if cmd == 'scan':
-        if not at_holder:
-            return desk.reject(d, '리모가 식기함 옆에 서 있지 않음 (scan 은 식기함 옆에서만)')
         desk.busy = True
         try:
-            desk.pub(req, state='accepted', stage='scan')
+            desk.pub(req, state='accepted', stage='scan' if at_holder else 'to_holder')
+            if not at_holder:          # 식기함 옆이 아니면 먼저 식기함 옆면 가운데로 (팔 scan 은 식기함 옆에서만 뜻이 있음)
+                getattr(io, 'clear_stop', lambda: None)()
+                logdir = os.path.join(os.path.expanduser(cfg['log_root']), datetime.now().strftime('%Y%m%d_%H%M%S') + ('_scan_live' if live else '_scan_dry'))
+                os.makedirs(logdir, exist_ok=True)
+                rn0 = Runner(cfg, lcfg, io, live, logdir)
+                rn0.on_stage = lambda st: desk.pub(req, state='running', stage='to_holder' if st == 'to_holder' else st)
+                desk.pub(req, state='running', stage='to_holder')
+                it0 = next((k for k, v in cfg['items'].items() if v.get('object') == 'cup'), list(cfg['items'])[0])
+                rn0.run(['holder'], cfg['start'], [it0], order='scan')
+                last.update(rn=rn0, odom=io.odom_pose())
+                if not rn0.at_holder:
+                    rec = (getattr(rn0, 'items_done', None) or [{}])[0]
+                    desk.pub(req, state='failed', stage='to_holder', reason=rec.get('code') or rec.get('why') or rn0.st.get('error') or '식기함 주차 실패')
+                    return None
             desk.pub(req, state='running', stage='scan')
             ok = rn0.arm({'cmd': 'scan'}, 'scan_app')
             out = rn0.last_arm or {}
@@ -6452,6 +6902,11 @@ def handle_fetch(cfg, lcfg, io, live, desk, msg, last):
         os.makedirs(logdir, exist_ok=True)
         rn = Runner(cfg, lcfg, io, live, logdir)
         rn.fetch_id = oid
+        if at_holder:                  # 지난 일(scan 등)로 식기함 옆에 서 있음: 다시 주차하지 않고 그 자리에서 (판 옆 제자리 회전 금지)
+            rn.at_holder = rn.at_board = True
+            rn.holder_n, rn.holder_s, rn.holder_gap = rn0.holder_n, rn0.holder_s, rn0.holder_gap
+            rn.holder_known, rn.taught_x = dict(rn0.holder_known), rn0.taught_x
+            rn.exit_need = dict(rn0.exit_need)
         rn.on_stage = lambda st: desk.pub(req, state='running', stage=st)
         rn.log('앱 배달 요청 %s: %s -> %d번 식탁 %d번 자리' % (req, oid, tno, seat))
         desk.pub(req, state='running', stage='to_holder')

@@ -15,13 +15,13 @@
 | 1 | `holder_park` | 식기함 옆면 가운데(`edge_geom.holder.s0_m`) 로 park_side. 물건과 상관없음. 출발점·멈출 자리는 식기함 등록 위치에서 계산 |
 | 2 | `holder_scan` | 팔 `{"cmd":"scan"}` → 결과 `reach` + `/ts/arm/objects` 에서 그 물건 종류(종이컵 = `paper_cup`)의 식기함 위 물체 |
 | 3 | `choose_target` | reach.ok (가르친 자리에 가까운 것) > 옆면 따라 옮기면 닿음 (옮길 양이 작은 것) > reach 없음 > 옆으로 멂 |
-| 4 | `holder_restop` | 안 닿으면 `along_x_to_taught_m` (s 가 `pick.max_s_m` 0.20 을 넘으면 `along_x_m`) 만큼 s 를 바꿔 짧게 옮겨 섬. 앞 = 옆면 따라가기(park_side 의 B·C 단계 `_side_follow`, 멈출 자리만 바뀜), 뒤 = `max_reverse_m` 안이면 곧게 후진. 옮긴 뒤 다시 scan |
+| 4 | `holder_restop` | 안 닿으면 `along_x_to_taught_m` (s 가 옆면 한계 `옆면 길이/2 - pick.side_end_m` 을 넘으면 `along_x_m`) 만큼 s 를 바꿔 짧게 옮겨 섬. 앞 = 옆면 따라가기(park_side 의 B·C 단계 `_side_follow`, 멈출 자리만 바뀜), 뒤 = `max_reverse_m` 안이면 곧게 후진. 옮긴 뒤 다시 scan |
 | 5 | `holder_closer` | `along_x` 가 None (옆으로 멂) 이면 옆면 간격 목표를 `pick.close_gap_m` 1.5 cm 로 줄여 0.2 m 물러났다가 옆면 따라 다시 붙음 (최소 간격 1.2 cm 검사 그대로). 그래도 멀면 그 물체는 건너뛰고 다른 물체 |
 | 6 | `pick_get` | `{"cmd":"get","object_id":...}` → 운반 → 식탁 park_side → place (그대로) |
 
 - 실행기 안에 다시 하기 반복을 두지 않는다 (예전 `reposition_max` 반복·`pick_offset` 삭제). 실패하면 물건 기록에 `code` (이유 코드) 와 `next` (`other` 다른 물체 / `defer` 미룸 / `give_up` 포기, 도움 요청 없음) 를 실어 다음 물건으로 간다. 다시 하기는 BT(`feature/bt-ppa-redesign`) 가 정한다.
 - 판 쪽은 `edge_geom.holder.side: left` (팔이 가르친 컵 쥐기 자세가 이 쪽, 지금 집을 수 있는 것은 종이컵뿐). 어느 긴 옆면에 설지는 줄이 비는 쪽 (`geo_station_poses`).
-- 설정: `holder: holder`, `approach.holder`, `edge_geom.holder {side, gap_m, s0_m}`, `pick {scan_timeout_s, objects_wait_s, max_restop_m, max_s_m, close_gap_m}`. `items.<물건>.holder` 는 없앰.
+- 설정: `holder: holder`, `approach.holder`, `edge_geom.holder {side, gap_m, s0_m}`, `pick {scan_timeout_s, objects_wait_s, max_restop_m, side_end_m, close_gap_m, reach_depth_m, reach_along_m, taught_x_m, side_lane_m, reselect_m, group_by_side}`. `items.<물건>.holder` 는 없앰.
 
 가짜 세상 시험 (11/19 실물 배치 `FAKE_SCENE=live1119`, 검은 상자 상판 + 종이컵 다리, `--items cup --steps holder,pick`, 가짜 팔 = 가르친 자리 x 0 ± 5 cm, 옆 0.30 m 안이면 닿음. `FAKE_CUPS=앞뒤:옆`):
 
@@ -39,6 +39,11 @@
 - 식기함 자리가 하나가 되어 줄이 비는 면을 고르는 결과가 바뀌는 배치가 있다. live1119 에서 다른 쪽으로 들어갈 때 처음 주차가 몸 옆 1.0 cm 로 멈춘 일이 13번 중 3번 (예전 판 3/3 성공). park_side 자체의 넘침이라 따로 고쳐야 한다.
 - live1119 에서 컵을 쥔 뒤 식탁 주차는 예전 판도 실패 (이번 일과 따로).
 - 옆으로 0.48 m 인 컵은 간격을 줄여도 닿지 않는다 → 식기함 반대쪽 긴 옆면에서 집기가 필요 (리드 결정 필요).
+
+## 11/22: 식기함 네 옆면 (리드 결정, feature/limo-holder-anywhere)
+- 물체 구역 = 가장 가까운 옆면 (모서리 45° 선: 긴 옆면 사다리꼴, 짧은 옆면 삼각형). 지금 옆면에서 닿으면 (옮겨 서기·`close_gap_m` 포함) 그 자리에서 집고, 아니면 구역 옆면으로 간다 (`holder_switch`). 그 옆면 통로·들어가는 줄이 가구·지역 지도·라이다 점으로 막히면 다음으로 가까운 옆면 (팔 닿기 예측 `reach_depth_m`·`reach_along_m` 안일 때만). 11/19 밤 '반대쪽 긴 옆면' 은 이 규칙의 한 경우다.
+- 어느 옆면이든 판이 LIMO 왼쪽 (`side: left`, 간격 `gap_m` 3 cm, 옆면 따라가기 주차) 이고, s 한계는 옆면마다 `길이/2 - side_end_m` (60 cm 옆면 0.20, 40 cm 옆면 0.10). 짧은 옆면에서 앞뒤가 모자라면 다음 옆면으로. 물건이 여럿이면 지난 scan 위치로 같은 옆면에서 닿는 물건끼리 먼저 집는다 (`order_jobs`, 한 자리 안에서만). 식탁은 그대로 자리 옆면.
+- 시험: `python3 test_demo_fake.py sides` (계산만), `python3 test_demo_fake.py holder4 all 3` (live1119 가짜 세상, 네 구역·지금 옆면·막힌 옆면·묶기).
 
 ## 앱 '물체 골라 배달' 입구 /ts/fetch (11/19 밤, BT 연결 전까지, serve 모드)
 
@@ -438,6 +443,6 @@ odom 을 일부러 틀리게 (출발 5 cm·3°, 직진 3 %, 회전 5 %) 하고 �
 - 컵·숟가락·젓가락의 팔 쪽 기준(preset)은 팔 세션이 실물에서 기록 중이다.
 
 ## 다음에 이어서 할 일 (11/19 밤 정리)
-- 반대쪽 옆면 (팀장 결정): 코드는 아직 안 씀. 설계: along_x None 물체를 '반대쪽 대상'으로 표시 → 이쪽 물체 먼저 → 식기함 가운데 기준 점대칭 자리(식기함이 LIMO 왼쪽, 반대 방향)로 park_side, 간격 3 cm 그대로 → 도착 뒤 반드시 다시 scan, 종류 + odom 10 cm 안으로 대상 다시 고름 → get. 출발점은 BT 이름에 맞춘 `approach_opposite()` 함수 ({x, y, yaw_deg}). 옆면에 장애물이 있거나 통로가 0.6 m 미만이면 next other.
+- 반대쪽 옆면 (팀장 결정): 11/22 '식기함 네 옆면' 으로 일반화해 구현함 (위 절). 처음 설계: along_x None 물체를 '반대쪽 대상'으로 표시 → 이쪽 물체 먼저 → 식기함 가운데 기준 점대칭 자리(식기함이 LIMO 왼쪽, 반대 방향)로 park_side, 간격 3 cm 그대로 → 도착 뒤 반드시 다시 scan, 종류 + odom 10 cm 안으로 대상 다시 고름 → get. 출발점은 BT 이름에 맞춘 `approach_opposite()` 함수 ({x, y, yaw_deg}). 옆면에 장애물이 있거나 통로가 0.6 m 미만이면 next other.
 - 남은 문제: (1) 옆면 따라가기가 간격 3 cm 까지 못 줄임 (4.2~4.6 cm, 앞 보기 때문에 0.45 m 에 1/e) (2) live1119 에서 13번 중 3번 처음 주차가 몸 옆 1.0 cm 로 멈춤 (3) `/ts/fetch` scan 은 식기함 옆일 때만 → 먼저 식기함으로 가는 흐름 필요.
 - 시험: `cd table_setting_ws/src/ts_demo/scripts && TS_NAV_DIR=~/rpt-aruco/table_setting_ws/src/ts_navigation/scripts FAKE_SCENE=live1119 FAKE_SPEED=8 FAKE_CUPS=0.0:0.48 python3 demo_runner.py run --fake --items cup --steps holder,pick` (섞인 경우 `FAKE_CUPS=0.0:0.48,-0.10:0.24`, 배달 입구는 `FAKE_FETCH='5|{"req":"d","object":"paper_cup#1","table":1}' ... serve --fake`).

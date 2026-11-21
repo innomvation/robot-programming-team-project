@@ -216,6 +216,12 @@ def live1119_world():
     W.update(ok=True, why='', legs=[], people=[], start=(st[0], st[1], math.radians(st[2])), desks=[])
     if os.environ.get('FAKE_FURN', 'box') != 'skirt':   # 11/19 실물: 스커트 없이 검은 상자 상판 + 종이컵 다리 4개
         set_noskirt(W, ('holder', 'table', 'table2'))
+    hc_ = os.environ.get('FAKE_HOLDER_CHAIR', '')       # 식기함 옆면 앞 의자 (u:v = 식기함 틀 m, u = 긴 변 방향): 그 옆면 막힘 시험
+    for x in [x for x in hc_.split(',') if ':' in x]:
+        u_, v_ = [float(t) for t in x.split(':')]
+        c, y = W['holder']
+        cc = np.asarray(c) + u_ * np.array([math.cos(y), math.sin(y)]) + v_ * np.array([-math.sin(y), math.cos(y)])
+        W['legs'] += [(q, CHAIR_R) for q in dr.rect_corners(cc, y, (CHAIR_S - 0.04, CHAIR_S - 0.04))]
     W['type'] = layout_type(W)
     return W
 
@@ -651,6 +657,20 @@ class FakeFeed(dr.EdgeFeed):
             self._on_scan(Scan(ray_scan(self.io.W, self.io.true)))
             time.sleep(0.1)
 
+    @staticmethod
+    def holder_goals(rn):
+        """실행기가 고른 식기함 옆면 순서 (events 의 holder_side: rel 0 처음 = near, 1 = front, 2 = far, 3 = back) 와 묶은 순서."""
+        out = []
+        try:
+            with open(rn.fev.name) as f:
+                for ln in f:
+                    e = json.loads(ln)
+                    if e.get('kind') == 'holder_side':
+                        out.append(['near', 'front', 'far', 'back'][int(e['rel'])])
+        except (OSError, ValueError, AttributeError):
+            pass
+        return out
+
     def close(self):
         self.running = False
 
@@ -751,6 +771,8 @@ class FakeIO:
         tmp = tempfile.mkdtemp(prefix='ts_demo_fake_')
         cfg['via'] = {}
         cfg['depart_at'] = {}
+        for kv in [x for x in os.environ.get('FAKE_PICK', '').split(',') if '=' in x]:     # 실행기 pick 설정 바꾸기 (가짜 팔과 맞출 때)
+            cfg.setdefault('pick', {})[kv.split('=')[0]] = float(kv.split('=')[1])
         cfg['poses_path'] = os.path.join(tmp, 'poses.yaml')
         cfg['log_root'] = os.path.join(tmp, 'logs')
         cfg.setdefault('geom', {})['objects_path'] = os.path.join(tmp, 'objects.yaml')
@@ -782,6 +804,7 @@ class FakeIO:
         self.parks, self.placed_true = [], {}
         self.J = Judge()
         self.events = []
+        self.gets, self.n_scan = [], 0           # 쥔 물체와 그때 LIMO 가 선 식기함 옆면 (참), scan 횟수
         self.hobjs = None                         # 가짜 팔 식기 목록 {id: {'kind', 'p' (세상), 'state', 'where'}} (첫 scan 때 만듦)
         self.objs_msg = None
         if os.environ.get('FAKE_OVERLAP') == '0':
@@ -994,8 +1017,10 @@ class FakeIO:
         if n @ (np.asarray(self.true[:2]) - np.asarray(c)) < 0:
             n = -n                                 # LIMO 쪽 바깥 방향
         spec = []
-        if os.environ.get('FAKE_CUPS'):
-            spec = [('cup', float(a), float(y)) for a, y in (x.split(':') for x in os.environ['FAKE_CUPS'].split(',') if ':' in x)]
+        self.hframe = (np.asarray(c, float), u, n)          # 식기함 틀 (u = 첫 scan 때 LIMO 앞 쪽 긴 변 방향, n = LIMO 쪽 바깥)
+        if os.environ.get('FAKE_CUPS'):          # '앞뒤:옆' (종이컵) 또는 '물건:앞뒤:옆' (plate|cup|spoon|chopsticks)
+            for x in [x.split(':') for x in os.environ['FAKE_CUPS'].split(',') if ':' in x]:
+                spec.append(('cup', float(x[0]), float(x[1])) if len(x) == 2 else (x[0], float(x[1]), float(x[2])))
         else:
             spec = [(it, self.obj_off.get(it, 0.0), 0.24) for it in ('plate', 'cup', 'spoon', 'chopsticks')]
         self.hobjs, cnt = {}, {}
@@ -1109,6 +1134,7 @@ class FakeIO:
         if req['cmd'] == 'scan':
             T = float(os.environ.get('FAKE_SCAN_S', '14'))
             seen = {i: o for i, o in self.hobjs.items() if o['state'] == 'seen'}
+            self.n_scan += 1
             reach = {i: self.reach_of(o['p']) for i, o in seen.items()}
             print('[fake] scan: %s' % {i: (r['ok'], r['along_x_m'], r['along_x_to_taught_m'], r['side_m']) for i, r in reach.items()})
             res = {'id': req['id'], 'cmd': 'scan', 'ok': True, 'seen': list(seen), 'reach': reach,
@@ -1129,6 +1155,7 @@ class FakeIO:
                 if r['ok']:
                     fail, why = False, None
                     o.update(state='held', where='gripper')
+                    self.gets.append({'id': req['object_id'], 'side': self.holder_side_name(), 'scans_before': self.n_scan})
                 else:
                     why = '팔이 닿지 않음 (가짜)'
                     need = {'along_x_m': r['along_x_m'], 'along_x_to_taught_m': r['along_x_to_taught_m'],
@@ -1153,8 +1180,10 @@ class FakeIO:
             time.sleep(T)
             if req['cmd'] == 'get':
                 self.holding = None if fail else self.hobjs[req['object_id']]['obj']
+            Tw = dr.compose(self.odom, dr.inv(self.true))      # 참 세상 -> odom (팔 목록은 odom)
             self.objs_msg = (time.time(), {'objects': [{'id': i, 'kind': o['kind'], 'state': o['state'], 'where': o['where'],
-                                                        'xyz': [float(o['p'][0]), float(o['p'][1]), 0.17]} for i, o in self.hobjs.items()]})
+                                                        'xyz': list(dr.compose(Tw, (float(o['p'][0]), float(o['p'][1]), 0.0))[:2]) + [0.17]}
+                                                       for i, o in self.hobjs.items()]})
             self.vis = res
         threading.Thread(target=done, daemon=True).start()
 
@@ -1243,11 +1272,24 @@ class FakeIO:
         return []
 
     def holder_err(self):
-        """참: 식기함 판 기준 LIMO (간격 = 바퀴 바깥 ~ 판 긴 변, 앞뒤 = 판 가운데 기준, 각도 = 긴 변과)."""
+        """참: 식기함 판 기준 LIMO (가장 가까운 옆면: 간격 = 바퀴 바깥 ~ 그 옆면, 앞뒤 = 옆면 가운데 기준, 각도 = 그 옆면과).
+        네 옆면 (리드 11/22) 어디든: 긴 옆면이면 판 긴 변, 짧은 옆면이면 끝면 기준."""
         c, y = self.W['holder']
         rel = dr.compose(dr.inv((c[0], c[1], y)), self.true)
-        yaw = math.degrees(dr.yaw_near(rel[2], 0.0, math.pi))
-        return {'gap': round(abs(rel[1]) - HOLDER_TRUE[1] / 2 - 0.11, 4), 'along': round(rel[0], 4), 'yaw': round(yaw, 2)}
+        if abs(rel[1]) - HOLDER_TRUE[1] / 2 >= abs(rel[0]) - HOLDER_TRUE[0] / 2:      # 긴 옆면 쪽
+            yaw = math.degrees(dr.yaw_near(rel[2], 0.0, math.pi))
+            return {'gap': round(abs(rel[1]) - HOLDER_TRUE[1] / 2 - 0.11, 4), 'along': round(rel[0], 4), 'yaw': round(yaw, 2)}
+        yaw = math.degrees(dr.yaw_near(rel[2], math.pi / 2, math.pi) - math.pi / 2)
+        return {'gap': round(abs(rel[0]) - HOLDER_TRUE[0] / 2 - 0.11, 4), 'along': round(rel[1], 4), 'yaw': round(yaw, 2)}
+
+    def holder_side_name(self):
+        """참: LIMO 가 식기함 어느 옆면에 있나 (첫 scan 틀): near = 처음 선 긴 옆면, far = 반대 긴 옆면, front/back = 짧은 옆면 (u +/-)."""
+        c, u, n = self.hframe
+        d = np.asarray(self.true[:2]) - c
+        du, dn = float(d @ u), float(d @ n)
+        if abs(dn) - HOLDER_TRUE[1] / 2 >= abs(du) - HOLDER_TRUE[0] / 2:
+            return 'near' if dn > 0 else 'far'
+        return 'front' if du > 0 else 'back'
 
     def set_seat(self, base):
         """참 자리 변 (tableN_seatM): 변 가운데 T_MID, 바깥 T_N, 안쪽 T_IN, 손님 오른쪽 T_R."""
@@ -1293,7 +1335,8 @@ class FakeIO:
             print('[fake] %s 참 주차: 간격 %.1f cm (목표 3), 물건 앞뒤 %+.1f cm, 각도 %+.2f°' % (name, g * 100, along_err * 100, yaw))
         else:
             e = self.holder_err()
-            self.parks.append({'name': name, 'gap': e['gap'], 'along_err': e['along'], 'yaw': e['yaw']})
+            self.parks.append({'name': name, 'gap': e['gap'], 'along_err': e['along'], 'yaw': e['yaw'],
+                               'side': self.holder_side_name() if getattr(self, 'hframe', None) is not None else 'near'})
             print('[fake] %s 참 주차: 간격 %.1f cm (목표 3), 판 가운데 기준 앞뒤 %+.1f cm, 각도 %+.2f°' % (name, e['gap'] * 100, e['along'] * 100, e['yaw']))
 
     def placed(self, it, pl):
@@ -1346,8 +1389,24 @@ class FakeIO:
                            'world': {'holder': [list(map(float, self.W['holder'][0])), self.W['holder'][1]],
                                      'table': [list(map(float, self.W['table'][0])), self.W['table'][1]],
                                      'table2': [list(map(float, self.W['table2'][0])), self.W['table2'][1]], 'start': list(self.W['start'])},
-                           'reg': reg, 'obj_off': self.obj_off, 'need_move': self.n_need, 'map_mode': self.map_mode,
+                           'reg': reg, 'obj_off': self.obj_off, 'gets': self.gets, 'n_scan': self.n_scan,
+                           'holder_parks': [k for k in self.parks if k['name'] == 'holder'],
+                           'holder_goals': self.holder_goals(rn), 'need_move': self.n_need, 'map_mode': self.map_mode,
                            'moved': self.W.get('moved'), 'clutter': self.W.get('clutter', 'stress'), 'merged_reg': any(v.get('merged') for v in rn.reg.values())}, f, ensure_ascii=False, default=float)
+
+    @staticmethod
+    def holder_goals(rn):
+        """실행기가 고른 식기함 옆면 순서 (events 의 holder_side: rel 0 처음 = near, 1 = front, 2 = far, 3 = back) 와 묶은 순서."""
+        out = []
+        try:
+            with open(rn.fev.name) as f:
+                for ln in f:
+                    e = json.loads(ln)
+                    if e.get('kind') == 'holder_side':
+                        out.append(['near', 'front', 'far', 'back'][int(e['rel'])])
+        except (OSError, ValueError, AttributeError):
+            pass
+        return out
 
     def close(self):
         self.running = False
@@ -1474,3 +1533,112 @@ if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'depth':
     sys.exit(0 if all(x['pass'] for x in R) else 1)
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'bench':
     bench(int(sys.argv[2]) if len(sys.argv) > 2 else 500)
+
+
+# ---- 식기함 네 옆면 (리드 11/22) 시험
+def sides_unit(verbose=True):
+    """옆면 고르기 순수 계산 시험 (주행 없음): 구역 나누기, 짧은 옆면 앞뒤 자르기, 막힌 옆면 -> 다음 옆면, 같은 옆면끼리 묶기.
+    식기함 60 x 40 (등록 치수), 가운데 (0, 0), 긴 변 +x. 옆면 번호: 0 = +x 짧은, 1 = +y 긴, 2 = -x 짧은, 3 = -y 긴."""
+    cfg = dr.load_yaml(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'demo_runner.yaml'))
+    P = cfg['pick']
+    h = {'center': [0.0, 0.0], 'yaw': 0.0, 'dims': [0.60, 0.40]}
+    S = dr.holder_sides(h, 1.0)
+    c = np.zeros(2)
+    res = []
+
+    def chk(name, got, want):
+        res.append((name, got == want))
+        if verbose:
+            print('%-46s %s  기대 %s, 결과 %s' % (name, '통과' if got == want else '실패', want, got))
+    chk('옆면 길이 (짧은 0.40, 긴 0.60)', [round(sd['L'], 2) for sd in S], [0.4, 0.6, 0.4, 0.6])
+    chk('판이 LIMO 왼쪽 (f 를 왼쪽으로 돌리면 판 쪽)', all(abs(float(np.array([-sd['f'][1], sd['f'][0]]) @ sd['u']) + 1) < 1e-9 for sd in S), True)
+    for nm, p, k in (('구역: 긴 옆면 -y', (0.05, -0.15), 3), ('구역: 긴 옆면 +y', (-0.05, 0.15), 1), ('구역: 짧은 옆면 +x', (0.25, 0.0), 0),
+                     ('구역: 짧은 옆면 -x', (-0.25, 0.02), 2), ('구역: 사다리꼴 안 (0.15, 0.12)', (0.15, 0.12), 1),
+                     ('구역: 삼각형 안 (0.24, 0.10)', (0.24, 0.10), 0), ('구역: 사다리꼴 안 (0.18, -0.14)', (0.18, -0.14), 3)):
+        chk(nm, dr.zone_side(S, c, p), k)
+    chk('s 한계: 긴 0.20 / 짧은 0.10', [round(dr.side_s_lim(sd, P), 2) for sd in S], [0.1, 0.2, 0.1, 0.2])
+    r = dr.side_reach(S[0], c, (0.25, 0.17), P)
+    chk('짧은 옆면: 앞뒤 0.17 -> s 0.10 으로 자르고 안 닿음', (r[1], round(r[2], 2)), (False, 0.1))
+    P2 = dict(P, reach_along_m=0.02)
+    chk('짧은 옆면 앞뒤가 안 되면 다음 옆면 (긴 옆면)', [k for k, _ in dr.side_candidates(S, c, (0.25, 0.08), P2, taught_x=-0.06)], [1])
+    chk('구역 옆면이 먼저', [k for k, _ in dr.side_candidates(S, c, (0.24, 0.07), P)][:1], [0])
+    chk('구역 옆면이 막히면 다음 옆면', [k for k, _ in dr.side_candidates(S, c, (0.24, 0.07), P, blocked={0})], [1])
+    chk('모두 막히면 후보 없음', dr.side_candidates(S, c, (0.24, 0.07), P, blocked={0, 1}), [])
+    jobs = [('plate', [(0.0, -0.15)]), ('cup', [(0.0, 0.15)]), ('spoon', [(0.1, -0.15)]), ('chopsticks', [(-0.1, 0.15)])]
+    chk('묶기: 지금 옆면 3 에서 되는 것 먼저', [k for k, _ in dr.plan_side_order(jobs, S, c, P, 3)], ['plate', 'spoon', 'cup', 'chopsticks'])
+    chk('묶기: 지금 옆면 1 이면 1 쪽 먼저', [k for k, _ in dr.plan_side_order(jobs, S, c, P, 1)], ['cup', 'chopsticks', 'plate', 'spoon'])
+    chk('묶기: 옆면 바꾸기 1 번', [s_ for _, s_ in dr.plan_side_order(jobs, S, c, P, 3)], [3, 3, 1, 1])
+    chk('묶기: 위치 모르는 물건은 맨 뒤', [k for k, _ in dr.plan_side_order(jobs[:2] + [('spoon', [])], S, c, P, 1)], ['cup', 'plate', 'spoon'])
+    return res
+
+
+HOLDER4 = [
+    # (이름, FAKE_CUPS, 더할 환경, 물건, 기대 고른 옆면 순서 (식기함에 설 때마다), 기대 쥔 것 (물체 id 앞부분, 그때 옆면))
+    # 옆면 이름 = 첫 scan 틀: near = 처음 선 긴 옆면, far = 반대 긴 옆면, front/back = 짧은 옆면 (처음 자리에서 LIMO 앞 / 뒤 쪽 끝)
+    ('zone_near', '0.10:0.24', {}, 'cup', ['near'], [('paper_cup', 'near')]),
+    ('zone_far', '0.0:0.48', {}, 'cup', ['near', 'far'], [('paper_cup', 'far')]),
+    ('zone_front', '0.25:0.335', {}, 'cup', ['near', 'front'], [('paper_cup', 'front')]),
+    ('zone_back', '-0.25:0.335', {}, 'cup', ['near', 'back'], [('paper_cup', 'back')]),
+    # 짧은 옆면(front) 구역이지만 처음 긴 옆면에서 옆면 따라 옮겨 서면 닿음 -> 다른 옆면으로 안 가고 그 자리에서 집음
+    ('current_side_reach', '0.18:0.27', {}, 'cup', ['near'], [('paper_cup', 'near')]),
+    # front 구역 (반대 긴 옆면 가까이, 모서리): 짧은 옆면 양쪽에 의자 -> 다음으로 가까운 far 긴 옆면. 의자 없으면 front.
+    #   모서리 물체는 긴 옆면에서 앞뒤 s 한계를 2~3 cm 넘으므로 앞뒤 허용 10 cm 인 팔로 (가짜 팔 FAKE_ARM_REACH 와 실행기 reach_along_m 을 같이)
+    ('blocked_next_side', '0.23:0.45', {'FAKE_HOLDER_CHAIR': '0.80:0,-0.80:0', 'FAKE_ARM_REACH': '0.10', 'FAKE_PICK': 'reach_along_m=0.10'},
+     'cup', ['near', 'far'], [('paper_cup', 'far')]),
+    ('blocked_none', '0.23:0.45', {'FAKE_ARM_REACH': '0.10', 'FAKE_PICK': 'reach_along_m=0.10'}, 'cup', ['near', 'front'], [('paper_cup', 'front')]),
+    # 여러 물건: 접시·숟가락 near, 컵·젓가락 far -> 같은 옆면끼리 (plate, spoon, cup, chopsticks), 옆면 바꾸기 1 번
+    ('group_two_sides', 'plate:0.0:0.24,cup:0.0:0.48,spoon:0.10:0.24,chopsticks:-0.05:0.48', {}, 'plate,cup,spoon,chopsticks',
+     ['near', 'far'], [('plate', 'near'), ('spoon', 'near'), ('paper_cup', 'far'), ('chopsticks', 'far')]),
+]
+
+
+def holder4(names=None, seeds=(1,), verbose=True):
+    """식기함 네 옆면 가짜 세상 시험 (live1119 배치, --steps holder,pick): 경우마다 demo_runner run --fake 를 따로 돌려
+    쥔 물체·옆면 순서와 식기함 주차 수를 기대와 비교."""
+    import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    out_dir = tempfile.mkdtemp(prefix='ts_holder4_')
+    procs = []
+    for name, cups, env, items, wgoal, want in HOLDER4:
+        if names and name not in names:
+            continue
+        for sd in seeds:
+            js = os.path.join(out_dir, '%s_%d.json' % (name, sd))
+            e = dict(os.environ, FAKE_SCENE='live1119', FAKE_SPEED=os.environ.get('FAKE_SPEED', '8'), FAKE_CUPS=cups, FAKE_SEED=str(sd), FAKE_OUT=js, **env)
+            lg = open(os.path.join(out_dir, '%s_%d.log' % (name, sd)), 'w')
+            procs.append((name, sd, wgoal, want, js, lg.name, subprocess.Popen(
+                [sys.executable, os.path.join(here, 'demo_runner.py'), 'run', '--fake', '--items', items, '--steps', 'holder,pick'],
+                cwd=here, env=e, stdout=lg, stderr=subprocess.STDOUT)))
+            while sum(p[-1].poll() is None for p in procs) >= int(os.environ.get('FAKE_JOBS', '6')):
+                _rt.sleep(0.5)
+    res = []
+    for name, sd, wgoal, want, js, lg, pr in procs:
+        pr.wait()
+        try:
+            d = json.load(open(js))
+        except (OSError, ValueError):
+            d = {'abort': ['결과 없음']}
+        got = [(g['id'].split('#')[0], g['side']) for g in (d.get('gets') or [])]
+        goals = d.get('holder_goals') or []
+        # 옆면 고르기: 맞음 = 기대 순서 그대로, 미확인 = 기대의 앞부분에서 (주차·집기 실패로) 끝남, 틀림 = 그 밖
+        dec = '맞음' if goals == wgoal else ('미확인' if len(goals) < len(wgoal) and goals == wgoal[:len(goals)] else '틀림')
+        ok = goals == wgoal and got == want
+        res.append({'case': name, 'seed': sd, 'pass': ok, 'decision': dec, 'got': got, 'want': want, 'goals': goals, 'log': lg})
+        if verbose:
+            print('%-20s 씨앗 %d %s  옆면 고르기 %s %s (기대 %s) | 쥠 %s (기대 %s)%s' % (
+                name, sd, '통과' if ok else '실패', dec, goals, wgoal, got, want,
+                '' if ok else '  ' + lg + ' ' + str(d.get('abort') or '')))
+    return res
+
+
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'sides':
+    R = sides_unit()
+    print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
+    sys.exit(0 if all(x[1] for x in R) else 1)
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'holder4':
+    # python3 test_demo_fake.py holder4 [이름,이름] [씨앗 개수]  (TS_NAV_DIR 필요할 수 있음)
+    R = holder4(sys.argv[2].split(',') if len(sys.argv) > 2 and sys.argv[2] != 'all' else None,
+                tuple(range(1, 1 + int(sys.argv[3]))) if len(sys.argv) > 3 else (1,))
+    print('통과 %d / %d (옆면 고르기 맞음 %d, 미확인 %d, 틀림 %d)' % (sum(x['pass'] for x in R), len(R),
+          *[sum(x['decision'] == k for x in R) for k in ('맞음', '미확인', '틀림')]))
+    sys.exit(0 if all(x['pass'] for x in R) else 1)
