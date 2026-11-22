@@ -6,6 +6,50 @@
 근본 해결(지역 지도 길 고르기, 움직이며 자세 고치기, 애매한 윤곽 다시 보기, 검은 면 반사 모델) 뒤 **1명 전체 성공 9/24, 가구에 닿음 0** (목표 22/24 에는 못 미침, 아래 표).
 실물은 **아직 한 번도 움직이지 않았다** (실물 조작은 팔 세션 담당). 11/18 밤에는 LIMO 가 꺼져 있어(Tailscale offline) 새 판은 배포·`check` 를 못 했다.
 
+## LIMO 스스로 재기: 실행기가 가정한 값 실측 (`scripts/limo_self_measure.py`, 11/22)
+
+**결론**: 실행기가 "가정, 확인 필요"로 둔 값(정지 지연 `stop.latency_s` 0.2, 감속 `stop.brake_mps2` 0.6, odom 오차 3 %, 가장 느린 속도 등)을
+LIMO 가 자기 센서로 직접 잰다. 실물은 **아직 안 돌렸다** (리드가 옆에 있을 때 돌린다). 결과는 파일과 화면에만 남고 `demo_runner.yaml` 은 고치지 않는다 (제안 값만 출력).
+
+무엇을 어떻게 재나:
+- `stop`: 0.12 / 0.2 / 0.3 / 0.4 m/s (출발 가속 한계 0.5, 0.2 m/s^2) 로 달리다 0 명령 → 멈출 때까지 시간·거리. 바퀴 odom·EKF(50 Hz) 로 "지연 + 일정 감속" 모델을 맞추고,
+  앞 벽/상자까지 라이다 거리(실제 기준)로 실제 정지 거리를 확인한다. 라이다(10 Hz)는 감속 구간 점이 4~5 개뿐이라 지연과 감속을 나누지 못한다 → 정지 거리 확인용.
+  제안 `stop.latency_s` = odom 지연 최대 + 라이다 전달 늦음 + 스캔 한 장, `stop.brake_mps2` = 잰 감속 최소. 그 뒤 잰 정지 거리를 모두 덮을 때까지 지연을 늘린다.
+- `speed`: 명령 대비 실제 순항 속도, 실제 출발 가속, 움직이기 시작하는 가장 느린 직진·회전 속도 (→ `park_speed.final_linear`, `min_angular` 확인).
+- `straight`: odom 으로 0.8 m 직진 → 전후 스캔 맞추기(ICP, 두 스캔을 겹쳐 실제 이동을 구함) + 앞 벽 거리 변화와 비교 → 거리 배율 오차 %.
+- `rotate`: odom 으로 ±90 / 180 / 360° → 전후 스캔 ICP·IMU 적분과 비교 → 회전 배율 오차 %. (회전·직진 중 EKF 와 바퀴 `/odom` 을 함께 기록)
+- `reach-log`: 팔 닿기(`pick.reach_depth_m` / `reach_along_m`)는 팔 담당 영역이라 팔에 명령하지 않는다. 평소처럼 실행기를 돌리는 동안 **읽기만** 하며
+  `/ts/arm/objects` 의 reach{ok, along_x_m} 와 물체 위치를 식기함 판 가장자리(라이다 크기 찾기 `geom_detect`) 기준 깊이로 `reach_log.jsonl` 에 남기고, 끝낼 때 "닿음 최대 깊이 / 안 닿음 최소 깊이" 를 요약한다.
+
+안전 (스크립트가 강제): 시간으로 달리지 않는다 (모든 이동은 odom 거리·각도로 끝, 시간 제한은 고장 때 멈추는 용도). 매 주기 라이다로 진행 방향 몸 폭 통로에
+0.35 m + 지금 속도의 예상 정지 거리 안에 점이 있으면 정지, 회전은 몸 가운데 0.25 m(회전 반지름 0.195 + 여유) 안에 점이 있으면 안 돎. 시도 하나 최대 1.0 m, 후진 없음
+(되돌아올 때 180° 돌아 앞으로, `--return manual` 이면 사람이 옮김). odom 0.3 s·라이다 0.5 s 끊기면 정지. `--i-am-next-to-robot` 없으면 바퀴 명령을 만들지 않는다.
+Ctrl-C·예외·SIGTERM 이면 0 cmd_vel 을 여러 번 보낸다 (`demo.sh stop` 도 됨).
+
+준비: LIMO 앞 1.8~3 m 에 평평한 벽이나 큰 상자(정지 시험의 라이다 기준), 옆·뒤 0.5 m 이상 빈 곳. 주변에 라이다에 보이는 고정 물체가 몇 개 있어야 ICP 가 잘 맞는다 (긴 빈 복도는 `cond` 가 작아 결과를 안 씀).
+
+```bash
+cd ~/ts_demo/scripts                      # ts_apps 컨테이너 안 (demo.sh 와 같은 곳)
+python3 limo_self_measure.py all --dry-run                    # 계획만 (ROS 연결·바퀴 명령 없음)
+python3 limo_self_measure.py selftest                         # 계산 시험 + 가짜 로봇 전체 흐름 (ROS 없음, 4 s)
+python3 limo_self_measure.py stop --i-am-next-to-robot        # 시도마다 Enter (s 건너뜀, q 끝). 처음에 "yes" 확인
+python3 limo_self_measure.py rotate --i-am-next-to-robot
+python3 limo_self_measure.py straight --i-am-next-to-robot --repeat 3
+python3 limo_self_measure.py speed --i-am-next-to-robot
+python3 limo_self_measure.py reach-log                        # 다른 터미널에서 demo.sh live ... 를 돌리는 동안, Ctrl-C 로 끝
+# 결과: ~/ts_demo/logs/self_measure/<시각>/result.yaml (+ raw_series.json 원자료, log.txt)
+```
+
+주요 옵션: `--speeds 0.12,0.2,0.3,0.4` `--accels 0.5,0.2` `--repeat N` `--return turn|manual` `--lidar-x 0.103`(laser_link 앞 거리)
+`--pose-topic`(기본 yaml `pose_topic` = EKF) `--raw-odom-topic /odom` `--imu-topic`(기본 자동 찾기) `--cmd-type auto|twist|stamped`
+`--domain-id N --use-sim-time`(시뮬 시험은 다른 세션과 겹치지 않는 도메인으로).
+
+시험한 것 (11/22, 데스크탑):
+- `selftest`: ICP (90° / 180° / 3.5° / 0.8 m 이동, 참값과 0.3° · 1 cm 안), 정지 모델 맞추기 (알려진 지연·감속 + 잡음, 정지 거리 1 cm 안), 안전 검사
+  (달리는 중 앞 상자 → 정지, 회전 반경 안 점 → 안 돎, 1.0 m 넘는 계획 거절), 가짜 로봇(지연 0.12 s, 감속 1.2, odom 배율 +2 % / -1.5 %) 전체 20 시도 → 참값과 맞음.
+- turtlebot3 Gazebo (headless, `ROS_DOMAIN_ID` 87 따로, `--pose-topic /odom --lidar-x -0.032`): 실제 ROS 경로(TwistStamped 자동 판별, 시뮬 시계, IMU 자동 찾기)로 `all` 14 시도
+  (정지 5·가장 느린 속도 2·직진 1·회전 6, 되돌아오기 포함) 끝까지 동작. 시뮬은 odom 이 거의 완벽하고 0 명령에 바로 서서 (지연 0, 감속 = 맞춤 끝값) 값 자체는 의미 없음 → 감속 제안은 3.0 으로 자르게 함.
+
 ## 11/22 밤 2: 주차 근본 고침 - 고정 배치 1명 전체 0/12 -> 12/12 (가짜 세상, feature/limo-holder-anywhere)
 
 **결론**: 리드 우선 장면 (고정 배치, 1명 4개: 출발 → 식기함 찾기·주차 → scan → 집기 → 식탁 주차 → 놓기 × 4) 이 가짜 세상에서 끝까지 된다.
