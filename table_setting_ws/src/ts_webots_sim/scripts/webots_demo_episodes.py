@@ -596,6 +596,7 @@ def main():
     log_line(a.log, '== 에피소드 반복 시작 (씨앗 %d, 종류 %s, 물건 %s, 설정 %s)' % (a.seed, types, names, cfg_path))
 
     def start_localizer(ep):
+        kill_stale('ts_localizer.py', ep)
         if loc[0] is not None and loc[0].poll() is None:
             os.killpg(loc[0].pid, signal.SIGINT)
             try:
@@ -612,6 +613,29 @@ def main():
             f.write(str(loc[0].pid))
 
     drv = [None]
+
+    def kill_stale(script, ep):
+        """이 시뮬 설정 (~/.ts_webots_demo/...) 으로 돌던 예전 프로세스를 모두 끈다. 11/22 17:34: 관리자를 다시 켜는 사이 16:13·16:32 의
+        위치 추정 노드 2 개가 살아 남아 옛 map->odom 을 계속 내서, 새 실행기가 map->odom (0.16, -0.67, -3°) 로 시작 -> 식기함·식탁을 0.7 m
+        어긋나게 등록하고 식탁을 7 분 찾음. pid 파일은 마지막 것만 알아서 못 끔."""
+        me = os.getpid()
+        n = 0
+        for d in os.listdir('/proc'):
+            if not d.isdigit() or int(d) == me:
+                continue
+            try:
+                cmd = open('/proc/%s/cmdline' % d, 'rb').read().split(b'\0')
+            except OSError:
+                continue
+            argv = [c.decode(errors='replace') for c in cmd]
+            if 'python' in os.path.basename(argv[0]) and any(x.endswith(script) for x in argv) and any(state in x for x in argv):
+                try:
+                    os.kill(int(d), signal.SIGKILL)
+                    n += 1
+                except OSError:
+                    pass
+        if n:
+            log_line(a.log, 'EP %d 남아 있던 %s %d 개를 끔' % (ep, script, n))
 
     def stop_driver():
         p = drv[0]
@@ -773,6 +797,7 @@ def main():
                 os.remove(rec_tmp)
             R.send(op='movie_start', file=rec_tmp, w=1920, h=1080)
             rec = True
+        kill_stale('demo_runner.py', ep)
         rn = subprocess.Popen([sys.executable, '-u', RUNNER, '--config', cfg_path, 'run', '--live', '--items', ','.join(names)],
                               env=env, start_new_session=True, stdout=open(rlog, 'w'), stderr=subprocess.STDOUT, cwd=os.path.dirname(RUNNER))
         with open(os.path.join(state, 'runner.pid'), 'w') as f:
