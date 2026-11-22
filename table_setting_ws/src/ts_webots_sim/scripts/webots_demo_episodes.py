@@ -109,7 +109,8 @@ def sample_layout(kind, rng, names):
             continue
         L = {'start': [0.0, 0.0, 0.0], 'holder': [round(v, 4) for v in h], 'table': [round(v, 4) for v in t],
              'items': items_on(h, mode, rng, names)}
-        L['people'] = kind == 'e' or (kind in ('c', 'd') and rng.random() < 0.5)
+        # 리드 11/22 저녁: 모든 배치에 방해하는 사람 (a 만 가끔 사람 없는 기준 에피소드). 첫 방해는 1~2 분 안에 (Pedestrians.t_next)
+        L['people'] = kind != 'a' or rng.random() < 0.7
         if kind == 'g':
             L['clutter'] = place_between(L, rng)
             if not L['clutter']:
@@ -198,8 +199,9 @@ class Pedestrians:
     가구는 0.4 m 넘게 비켜 다닌다. 세상 좌표 = 출발 자리 틀 (실행기 길 /ts/demo/scene 도 같은 틀). 사건마다 실행기 로그로 반응을 기록."""
     def __init__(self, R, L, rng, kind, t0):
         self.R, self.L, self.rng = R, L, rng
-        self.gap = (8.0, 25.0) if kind == 'e' else (20.0, 50.0)
-        self.t_next = time.time() + rng.uniform(*self.gap)
+        self.gap = (8.0, 25.0) if kind == 'e' else (15.0, 40.0)
+        self.t_next = time.time() + rng.uniform(8.0, 25.0)       # 첫 방해: 보는 사람이 1~2 분 안에 보게 (LIMO 가 움직이기 시작하면 바로)
+        self.goal = {1: None, 2: None}     # 사람마다 지금 걸어가는 목표 (RViz 표시)
         self.cur = None            # 지금 사건 {id, kind, k, t0, phase, T, hold_until, shifts, min_gap, react}
         self.events = []
         self.k = 1
@@ -207,6 +209,47 @@ class Pedestrians:
         self.last_limo = None
         self.speed = 0.0
         self.t0 = t0
+
+    def walk(self, k, path, **kw):
+        self.goal[k] = tuple(path[-1])
+        self.R.send(op='person', k=k, path=path, **kw)
+
+    def markers(self):
+        """RViz 에 사람 표시 (리드 11/22): 사람 크기 원기둥 + 'person' 글자 + 걸어가는 목표 (점과 선). 세상 틀 = 'start' 틀."""
+        M = self.R.Marker
+        out = []
+        T = self.R.truth or {}
+        for k in (1, 2):
+            p = (T.get('people') or [None, None])[k - 1]
+            g = self.goal.get(k)
+            col = (1.0, 0.45, 0.0) if k == 1 else (1.0, 0.1, 0.6)
+            for j, typ in enumerate((M.CYLINDER, M.TEXT_VIEW_FACING, M.LINE_STRIP, M.SPHERE)):
+                m = M()
+                m.header.frame_id = 'start'
+                m.ns, m.id, m.type = 'people', k * 10 + j, typ
+                m.pose.orientation.w = 1.0
+                show = p is not None and (j < 2 or g is not None)
+                m.action = M.ADD if show else M.DELETE
+                if show:
+                    m.color.r, m.color.g, m.color.b, m.color.a = col[0], col[1], col[2], 0.85
+                    if typ == M.CYLINDER:
+                        m.pose.position.x, m.pose.position.y, m.pose.position.z = p[0], p[1], 0.85
+                        m.scale.x = m.scale.y = 0.45
+                        m.scale.z = 1.7
+                    elif typ == M.TEXT_VIEW_FACING:
+                        m.pose.position.x, m.pose.position.y, m.pose.position.z = p[0], p[1], 1.95
+                        m.scale.z = 0.22
+                        m.color.r, m.color.g, m.color.b, m.color.a = 0.1, 0.1, 0.1, 1.0
+                        m.text = 'person %d' % k
+                    elif typ == M.LINE_STRIP:
+                        from geometry_msgs.msg import Point
+                        m.scale.x = 0.04
+                        m.points = [Point(x=float(p[0]), y=float(p[1]), z=0.05), Point(x=float(g[0]), y=float(g[1]), z=0.05)]
+                    else:
+                        m.pose.position.x, m.pose.position.y, m.pose.position.z = g[0], g[1], 0.05
+                        m.scale.x = m.scale.y = m.scale.z = 0.2
+                out.append(m)
+        return out
 
     def furn_ok(self, a, b, m=0.4):
         ok = all(C.seg_rect_gap(a, b, self.L[k][:2], self.L[k][2], (C.HOLDER if k == 'holder' else C.TABLE)['top']) > m for k in ('holder', 'table'))
@@ -256,7 +299,7 @@ class Pedestrians:
                 S = (T[0] + sgn * nx * 1.2, T[1] + sgn * ny * 1.2)
                 if self.pt_ok(T) and self.furn_ok(S, T, 0.35) and self.gap_now(limo, S) > 0.6 and self.gap_now(limo, T) > 0.5:
                     ev.update(T=T, n=(nx, ny))
-                    self.R.send(op='person', k=self.k, path=[list(S), list(T)], speed=1.2, hold=True, id=ev['id'])
+                    self.walk(k=self.k, path=[list(S), list(T)], speed=1.2, hold=True, id=ev['id'])
                     break
             else:
                 return False
@@ -269,7 +312,7 @@ class Pedestrians:
             B = (Cq[0] - sgn * nx * 2.0, Cq[1] - sgn * ny * 2.0)
             if not self.furn_ok(A, B, 0.35):
                 return False
-            self.R.send(op='person', k=self.k, path=[list(A), list(B)], speed=1.0, hold=False, id=ev['id'])
+            self.walk(k=self.k, path=[list(A), list(B)], speed=1.0, hold=False, id=ev['id'])
             ev['phase'] = 'crossing'
         self.cur = ev
         self.n += 1
@@ -310,7 +353,7 @@ class Pedestrians:
                     E = (P[0] + sgn * ev['n'][0] * 2.5, P[1] + sgn * ev['n'][1] * 2.5)
                     if self.furn_ok(P, E, 0.35) and C.seg_rect_gap(P, E, limo[:2], limo[2], (0.7, 0.6)) > 0.0:
                         break
-                self.R.send(op='person', k=ev['k'], path=[list(E)], speed=0.8, hold=False, id=ev['id'])
+                self.walk(k=ev['k'], path=[list(E)], speed=0.8, hold=False, id=ev['id'])
                 ev['phase'] = 'leave'
             elif ev['shifts'] < 2 and self.speed > 0.03 and pp is not None:
                 # LIMO 가 돌아가려 함: 사람이 LIMO 진행선에서 옆으로 벗어나 있으면 (0.15 m 넘게) 가끔 그쪽으로 한 걸음 따라 막음
@@ -319,7 +362,7 @@ class Pedestrians:
                     step_ = min(0.35, abs(rel[1]))
                     q = C.compose(tuple(limo), (rel[0], rel[1] - math.copysign(step_, rel[1]), 0.0))
                     if self.pt_ok(q) and self.gap_now(limo, q) > 0.35:
-                        self.R.send(op='person', k=ev['k'], path=[[q[0], q[1]]], speed=0.6, hold=True, id=ev['id'])
+                        self.walk(k=ev['k'], path=[[q[0], q[1]]], speed=0.6, hold=True, id=ev['id'])
                         ev['shifts'] += 1
         for e in self.R.events:
             if e.get('ev') == 'person_done' and e.get('id') == ev['id']:
@@ -456,9 +499,19 @@ class Ros:
             ok += int(f.done())
         return ok
 
-    def text(self, lines):
+    def people_clear(self):
+        out = []
+        for i in (10, 11, 12, 13, 20, 21, 22, 23):
+            m = self.Marker()
+            m.header.frame_id = 'start'
+            m.ns, m.id, m.action = 'people', i, self.Marker.DELETE
+            out.append(m)
+        return out
+
+    def text(self, lines, extra=()):
         M = self.Marker
         ma = self.MarkerArray()
+        ma.markers.extend(extra)
         m = M()
         m.header.frame_id = 'start'
         m.ns, m.id, m.type, m.action = 'episode', 0, M.TEXT_VIEW_FACING, M.ADD
@@ -728,7 +781,7 @@ def main():
                     'phase: %s %s' % (STEP_EN.get(step, step or '-'), st.get('item') or ''),
                     'on table %d/%d   %.0f s   people events %d%s' % (on_tab, len(names), time.time() - t_start, n_people,
                                                                   ('  (now: %s)' % ped.cur['kind']) if ped and ped.cur else ''),
-                    tally_en(tally)])
+                    tally_en(tally)], ped.markers() if ped else R.people_clear())
             if time.time() - t_start > a.timeout:
                 log_line(a.log, 'EP %d 시간 초과 %.0f s -> 실행기 멈춤' % (ep, a.timeout))
                 os.killpg(rn.pid, signal.SIGINT)

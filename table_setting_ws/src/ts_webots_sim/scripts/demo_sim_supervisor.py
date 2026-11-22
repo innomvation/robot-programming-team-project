@@ -33,6 +33,8 @@ from std_msgs.msg import String  # noqa: E402
 TOOL = (0.09193, -0.0016, 0.0)        # end_effector_link in link5 (OMX-F URDF, grasp_probe.py)
 PARK = {1: (9.0, 9.0), 2: (9.0, -9.0)}
 LEG_R = 0.065
+PED_Z = 1.27        # Pedestrian 원점 높이 (gen_demo_world.PED_Z)
+GAIT = ('leftLegAngle', 'rightLegAngle', 'leftLowerLegAngle', 'rightLowerLegAngle', 'leftArmAngle', 'rightArmAngle')
 
 
 def yaw_of_rot(R):
@@ -119,7 +121,7 @@ class Sup:
                     self.cpose[nm] = list(q)
             for k in self.people:
                 self.pp.pop(k, None)
-                self._set(self.people[k], PARK[k][0], PARK[k][1], 0.0, 0.0)
+                self._set(self.people[k], PARK[k][0], PARK[k][1], PED_Z, 0.0)
             self.clear_min, self.person_min, self.person_wait = 9.0, 9.0, 0.0
             self.layout_id = c.get('id')
             self._done_at = self.s.getTime() + 0.5      # 물리 초기화가 끝나고 알림
@@ -150,6 +152,9 @@ class Sup:
             # Webots 자체 녹화 (3D 화면만, 다른 창이 앞에 와도 Webots 가 그린 화면을 씀): {"op":"movie_start","file":..,"w":1920,"h":1080}
             self.s.movieStartRecording(c['file'], int(c.get('w', 1920)), int(c.get('h', 1080)), 0, int(c.get('q', 85)), 1, False)
             self._movie = c['file']
+        elif op == 'shot':
+            # Webots 3D 화면 사진 (화면 캡처는 앞에 뜬 다른 창이 찍힘): {"op":"shot","file":".../x.png"}
+            self.s.exportImage(c['file'], 90)
         elif op == 'movie_stop':
             self.s.movieStopRecording()
             self._movie_wait = c.get('file')
@@ -176,7 +181,7 @@ class Sup:
                         st['arrived'] = True
                         self.ev(ev='person_arrived', k=k, id=st.get('id'))
                     continue
-                self._set(self.people[k], PARK[k][0], PARK[k][1], 0.0, 0.0)
+                self._set(self.people[k], PARK[k][0], PARK[k][1], PED_Z, 0.0)
                 self.pp.pop(k)
                 self.ev(ev='person_done', k=k, waited=st['waited'], id=st.get('id'))
                 continue
@@ -205,11 +210,29 @@ class Sup:
                 st['i'] += 1
             st['phase'] += step
             node = self.people[k]
-            self._set(node, nxt[0], nxt[1], 0.0, h)
-            sw = 0.16 * math.sin(st['phase'] * 2 * math.pi / 1.1)       # 다리 흔들기 (라이다에 걷는 다리처럼)
-            ch = node.getField('children')
-            ch.getMFNode(0).getField('translation').setSFVec3f([sw, 0.10, 0.42])
-            ch.getMFNode(1).getField('translation').setSFVec3f([-sw, -0.10, 0.42])
+            self._set(node, nxt[0], nxt[1], PED_Z, h)
+            self.gait(node, st['phase'])
+
+    def gait(self, node, phase):
+        """걷는 모습 (다리·팔 흔들기, 걸음 길이 1.1 m 한 주기). 라이다에도 다리 두 점이 앞뒤로 움직이는 사람으로 보인다."""
+        if not hasattr(self, '_gait_f'):
+            self._gait_f = {}
+        f = self._gait_f.get(id(node))
+        if f is None:
+            try:
+                f = {n: node.getField(n) for n in GAIT}
+            except Exception:  # noqa: BLE001
+                f = {}
+            self._gait_f[id(node)] = f
+        if not f or any(v is None for v in f.values()):
+            return
+        a = math.sin(phase * 2 * math.pi / 1.1)
+        f['leftLegAngle'].setSFFloat(-0.45 * a)
+        f['rightLegAngle'].setSFFloat(0.45 * a)
+        f['leftLowerLegAngle'].setSFFloat(0.5 * max(0.0, a))
+        f['rightLowerLegAngle'].setSFFloat(0.5 * max(0.0, -a))
+        f['leftArmAngle'].setSFFloat(0.35 * a)
+        f['rightArmAngle'].setSFFloat(-0.35 * a)
 
     def legs_of(self, k):
         st = self.pp.get(k)
