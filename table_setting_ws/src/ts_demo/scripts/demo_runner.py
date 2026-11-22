@@ -7166,6 +7166,18 @@ class Runner:
                 ok, code = self.holder_restop(self.restop_of(tgt))
             elif how == 'closer':
                 ok, code = self.holder_closer()
+                if not ok and code == 'closer_fail':
+                    # 간격 줄이기 실패 (모서리 최소 간격에 걸려 물러남): 물건을 포기하지 않고 다른 옆면 후보로 (11/22 Webots: 1.5 cm 로 다시 붙다
+                    # 실패하면 그 물건이 바로 '집기 실패' 로 끝남). 지금 자리는 판 옆이 아니므로 처음부터 다시 서서 scan
+                    self.log('  간격 줄이기 실패 -> 다른 옆면 후보로')
+                    self.holder_gap = None
+                    ok_p, code_p = self.holder_park(it)
+                    if not ok_p:
+                        return False, code_p
+                    objs, code = self.holder_scan(it)
+                    if code != 'ok':
+                        return False, code
+                    continue
             else:
                 ok, code, objs = self.holder_switch(tgt, it)
                 done.difference_update({'move', 'closer'})      # 새 옆면에서는 다시 옮겨 서기·간격 줄이기 가능
