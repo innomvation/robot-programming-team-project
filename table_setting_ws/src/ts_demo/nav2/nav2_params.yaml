@@ -47,6 +47,12 @@ controller_server:
       plugin: "nav2_rotation_shim_controller::RotationShimController"
       primary_controller: "nav2_mppi_controller::MPPIController"
       angular_dist_threshold: 0.785
+      # 11/22 (Webots·가짜 세상 의자 장면): 길을 1 Hz 로 다시 받을 때마다 RotationShim 이 다시 돌기 시작해 (의자를 돌아가는 길은 방향이 바뀜)
+      # 제자리에서 ±90° 를 왔다 갔다 하고 v 0~0.06 으로 60 s 를 다 씀 (나가는 문턱만 17° 로 낮춰도 같음, 가짜 세상 의자 장면 실패) ->
+      # 목표마다 한 번만 돌고 (rotate_to_heading_once, Jazzy 에 있음) 17° 안이면 MPPI 에 넘김. 가까운 목표 (0.5 m 안) 는 실행기가
+      # 닫힌 고리로 감 (nav.short_m): 한 번만 돌면 가까운 비스듬한 목표 둘레를 MPPI 가 맴돌기 때문 (Webots)
+      rotate_to_heading_once: true
+      angular_disengage_threshold: 0.3
       forward_sampling_distance: 0.5
       rotate_to_heading_angular_vel: 0.8 # 0.4 -> 0.6 -> 0.8 (= wz_max, 11/22 리드 '모두 빠르게'): 180° 를 4 s 에
       # 주의 (11/19 18:59 실물, Nav2 Jazzy 소스 nav2_rotation_shim_controller.cpp): 회전을 simulate_ahead_time 만큼 미리 그려 보고
@@ -70,7 +76,7 @@ controller_server:
       ay_max: 0.0
       ay_min: 0.0
       az_max: 1.2
-      vx_std: 0.1
+      vx_std: 0.2                       # 11/22: 0.1 -> 0.2 (Nav2 기본값). 0.1 이면 멈춘 상태에서 표본 속도가 거의 0 근처라 넓은 곳에서도 0.06~0.1 m/s 로만 감 (Webots)
       vy_std: 0.0
       wz_std: 0.3
       prune_distance: 1.0
@@ -143,6 +149,7 @@ local_costmap:
       global_frame: odom
       robot_base_frame: base_link
       transform_tolerance: 0.3
+      initial_transform_timeout: 600.0  # 11/22: 전역과 같게. odom->base_link 를 내는 드라이버를 다시 켜는 동안 Nav2 를 켜면 기본 60 s 안에 안 와 활성화 실패 (Webots)
       rolling_window: true
       width: 3
       height: 3

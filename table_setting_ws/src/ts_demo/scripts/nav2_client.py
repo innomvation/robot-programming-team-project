@@ -338,6 +338,13 @@ class Nav2Link:
         if not self.ac.wait_for_server(timeout_sec=float(self.n.get('server_wait_s', 10.0))):
             raise dr.Abort('Nav2 (navigate_to_pose) 가 안 떠 있음 -> nav2_demo.launch.py 를 먼저 (또는 nav.backend: legacy)')
         g3 = self._goal_free(g3, len(goal) > 2)
+        dg = math.hypot(g3[0] - p[0], g3[1] - p[1])
+        if dg < float(self.n.get('short_m', 0.5)):
+            # 짧은 이동 (11/22 Webots): 0.3 m 앞 비스듬한 목표에서 MPPI 가 목표 둘레를 맴돌거나 제자리걸음 (목표 허용 6 cm 를 못 맞춤).
+            # 길 찾기가 필요 없는 거리라 실행기 닫힌 고리 (돌고 -> 곧게, 라이다·깊이·가구 정지 검사 그대로) 로 감. 막히면 예전처럼 Abort -> 부른 쪽이 처리
+            rn.log('  짧은 이동 %.2f m (nav.short_m %.2f 안) -> Nav2 대신 실행기 닫힌 고리로' % (dg, float(self.n.get('short_m', 0.5))))
+            rn.drive_to(g3, near_to=near_to, final_yaw=final_yaw and len(goal) > 2)
+            return
         gh = self._send(g3)
         t0 = T.time()
         res = gh.get_result_async()
@@ -352,6 +359,7 @@ class Nav2Link:
         prog = {'t': T.time(), 'd': math.hypot(g3[0] - p_[0], g3[1] - p_[1]), 'yaw': p_[2]}
         nst = {'loop': 0, 'cmd': 0, 'sent': 0, 'stop': 0}   # 고리 수, Nav2 명령 있던 수, 보낸 수, 실행기 정지 수 (끝날 때 로그)
         done = False
+        handover = False
         self.driving = True                    # ts_nav_bridge 문 닫힘 (이 고리가 안전 검사 뒤 직접 보냄)
         try:
             while True:
@@ -366,6 +374,13 @@ class Nav2Link:
                     raise dr.Abort('주행 안 함: ' + why)
                 if res.done():
                     done = True
+                    break
+                q_ = rn.pose()
+                if math.hypot(g3[0] - q_[0], g3[1] - q_[1]) < float(self.n.get('finish_m', 0.45)):
+                    # 마지막 finish_m 은 실행기 닫힌 고리로 (11/22 가짜 세상·Webots: MPPI 가 목표 0.17 m 앞에서 넘어가 목표 둘레를 맴돌며
+                    # 허용 6 cm 를 못 맞추고 60 s 를 씀. 후진 없는 MPPI 는 지나친 가까운 목표로 못 돌아옴). 아래 finally 가 Nav2 목표를 취소
+                    rn.log('  목표 %.2f m 안 -> Nav2 를 멈추고 실행기 닫힌 고리로 마무리' % float(self.n.get('finish_m', 0.45)))
+                    handover = True
                     break
                 if T.time() - t0 > timeout:
                     raise dr.Abort('막힘이 안 풀림: Nav2 이동이 %.0f s 안에 안 끝남' % timeout)
@@ -383,6 +398,11 @@ class Nav2Link:
                 v, w, tc = self.cmd
                 if T.time() - tc > 0.3:
                     v = w = 0.0
+                # 제자리 회전 최소 각속도 (11/22 Webots: MPPI 가 목표가 40° 옆일 때 v 0, w 0.07 을 냈는데 4 바퀴 스키드 차체는 이 느린 회전에
+                # 거의 안 돌아 (2 s 에 1°) 60 s 를 제자리에서 씀. 실물도 느린 회전에 반응이 늦음 = 실행기 min_angular 0.12 의 이유).
+                # 거의 서서 도는 명령만 실행기 회전과 같은 최소값으로 올림 (방향은 그대로, 움직이며 도는 명령은 그대로)
+                if abs(v) < 0.005 and 0.01 < abs(w) < float(self.c.get('min_angular', 0.12)):
+                    w = math.copysign(float(self.c.get('min_angular', 0.12)), w)
                 b = self.guard(v, w) if (v or w) else None
                 nst['loop'] += 1
                 nst['cmd'] += bool(v or w)
@@ -441,6 +461,9 @@ class Nav2Link:
                 except Exception:  # noqa: BLE001
                     pass
                 rn.halt()
+        if handover:
+            rn.drive_to(g3, near_to=near_to, final_yaw=final_yaw and len(goal) > 2)
+            return
         from action_msgs.msg import GoalStatus
         r = res.result()
         st, code = r.status, int(getattr(r.result, 'error_code', 0))
