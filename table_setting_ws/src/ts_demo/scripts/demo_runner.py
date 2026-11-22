@@ -1074,6 +1074,7 @@ class OccGrid:
         self.v = np.zeros((self.n, self.n), np.int8)
         self.seen = np.zeros((self.n, self.n), bool)      # 빔이 지나가 비어 있음을 본 적 있는 칸 (후진은 이런 칸으로만: 뒤는 라이다 시야 밖)
         self.hits = np.zeros((self.n, self.n), np.int32)  # 빔 끝이 찍힌 누적 횟수: 많이 찍힌 칸 = 붙박이 (지나간 사람 다리는 1~3 번)
+        self.t_hit = np.zeros((self.n, self.n), float)    # 마지막으로 빔 끝이 찍힌 시각 (식기함 옆면 통로: 오래전 사람 자국은 안 막음)
 
     def cells(self, P):
         ij = np.floor((np.asarray(P, float) - self.o) / self.res).astype(int)
@@ -1125,6 +1126,7 @@ class OccGrid:
         H = self.cells(s + d * rr[:, None])
         np.add.at(self.v, (H[:, 0], H[:, 1]), 2)
         np.add.at(self.hits, (H[:, 0], H[:, 1]), 1)
+        self.t_hit[H[:, 0], H[:, 1]] = time.time()
         np.clip(self.v, 0, 8, out=self.v)
 
     def occupied(self):
@@ -1759,7 +1761,10 @@ class Runner:
             if f is None:
                 return '깊이 카메라가 안 옴 (빠른 주행에는 라이다 + 깊이 둘 다 필요)'
             rch = None if self._move_left is None else max(0.0, self._move_left) + float(c.get('stop_margin_m', 0.06))
-            why = depth_obstacle(f[0], f[1], c, near_pts=pts, side_wall=self.side_wall, reach=rch, ignore_rect=srect)
+            # 판 옆이 아닐 때도 등록 가구가 몸 0.3 m 안이면 (주차 실패 뒤 판 옆에서 빠져나가는 중 등) 그 가구가 채운 깊이 빈칸은 뺀다
+            # (11/22 Webots: 판 바로 옆에서 '돌 곳까지 곧게' 가 '깊이 앞 가운데 83 % 비어 있음' 으로 매번 막혀 실행 전체 중단). 라이다 점 검사는 그대로
+            irect = srect if srect is not None else self.near_rect(0.3)
+            why = depth_obstacle(f[0], f[1], c, near_pts=pts, side_wall=self.side_wall, reach=rch, ignore_rect=irect)
             if why:
                 return why
         if abs(v) > 1e-4:
@@ -1828,6 +1833,20 @@ class Runner:
                 self.remember_block(pts[d < rc], p_now, now_t)
                 return '회전 반지름 %.2f m 안에 점' % rc
         return None
+
+    def near_rect(self, within):
+        """몸 (322 x 220) 에서 within m 안의 가장 가까운 등록 가구 직사각형 (LIMO 틀: 가운데 xy, 방향, 치수) 또는 None."""
+        if not self.reg:
+            return None
+        p = self.pose()
+        Q = np.array([[x_, y_] for x_ in (-0.161, 0.0, 0.161) for y_ in (-0.11, 0.0, 0.11)])
+        best = None
+        for v in self.reg.values():
+            cb = compose(inv(p), (v['center'][0], v['center'][1], v['yaw']))
+            dd = float(rect_dist(Q, (cb[0], cb[1]), cb[2], v['dims']).min())
+            if dd < within and (best is None or dd < best[0]):
+                best = (dd, ((cb[0], cb[1]), cb[2], list(v['dims'])))
+        return best[1] if best else None
 
     def side_rect(self):
         """판 옆을 나란히 갈 때 옆에 있는 등록 가구 직사각형 (LIMO 틀: 가운데 xy, 방향, 치수) 또는 None.
@@ -3941,6 +3960,14 @@ class Runner:
         if not (0 <= c[0] < g.n and 0 <= c[1] < g.n):
             return False
         return bool(g.v[c[0], c[1]] >= 5)            # 여러 번 본 것만 (사람 자국 아님)
+
+    def grid_recent(self, q, age):
+        """지도에서 q 가 막힌 칸이고 age 초 안에 다시 찍혔나 (식기함 옆면 통로 검사용)."""
+        g = self.grid
+        if g is None or not self.grid_blocked(q):
+            return False
+        c = np.floor((np.asarray(q, float) - g.o) / g.res).astype(int)
+        return bool(time.time() - g.t_hit[c[0], c[1]] < age)
 
     def track_hint(self):
         """보조 기준 자리: 바닥 트랙 선 (geom.track.enabled 이고 io.track_line() 이 값을 줄 때만). 지금은 로그만 남기고 자세는 안 고침.
@@ -6761,7 +6788,8 @@ class Runner:
         hrect = (np.asarray(hr['center'], float), float(hr['yaw']), [float(x) for x in hr['dims']])
         look = float(self.st_look.get(b, (self.c.get('geom') or {}).get('look_m', {}).get('holder', 1.15)))
         why = []
-        if not lane_free(sp, min(look, 0.7), others, self.grid_blocked if self.grid is not None else None, hrect, why=why):
+        age_ = float((self.c.get('pick') or {}).get('grid_age_s', 30.0))
+        if not lane_free(sp, min(look, 0.7), others, (lambda q_: self.grid_recent(q_, age_)) if self.grid is not None else None, hrect, why=why):
             return False, '들어가는 줄이 막힘 (%s)' % ', '.join(why)
         wid = float((self.c.get('pick') or {}).get('side_lane_m', 0.6))
         mid = hrect[0] + sd['u'] * sd['D']
@@ -6771,7 +6799,10 @@ class Runner:
         for x in np.arange(-sd['L'] / 2 - 0.3, sd['L'] / 2 + 0.3 + 1e-6, 0.05):
             for y in np.arange(0.08, wid + 1e-6, 0.05):
                 q = mid + sd['f'] * x + sd['u'] * y
-                if any(seg_hits_rect(q, q + np.array([1e-6, 0.0]), o[0], o[1], o[2], 0.0) for o in others) or (y >= g_y0 - 1e-6 and self.grid_blocked(q)):
+                # 지도 칸은 grid_age_s 안에 다시 본 것만 (11/22 Webots: 식기함 반대쪽에 잠깐 서 있던 사람 다리 칸이 식기함 뒤라 안 지워져
+                # 먼 옆면이 계속 '막힘' -> 먼 옆면 물건을 못 집음). 오래된 칸은 가서 지금 라이다로 다시 봄 (옆면 따라가기 안전 검사는 그대로)
+                if any(seg_hits_rect(q, q + np.array([1e-6, 0.0]), o[0], o[1], o[2], 0.0) for o in others) or \
+                        (y >= g_y0 - 1e-6 and self.grid_recent(q, float((self.c.get('pick') or {}).get('grid_age_s', 30.0)))):
                     return False, '옆면 바깥 %.2f m 에 가구·지도 장애물 (통로 %.2f m 필요, (%.2f, %.2f))' % (y, wid, q[0], q[1])
         if pts is not None and len(pts):
             d = np.asarray(pts, float) - mid
