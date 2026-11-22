@@ -688,14 +688,16 @@ def seat1_index(t, sides, holder_c):
     return min(range(len(sides)), key=lambda i: float(np.linalg.norm(sides[i][0] - holder_c)))
 
 
-def lane_free(sp, look_m, others, extra=None, target=None):
+def lane_free(sp, look_m, others, extra=None, target=None, why=None):
     """자리 sp 로 곧게 들어가는 줄 (자리 뒤 look_m + 0.35 ~ 자리 앞 0.9 = 빠지는 길까지, 몸 폭) 이 다른 가구(others: [(가운데, 방향, 크기)])와 안 겹치나.
-    extra(x, y) -> bool 이 있으면 지도에서 막힌 칸도 본다."""
+    extra(x, y) -> bool 이 있으면 지도에서 막힌 칸도 본다. why (list) 를 주면 막은 것 (가구 가운데 또는 지도 칸 xy) 을 넣는다."""
     for y in (-0.1, 0.0, 0.1):                      # 몸 폭 (반폭 0.11). 판 쪽 선이 판 안으로 들어가지 않게
         a = compose(sp, (-(look_m + 0.35), y, 0.0))[:2]
         b = compose(sp, (0.9, y, 0.0))[:2]          # 앞으로 빠지는 길 (판 앞 끝 + 회전 여유 약 0.6 m) 도
         for c, yw, dm in others:
             if seg_hits_rect(np.asarray(a), np.asarray(b), np.asarray(c, float), yw, dm, 0.05):
+                if why is not None:
+                    why.append('가구 (%.2f, %.2f)' % (c[0], c[1]))
                 return False
         if extra is not None:
             for t in np.linspace(0, 1, 30):
@@ -703,6 +705,8 @@ def lane_free(sp, look_m, others, extra=None, target=None):
                 if target is not None and seg_hits_rect(q, q + np.array([1e-6, 0.0]), np.asarray(target[0], float), target[1], target[2], 0.12):
                     continue          # 대려는 가구 자체 (판 옆 줄은 판에 붙어 감)
                 if extra(q):
+                    if why is not None:
+                        why.append('지도 칸 (%.2f, %.2f)' % (q[0], q[1]))
                     return False
     return True
 
@@ -1249,7 +1253,9 @@ class RosIO:
         self.CompressedImage, self.qsens = CompressedImage, qos_profile_sensor_data
         self.cfg, self.live = cfg, live
         rclpy.init()                                   # 컨텍스트 하나 (lidar_align.LidarFeed 도 여기 붙는다)
-        self.lo = rclpy.create_node('ts_demo_runner')
+        # TS_USE_SIM_TIME=1: Webots 시뮬 (/clock) 에서 돌 때 노드 시계를 시뮬 시간으로 (RViz 마커 시각이 센서·TF 와 맞게). 실물은 끔
+        ov = [rclpy.parameter.Parameter('use_sim_time', value=True)] if os.environ.get('TS_USE_SIM_TIME') == '1' else []
+        self.lo = rclpy.create_node('ts_demo_runner', parameter_overrides=ov)
         self.net = self.lo                             # 예전 이름 (팔·음성 쪽). 같은 노드
         self.d = {'odom': None, 'scan': None, 'arm': None, 'vision': None, 'stop': False}
         self.lo.create_subscription(Odometry, cfg['pose_topic'], lambda m: self.d.__setitem__('odom', (time.time(), m)), 10)
@@ -1980,6 +1986,8 @@ class Runner:
             return None
         if any(time.time() - t_ < 30.0 and np.linalg.norm(q_ - h[1]) < 0.25 for t_, q_ in self.bg_tried):
             return None                        # 이미 멈춰 확인한 후보 (확정 못 함) -> 같은 것으로 또 멈추지 않음
+        if sum(np.linalg.norm(q_ - h[1]) < 0.25 for _t, q_ in self.bg_tried) >= 2:
+            return None                        # 두 번 멈춰 봐도 확정 못 한 후보는 이번 실행에서 다시 멈추지 않음 (11/22 Webots: 30 s 마다 같은 후보로 멈춰 넓게 찾기가 제자리)
         return h[1]
 
     def motion_track(self):
@@ -3125,14 +3133,16 @@ class Runner:
                 # 애매(식기함 긴 변 60 ≈ 식탁 61): 그 종류 등록 위치 근처면 그 종류. 식탁은 식기함이 등록돼 있고 그 위치에서
                 # amb_excl_m 넘게 떨어져 있으면 식탁 (식기함 자리가 아닌 곳의 60 cm 윤곽). 식기함은 애매한 것으로 새로 등록 안 함.
                 # 한 끝 후보('end')는 등록 위치 확인에만.
+                # 11/22 리드: 기억·맵 이름이 기하보다 앞서지 않게 - 이번 실행에서 다시 본 (verified) 등록만 애매를 가른다
+                # (Webots 20261122_132345: 지난 실행의 'table2' 기억 자리에서 식기함 모서리 a 0.264+, b 0.575+ (둘 다 잘린 변) 를 식탁으로 등록)
                 near = self.reg_near(o['kind'], o['center'])
-                if near is not None and near[1] <= am:
+                if near is not None and near[1] <= am and self.reg[near[0]].get('verified'):
                     pass
                 elif o['how'] == 'end':
                     continue
                 elif o['kind'] == 'table':
                     h = self.reg.get('holder')
-                    if h is None or np.linalg.norm(o['center'] - np.asarray(h['center'])) < ex:
+                    if h is None or not h.get('verified') or np.linalg.norm(o['center'] - np.asarray(h['center'])) < ex:
                         continue
                 else:
                     continue           # 식기함은 애매한 윤곽으로는 새로 등록하지 않음 (짧은 변 40, 모서리, 다리 무늬로만)
@@ -3194,9 +3204,19 @@ class Runner:
                         self.log('  %s 등록 위치와 %.2f m, %+.0f° 다름 -> 다시 등록' % (gd.NAME[kind], d, math.degrees(dy)))
                         self._carry_uid = self.reg[key].get('uid')     # 같은 식탁을 다시 등록: id·번호 유지
                         self.reg.pop(key, None)
-                if kind == 'holder' and any(np.linalg.norm(c - np.asarray(v['center'])) < 0.8 for k_, v in self.reg.items()
-                                            if v.get('kind') == 'table'):
-                    continue           # 등록한 식탁 자리의 '식기함' 윤곽 = 식탁 일부를 잘못 본 것
+                strict_new = not all(q.get('amb') for q in best)     # 짧은 변 40 / 61·65 쌍 / 다리처럼 종류를 가르는 기하로 본 것
+                if kind == 'holder':
+                    near_t = [k_ for k_, v in self.reg.items() if v.get('kind') == 'table' and np.linalg.norm(c - np.asarray(v['center'])) < 0.8]
+                    wrong = [k_ for k_ in near_t if self.reg[k_].get('amb_reg') and strict_new]
+                    if wrong:
+                        # 애매(긴 변만)로 식탁이라 붙인 것을 식기함을 가르는 기하가 뒤집음 -> 식탁 등록을 지우고 식기함으로 (리드 11/22: 다시 이름 붙이기)
+                        for k_ in wrong:
+                            self.log('  %s 는 애매한 윤곽으로 붙인 식탁이었는데 식기함 기하 (%s) 가 보임 -> 식탁 등록 지우고 식기함으로' % (k_, '/'.join(hows)))
+                            self.event('relabel', obj=k_, to='holder', hows=hows)
+                            self.reg.pop(k_, None)
+                        near_t = [k_ for k_ in near_t if k_ not in wrong]
+                    if near_t:
+                        continue       # 등록한 식탁 자리의 '식기함' 윤곽 = 식탁 일부를 잘못 본 것
                 if hows == ['end'] and not any(q.get('why') == 'zone' for q in best):
                     continue           # 한 끝 후보만으로는 새로 등록하지 않음 (고정 배치 구역으로 가른 것은 받음, zone_pick)
                 if kind == 'table' and 'holder' not in self.reg:
@@ -3207,7 +3227,7 @@ class Runner:
                 robot = best[0]['robot']
                 ent = {'kind': kind, 'center': [round(float(c[0]), 4), round(float(c[1]), 4)], 'yaw': round(y, 5), 'dims': dims,
                        'n': len(best), 'how': hows, 'seen_from': [round(robot[0], 3), round(robot[1], 3)], 'verified': True,
-                       'at': datetime.now().isoformat(timespec='seconds')}
+                       'at': datetime.now().isoformat(timespec='seconds'), 'amb_reg': not strict_new}
                 if best[0].get('merged'):
                     ent['merged'] = True
                 elif kind == 'table' and any(v.get('merged') and seg_hits_rect(c, c + np.array([1e-6, 0.0]), np.asarray(v['center'], float), v['yaw'], v['dims'], 0.05)
@@ -4013,7 +4033,7 @@ class Runner:
         L = [w for w, v in sup.get(k, []) if v == k]
         if not L:
             return None
-        self.event('depth_cue', kind=k, center=[float(L[0]['center'][0]), float(L[0]['center'][1])])
+        self.event('depth_cue', obj_kind=k, center=[float(L[0]['center'][0]), float(L[0]['center'][1])])
         return [dict(w, amb=False, why='depth') for w in L]
 
     def depth_vote(self, w):
@@ -6557,15 +6577,19 @@ class Runner:
         others = [(np.asarray(v['center'], float), float(v['yaw']), [float(x) for x in v['dims']]) for kk, v in self.reg.items() if kk != 'holder']
         hrect = (np.asarray(hr['center'], float), float(hr['yaw']), [float(x) for x in hr['dims']])
         look = float(self.st_look.get(b, (self.c.get('geom') or {}).get('look_m', {}).get('holder', 1.15)))
-        if not lane_free(sp, min(look, 0.7), others, self.grid_blocked if self.grid is not None else None, hrect):
-            return False, '들어가는 줄이 막힘'
+        why = []
+        if not lane_free(sp, min(look, 0.7), others, self.grid_blocked if self.grid is not None else None, hrect, why=why):
+            return False, '들어가는 줄이 막힘 (%s)' % ', '.join(why)
         wid = float((self.c.get('pick') or {}).get('side_lane_m', 0.6))
         mid = hrect[0] + sd['u'] * sd['D']
+        # 지도 칸은 옆면에서 0.08 + 칸 크기 밖부터 (11/22 Webots: 0.08 m 부터 보면 식기함 자기 스커트를 찍은 칸이 등록 자세 2~3 cm 오차 +
+        # 5 cm 칸 양자화로 옆면 바깥 0.08 m 칸에 걸려, 비어 있는 네 옆면이 모두 '막힘' -> 먼 옆면 물건을 못 집음). 가구 모델·지금 라이다 점은 0.08 부터
+        g_y0 = 0.08 + (self.grid.res if self.grid is not None else 0.0)
         for x in np.arange(-sd['L'] / 2 - 0.3, sd['L'] / 2 + 0.3 + 1e-6, 0.05):
             for y in np.arange(0.08, wid + 1e-6, 0.05):
                 q = mid + sd['f'] * x + sd['u'] * y
-                if any(seg_hits_rect(q, q + np.array([1e-6, 0.0]), o[0], o[1], o[2], 0.0) for o in others) or self.grid_blocked(q):
-                    return False, '옆면 바깥 %.2f m 에 가구·지도 장애물 (통로 %.2f m 필요)' % (y, wid)
+                if any(seg_hits_rect(q, q + np.array([1e-6, 0.0]), o[0], o[1], o[2], 0.0) for o in others) or (y >= g_y0 - 1e-6 and self.grid_blocked(q)):
+                    return False, '옆면 바깥 %.2f m 에 가구·지도 장애물 (통로 %.2f m 필요, (%.2f, %.2f))' % (y, wid, q[0], q[1])
         if pts is not None and len(pts):
             d = np.asarray(pts, float) - mid
             lx, ly = d @ sd['f'], d @ sd['u']
@@ -6964,6 +6988,13 @@ class Runner:
         threading.Thread(target=self.status_loop, daemon=True).start()
         self.set_status()
         self.log('시작: %s, 단계 %s, 물건 %s, 출발 자리 %s, 로그 %s' % ('LIVE' if self.live else 'DRY (명령 안 보냄)', steps, items, start_at, self.logdir))
+        if self.live:
+            # 팔 상태 기다림 (11/22 Webots: 실행기를 막 켜면 /ts/arm/status 구독이 연결되기 전 첫 주행에서 '팔 상태가 안 옴' 으로 바로 중단).
+            # 팔은 2 Hz 이상으로 상태를 내므로 연결만 되면 온다. arm_wait_s 안에 안 오면 예전처럼 첫 주행에서 막힘으로 처리
+            t_a = time.time()
+            while self.io.arm_status() is None and time.time() - t_a < float(c.get('arm_wait_s', 10.0)):
+                time.sleep(0.2)
+            self.log('팔 상태: %s (%.1f s 기다림)' % ('옴' if self.io.arm_status() is not None else '안 옴', time.time() - t_a))
         if not self.set_anchor(start_at):
             self.log('출발 자리 %s 기록이 없거나 자세가 안 옴 -> odom 그대로 씀' % start_at)
         try:                                   # 고정 배치 틀 = 출발 자세 (LIMO 를 놓은 자리, 리드 11/22)
