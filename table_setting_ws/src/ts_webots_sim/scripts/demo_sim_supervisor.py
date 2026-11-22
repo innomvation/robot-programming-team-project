@@ -146,6 +146,13 @@ class Sup:
                 eye, tgt = (c.get('eye'), c.get('target')) if not c.get('reset') else ((0.6, -4.6, 6.6), (0.8, 0.2, 0.0))
                 vp.getField('position').setSFVec3f([float(v) for v in eye])
                 vp.getField('orientation').setSFRotation(list(look_at(tuple(eye), tuple(tgt))))
+        elif op == 'movie_start':
+            # Webots 자체 녹화 (3D 화면만, 다른 창이 앞에 와도 Webots 가 그린 화면을 씀): {"op":"movie_start","file":..,"w":1920,"h":1080}
+            self.s.movieStartRecording(c['file'], int(c.get('w', 1920)), int(c.get('h', 1080)), 0, int(c.get('q', 85)), 1, False)
+            self._movie = c['file']
+        elif op == 'movie_stop':
+            self.s.movieStopRecording()
+            self._movie_wait = c.get('file')
         elif op == 'person':
             k = int(c.get('k', 1))
             path = [tuple(map(float, p)) for p in c['path']]
@@ -224,6 +231,9 @@ class Sup:
                     self.n.get_logger().error('[sim] 명령 오류: %s' % e)
             t = self.s.getTime()
             dt, t_prev = t - t_prev, t
+            if getattr(self, '_movie_wait', None) and self.s.movieIsReady():
+                self.ev(ev='movie_ready', file=self._movie_wait, failed=bool(self.s.movieFailed()))
+                self._movie_wait = None
             if self._done_at is not None and t >= self._done_at:
                 self._done_at = None
                 self.ev(ev='layout_done', id=self.layout_id)

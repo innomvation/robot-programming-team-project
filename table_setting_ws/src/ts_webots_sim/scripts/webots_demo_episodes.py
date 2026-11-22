@@ -698,11 +698,13 @@ def main():
         rlog = os.path.join(logdir_ep, '%s_ep%03d_runner.log' % (RUN_ID, ep))
         rec = None
         if os.environ.get('SIM_RECORD') == '1':
-            # 발표용 녹화 (리드 11/22): 화면 :1 전체 (Webots 왼쪽 + RViz 오른쪽) 1080p 30 fps h264. 성공한 에피소드만 남김
+            # 발표용 녹화 (리드 11/22): Webots 자체 녹화 (3D 화면, 1080p). 화면 :1 을 x11grab 으로 찍으면 원격 데스크탑에서 앞에 뜬 다른 창
+            # (사용자 터미널) 이 찍혀서 쓰지 않음. 성공한 에피소드만 남김
             rec_tmp = os.path.join(state, 'rec_ep%03d.mp4' % ep)
-            rec = subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'x11grab', '-framerate', '30', '-video_size', '1920x1080',
-                                    '-i', os.environ.get('DISPLAY', ':1'), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26',
-                                    '-pix_fmt', 'yuv420p', rec_tmp], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if os.path.exists(rec_tmp):
+                os.remove(rec_tmp)
+            R.send(op='movie_start', file=rec_tmp, w=1920, h=1080)
+            rec = True
         rn = subprocess.Popen([sys.executable, '-u', RUNNER, '--config', cfg_path, 'run', '--live', '--items', ','.join(names)],
                               env=env, start_new_session=True, stdout=open(rlog, 'w'), stderr=subprocess.STDOUT, cwd=os.path.dirname(RUNNER))
         with open(os.path.join(state, 'runner.pid'), 'w') as f:
@@ -777,10 +779,10 @@ def main():
                             'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), len(freg), len(L['clutter']), rn.returncode, new[-1] if new else rlog))
         log_line(a.log, 'TALLY ' + tally_text(tally))
         if rec is not None:
-            try:
-                rec.communicate(b'q', timeout=20)
-            except subprocess.TimeoutExpired:
-                rec.kill()
+            R.send(op='movie_stop', file=rec_tmp)
+            t0 = time.time()
+            while time.time() - t0 < 120 and not any(e.get('ev') == 'movie_ready' and e.get('file') == rec_tmp for e in R.events):
+                time.sleep(0.5)
             save_clip(a.log, kind, ep, ok, rec_tmp, tally, freg)
         time.sleep(2.0)
     if loc[0] is not None and loc[0].poll() is None:
@@ -842,7 +844,7 @@ def save_clip(log, kind, ep, ok, tmp, tally, freg):
     os.replace(tmp, raw)
     tries = tally.get(kind, [0, 0])[1]
     font = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
-    cap = '%s (x3 speed, try %d)' % (CAPTION.get(kind, kind), tries)
+    cap = '%s (Webots view  x3 speed  try %d)' % (CAPTION.get(kind, kind), tries)
     ed = os.path.join(CLIP_DIR, 'edited', '%s_ep%03d_x3.mp4' % (kind, ep))
     subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-y', '-i', raw, '-vf',
                       "setpts=PTS/3,drawtext=fontfile=%s:text='%s':x=20:y=h-60:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.6" % (font, cap.replace("'", "").replace(':', ' -').replace(',', ' ')),
