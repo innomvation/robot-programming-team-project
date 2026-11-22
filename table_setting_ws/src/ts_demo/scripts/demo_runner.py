@@ -1621,7 +1621,9 @@ class Runner:
         self._track_t = 0.0
         self.pend = []                         # 아직 못 가린 윤곽 (애매·최소 길이) [(세상 xy, 시각)] -> 찾을 때 다가가 다른 변을 봄
         self.visited = []
-        self.visited_vp = []                   # 가 본 '보는 자리' (같은 각도로 또 보지 않게)
+        self.visited_vp = []
+        self.spun_at = []                      # 넓게 찾기: 한 바퀴 둘러본 자리 (세상 xy)
+        self.wide_failed = []                   # 가 본 '보는 자리' (같은 각도로 또 보지 않게)
         self.assign = {}                       # 식탁 번호 지정 {"table1": "tA"} (앱 /ts/demo/assign)
         self.numbering = 'none'                # 식탁 번호 붙은 방식: none | auto (LIMO 기준 가까운 순) | app (앱 지정) | app+auto
         self.auto_ref = None                   # 자동 번호 기준 자세 (시작 자리, 또는 {"auto": true} 받은 순간)
@@ -4270,7 +4272,15 @@ class Runner:
             except Abort as e_:
                 if '막힘' not in str(e_):
                     raise
-        for mv in range(int(sc.get('max_moves', 3)) + 1):
+        W = sc.get('wide') or {}
+        wide = bool(W.get('enabled', True)) and self.live
+        n_mv = int(sc.get('max_moves', 3)) + (int(W.get('max_wp', 16)) if wide else 0)
+        self.wide_failed = []
+        self.wide_tries = {}
+        if wide:
+            self.log('  넓게 찾기 준비: 출발 자리 둘레 고리 %s m 경유점 (빈 쪽 이동 대신, 이미 둘러본 자리 %.1f m 안은 건너뜀)' % (
+                list(W.get('rings_m', [1.5, 3.0, 4.5])), float(W.get('cover_m', 1.5))))
+        for mv in range(n_mv + 1):
             bh = self.bg_found(kind)
             if bh is not None and mv > 0 and self.live and self.blocked(0.0, 0.3) is None:
                 p_ = self.pose()                          # 이동 중 본 후보 쪽으로 돌아 멈춘 장으로 확정
@@ -4295,6 +4305,7 @@ class Runner:
                     return True
                 if r_ is not None:
                     turned = 2 * math.pi      # 한 바퀴를 다 봄
+                    self.spun_at.append(np.array(self.pose()[:2]))
             while turned < 2 * math.pi - step * 0.5 and self.live:
                 if self.blocked(0.0, 0.3):
                     self.log('  주변 %.2f m 안에 점 -> 제자리 회전 훑기 안 함' % self.c['rotate_clear_m'])
@@ -4304,10 +4315,43 @@ class Runner:
                 if found():
                     self.event('geo_search', obj=key, ok=True, moves=mv, s=round(time.time() - t0, 1))
                     return True
-            if not self.live or mv == int(sc.get('max_moves', 3)):
+            if turned >= 2 * math.pi - step * 0.5:
+                self.spun_at.append(np.array(self.pose()[:2]))
+            if not self.live or mv == n_mv:
                 break
             if self.visit_pending(kind):
                 continue
+            if wide:
+                wp = self.wide_next()
+                if wp is not None:
+                    q, R_, left = wp
+                    p = self.pose()
+                    self.log('  넓게 찾기: 출발 자리 둘레 %.1f m 고리 경유점 (%.2f, %.2f) 로 가서 다시 둘러봄 (남은 경유점 %d)' % (R_, q[0], q[1], left))
+                    self.event('wide_search', obj=key, wp=[float(q[0]), float(q[1])], ring=R_)
+                    old_bg = self.bg_stop
+                    self.bg_stop = True
+                    try:
+                        self.geo_drive((float(q[0]), float(q[1]), math.atan2(q[1] - p[1], q[0] - p[0])), final_yaw=False)
+                    except Abort as e:
+                        if isinstance(e, BgSeen) or '후보' in str(e):
+                            self.log('  가는 중 %s' % e)
+                            bh = self.bg_found(kind)
+                            if bh is not None:
+                                self.bg_tried.append((time.time(), np.asarray(bh, float)))
+                            kq = (round(float(q[0]), 1), round(float(q[1]), 1))
+                            self.wide_tries[kq] = self.wide_tries.get(kq, 0) + 1
+                            if self.wide_tries[kq] >= 2:            # 같은 경유점에 두 번 못 닿으면 그 경유점은 버림 (진행 보장)
+                                self.wide_failed.append(np.asarray(q, float))
+                            continue
+                        if not isinstance(e, NoPath) and '막힘' not in str(e) and '진행 없음' not in str(e) and '시간 초과' not in str(e):
+                            raise
+                        self.log('  경유점으로 못 감 (%s) -> 다음 경유점' % e)
+                        self.wide_failed.append(np.asarray(q, float))
+                    finally:
+                        self.bg_stop = old_bg
+                    continue
+                self.log('  넓게 찾기 경유점을 다 둘러봄')
+                break
             h, d = self.free_heading()
             if h is None or d < float(sc.get('move_m', 0.5)) + float(self.c['body_front_m']) + float(self.c['obstacle_m']):
                 self.log('  빈 쪽이 없음 (가장 빈 쪽 %.2f m) -> 찾기 그만' % d)
@@ -4329,6 +4373,38 @@ class Runner:
         self.event('geo_search', obj=kind, ok=False, s=round(time.time() - t0, 1))
         self.search_kind = None
         return False
+
+    def wide_next(self):
+        """넓게 찾기 다음 경유점 (리드 11/22 Webots: 기억 자리·고정 배치 구역에 없으면 넓게): 출발 자리(home) 둘레 고리 search.wide.rings_m 위
+        step_m 간격 점 중 이미 한 바퀴 둘러본 자리(spun_at) cover_m 안·못 간 점·등록 가구 0.45 m 안·지도 막힌 칸을 빼고,
+        안쪽 고리를 다 본 뒤 바깥 고리로 (같은 고리 안에서는 지금 자리에서 가까운 것부터) -> 출발 자리에서 차례로 넓힘. 없으면 None.
+        (가까운 것만 고르면 바깥 고리로 먼저 흘러가 반대쪽을 늦게 봄: Webots 배치 d 에서 식탁 반대쪽 4.5 m 까지 감)
+        반환 (xy, 고리 반지름, 남은 경유점 수)."""
+        W = ((self.c.get('geom') or {}).get('search') or {}).get('wide') or {}
+        base = self.prior_T
+        if base is None:
+            base = tuple(self.station_pose(self.c['start'])) if self.c['start'] in self.poses else tuple(self.pose())
+        cover = float(W.get('cover_m', 1.5))
+        p = np.array(self.pose()[:2])
+        b = np.array(base[:2], float)
+        regs = self.geo_rects()
+        cands = []
+        for R in [float(x) for x in W.get('rings_m', [1.5, 3.0, 4.5])]:
+            n = max(6, int(round(2 * math.pi * R / float(W.get('step_m', 1.5)))))
+            for k in range(n):
+                a = base[2] + 2 * math.pi * (k + 0.5 * (R > 2.0)) / n
+                q = b + R * np.array([math.cos(a), math.sin(a)])
+                if any(np.linalg.norm(q - s_) < cover for s_ in self.spun_at):
+                    continue
+                if any(np.linalg.norm(q - f) < 0.6 for f in self.wide_failed):
+                    continue
+                if any(float(rect_dist(q[None], c, y, d)[0]) < 0.45 for c, y, d in regs) or self.grid_blocked(q):
+                    continue
+                cands.append(((R, float(np.linalg.norm(q - p))), q, R))
+        if not cands:
+            return None
+        cands.sort(key=lambda c: c[0])
+        return cands[0][1], cands[0][2], len(cands) - 1
 
     def spin_search(self, kind, key, hint, w_abs):
         """연속 회전 찾기 (리드 11/19 저녁: 15 s 안): 제자리에서 w_abs (0.6 rad/s) 로 돌며 매 장 판별, 그 종류 후보(애매 아님)가
@@ -4366,6 +4442,8 @@ class Runner:
             return None
         finally:
             self.halt()
+        if turned >= 2 * math.pi:
+            self.spun_at.append(np.array(self.pose()[:2]))
         self.event('search_spin', obj=key, ok=False, s=round(time.time() - t0, 1), turned_deg=round(math.degrees(turned)))
         # 마지막으로 그 자리에서 확인 한 번 (돌면서 본 애매·후보로 등록될 수 있음)
         if kind in self.geo_look(n=4, quiet=True) and (self.reg.get(key) or {}).get('verified'):
