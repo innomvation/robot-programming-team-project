@@ -6726,6 +6726,28 @@ class Runner:
             if self.at_board:              # 판 옆까지 들어갔다가 실패: 그 자리에서 돌지 않게 먼저 같은 줄로 빠진다
                 self.depart(b)
                 self.at_board = False
+        # 계획한 옆면이 다 안 되면 (출발점·들어가는 줄에 장애물: 11/22 Webots 배치 g - 식기함-식탁 사이 상자가 처음 옆면 출발점 0.18 m 앞이라
+        # 물건 4 개가 모두 '길이 없음' 으로 1 초 만에 실패) 막히지 않은 다른 옆면에 서 본다 (scan 뒤 물체 구역으로 다시 옆면을 고름)
+        S = self.hsides()
+        tried = {side_index(S, n) if n is not None else self.cur_side() for n, _s, _p in plan} if S else set()
+        hc = np.asarray(self.reg['holder']['center'], float) if S else None
+        here = np.array(self.pose()[:2])
+        others = sorted([k for k in range(len(S)) if k not in tried],
+                        key=lambda k: float(np.linalg.norm(hc + S[k]['u'] * S[k]['D'] - here)))
+        for k in others:
+            ok_f, why_f = self.side_free(k)
+            if not ok_f:
+                self.log('  다른 옆면 %s 도 막힘 (%s)' % (self.side_label(k), why_f))
+                continue
+            self.holder_n, self.holder_s, self.holder_sw = self._n_of(k), 0.0, None
+            self.log('  계획한 옆면에 못 섬 -> 막히지 않은 %s 에 섬' % self.side_label(k))
+            self.event('holder_side', side=k, rel=self.side_rel(), s=0.0, how='park_other', sw=1.0)
+            if self.go_station(b):
+                self.at_holder = True
+                return True, 'ok'
+            if self.at_board:
+                self.depart(b)
+                self.at_board = False
         return False, 'park_fail'
 
     def holder_plan(self, it):
