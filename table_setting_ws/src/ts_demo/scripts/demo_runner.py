@@ -2377,6 +2377,10 @@ class Runner:
                         self.log('  아직 막힘 (%.0f s) -> %.0f s 까지 더 기다림 (다른 길이 없는 동작)' % (time.time() - t0, wait))
                         self.say('blocked')
                 else:
+                    if wait >= float(self.c.get('blocked_max_s', 40.0)) - 1e-6 and e.v > 0.005:
+                        # 가구 아닌 것이 앞을 blocked_max_s 동안 막음 = 사람이 아니라 옮겨지지 않는 물체 (11/22 Webots f: 판 옆에서 빠지는 길 0.18 m 앞
+                        # 상자에 40 s 기다린 뒤 실행 전체 '중단', 컵을 든 채). 이 동작으로는 길이 없음 -> NoPath (부르는 쪽이 다른 길·다른 자리·다음 물건)
+                        raise NoPath('막힘이 %.0f s 동안 안 풀림 (가구 아닌 정지물): %s' % (wait, e))
                     raise Abort('막힘이 %.0f s 동안 안 풀림: %s' % (wait, e))
                 self.wait_total += time.time() - t0
                 self.log('비었음 -> 계속')
@@ -4697,6 +4701,7 @@ class Runner:
         r_rot = max(float(G.get('clear_rot_m', 0.25)), self.rot_clear() + res + 0.03)
         last = None
         waited = False
+        self._last_rot_block = None
         for attempt in range(2 * int(G.get('replan_max', 6))):
             if attempt == int(G.get('replan_max', 6)):
                 if waited or last is None or not self._wait_people():
@@ -4754,7 +4759,14 @@ class Runner:
                 if '깊이' in str(e):
                     self.mark_depth_block(str(e))
                 if '회전' in str(e):
-                    self.escape_rotation()
+                    # 같은 자리에서 회전이 또 막히면 (11/22 Webots f: 같은 +37° 회전이 12 번 막힘, escape_rotation 의 양쪽 90° 검사는 비었다고 해서
+                    # 한 번도 안 옮김) 검사 없이 먼저 곧게 옮긴다
+                    pq = self.pose()
+                    again = self._last_rot_block is not None and math.hypot(pq[0] - self._last_rot_block[0], pq[1] - self._last_rot_block[1]) < 0.06
+                    self._last_rot_block = pq[:2]
+                    self.escape_rotation(force=again)
+                else:
+                    self._last_rot_block = None
                 self.log('  막힘 -> 지도에 넣고 다른 길 (%d)' % (attempt + 1))
                 self.event('replan', why=str(e))
             finally:
@@ -4785,7 +4797,7 @@ class Runner:
                 return True
         return False
 
-    def escape_rotation(self):
+    def escape_rotation(self, force=False):
         """제자리 회전이 라이다 점에 막힘 (지도로는 돌 곳이 있다고 나왔는데 몸 둘레에 점: 의자 다리·옆 물체·쥔 물체만큼 커진 회전 원).
         다시 골라도 같은 자리에서 돌려 해서 12 번을 다 썼다 (11/22 Webots) -> 지금 방향으로 앞 (0.1~0.3 m) 또는 뒤 (max_reverse_m) 로
         회전 원이 빌 때까지 곧게 옮긴 뒤 다시 고른다. 회전 검사는 몸 둘레 라이다 그대로."""
@@ -4802,8 +4814,11 @@ class Runner:
             finally:
                 self._rot_left = keep
         for dx in (0.1, 0.2, 0.3, -float(self.c['max_reverse_m'])):
-            if rot_free():
+            if not force and rot_free():
                 return True
+            if force:
+                self.log('  같은 자리에서 회전이 또 막힘 -> 검사 없이 곧게 옮겨 봄')
+            force = False
             tgt = compose(p0, (dx, 0.0, 0.0))[:2]
             try:
                 self._guarded(self.straight_to, tgt, p0[2], None, dx < 0)
@@ -6272,7 +6287,11 @@ class Runner:
         for k in range(n):
             if k:
                 self.log('== %s 다시 주차 (%d/%d): 빠졌다가 같은 줄로 다시 들어감' % (name, k + 1, n))
-                self.back_out(name)
+                try:
+                    self.back_out(name)
+                except NoPath as e:
+                    # 같은 줄로 빠지는 길이 옮겨지지 않는 물체에 막힘 (11/22 Webots f): 실행 전체를 멈추지 않고 지금 자리에서 지도 길로 출발점부터 다시
+                    self.log('  같은 줄로 못 빠짐 (%s) -> 지금 자리에서 지도 길로 다시 주차' % e)
             if self.geo_on():
                 rk = self.reg_key_of(name)
                 rr = self.reg.get(rk) or {}
