@@ -120,6 +120,10 @@ def place_clutter(L, rng, n, near_zone=False):
     near_zone (배치 f) 이면 절반은 고정 배치 구역 근처 (식기함 구역 x 0.25~1.6 y 0.1~1.7, 식탁 구역 x 1.3~3.2 y -1.9~-0.15) 에."""
     names = list(C.CLUTTER_ORDER)
     rng.shuffle(names)
+    if near_zone:                     # 배치 f: 가장 헷갈리는 것 (다리 없는 60x40 상자, 긴 장, 60x60) 은 늘 넣음
+        for nm in ('box6060', 'cabinet', 'solid6040'):
+            names.remove(nm)
+            names.insert(0, nm)
     out, polys = {}, []
     H = C.rect_corners(L['holder'][:2], L['holder'][2], C.HOLDER['top'])
     T = C.rect_corners(L['table'][:2], L['table'][2], C.TABLE['top'])
