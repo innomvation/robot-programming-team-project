@@ -533,6 +533,12 @@ def find_rects(F, spec=None):
             # 애매로 두어 등록 위치 확인·다른 각도에서 다시 보기에만 씀 (11/19 20:04 실물: 두 변 0.22·0.337 '최소' 모서리를 식기함으로
             # 등록해 2.8 m 떨어진 선반·의자 쪽으로 감)
             f['kind'] = 'ambiguous' if ok else None
+        elif f['how'] == 'side' and ks == ['table'] and 'holder' in {c['kind'] for c in f['cands']}:
+            # 한 변만 (두 끝이 진짜 끝) 이고 그 길이가 두 종류 다에 맞음 (식기함 긴 변 60 ≈ 식탁 짧은 변 61): 한쪽 후보가 안쪽 점·빔으로 빠져도
+            # 길이로는 못 가림 -> 애매 (11/22 Webots f: 0.599 한 변의 60x40 꽉 찬 상자를 식기함 후보만 빠져 '2번 식탁' 으로 등록).
+            # 식탁 직사각형 (깊이 65) 은 식기함 직사각형 (깊이 40) 을 거의 다 품으므로 식기함만 안쪽 점·빔으로 빠지는 것은 끝 오차뿐
+            # (반대로 식탁만 빠지면 = 깊이 40 뒤로 빔이 지나감 = 진짜 식기함 근거라 그대로 둠)
+            f['kind'] = 'ambiguous' if ok else None
         elif len(ks) == 1:           # 한 종류만: 허용 오차(tol) 안에 드는 것만
             ok = [c for c in ok if c['strict']]
             f['kind'] = ks[0] if ok else None
