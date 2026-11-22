@@ -47,6 +47,8 @@ class Sup:
         self.limo, self.holder, self.table = g('LIMO'), g('HOLDER'), g('TABLE')
         self.items = {it: g('ITEM_' + it) for it in C.ORDER}
         self.people = {k: g('PERSON%d' % k) for k in (1, 2)}
+        self.clutter = {nm: g('CLUTTER_' + nm) for nm in C.CLUTTER_ORDER}
+        self.cpose = {}
         self.link5 = None
         try:
             self.link5 = self.limo.getField('armSlot').getMFNode(0).getFromProtoDef('LINK5')
@@ -104,6 +106,17 @@ class Sup:
                 self._set(self.items[it], xy[0], xy[1], z, h[2] + (math.pi / 2 if it in ('spoon', 'chopsticks') else 0.0))
                 self.ihome[it] = [xy[0], xy[1], z]
                 self.istate[it] = 'holder'
+            self.cpose = {}
+            for k_, nm in enumerate(C.CLUTTER_ORDER):          # 헷갈리는 물체: 이번 배치에 쓰는 것만 놓고 나머지는 바닥 밖
+                node = self.clutter.get(nm)
+                if node is None:
+                    continue
+                q = (c.get('clutter') or {}).get(nm)
+                if q is None:
+                    self._set(node, -9.0, -9.0 + 0.9 * k_, 0.0, 0.0)
+                else:
+                    self._set(node, q[0], q[1], 0.0, q[2])
+                    self.cpose[nm] = list(q)
             for k in self.people:
                 self.pp.pop(k, None)
                 self._set(self.people[k], PARK[k][0], PARK[k][1], 0.0, 0.0)
@@ -241,6 +254,7 @@ class Sup:
                 d = {'t': round(t, 2), 'limo': [round(v, 4) for v in lp], 'holder': list(self.hpose), 'table': list(self.tpose),
                      'items': {it: {'xyz': [round(v, 4) for v in self.items[it].getPosition()], 'state': self.istate[it]} for it in C.ORDER},
                      'people': [list(self.pp[k]['pos']) if k in self.pp else None for k in (1, 2)],
+                     'clutter': self.cpose,
                      'people_arrived': [bool(self.pp[k].get('arrived')) if k in self.pp else False for k in (1, 2)],
                      'clear_min': round(self.clear_min, 4), 'person_min': round(self.person_min, 4), 'person_wait_s': round(self.person_wait, 1)}
                 self.truth_pub.publish(String(data=json.dumps(d)))

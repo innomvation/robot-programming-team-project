@@ -87,3 +87,20 @@ def seg_rect_gap(a, b, c, yaw, size):
     d = min(_seg_dist(a, R[i], R[(i + 1) % 4]) for i in range(4))
     d = min(d, min(_seg_dist(b, R[i], R[(i + 1) % 4]) for i in range(4)))
     return min(d, min(_seg_dist(q, a, b) for q in R))
+
+
+# 헷갈리게 하는 물체 (리드 11/22 'look-alikes'): 라이다 높이 (0.111 m) 에서 식기함·식탁과 비슷하게 보이는 것들. 이름 -> (모양, 치수 m, 색)
+#   box: 바닥부터 높이 h 의 상자 (x, y, h). solid6040 = 식기함과 같은 60 x 40 이지만 다리·상판 구조 없이 꽉 찬 상자 (윗면 0.167)
+#   chair: 다리 4 개 (40 x 40, 반지름 1.5 cm) + 앉는 판 (0.45 m), stool: 둥근 다리 3 개 + 둥근 판, bin: 원통, cabinet: 긴 낮은 장, backpack: 불규칙
+CLUTTER = {
+    'box5535': ('box', (0.55, 0.35, 0.35)), 'box7045': ('box', (0.70, 0.45, 0.30)), 'box5050': ('box', (0.50, 0.50, 0.40)),
+    'box6060': ('box', (0.60, 0.60, 0.25)), 'box8040': ('box', (0.80, 0.40, 0.30)), 'solid6040': ('box', (0.60, 0.40, 0.167)),
+    'chair': ('chair', (0.40, 0.40, 0.45)), 'stool': ('stool', (0.32, 0.32, 0.45)), 'bin': ('bin', (0.30, 0.30, 0.40)),
+    'cabinet': ('box', (1.20, 0.40, 0.60)), 'backpack': ('backpack', (0.32, 0.22, 0.42)),
+}
+CLUTTER_ORDER = list(CLUTTER)
+
+
+def clutter_footprint(name):
+    """판정·배치용 바닥 윤곽 (x, y) m."""
+    return CLUTTER[name][1][:2]

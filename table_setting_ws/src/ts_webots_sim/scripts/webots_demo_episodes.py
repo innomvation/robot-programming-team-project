@@ -34,9 +34,9 @@ DEMO = os.path.abspath(os.path.join(PKG, '..', 'ts_demo'))
 RUNNER = os.path.join(DEMO, 'scripts', 'demo_runner.py')
 NAV_SRC = os.path.expanduser(os.environ.get('TS_NAV_SRC', '~/rpt-aruco/table_setting_ws/src/ts_navigation'))
 RUN_ID = time.strftime('%m%d_%H%M%S')   # 에피소드 로그 이름 앞 (관리자를 다시 켜도 안 덮어씀)
-TYPE_KO = {'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감'}
+TYPE_KO = {'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감', 'f': '비슷한 물체 많음'}
 # RViz 글자는 한글 글꼴이 없어 영어로 (RViz TEXT_VIEW_FACING 은 기본 글꼴만)
-TYPE_EN = {'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing'}
+TYPE_EN = {'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing', 'f': 'look-alikes'}
 STEP_EN = {'holder': 'to holder', 'pick': 'pick', 'table': 'to table', 'place': 'place', 'home': 'to start'}
 STEP_KO = {'holder': '식기함으로', 'pick': '집기', 'table': '식탁으로', 'place': '놓기', 'home': '출발 자리로'}
 
@@ -110,8 +110,34 @@ def sample_layout(kind, rng, names):
         L = {'start': [0.0, 0.0, 0.0], 'holder': [round(v, 4) for v in h], 'table': [round(v, 4) for v in t],
              'items': items_on(h, mode, rng, names)}
         L['people'] = kind == 'e' or (kind in ('c', 'd') and rng.random() < 0.5)
+        L['clutter'] = place_clutter(L, rng, 9 if kind == 'f' else rng.randint(2, 4), near_zone=(kind == 'f'))
         return L
     raise RuntimeError('배치를 못 만듦 (%s)' % kind)
+
+
+def place_clutter(L, rng, n, near_zone=False):
+    """헷갈리는 물체 n 개 (리드 11/22): 가구 윤곽과 0.65 m 넘게 (옆면 통로 0.6 m), 출발 자리와 0.9 m, 서로 0.4 m 떨어지게.
+    near_zone (배치 f) 이면 절반은 고정 배치 구역 근처 (식기함 구역 x 0.25~1.6 y 0.1~1.7, 식탁 구역 x 1.3~3.2 y -1.9~-0.15) 에."""
+    names = list(C.CLUTTER_ORDER)
+    rng.shuffle(names)
+    out, polys = {}, []
+    H = C.rect_corners(L['holder'][:2], L['holder'][2], C.HOLDER['top'])
+    T = C.rect_corners(L['table'][:2], L['table'][2], C.TABLE['top'])
+    S = C.rect_corners((0.0, 0.0), 0.0, (0.5, 0.4))
+    for i, nm in enumerate(names[:n]):
+        for _ in range(300):
+            if near_zone and i % 2 == 0:
+                x, y = rng.choice([(rng.uniform(0.2, 1.8), rng.uniform(0.0, 1.9)), (rng.uniform(1.2, 3.4), rng.uniform(-2.1, -0.1))])
+            else:
+                x, y = rng.uniform(-2.6, 4.6), rng.uniform(-3.2, 3.2)
+            yaw = rng.uniform(-math.pi, math.pi)
+            P = C.rect_corners((x, y), yaw, C.clutter_footprint(nm))
+            if C.poly_gap(P, H) < 0.65 or C.poly_gap(P, T) < 0.65 or C.poly_gap(P, S) < 0.9 or any(C.poly_gap(P, Q) < 0.4 for Q in polys):
+                continue
+            out[nm] = [round(x, 3), round(y, 3), round(yaw, 3)]
+            polys.append(P)
+            break
+    return out
 
 
 def person_path(limo, goal, L, rng):
@@ -153,7 +179,8 @@ class Pedestrians:
         self.t0 = t0
 
     def furn_ok(self, a, b, m=0.4):
-        return all(C.seg_rect_gap(a, b, self.L[k][:2], self.L[k][2], (C.HOLDER if k == 'holder' else C.TABLE)['top']) > m for k in ('holder', 'table'))
+        ok = all(C.seg_rect_gap(a, b, self.L[k][:2], self.L[k][2], (C.HOLDER if k == 'holder' else C.TABLE)['top']) > m for k in ('holder', 'table'))
+        return ok and all(C.seg_rect_gap(a, b, q[:2], q[2], C.clutter_footprint(nm)) > 0.3 for nm, q in (self.L.get('clutter') or {}).items())
 
     def pt_ok(self, q, m=0.45):
         return self.furn_ok(q, q, m)
@@ -450,7 +477,7 @@ def make_state(state):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--state', default=os.path.expanduser('~/.ts_webots_demo'))
-    ap.add_argument('--types', default='a,b,c,d,e')
+    ap.add_argument('--types', default='a,b,c,d,e,f')
     ap.add_argument('--items', default='plate,cup,spoon,chopsticks')
     ap.add_argument('--seed', type=int, default=int(time.time()) % 100000)
     ap.add_argument('--log', default=os.path.expanduser('~/webots_demo.log'))
@@ -535,6 +562,30 @@ def main():
             time.sleep(2.0)
         return False
 
+    def restart_nav2(ep):
+        """[시뮬 전용] LIMO 드라이버를 다시 켜는 동안 Webots 시뮬 시계가 멈춰 Nav2 lifecycle bond (10 s) 가 끊기면 Nav2 노드가 비활성으로
+        남는다 ('Action server is inactive'). 실물에는 없는 일 (드라이버를 에피소드마다 다시 켜지 않음) -> 드라이버를 다시 켠 뒤 Nav2 도 다시 켬."""
+        pf = os.path.expanduser('~/webots_demo.pids')
+        lines = open(pf).read().splitlines() if os.path.exists(pf) else []
+        for ln in lines:
+            if ln.startswith('nav2 '):
+                try:
+                    os.killpg(int(ln.split()[1]), signal.SIGINT)
+                except (OSError, ValueError):
+                    pass
+        time.sleep(5)
+        lg = os.path.join(state, 'proc', 'nav2.log')
+        p = subprocess.Popen(['ros2', 'launch', os.path.join(DEMO, 'nav2', 'nav2_demo.launch.py'), 'use_sim_time:=true'], env=env,
+                             start_new_session=True, stdout=open(lg, 'w'), stderr=subprocess.STDOUT)
+        open(pf, 'w').write('\n'.join([ln for ln in lines if not ln.startswith('nav2 ')] + ['nav2 %d' % p.pid]) + '\n')
+        t0 = time.time()
+        while time.time() - t0 < 90:
+            if 'Managed nodes are active' in open(lg, errors='replace').read():
+                return True
+            time.sleep(1.0)
+        log_line(a.log, 'EP %d 경고: Nav2 가 90 s 안에 활성화 안 됨' % ep)
+        return False
+
     def driver_alive():
         try:
             pid = drv[0].pid if drv[0] is not None else int(open(os.path.join(state, 'driver.pid')).read().strip())
@@ -563,7 +614,7 @@ def main():
             time.sleep(0.2)
         done = False
         for _try in range(5):
-            R.send(op='layout', **{k: L[k] for k in ('id', 'start', 'holder', 'table', 'items')})
+            R.send(op='layout', **{k: L[k] for k in ('id', 'start', 'holder', 'table', 'items', 'clutter')})
             t0 = time.time()
             while time.time() - t0 < 5:
                 if any(e.get('ev') == 'layout_done' and e.get('id') == ep for e in R.events):
@@ -601,6 +652,7 @@ def main():
         start_localizer(ep)
         time.sleep(3.0)                     # 위치 추정 노드가 새 map->odom 을 낸 뒤 지움 (전역 costmap 은 map 틀)
         if backend_of(cfg_path) == 'nav2':
+            restart_nav2(ep)
             n_clr = R.clear_costmaps()
             time.sleep(1.0)
             n_clr = min(n_clr, R.clear_costmaps())
@@ -608,7 +660,7 @@ def main():
                 log_line(a.log, 'EP %d 경고: Nav2 costmap 지우기 %d/2' % (ep, n_clr))
         log_line(a.log, 'EP %d 시작 type=%s (%s) 식기함 (%.2f, %.2f, %.0f°) 식탁 (%.2f, %.2f, %.0f°) 물건 %s 사람 %s' % (
             ep, kind, TYPE_KO[kind], L['holder'][0], L['holder'][1], math.degrees(L['holder'][2]), L['table'][0], L['table'][1],
-            math.degrees(L['table'][2]), json.dumps(L['items']), '있음' if L['people'] else '없음'))
+            math.degrees(L['table'][2]), json.dumps(L['items']), '있음' if L['people'] else '없음') + ' 비슷한 물체 %s' % ','.join(sorted(L['clutter'])))
         t0 = time.time()                    # 팔 대역이 보일 때까지 (실행기는 팔 상태가 없으면 주행 안 함)
         while time.time() - R.arm_t > 1.0 and time.time() - t0 < 60:
             time.sleep(0.2)
@@ -657,6 +709,9 @@ def main():
         on_tab = [it for it in names if (T.get('items') or {}).get(it, {}).get('state') == 'table']
         new = sorted(set(glob.glob(os.path.join(state, 'logs', '*'))) - before)
         res = summarize(new[-1] if new else None, rlog)
+        freg = false_regs(new[-1] if new else None, L)
+        for fr in freg:
+            log_line(a.log, 'FALSEREG ep=%d type=%s %s' % (ep, kind, fr))
         ok = rn.returncode == 0 and len(on_tab) == len(names)
         p_wait = sum(1 for e in R.events if e.get('ev') == 'person_wait')
         pev = (ped.events + ([ped.cur] if ped.cur else [])) if ped else []
@@ -679,15 +734,49 @@ def main():
         tally[kind][0] += int(ok)
         tally[kind][1] += 1
         log_line(a.log, 'RESULT ep=%d type=%s ok=%s reason=%s time=%.0fs placed=%d/%d(%s) touched_furniture=%s clear_min=%.3f '
-                        'people=%d person_blocked=%s reaction=%s person_min=%.2f runner_exit=%s log=%s' % (
+                        'people=%d person_blocked=%s reaction=%s person_min=%.2f false_reg=%d clutter=%d runner_exit=%s log=%s' % (
                             ep, kind, 'OK' if ok else 'FAIL', json.dumps((res['reason'] or '-')[:160], ensure_ascii=False), dur, len(on_tab), len(names),
                             ','.join(on_tab) or '-', T.get('clear_min', 9) <= 0.0, T.get('clear_min', 9.0), len(crossings),
-                            'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), rn.returncode, new[-1] if new else rlog))
+                            'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), len(freg), len(L['clutter']), rn.returncode, new[-1] if new else rlog))
         log_line(a.log, 'TALLY ' + tally_text(tally))
         time.sleep(2.0)
     if loc[0] is not None and loc[0].poll() is None:
         os.killpg(loc[0].pid, signal.SIGINT)
     stop_driver()
+
+
+def false_regs(logdir, L):
+    """실행기 등록 (events geo_register·moved, odom 틀 = 세상: 에피소드마다 odom 0 에서 출발 자리) 중 참 식기함·식탁에서 0.3 m 넘게 먼 것.
+    가장 가까운 헷갈리는 물체 이름을 붙임. 반환 문자열 목록."""
+    out = []
+    if not logdir or not os.path.exists(os.path.join(logdir, 'events.jsonl')):
+        return out
+    seen = set()
+    for s_ in open(os.path.join(logdir, 'events.jsonl'), errors='replace'):
+        try:
+            e = json.loads(s_)
+        except ValueError:
+            continue
+        if e.get('kind') not in ('geo_register', 'moved'):
+            continue
+        key = str(e.get('obj'))
+        c = e.get('center') or e.get('new')
+        if not c:
+            continue
+        kind = 'holder' if key == 'holder' else 'table'
+        tru = L['holder'] if kind == 'holder' else L['table']
+        d = math.hypot(c[0] - tru[0], c[1] - tru[1])
+        if d <= 0.3:
+            continue
+        near = min(((math.hypot(c[0] - q[0], c[1] - q[1]), nm) for nm, q in (L.get('clutter') or {}).items()), default=(9.0, '-'))
+        other = L['table'] if kind == 'holder' else L['holder']
+        d_other = math.hypot(c[0] - other[0], c[1] - other[1])
+        tag = '%s 를 (%.2f, %.2f) 에 등록: 참 %s 에서 %.2f m, 가장 가까운 물체 %s %.2f m%s' % (
+            key, c[0], c[1], kind, d, near[1], near[0], ' (다른 가구 %.2f m)' % d_other if d_other < 0.4 else '')
+        if tag not in seen:
+            seen.add(tag)
+            out.append(tag)
+    return out
 
 
 def backend_of(cfg_path):

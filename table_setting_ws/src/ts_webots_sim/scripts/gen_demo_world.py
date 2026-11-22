@@ -79,6 +79,43 @@ def item(name, xy, z):
 ''' % (name, xy[0], xy[1], z, name, g)
 
 
+def clutter(name, xy):
+    kind, (sx, sy, h) = C.CLUTTER[name]
+    col = {'solid6040': (0.15, 0.15, 0.17), 'cabinet': (0.55, 0.45, 0.35)}.get(name, (0.35, 0.38, 0.42))
+    sh, bo = [], []
+    if kind == 'box':
+        sh.append('Pose { translation 0 0 %.3f children [ Shape { appearance %s geometry Box { size %.3f %.3f %.3f } } ] }' % (h / 2, app(col), sx, sy, h))
+        bo.append('Pose { translation 0 0 %.3f children [ Box { size %.3f %.3f %.3f } ] }' % (h / 2, sx, sy, h))
+    elif kind in ('chair', 'stool'):
+        legs = [(sx / 2 - 0.02, sy / 2 - 0.02), (-sx / 2 + 0.02, sy / 2 - 0.02), (-sx / 2 + 0.02, -sy / 2 + 0.02), (sx / 2 - 0.02, -sy / 2 + 0.02)]
+        if kind == 'stool':
+            legs = [(0.13 * math.cos(a), 0.13 * math.sin(a)) for a in (0.0, 2.094, 4.189)]
+        for x, y in legs:
+            sh.append('Pose { translation %.3f %.3f %.3f children [ Shape { appearance %s geometry Cylinder { radius 0.015 height %.3f } } ] }' % (x, y, h / 2, app((0.2, 0.2, 0.2)), h))
+            bo.append('Pose { translation %.3f %.3f %.3f children [ Cylinder { radius 0.015 height %.3f } ] }' % (x, y, h / 2, h))
+        seat = 'Box { size %.3f %.3f 0.03 }' % (sx, sy) if kind == 'chair' else 'Cylinder { radius %.3f height 0.03 }' % (sx / 2)
+        sh.append('Pose { translation 0 0 %.3f children [ Shape { appearance %s geometry %s } ] }' % (h, app((0.6, 0.2, 0.2)), seat))
+        if kind == 'chair':
+            sh.append('Pose { translation %.3f 0 %.3f children [ Shape { appearance %s geometry Box { size 0.03 %.3f 0.4 } } ] }' % (-sx / 2, h + 0.2, app((0.6, 0.2, 0.2)), sy))
+    elif kind == 'bin':
+        sh.append('Pose { translation 0 0 %.3f children [ Shape { appearance %s geometry Cylinder { radius %.3f height %.3f } } ] }' % (h / 2, app((0.3, 0.5, 0.3)), sx / 2, h))
+        bo.append('Pose { translation 0 0 %.3f children [ Cylinder { radius %.3f height %.3f } ] }' % (h / 2, sx / 2, h))
+    else:   # backpack: 불규칙 (몸통 + 앞주머니 + 비스듬한 윗부분)
+        parts = [((0, 0, 0.17), (0.30, 0.20, 0.34)), ((0.06, 0.13, 0.12), (0.18, 0.08, 0.20)), ((-0.03, -0.02, 0.37), (0.24, 0.16, 0.10))]
+        for (x, y, z), (a, b, c) in parts:
+            sh.append('Pose { translation %.3f %.3f %.3f rotation 0 0 1 0.3 children [ Shape { appearance %s geometry Box { size %.3f %.3f %.3f } } ] }' % (x, y, z, app((0.2, 0.3, 0.6)), a, b, c))
+            bo.append('Pose { translation %.3f %.3f %.3f rotation 0 0 1 0.3 children [ Box { size %.3f %.3f %.3f } ] }' % (x, y, z, a, b, c))
+    return '''DEF CLUTTER_%s Solid {
+  translation %.2f %.2f 0
+  name "clutter_%s"
+  children [
+    %s
+  ]
+  boundingObject Group { children [ %s ] }
+}
+''' % (name, xy[0], xy[1], name, '\n    '.join(sh), ' '.join(bo))
+
+
 def person(k, xy):
     leg = app((0.15, 0.2, 0.45))
     body = app((0.85, 0.3, 0.2) if k == 1 else (0.2, 0.6, 0.3))
@@ -163,6 +200,8 @@ def main():
     for k, it in enumerate(C.ORDER):
         x, y, _ = C.compose(holder, (-0.2 + 0.13 * k, 0.0, 0.0))
         s.append(item(it, (x, y), C.HOLDER['top_z'] + C.ITEMS[it]['half_h']))
+    for k, nm in enumerate(C.CLUTTER_ORDER):     # 헷갈리는 물체: 처음에는 바닥 밖 (감독이 배치마다 옮김)
+        s.append(clutter(nm, (-9.0, -9.0 + 0.9 * k)))
     s.append(person(1, (9.0, 9.0)))
     s.append(person(2, (9.0, -9.0)))
     s.append('''Robot {

@@ -31,7 +31,9 @@ say "== Webots 실행기 시연 시작 (도메인 $ROS_DOMAIN_ID, 이 PC 안에�
 python3 "$SCR/gen_demo_world.py" >/dev/null || { say "월드 만들기 실패"; exit 1; }
 CFG=$(SIM_NAV_BACKEND=${SIM_NAV_BACKEND:-} python3 "$SCR/webots_demo_episodes.py" --state "$STATE" --prepare) || { say "시뮬 설정 만들기 실패"; exit 1; }
 # Webots 창을 화면 왼쪽 반에 (Webots 설정 파일의 창 자리; RViz 는 오른쪽 반)
+# 사용자 전역 Webots 설정을 바꾸므로 처음 한 번 백업 (…conf.bak_before_ts_webots_demo). stop_webots_demo.sh 가 창 자리만 되돌림
 WC=$HOME/.config/Cyberbotics/Webots-R2025a.conf
+[ -f "$WC" ] && [ ! -f "$WC.bak_before_ts_webots_demo" ] && cp "$WC" "$WC.bak_before_ts_webots_demo"
 if [ -f "$WC" ]; then
   python3 - "$WC" <<'PY'
 import re, sys
@@ -62,5 +64,5 @@ say "실행기 주행 방식 nav.backend = $BACKEND (실물 설정 demo_runner.y
 bg rviz rviz2 -d "$PKG/rviz/webots_demo.rviz" --ros-args -p use_sim_time:=true
 sleep 8
 bg episodes python3 -u "$SCR/webots_demo_episodes.py" --state "$STATE" --log "$LOG" \
-   --types "${DEMO_TYPES:-a,b,c,d,e}" --items "${DEMO_ITEMS:-plate,cup,spoon,chopsticks}" ${DEMO_SEED:+--seed $DEMO_SEED}
+   --types "${DEMO_TYPES:-a,b,c,d,e,f}" --items "${DEMO_ITEMS:-plate,cup,spoon,chopsticks}" ${DEMO_SEED:+--seed $DEMO_SEED}
 say "모두 시작. 결과: tail -f $LOG | grep -E 'RESULT|TALLY'   멈춤: bash $SCR/stop_webots_demo.sh"
