@@ -37,8 +37,9 @@ P = dict(
     cell=0.02,           # 바닥 격자 (m)
     min_pts=25,
     floor_tol=0.012,
-    sigma=0.025,         # 변 길이 오차 (m) - 분류 확률
+    sigma=0.02,          # 변 길이 오차 (m) - 분류 확률 (시뮬 잰 변 중앙 오차 0.3 cm, 실물은 다시 잴 것)
     min_side=0.10,       # 이보다 짧게 보인 축은 '안 보임'
+    end_pad=0.0055,     # 진짜 끝(bounded) 하나마다 더하는 길이 (m)
     solid_penalty=0.15, # 밑이 막힌 후보의 식기함·식탁 점수 배수 (다리 있는 가구를 기대)
     rgb_thr=45.0,        # 판 색과 같다고 볼 BGR 차이 합
     rgb_max_ext=0.15,    # 색으로 늘릴 수 있는 최대 길이 (m)
@@ -334,6 +335,11 @@ def analyze(depth, K=DEFAULT_K, rgb=None, T_base_cam=DEFAULT_T_BASE_CAM, floor_z
                     hi += ext
                 rgb_ext.append(round(ext, 3))
                 ends.append(end_state(fg, end_pt + e * sgn * ext, e * sgn, h_top, ref_range))
+            # 1~99 % 범위와 2 px 간격 표본 때문에 진짜 끝까지 못 가는 몫 (시뮬 정답과 비교해 변 길이가 중앙값 1.1 cm 짧았음)
+            if ends[0] == 'bounded':
+                lo -= p['end_pad']
+            if ends[1] == 'bounded':
+                hi += p['end_pad']
             ln = hi - lo
             axes.append(dict(dir=e, length=ln, ends=ends, lo=lo, hi=hi, rgb_ext=rgb_ext))
         # 다리 띠: 직사각형 (보이는 범위 + 3 cm) 안의 낮은 점 덩어리
@@ -367,18 +373,11 @@ def analyze(depth, K=DEFAULT_K, rgb=None, T_base_cam=DEFAULT_T_BASE_CAM, floor_z
         up_h = float(np.percentile(hgt[ui[inu]], 95) - h_top) if n_up >= 5 else 0.0
         # 위치: 두 변 다 쟀으면 직사각형 가운데, 아니면 가장 그럴듯한 클래스의 다른 변 길이만큼 카메라 반대쪽으로
         best = max(probs, key=probs.get)
-        center = c + axes[0]['dir'] * ((axes[0]['lo'] + axes[0]['hi']) / 2) + axes[1]['dir'] * ((axes[1]['lo'] + axes[1]['hi']) / 2)
-        center_known = all(ax['length'] is not None and all(x == 'bounded' for x in ax['ends']) for ax in axes)
-        if not center_known and best in SPEC:
-            known = [ax for ax in axes if ax['length'] is not None and all(x == 'bounded' for x in ax['ends'])]
-            if len(known) == 1:
-                kd = known[0]['length']
-                a_, b_ = SPEC[best]
-                other_len = b_ if abs(kd - a_) < abs(kd - b_) else a_
-                oax = axes[1] if known[0] is axes[0] else axes[0]
-                away = 1 if (c - cam_xy) @ oax['dir'] > 0 else -1
-                near_edge = oax['lo'] if away > 0 else oax['hi']
-                center = c + known[0]['dir'] * ((known[0]['lo'] + known[0]['hi']) / 2) + oax['dir'] * (near_edge + away * other_len / 2)
+        ax_info = [dict(dir=ax['dir'].round(4).tolist(), lo=round(ax['lo'], 3), hi=round(ax['hi'], 3),
+                        bounded=bool(ax['length'] is not None and all(x == 'bounded' for x in ax['ends'])),
+                        seen=ax['length'] is not None, away=1 if (c - cam_xy) @ ax['dir'] > 0 else -1) for ax in axes]
+        center, center_q = center_for(c, ax_info, best)
+        center_known = center_q == 'both'
         # 보이는 옆면 선분 (라이다 직선처럼 쓰라고): 카메라 쪽 변
         faces = []
         for k, ax in enumerate(axes):
@@ -394,14 +393,37 @@ def analyze(depth, K=DEFAULT_K, rgb=None, T_base_cam=DEFAULT_T_BASE_CAM, floor_z
             faces.append(dict(p0=p0.round(3).tolist(), p1=p1.round(3).tolist(), length=round(ax['length'], 3), ends=ax['ends']))
         yaw = math.atan2(axes[0]['dir'][1], axes[0]['dir'][0])
         objs.append(dict(
-            probs={k: round(v, 3) for k, v in probs.items()}, cls=best, center=center.round(3).tolist(),
-            center_known=bool(center_known), yaw=round(yaw, 3),
+            probs={k: round(v, 3) for k, v in probs.items()}, cls=best, center=center,
+            center_known=bool(center_known), center_quality=center_q, rect=dict(c=c.round(3).tolist(), axes=ax_info), yaw=round(yaw, 3),
             sides=[dict(length=None if ax['length'] is None else round(ax['length'], 3), ends=ax['ends'],
                         rgb_ext=ax.get('rgb_ext', [0.0, 0.0])) for ax in axes],
             faces=faces, top_h=round(h_top, 3), range=round(ref_range, 2), n_pts=int(len(ii)),
             legs=n_legs, solid_low=n_wide > 0, items_above=n_up, items_h=round(up_h, 3),
             pix=_pix_box(fg, ii)))
     return dict(floor=dict(n=fg.n.round(4).tolist(), d=round(float(fg.d), 4), inliers=int(fg.floor_inliers)), objects=objs)
+
+
+def center_for(c, ax_info, cls):
+    """가운데 추정. 반환 ((x, y), 품질). 품질: both = 두 변 다 잼, one_side = 한 변 + 클래스 치수로 깊이 방향을 채움,
+    partial = 옆으로도 잘려 보인 범위의 가운데일 뿐 (위치를 믿으면 안 됨)."""
+    c = np.asarray(c, float)
+    d = [np.array(a['dir']) for a in ax_info]
+    mid = [(a['lo'] + a['hi']) / 2 for a in ax_info]
+    bnd = [a['bounded'] for a in ax_info]
+    if all(bnd):
+        return (c + d[0] * mid[0] + d[1] * mid[1]).round(3).tolist(), 'both'
+    if cls in SPEC and sum(bnd) == 1:
+        k = 0 if bnd[0] else 1
+        o = 1 - k
+        kd = ax_info[k]['hi'] - ax_info[k]['lo']
+        a_, b_ = SPEC[cls]
+        other_len = b_ if abs(kd - a_) < abs(kd - b_) else a_
+        ao = ax_info[o]
+        near = ao['lo'] if ao['away'] > 0 else ao['hi']
+        if not ao['seen']:
+            near = (ao['lo'] + ao['hi']) / 2
+        return (c + d[k] * mid[k] + d[o] * (near + ao['away'] * other_len / 2)).round(3).tolist(), 'one_side'
+    return (c + d[0] * mid[0] + d[1] * mid[1]).round(3).tolist(), 'partial'
 
 
 def _pix_box(fg, ii):
