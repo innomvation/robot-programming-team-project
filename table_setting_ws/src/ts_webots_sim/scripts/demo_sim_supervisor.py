@@ -125,6 +125,14 @@ class Sup:
                 self.istate[it] = 'holder'
                 hx, hy, hz = self.ihome[it]
                 self._set(node, hx, hy, hz, self.hpose[2])
+        elif op == 'view':
+            # 화면 시점 옮기기 (사진용): {"op": "view", "eye": [x,y,z], "target": [x,y,z]} 또는 {"op": "view", "reset": true}
+            from gen_demo_world import look_at
+            vp = self.s.getFromDef('VIEW')
+            if vp is not None:
+                eye, tgt = (c.get('eye'), c.get('target')) if not c.get('reset') else ((0.6, -4.6, 6.6), (0.8, 0.2, 0.0))
+                vp.getField('position').setSFVec3f([float(v) for v in eye])
+                vp.getField('orientation').setSFRotation(list(look_at(tuple(eye), tuple(tgt))))
         elif op == 'person':
             k = int(c.get('k', 1))
             path = [tuple(map(float, p)) for p in c['path']]

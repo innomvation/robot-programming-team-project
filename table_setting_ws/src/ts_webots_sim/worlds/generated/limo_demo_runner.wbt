@@ -8,7 +8,7 @@ WorldInfo {
     ContactProperties { material1 "wheel" material2 "default" coulombFriction 1.0 forceDependentSlip 0.01 bounce 0 }
   ]
 }
-Viewpoint {
+DEF VIEW Viewpoint {
   orientation -0.4101 0.4275 0.8057 1.7443
   position 0.60 -4.60 6.60
 }

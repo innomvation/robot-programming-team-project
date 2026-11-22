@@ -137,7 +137,7 @@ def main():
     ContactProperties { material1 "wheel" material2 "default" coulombFriction 1.0 forceDependentSlip 0.01 bounce 0 }
   ]
 }''',
-         'Viewpoint {\n  orientation %.4f %.4f %.4f %.4f\n  position %.2f %.2f %.2f\n}' % (vp + eye),
+         'DEF VIEW Viewpoint {\n  orientation %.4f %.4f %.4f %.4f\n  position %.2f %.2f %.2f\n}' % (vp + eye),
          'Background { skyColor [0.75 0.8 0.85] }',
          'DirectionalLight { direction -0.4 -0.3 -1 intensity 1.1 castShadows FALSE }',
          'DirectionalLight { direction 0.4 0.5 -1 intensity 0.4 }',
