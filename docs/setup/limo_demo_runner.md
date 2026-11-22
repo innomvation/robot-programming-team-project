@@ -87,9 +87,13 @@ python3 limo_self_measure.py reach-log                        # 다른 터미널
 - **회전이 라이다 점에 막힘**: 다시 골라도 같은 자리에서 돌려 해서 12 번을 다 쓰던 것 -> 앞 0.1~0.3 m / 뒤 0.2 m 로 곧게 옮긴 뒤 다시 고름.
 - **간격 줄이기 (close_gap)**: 간격을 줄여도 팔 닿는 깊이 밖인 물체에는 안 함 (1.5 cm 로 붙다 모서리 1.1 cm 로 실패하고 판에 붙은 채 남던 것).
   판 쪽 각 상한 여유는 목표 간격까지만.
-- **Nav2 (선택, 기본은 legacy 그대로)**: RotationShim 이 길을 받을 때마다 다시 돌아 제자리 ±90° 떨림 -> `rotate_to_heading_once`,
-  MPPI `vx_std` 0.1 -> 0.2 (0.1 m/s -> 0.3 m/s), 거의 서서 도는 명령은 `min_angular` 로, 0.5 m 안 목표·마지막 0.45 m 는 실행기 닫힌 고리
-  (`nav.short_m`, `nav.finish_m`). 가짜 세상 의자 장면 legacy 실패 / Nav2 도착. Webots 에서 탁자에서 빠진 직후 MPPI 가 v 0 w 0 을 30 s 낸 경우가 남음.
+- **비교한 대안 - Nav2 (리드 11/22 결정: 쓰지 않음, 모든 이동은 실행기 자체 지역 지도 + A*)**. Webots·가짜 세상에서 잰 것:
+  처음 설정으로 넓은 곳 0.06~0.10 m/s (MPPI `vx_std` 0.1: 멈춘 상태 표본 속도가 거의 0), 목표가 40° 옆이면 v 0·w 0.07 을 60 s
+  (스키드 차체는 0.07 rad/s 에 2 s 에 1° 만 돎), RotationShim 이 길을 1 Hz 로 받을 때마다 다시 돌아 제자리 ±90° 떨림 (가짜 세상 의자 장면 60 s 안에 못 감),
+  0.3 m 가까운 비스듬한 목표 둘레를 맴돌며 허용 6 cm 를 못 맞춤, 탁자에서 빠진 직후 v 0·w 0 을 30 s (모든 궤적 비용이 큰 것으로 추정, 확인 안 함).
+  `vx_std` 0.2 · `rotate_to_heading_once` · 최소 회전 · 가까운 목표는 실행기 닫힌 고리로 바꾸면 의자 장면 도착 (2/2, 0.29~0.30 m/s) 했지만
+  Webots 1 물건 이상 끝까지 간 적은 없음. 시뮬 전용 문제도 있었다: 드라이버를 다시 켜는 동안 시뮬 시계가 멈춰 lifecycle bond 가 끊김.
+  바꾼 nav2_params·nav2_client 는 남겨 두었지만 기본 `nav.backend: legacy` 그대로.
 - Webots 창 자리: 시작 스크립트가 사용자 전역 설정을 `~/.config/Cyberbotics/Webots-R2025a.conf.bak_before_ts_webots_demo` 로 백업하고, 멈춤 스크립트가 되돌림.
 
 가짜 세상 회귀 (마지막 판): 고정 배치 1명 전체 6/6, holder4 24/24 (전 22/24), depth 18/18·sides 19/19·zone 10/10·depthcue 6/6, 참 주차 2~4 cm 47/48.
