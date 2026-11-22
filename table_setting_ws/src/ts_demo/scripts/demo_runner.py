@@ -1749,7 +1749,9 @@ class Runner:
             # '라이다·가구 점 앞 0.08 m' 로 정지 -> 중단, 앞은 비어 있었음)
             srect = self.side_rect()
             if srect is not None:
-                pts = pts[~in_rect(pts, *srect, pad=0.02)]
+                # pad: 등록 자세 오차 (한 옆면으로 등록하면 몇 cm, Webots 11/22) 만큼. 2 cm 면 판 뒤 끝 짧은 면 점이 판 쪽으로 기운 LIMO 의
+                # 앞 통로에 들어와 '앞 0.12~0.23 m 점 2~4 개' 로 옆면 따라가기가 매번 멈춤 (Webots 배치 b·c 에서 되풀이)
+                pts = pts[~in_rect(pts, *srect, pad=float((self.c.get('side_follow') or {}).get('rect_pad_m', 0.05)))]
         c = self.c
         if (v > float(c['depth_check_min_v']) and self.side_wall is None) or (v > 0 and self.lidar_mask):
             # 판 옆을 나란히 갈 때 (주차 들어가기, 11/22 부터 0.2 m/s) 는 예전처럼 라이다만 (판 옆 3 cm 를 깊이 장애물로 볼 수 있음)
@@ -5252,7 +5254,16 @@ class Runner:
                 th_w = sw * th                                  # 판 쪽으로 돈 각 (+ = 판 쪽)
                 err = gap_now - gap
                 v = max(0.02, min(v_cmd, self.park_v(left)))       # 11/22: 0.2 로 들어가 남은 거리로 줄임 (마지막 0.12 m 0.1 아래)
-                th_ref = max(-steer, min(steer, math.atan(k_s * err)))   # 판 쪽 + (멀면 판 쪽으로)
+                # 판 쪽 각도 상한: 이 각도로 기울면 몸 앞 모서리 간격 = gap_now - body_front·tan(각) 이 최소 간격 + 1 cm 아래로 내려가지 않게
+                # (11/22 Webots: 회전 응답이 늦은 바퀴에서 20° 로 붙다 넘쳐 '몸 모서리 간격 0.9~1.1 cm' 로 주차가 되풀이 실패. 간격이 줄수록 각을 줄임)
+                # 수렴 거리 (11/22 리드, 실물·Webots 같은 실패): 고정 D (0.12 m) 로 10 cm 를 0.15 m 안에 줄이려다 판 쪽으로 17° 꺾여 몸 앞 모서리가
+                # 판에 1 cm 안으로 들어감 -> 남은 길이 (판 뒤 출발 35 cm + 판 옆) 에 나누어 줄임: D = clamp(conv_frac x 남은 거리, conv_m, conv_max_m).
+                D_now = max(D_, min(float(SF.get('conv_max_m', 0.30)), float(SF.get('conv_frac', 0.3)) * max(0.0, left)))
+                L_h, k_s = D_now / 2.0, 1.0 / (2.0 * D_now)
+                # 판 쪽 각도 상한 = 몸 앞 모서리 간격 (가운데 간격 - body_front·tan 각) 이 최소 간격 + corner_margin_m 아래로 안 내려가게.
+                # 간격이 줄수록 각이 작아져 (8 cm 에서 약 15°, 4 cm 에서 약 4°) 모서리가 판에 붙지 않는다
+                st_c = math.atan(max(0.0, gap_now - gmin - float(SF.get('corner_margin_m', 0.015))) / float(self.c['body_front_m']))
+                th_ref = max(-steer, min(steer, st_c, math.atan(k_s * err)))   # 판 쪽 + (멀면 판 쪽으로)
                 v_now = max(0.03, abs(getattr(self, '_v_out', (v, 0.0))[0]))   # 지금 실제로 보낸 속도 (가속 한계 뒤) 로 굽음 -> 각속도
                 w = max(-w_max, min(w_max, sw * v_now * la.wrap(th_ref - th_w) / L_h))
                 self.send(v, w)
