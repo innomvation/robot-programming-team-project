@@ -4759,7 +4759,11 @@ class Runner:
                 self.event('replan', why=str(e))
             finally:
                 self.wait_s = old
-        raise last or Abort('길 다시 고르기 횟수 넘음')
+        # 다시 고르기를 다 써도 막힘 = 이 목표로는 지금 길이 없음 -> NoPath (부르는 쪽이 자리 실패·다른 옆면·다음 물건으로 처리).
+        # 예전에는 막힘 Abort 그대로 올라가 실행 전체가 '중단' (11/22 Webots 배치 f: 비슷한 물체 사이 출발점에서 돌 곳이 없어 1 물건 때문에 전체 중단)
+        if last is not None:
+            raise NoPath('지도 길을 %d 번 다시 골라도 막힘: %s' % (attempt + 1, last))
+        raise Abort('길 다시 고르기 횟수 넘음')
 
     def _wait_people(self):
         """지도 길 다시 고르기를 다 써도 막힘 (11/22 Webots: 사람이 LIMO 바로 옆에 서서 회전 반지름 안 -> 6 번 다시 골라도 몇 초 만에 실행 전체 중단):
