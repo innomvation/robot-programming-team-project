@@ -94,6 +94,15 @@ python3 limo_self_measure.py reach-log                        # 다른 터미널
   `vx_std` 0.2 · `rotate_to_heading_once` · 최소 회전 · 가까운 목표는 실행기 닫힌 고리로 바꾸면 의자 장면 도착 (2/2, 0.29~0.30 m/s) 했지만
   Webots 1 물건 이상 끝까지 간 적은 없음. 시뮬 전용 문제도 있었다: 드라이버를 다시 켜는 동안 시뮬 시계가 멈춰 lifecycle bond 가 끊김.
   바꾼 nav2_params·nav2_client 는 남겨 두었지만 기본 `nav.backend: legacy` 그대로.
+- **길 막힘에 대한 실행기 고침 (배치 g: 식기함-식탁 사이 장애물)**: 지도 길을 12 번 다시 골라도 막히면 실행 전체 중단 대신 '길 없음' (다른 옆면·다음 물건),
+  계획한 식기함 옆면의 출발점이 막히면 `side_free` 로 막히지 않은 다른 옆면에 섬 (처음에는 물건 4 개가 1 초씩 만에 '길 없음' 실패),
+  간격 줄이기가 실패하면 물건을 포기하지 않고 다시 서서 scan.
+- **11/22 저녁 (리드)**: 방해하는 사람을 a 를 뺀 모든 배치에 (a 는 30 % 를 사람 없는 기준으로), 첫 방해는 LIMO 가 움직이기 시작한 뒤 8~25 s.
+  Webots 기본 `Pedestrian` (주황·분홍 옷, 감독이 다리·팔을 흔듦), RViz `/ts/sim/episode_markers` 의 `people` = 사람 크기 원기둥 + 'person k' + 걸어가는 목표.
+  가구에 닿은 에피소드 (참값 `clear_min` 0) 는 성공으로 안 셈.
+- **발표 영상**: `SIM_RECORD=1 bash run_webots_demo.sh` -> 성공한 에피소드만 종류마다 처음 1 개를 `~/Videos/ts_sim_clips/raw/` (원본, Webots 3D 화면 1080p,
+  시뮬 시간 25 fps) 와 `edited/` (3 배 빠름 + 영어 자막) 에, 몇 번째 시도인지 `clips.log`. 화면 캡처 (x11grab) 는 원격 데스크탑에서 앞에 뜬 다른 창이 찍혀
+  쓰지 않고 감독의 `movieStartRecording` 을 씀. RViz 는 영상에 없음. 녹화 중 감독 `exportImage` (사진) 뒤 Webots 가 죽은 적이 있어 녹화 중에는 사진 안 찍음.
 - Webots 창 자리: 시작 스크립트가 사용자 전역 설정을 `~/.config/Cyberbotics/Webots-R2025a.conf.bak_before_ts_webots_demo` 로 백업하고, 멈춤 스크립트가 되돌림.
 
 가짜 세상 회귀 (마지막 판): 고정 배치 1명 전체 6/6, holder4 24/24 (전 22/24), depth 18/18·sides 19/19·zone 10/10·depthcue 6/6, 참 주차 2~4 cm 47/48.
