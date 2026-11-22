@@ -7169,7 +7169,22 @@ class Runner:
             tgt, how = self.pick_choice(objs, allow_other='other' not in done, done=done)
             if how in ('ok', 'unknown'):
                 self.log('  목표 물체 %s (%s, %s)' % (tgt['id'], how, self.side_label()))
-                return self.pick_get(tgt, it)
+                ok_g, code_g = self.pick_get(tgt, it)
+                nm = (self.last_arm or {}).get('need_move')
+                if ok_g or code_g != 'need_move' or not can_move or 'get_move' in done or not isinstance(nm, dict):
+                    return ok_g, code_g
+                # 실행기 계산으로는 닿는데 팔이 'need_move' (11/22 Webots: 숟가락 2.8 cm 모자람 -> 물건을 바로 실패) -> 팔이 알려 준 만큼
+                # 옆면 따라 한 번 옮겨 서서 다시 scan (판 옆에 그대로 있으므로 옆면 따라가기 이동)
+                done.add('get_move')
+                ds = nm.get('along_x_to_taught_m') if nm.get('along_x_to_taught_m') is not None else nm.get('along_x_m')
+                self.log('  팔이 안 닿는다고 함 -> 팔이 알려 준 %s m 만큼 옮겨 서서 다시' % ds)
+                ok, code = self.holder_restop(None if ds is None else float(ds))
+                if not ok:
+                    return False, code_g
+                objs, code = self.holder_scan(it)
+                if code != 'ok':
+                    return False, code
+                continue
             if how in ('no_object', 'too_far', 'far') and done:     # 옮겨 서기·간격 줄이기·옆면 바꾸기를 했는데도 안 닿음
                 return False, 'still_unreachable'
             if how == 'no_object':
