@@ -3247,6 +3247,17 @@ class Runner:
                     h = self.reg.get('holder')
                     if h is None or not h.get('verified') or np.linalg.norm(o['center'] - np.asarray(h['center'])) < ex:
                         continue
+                    # 식기함에서 멀다는 것만으로 식탁이라 하지 않음 (11/22 리드 '비슷한 물체': 두 변이 다 잘린 모서리 0.19+·0.57+ 인 60x60 상자를
+                    # 식탁으로 등록하고 1번 번호까지 가져감) -> 두 치수가 다 잡혀야 받음 (리드): 모서리의 두 변이 다 두 끝까지 보이고 61·65 쌍과 맞음.
+                    # 한 변만으로는 안 됨 (60x60 상자의 한 변 0.60 은 식탁 짧은 변 61 과 tol 안)
+                    tsz = [float(v) for v in self.spec['table']['size']]
+                    ttol = float(self.spec['table'].get('tol_m', 0.03))
+                    sd_ = o.get('sides') or {}
+                    ea, eb = sd_.get('a'), sd_.get('b')
+                    both = all(isinstance(v, (list, tuple)) and len(v) == 2 and v[1] for v in (ea, eb))
+                    if not both or not ((abs(float(ea[0]) - tsz[0]) <= ttol and abs(float(eb[0]) - tsz[1]) <= ttol)
+                                        or (abs(float(ea[0]) - tsz[1]) <= ttol and abs(float(eb[0]) - tsz[0]) <= ttol)):
+                        continue
                 else:
                     continue           # 식기함은 애매한 윤곽으로는 새로 등록하지 않음 (짧은 변 40, 모서리, 다리 무늬로만)
             res.setdefault(o['kind'], []).append(o)
