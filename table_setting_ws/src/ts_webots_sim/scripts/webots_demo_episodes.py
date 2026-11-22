@@ -811,8 +811,9 @@ def false_regs(logdir, L):
         kind = 'holder' if key == 'holder' else 'table'
         tru = L['holder'] if kind == 'holder' else L['table']
         d = math.hypot(c[0] - tru[0], c[1] - tru[1])
-        if d <= 0.3:
-            continue
+        near0 = min((math.hypot(c[0] - q[0], c[1] - q[1]) for q in (L.get('clutter') or {}).values()), default=9.0)
+        if d <= 0.3 or (d <= 0.6 and near0 > d):
+            continue          # 참 가구를 본 것 (실행기 자세 오차 0.3~0.6 m 까지는 잘못 등록으로 안 셈: 오래 돌아간 뒤 odom 오차)
         near = min(((math.hypot(c[0] - q[0], c[1] - q[1]), nm) for nm, q in (L.get('clutter') or {}).items()), default=(9.0, '-'))
         other = L['table'] if kind == 'holder' else L['holder']
         d_other = math.hypot(c[0] - other[0], c[1] - other[1])
