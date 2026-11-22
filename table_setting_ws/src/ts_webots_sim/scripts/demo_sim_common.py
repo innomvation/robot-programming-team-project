@@ -1,0 +1,89 @@
+"""Webots 실행기 시연(run_webots_demo.sh) 공용 값: 가구·물건 치수, 좌표 계산.
+
+세상 좌표 = LIMO 출발 자세 (x 앞, y 왼쪽). 실행기의 home 틀과 같다 (에피소드마다 LIMO 를 여기로 옮기고 home 을 다시 기록).
+치수 출처: docs/setup/limo_demo_runner.md, config/demo_runner.yaml geom (식기함 60 x 40 윗면 0.167, 식탁 65 x 61 윗면 0.162,
+종이컵 다리, 상판 아래 끝 0.09 = 라이다(0.111) 가 옆면(스커트)을 직사각형으로 봄).
+"""
+import math
+
+# 가구: 상판 (긴 변 x, 짧은 변 y), 윗면 높이, 옆면(스커트) 아래 끝, 다리(종이컵) 중심 간격
+HOLDER = dict(top=(0.60, 0.40), top_z=0.167, skirt=(0.59, 0.39), skirt_z0=0.09, legs=(0.497, 0.312))
+TABLE = dict(top=(0.65, 0.61), top_z=0.162, skirt=(0.645, 0.605), skirt_z0=0.09, legs=(0.547, 0.522))
+BOARD_T = 0.012          # 상판 두께
+LEG_R, LEG_H = 0.035, 0.09
+
+# 식기함 위 물건 (팔 목록 kind = demo_runner.ARM_KIND). 반높이 = 윗면 위 중심 높이
+ITEMS = {
+    'plate': dict(kind='plate', half_h=0.006),
+    'cup': dict(kind='paper_cup', half_h=0.046),
+    'spoon': dict(kind='spoon', half_h=0.005),
+    'chopsticks': dict(kind='chopsticks', half_h=0.004),
+}
+ORDER = ['plate', 'cup', 'spoon', 'chopsticks']
+
+# LIMO 몸 (판정용): base_link 가운데, 322 x 220 mm
+BODY = (0.322, 0.220)
+LIMO_Z = 0.145
+
+
+def wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def compose(a, b):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], wrap(a[2] + b[2]))
+
+
+def inv(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (-c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2])
+
+
+def rect_corners(c, yaw, size):
+    hx, hy = size[0] / 2, size[1] / 2
+    cs, sn = math.cos(yaw), math.sin(yaw)
+    return [(c[0] + cs * x - sn * y, c[1] + sn * x + cs * y) for x, y in ((hx, hy), (-hx, hy), (-hx, -hy), (hx, -hy))]
+
+
+def in_rect(p, c, yaw, size, margin=0.0):
+    x, y = compose(inv((c[0], c[1], yaw)), (p[0], p[1], 0.0))[:2]
+    return abs(x) <= size[0] / 2 - margin and abs(y) <= size[1] / 2 - margin
+
+
+def _seg_dist(p, a, b):
+    ax, ay = b[0] - a[0], b[1] - a[1]
+    L2 = ax * ax + ay * ay
+    t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, ((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / L2))
+    return math.hypot(p[0] - a[0] - t * ax, p[1] - a[1] - t * ay)
+
+
+def _segs_cross(a, b, c, d):
+    def o(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    return o(a, b, c) * o(a, b, d) < 0 and o(c, d, a) * o(c, d, b) < 0
+
+
+def poly_gap(P, Q):
+    """두 볼록 다각형 (꼭짓점 목록) 사이 거리 (겹치면 0)."""
+    n, m = len(P), len(Q)
+    for i in range(n):
+        for j in range(m):
+            if _segs_cross(P[i], P[(i + 1) % n], Q[j], Q[(j + 1) % m]):
+                return 0.0
+    d = min(min(_seg_dist(p, Q[j], Q[(j + 1) % m]) for j in range(m)) for p in P)
+    d = min(d, min(min(_seg_dist(q, P[i], P[(i + 1) % n]) for i in range(n)) for q in Q))
+    return d
+
+
+def seg_rect_gap(a, b, c, yaw, size):
+    """선분 a-b 와 직사각형 사이 거리 (지나가면 0)."""
+    R = rect_corners(c, yaw, size)
+    if in_rect(a, c, yaw, size) or in_rect(b, c, yaw, size):
+        return 0.0
+    for i in range(4):
+        if _segs_cross(a, b, R[i], R[(i + 1) % 4]):
+            return 0.0
+    d = min(_seg_dist(a, R[i], R[(i + 1) % 4]) for i in range(4))
+    d = min(d, min(_seg_dist(b, R[i], R[(i + 1) % 4]) for i in range(4)))
+    return min(d, min(_seg_dist(q, a, b) for q in R))

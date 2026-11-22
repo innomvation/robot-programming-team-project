@@ -1,0 +1,747 @@
+#!/usr/bin/env python3
+"""[시뮬 전용] Webots 실행기 시연 에피소드 반복: 배치를 바꿔 가며 진짜 실행기(demo_runner.py run --live)를 끝없이 돌린다.
+
+  python3 webots_demo_episodes.py --state ~/.ts_webots_demo [--types a,b,c,d,e] [--items plate,cup,spoon,chopsticks] [--seed N]
+  (run_webots_demo.sh 가 띄움. Webots·감독·팔 대역·Nav2·RViz 는 그 스크립트가 먼저 띄움)
+
+배치 종류 (세상 = 출발 자세, x 앞·y 왼쪽, 실행기 설정 prior 기준):
+  a 기본: 식기함 왼쪽 앞 (1.05, 0.75) 90°, 식탁 오른쪽 앞 (2.3, -1.05) 근처 (손으로 놓은 만큼 흔듦). 물건은 LIMO 쪽 긴 옆면 가까이
+  b 먼 옆면: 배치는 a 와 같고 물건이 식기함 먼 긴 옆면·짧은 옆면 쪽 -> 네 옆면 집기로 돌아가야 함
+  c 식기함이 구역 밖: 식기함을 고정 배치 구역(prior zone) 밖 다른 방향·더 먼 곳에
+  d 식탁이 다른 곳: 식탁이 왼쪽·뒤·먼 곳, 방향도 무작위 (자리 변 = 식기함에 가까운 변이 바뀜)
+  e 사람 지나감: 식기함·식탁을 2~4 m 떨어뜨리고, 식탁으로 갈 때마다 사람이 길을 가로지름. c·d 에도 가끔 사람
+에피소드마다: 실행기 끄기 -> 감독에 배치 -> home 다시 기록 (demo.sh pose home 과 같음) -> 위치 추정 노드 다시 켬 -> Nav2 costmap 지움 ->
+실행기 실행 -> 끝나면 한 줄 결과 (~/webots_demo.log): 종류, 성공/실패, 이유, 시간, 놓은 물건, 사람 막음과 반응.
+"""
+import argparse
+import glob
+import json
+import math
+import os
+import random
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import demo_sim_common as C  # noqa: E402
+
+PKG = os.path.abspath(os.path.join(HERE, '..'))
+DEMO = os.path.abspath(os.path.join(PKG, '..', 'ts_demo'))
+RUNNER = os.path.join(DEMO, 'scripts', 'demo_runner.py')
+NAV_SRC = os.path.expanduser(os.environ.get('TS_NAV_SRC', '~/rpt-aruco/table_setting_ws/src/ts_navigation'))
+RUN_ID = time.strftime('%m%d_%H%M%S')   # 에피소드 로그 이름 앞 (관리자를 다시 켜도 안 덮어씀)
+TYPE_KO = {'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감'}
+# RViz 글자는 한글 글꼴이 없어 영어로 (RViz TEXT_VIEW_FACING 은 기본 글꼴만)
+TYPE_EN = {'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing'}
+STEP_EN = {'holder': 'to holder', 'pick': 'pick', 'table': 'to table', 'place': 'place', 'home': 'to start'}
+STEP_KO = {'holder': '식기함으로', 'pick': '집기', 'table': '식탁으로', 'place': '놓기', 'home': '출발 자리로'}
+
+
+def log_line(path, s):
+    line = '%s %s' % (time.strftime('%m-%d %H:%M:%S'), s)
+    print(line, flush=True)
+    with open(path, 'a') as f:
+        f.write(line + '\n')
+
+
+# ------------------------------------------------------------------ 배치
+def furn_ok(h, t, start=(0.0, 0.0, 0.0)):
+    H = C.rect_corners(h[:2], h[2], C.HOLDER['top'])
+    T = C.rect_corners(t[:2], t[2], C.TABLE['top'])
+    S = C.rect_corners(start[:2], start[2], (0.6, 0.6))
+    dc = math.hypot(h[0] - t[0], h[1] - t[1])
+    return C.poly_gap(H, T) >= 1.0 and 2.0 <= dc <= 4.0 and C.poly_gap(H, S) >= 0.45 and C.poly_gap(T, S) >= 0.45
+
+
+def items_on(h, mode, rng, names):
+    """식기함 위 물건 세상 자리. mode near = LIMO(출발) 쪽 긴 옆면에서 0.10 안, far = 먼 긴 옆면 / 짧은 옆면 섞음."""
+    hx, hy, hyaw = h
+    n_out = C.compose(C.inv(h), (0.0, 0.0, 0.0))[:2]          # 출발점의 식기함 틀 좌표
+    near_sgn = 1.0 if n_out[1] >= 0 else -1.0                  # 출발 쪽 긴 옆면 (식기함 틀 y 부호)
+    half_x, half_y = C.HOLDER['top'][0] / 2, C.HOLDER['top'][1] / 2
+    out = {}
+    slots = [-0.15, -0.05, 0.05, 0.15]
+    rng.shuffle(slots)
+    for k, it in enumerate(names):
+        if mode == 'near':
+            lx, ly = slots[k] + rng.uniform(-0.02, 0.02), near_sgn * (half_y - 0.10)
+        else:
+            r = rng.random()
+            if r < 0.6:      # 먼 긴 옆면
+                lx, ly = slots[k] + rng.uniform(-0.02, 0.02), -near_sgn * (half_y - 0.10)
+            else:            # 짧은 옆면 (끝)
+                lx, ly = rng.choice([-1, 1]) * (half_x - 0.08), rng.uniform(-0.06, 0.06)
+                # 같은 끝에 겹치지 않게 조금씩
+                ly += 0.07 * (k % 2) - 0.035
+        x, y, _ = C.compose(h, (lx, ly, 0.0))
+        out[it] = [round(x, 3), round(y, 3)]
+    return out
+
+
+def sample_layout(kind, rng, names):
+    for _ in range(4000):
+        g = rng.gauss
+        h = (1.05 + g(0, 0.08), 0.75 + g(0, 0.08), math.radians(90 + g(0, 8)))
+        t = (2.3 + g(0, 0.12), -1.05 + g(0, 0.12), math.radians(g(0, 12)))
+        mode = 'near'
+        if kind == 'b':
+            mode = 'far'
+        elif kind == 'c':
+            zone = rng.choice(['behind_left', 'left_far', 'right_near', 'front_far'])
+            box = {'behind_left': ((-2.2, -0.8), (0.6, 2.0)), 'left_far': ((0.0, 2.0), (2.1, 3.0)),
+                   'right_near': ((0.0, 1.2), (-2.4, -1.4)), 'front_far': ((3.2, 4.2), (-0.3, 1.2))}[zone]
+            h = (rng.uniform(*box[0]), rng.uniform(*box[1]), rng.uniform(-math.pi, math.pi))
+            if zone == 'right_near':          # 식탁과 겹치지 않게 식탁을 조금 멀리
+                t = (2.6 + g(0, 0.1), -1.0 + g(0, 0.1), t[2])
+        elif kind == 'd':
+            zone = rng.choice(['left', 'behind', 'far', 'right_far'])
+            box = {'left': ((0.8, 2.6), (1.9, 3.0)), 'behind': ((-2.4, -1.2), (-1.0, 0.6)),
+                   'far': ((3.4, 4.3), (-1.4, 0.6)), 'right_far': ((1.0, 2.5), (-3.2, -2.3))}[zone]
+            t = (rng.uniform(*box[0]), rng.uniform(*box[1]), rng.uniform(-math.pi, math.pi))
+        elif kind == 'e':
+            h = (1.0 + g(0, 0.1), 1.0 + g(0, 0.1), math.radians(90 + g(0, 10)))
+            t = (2.9 + g(0, 0.2), -1.5 + g(0, 0.2), math.radians(g(0, 20)))
+        if not furn_ok(h, t):
+            continue
+        L = {'start': [0.0, 0.0, 0.0], 'holder': [round(v, 4) for v in h], 'table': [round(v, 4) for v in t],
+             'items': items_on(h, mode, rng, names)}
+        L['people'] = kind == 'e' or (kind in ('c', 'd') and rng.random() < 0.5)
+        return L
+    raise RuntimeError('배치를 못 만듦 (%s)' % kind)
+
+
+def person_path(limo, goal, L, rng):
+    """LIMO -> 목표 선분의 중간쯤을 수직으로 가로지르는 사람 경로 (가구에서 0.4 m 넘게 떨어진 것만)."""
+    lx, ly = limo[:2]
+    gx, gy = goal
+    d = math.hypot(gx - lx, gy - ly)
+    if d < 0.8:
+        return None
+    ux, uy = (gx - lx) / d, (gy - ly) / d
+    nx, ny = -uy, ux
+    for _ in range(40):
+        f = rng.uniform(0.35, 0.7)
+        cx, cy = lx + ux * d * f, ly + uy * d * f
+        sgn = rng.choice([-1, 1])
+        a = (cx + sgn * nx * 2.4, cy + sgn * ny * 2.4)
+        b = (cx - sgn * nx * 2.4, cy - sgn * ny * 2.4)
+        ok = all(C.seg_rect_gap(a, b, L[k][:2], L[k][2], (C.HOLDER if k == 'holder' else C.TABLE)['top']) > 0.45 for k in ('holder', 'table'))
+        if ok:
+            return [list(a), list(b)]
+    return None
+
+
+
+class Pedestrians:
+    """[시뮬 전용] 일부러 방해하는 사람 (리드 11/22): 가끔 LIMO 가 가려는 길 0.6~1.0 m 앞으로 걸어와 3~15 s 막아서고, LIMO 가 돌아가려 하면
+    가끔 옆으로 한 걸음 따라 막고, 그 뒤 비켜 간다 (block). 또는 움직이는 LIMO 바로 앞 (0.9~1.3 m) 을 가로지른다 (cut).
+    가구는 0.4 m 넘게 비켜 다닌다. 세상 좌표 = 출발 자리 틀 (실행기 길 /ts/demo/scene 도 같은 틀). 사건마다 실행기 로그로 반응을 기록."""
+    def __init__(self, R, L, rng, kind, t0):
+        self.R, self.L, self.rng = R, L, rng
+        self.gap = (8.0, 25.0) if kind == 'e' else (20.0, 50.0)
+        self.t_next = time.time() + rng.uniform(*self.gap)
+        self.cur = None            # 지금 사건 {id, kind, k, t0, phase, T, hold_until, shifts, min_gap, react}
+        self.events = []
+        self.k = 1
+        self.n = 0
+        self.last_limo = None
+        self.speed = 0.0
+        self.t0 = t0
+
+    def furn_ok(self, a, b, m=0.4):
+        return all(C.seg_rect_gap(a, b, self.L[k][:2], self.L[k][2], (C.HOLDER if k == 'holder' else C.TABLE)['top']) > m for k in ('holder', 'table'))
+
+    def pt_ok(self, q, m=0.45):
+        return self.furn_ok(q, q, m)
+
+    def ahead(self, limo, d):
+        """LIMO 가 갈 길 (실행기 길) 위로 d m 앞 점과 그 점의 길 방향. 길이 없거나 오래되면 LIMO 방향으로."""
+        t, P = self.R.scene_path
+        if time.time() - t < 3.0 and len(P) >= 2:
+            P = [tuple(limo[:2])] + P[1:]
+            acc = 0.0
+            for i in range(len(P) - 1):
+                a, b = P[i], P[i + 1]
+                L = math.hypot(b[0] - a[0], b[1] - a[1])
+                if L < 1e-6:
+                    continue
+                if acc + L >= d:
+                    f = (d - acc) / L
+                    return (a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])), math.atan2(b[1] - a[1], b[0] - a[0])
+                acc += L
+        return (limo[0] + d * math.cos(limo[2]), limo[1] + d * math.sin(limo[2])), limo[2]
+
+    def gap_now(self, limo, q):
+        body = C.rect_corners(limo[:2], limo[2], C.BODY)
+        if C.in_rect(q, limo[:2], limo[2], C.BODY):
+            return 0.0
+        return min(C._seg_dist(q, body[i], body[(i + 1) % 4]) for i in range(4)) - 0.17      # 사람 = 다리 둘레 반지름 약 0.17
+
+    def start(self, limo, moving):
+        r = self.rng
+        if not moving:
+            return False
+        kind = 'block' if r.random() < 0.65 else 'cut'
+        ev = {'id': self.n + 1, 'kind': kind, 'k': self.k, 't0': time.time(), 'phase': 'walk_in', 'shifts': 0, 'min_gap': 9.0, 'react': [],
+              'hold_s': round(r.uniform(3.0, 15.0), 1)}
+        if kind == 'block':
+            # LIMO 가 지금 지도 길을 따라 움직일 때만 (길이 2 s 안에 새로 옴): 사람이 1 s 안에 길 위 1.0~1.4 m 앞에 들어섬
+            # (LIMO 0.3 m/s 면 그동안 0.3 m 와서 0.7~1.1 m 앞에서 막힘). 서 있는 LIMO 앞은 막지 않음 (막는 의미가 없음)
+            if not moving or time.time() - self.R.scene_path[0] > 2.0 or len(self.R.scene_path[1]) < 2:
+                return False
+            T, h = self.ahead(limo, r.uniform(1.0, 1.4))
+            nx, ny = -math.sin(h), math.cos(h)
+            for sgn in r.sample([-1, 1], 2):
+                S = (T[0] + sgn * nx * 1.2, T[1] + sgn * ny * 1.2)
+                if self.pt_ok(T) and self.furn_ok(S, T, 0.35) and self.gap_now(limo, S) > 0.6 and self.gap_now(limo, T) > 0.5:
+                    ev.update(T=T, n=(nx, ny))
+                    self.R.send(op='person', k=self.k, path=[list(S), list(T)], speed=1.2, hold=True, id=ev['id'])
+                    break
+            else:
+                return False
+        else:
+            d = r.uniform(0.9, 1.3)
+            Cq = (limo[0] + d * math.cos(limo[2]), limo[1] + d * math.sin(limo[2]))
+            nx, ny = -math.sin(limo[2]), math.cos(limo[2])
+            sgn = r.choice([-1, 1])
+            A = (Cq[0] + sgn * nx * 2.0, Cq[1] + sgn * ny * 2.0)
+            B = (Cq[0] - sgn * nx * 2.0, Cq[1] - sgn * ny * 2.0)
+            if not self.furn_ok(A, B, 0.35):
+                return False
+            self.R.send(op='person', k=self.k, path=[list(A), list(B)], speed=1.0, hold=False, id=ev['id'])
+            ev['phase'] = 'crossing'
+        self.cur = ev
+        self.n += 1
+        self.k = 3 - self.k
+        return True
+
+    def step(self, driving, runner_lines):
+        """0.5 s 마다. driving = 실행기가 식기함·식탁·출발 자리로 가는 단계. runner_lines = 새로 나온 실행기 로그 줄."""
+        T = self.R.truth or {}
+        limo = T.get('limo')
+        if limo is None:
+            return
+        now = time.time()
+        if self.last_limo is not None:
+            self.speed = math.hypot(limo[0] - self.last_limo[0], limo[1] - self.last_limo[1]) / 0.5
+        self.last_limo = limo
+        ev = self.cur
+        if ev is None:
+            if driving and now >= self.t_next and not any(T.get('people') or []):
+                if not self.start(limo, self.speed > 0.08):
+                    self.t_next = now + 3.0
+            return
+        k = ev['k'] - 1
+        pp = (T.get('people') or [None, None])[k]
+        if pp is not None:
+            ev['min_gap'] = min(ev['min_gap'], self.gap_now(limo, pp))
+        for s_ in runner_lines:                     # 실행기 반응 (그 사건 동안)
+            for key, tag in (('막힘', 'stop'), ('비었음', 'resume'), ('다른 길', 'replan'), ('안 풀림', 'gave_up_move'), ('지도 길', 'new_path'),
+                             ('돌 곳', 'escape')):
+                if key in s_ and (not ev['react'] or ev['react'][-1] != tag):
+                    ev['react'].append(tag)
+        if ev['phase'] == 'walk_in' and (T.get('people_arrived') or [False, False])[k]:
+            ev['phase'], ev['hold_until'] = 'hold', now + ev['hold_s']
+        elif ev['phase'] == 'hold':
+            if now >= ev['hold_until']:
+                P = pp or ev['T']
+                for sgn in self.rng.sample([-1, 1], 2):
+                    E = (P[0] + sgn * ev['n'][0] * 2.5, P[1] + sgn * ev['n'][1] * 2.5)
+                    if self.furn_ok(P, E, 0.35) and C.seg_rect_gap(P, E, limo[:2], limo[2], (0.7, 0.6)) > 0.0:
+                        break
+                self.R.send(op='person', k=ev['k'], path=[list(E)], speed=0.8, hold=False, id=ev['id'])
+                ev['phase'] = 'leave'
+            elif ev['shifts'] < 2 and self.speed > 0.03 and pp is not None:
+                # LIMO 가 돌아가려 함: 사람이 LIMO 진행선에서 옆으로 벗어나 있으면 (0.15 m 넘게) 가끔 그쪽으로 한 걸음 따라 막음
+                rel = C.compose(C.inv(tuple(limo)), (pp[0], pp[1], 0.0))
+                if 0.3 < rel[0] < 1.4 and 0.15 < abs(rel[1]) < 0.7 and self.rng.random() < 0.15:
+                    step_ = min(0.35, abs(rel[1]))
+                    q = C.compose(tuple(limo), (rel[0], rel[1] - math.copysign(step_, rel[1]), 0.0))
+                    if self.pt_ok(q) and self.gap_now(limo, q) > 0.35:
+                        self.R.send(op='person', k=ev['k'], path=[[q[0], q[1]]], speed=0.6, hold=True, id=ev['id'])
+                        ev['shifts'] += 1
+        for e in self.R.events:
+            if e.get('ev') == 'person_done' and e.get('id') == ev['id']:
+                ev['t1'] = now
+                self.events.append(ev)
+                self.cur = None
+                self.t_next = now + self.rng.uniform(*self.gap)
+                break
+
+    def summary_lines(self, ep):
+        out = []
+        for e in self.events:
+            out.append('PEOPLE ep=%d ev=%d kind=%s t=%.0fs dur=%.0fs hold=%s shifts=%d min_gap=%.2f collided=%s reaction=%s' % (
+                ep, e['id'], e['kind'], e['t0'] - self.t0, e.get('t1', time.time()) - e['t0'], ('%.0fs' % e['hold_s']) if e['kind'] == 'block' else '-',
+                e['shifts'], e['min_gap'], e['min_gap'] <= 0.0, '>'.join(e['react']) or 'none'))
+        return out
+
+# ------------------------------------------------------------------ ROS
+class Ros:
+    def __init__(self):
+        import rclpy
+        from std_msgs.msg import String
+        from nav_msgs.msg import Odometry
+        from visualization_msgs.msg import Marker, MarkerArray
+        from rclpy.qos import QoSProfile, DurabilityPolicy
+        self.rclpy, self.String, self.Marker, self.MarkerArray = rclpy, String, Marker, MarkerArray
+        rclpy.init()
+        self.n = rclpy.create_node('ts_sim_episodes', parameter_overrides=[rclpy.parameter.Parameter('use_sim_time', value=True)])
+        self.cmd = self.n.create_publisher(String, '/ts/sim/cmd', 10)
+        from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+        self.JT, self.JTP = JointTrajectory, JointTrajectoryPoint
+        self.arm_pub = self.n.create_publisher(JointTrajectory, '/arm_controller/joint_trajectory', 10)
+        lat = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.mk = self.n.create_publisher(MarkerArray, '/ts/sim/episode_markers', lat)
+        self.truth, self.odom, self.status, self.events = None, None, {}, []
+        self.scene_path = (0.0, [])
+        self.n.create_subscription(String, '/ts/sim/truth', lambda m: setattr(self, 'truth', json.loads(m.data)), 10)
+        self.n.create_subscription(String, '/ts/sim/event', lambda m: self.events.append(json.loads(m.data)), 20)
+        self.n.create_subscription(String, '/ts/demo/status', self._on_status, 10)
+        self.arm_t = 0.0
+        self.n.create_subscription(String, '/ts/arm/status', lambda m: setattr(self, 'arm_t', time.time()), 10)
+        self.n.create_subscription(Odometry, '/odometry/filtered', self._on_odom, 10)
+        # 실행기 길 (앱 지도 /ts/demo/scene 의 path, home 틀 = map 틀) -> RViz Path. Nav2 쪽 길은 /plan 이 따로 보임
+        from nav_msgs.msg import Path
+        from geometry_msgs.msg import PoseStamped
+        self.Path, self.PoseStamped = Path, PoseStamped
+        self.path_pub = self.n.create_publisher(Path, '/ts/sim/runner_path', 10)
+        self.n.create_subscription(String, '/ts/demo/scene', self._on_scene, 10)
+        # 'start' 틀 = 이번 에피소드 출발 자리 (odom 위 home 기록). RViz 고정 틀로 써서 에피소드마다 같은 그림 (Webots 세상 = 출발 자리 틀).
+        # 실물은 부팅 때 odom 이 0 이라 map ≈ odom ≈ 출발 자리지만, 시뮬은 LIMO 를 출발 자리로 옮겨도 odom 이 이어져서 따로 냄
+        from tf2_ros import StaticTransformBroadcaster
+        from geometry_msgs.msg import TransformStamped
+        self.stf, self.TS = StaticTransformBroadcaster(self.n), TransformStamped
+        threading.Thread(target=self._spin, daemon=True).start()
+        from std_srvs.srv import Empty  # noqa: F401
+        from nav2_msgs.srv import ClearEntireCostmap
+        self.clr = [self.n.create_client(ClearEntireCostmap, s) for s in
+                    ('/global_costmap/clear_entirely_global_costmap', '/local_costmap/clear_entirely_local_costmap')]
+        self.ClearEntireCostmap = ClearEntireCostmap
+
+    def _spin(self):
+        while self.rclpy.ok():
+            try:
+                self.rclpy.spin_once(self.n, timeout_sec=0.1)
+            except Exception:  # noqa: BLE001
+                return
+
+    def _on_status(self, m):
+        try:
+            self.status = json.loads(m.data)
+        except ValueError:
+            pass
+
+    def _on_scene(self, m):
+        try:
+            d = json.loads(m.data)
+        except ValueError:
+            return
+        P = self.Path()
+        P.header.frame_id = 'start' if d.get('frame') == 'home' else 'odom'
+        P.header.stamp = self.n.get_clock().now().to_msg()
+        pts = list(d.get('path') or [])
+        if d.get('goal') and pts:
+            pts.append([d['goal']['x'], d['goal']['y']])
+        self.scene_path = (time.time(), [tuple(map(float, q)) for q in pts])
+        for x, y in pts:
+            ps = self.PoseStamped()
+            ps.header = P.header
+            ps.pose.position.x, ps.pose.position.y = float(x), float(y)
+            ps.pose.orientation.w = 1.0
+            P.poses.append(ps)
+        self.path_pub.publish(P)
+
+    def _on_odom(self, m):
+        p = m.pose.pose
+        q = p.orientation
+        self.odom = (p.position.x, p.position.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+
+    def send(self, **kw):
+        self.cmd.publish(self.String(data=json.dumps(kw)))
+
+    def stow_arm(self):
+        """[시뮬 전용] 드라이버를 다시 켜면 팔 컨트롤러가 그때 자세(중력으로 앞으로 누운 팔)를 잡아 라이다 앞을 가림 ->
+        접은 자세로 (실물은 팔 데몬이 스스로 접음). 팔 동작을 만드는 것이 아니라 에피소드 처음 자세 맞추기."""
+        from builtin_interfaces.msg import Duration
+        m = self.JT()
+        m.joint_names = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5']
+        pt = self.JTP()
+        pt.positions = [0.0, -1.2, 0.6, 1.0, 0.0]
+        pt.time_from_start = Duration(sec=2)
+        m.points = [pt]
+        for _ in range(3):
+            self.arm_pub.publish(m)
+            time.sleep(0.3)
+
+    def set_start(self, home):
+        t = self.TS()
+        t.header.stamp = self.n.get_clock().now().to_msg()
+        t.header.frame_id, t.child_frame_id = 'odom', 'start'
+        t.transform.translation.x, t.transform.translation.y = float(home[0]), float(home[1])
+        t.transform.rotation.z, t.transform.rotation.w = math.sin(home[2] / 2), math.cos(home[2] / 2)
+        self.stf.sendTransform(t)
+
+    def clear_costmaps(self):
+        """LIMO 를 손으로 옮긴 것과 같음 (에피소드 사이 순간 이동): odom·map 틀에 남은 지난 장애물 칸을 지운다. 결과를 기다려 확인."""
+        ok = 0
+        for c in self.clr:
+            if not c.wait_for_service(timeout_sec=5.0):
+                continue
+            f = c.call_async(self.ClearEntireCostmap.Request())
+            t0 = time.time()
+            while not f.done() and time.time() - t0 < 5.0:
+                time.sleep(0.05)
+            ok += int(f.done())
+        return ok
+
+    def text(self, lines):
+        M = self.Marker
+        ma = self.MarkerArray()
+        m = M()
+        m.header.frame_id = 'start'
+        m.ns, m.id, m.type, m.action = 'episode', 0, M.TEXT_VIEW_FACING, M.ADD
+        m.pose.position.x, m.pose.position.y, m.pose.position.z = 0.6, 3.3, 0.5
+        m.pose.orientation.w = 1.0
+        m.scale.z = 0.15
+        m.color.r, m.color.g, m.color.b, m.color.a = 0.05, 0.05, 0.3, 1.0
+        m.text = '\n'.join(lines)
+        ma.markers.append(m)
+        self.mk.publish(ma)
+
+
+# ------------------------------------------------------------------ 본체
+def make_state(state):
+    """실행기 시뮬 설정 (실물 설정 demo_runner.yaml 에 저장 경로·Nav2 만 바꿈) + lidar_align 설정 사본 (자리 파일을 시뮬 폴더로)."""
+    sys.path.insert(0, os.path.join(DEMO, 'scripts'))
+    import yaml
+    os.makedirs(state, exist_ok=True)
+    nav = os.path.join(state, 'nav')
+    os.makedirs(nav, exist_ok=True)
+    for f in glob.glob(os.path.join(NAV_SRC, 'scripts', '*.py')):
+        dst = os.path.join(nav, os.path.basename(f))
+        if not os.path.exists(dst):
+            os.symlink(f, dst)
+    la = yaml.safe_load(open(os.path.join(NAV_SRC, 'config', 'lidar_align.yaml')))
+    for prof in (la.get('profiles') or {}).values():
+        if isinstance(prof, dict) and 'stations_path' in prof:
+            prof['stations_path'] = os.path.join(state, 'stations.yaml')
+    yaml.safe_dump(la, open(os.path.join(nav, 'lidar_align.yaml'), 'w'), allow_unicode=True)
+    cfg = yaml.safe_load(open(os.path.join(DEMO, 'config', 'demo_runner.yaml')))
+    cfg['poses_path'] = os.path.join(state, 'poses.yaml')
+    cfg['log_root'] = os.path.join(state, 'logs')
+    g = cfg.setdefault('geom', {})
+    g['learned_path'] = os.path.join(state, 'furniture_geom.yaml')
+    g['objects_path'] = os.path.join(state, 'objects.yaml')
+    g['map_path'] = os.path.join(state, 'map.yaml')
+    g['use_map'] = False                 # 배치가 에피소드마다 바뀜 (정해진 맵 없음, 지난번 본 자리만 기억)
+    cfg.setdefault('nav', {})['backend'] = os.environ.get('SIM_NAV_BACKEND') or (cfg.get('nav') or {}).get('backend', 'legacy')   # 실물 설정 그대로 (지금 legacy)
+    cfg.setdefault('localizer', {})['state_path'] = os.path.join(state, 'localizer_state.yaml')
+    cfg['wrist_dir'] = os.path.join(state, 'wrist')
+    p = os.path.join(state, 'demo_runner_sim.yaml')
+    yaml.safe_dump(cfg, open(p, 'w'), allow_unicode=True, sort_keys=False)
+    return p, nav
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--state', default=os.path.expanduser('~/.ts_webots_demo'))
+    ap.add_argument('--types', default='a,b,c,d,e')
+    ap.add_argument('--items', default='plate,cup,spoon,chopsticks')
+    ap.add_argument('--seed', type=int, default=int(time.time()) % 100000)
+    ap.add_argument('--log', default=os.path.expanduser('~/webots_demo.log'))
+    ap.add_argument('--episodes', type=int, default=0, help='0 = 끝없이')
+    ap.add_argument('--timeout', type=float, default=1500.0)
+    ap.add_argument('--prepare', action='store_true', help='시뮬 설정만 만들고 끝 (경로 출력)')
+    a = ap.parse_args()
+    state = os.path.expanduser(a.state)
+    cfg_path, nav_dir = make_state(state)
+    if a.prepare:
+        print(cfg_path)
+        return
+    rng = random.Random(a.seed)
+    types = [t.strip() for t in a.types.split(',') if t.strip()]
+    names = [s.strip() for s in a.items.split(',') if s.strip()]
+    R = Ros()
+    env = dict(os.environ, TS_NAV_DIR=nav_dir, TS_USE_SIM_TIME='1', PYTHONUNBUFFERED='1')
+    tally = {}
+    loc = [None]
+    logdir_ep = os.path.join(state, 'episodes')
+    os.makedirs(logdir_ep, exist_ok=True)
+    log_line(a.log, '== 에피소드 반복 시작 (씨앗 %d, 종류 %s, 물건 %s, 설정 %s)' % (a.seed, types, names, cfg_path))
+
+    def start_localizer(ep):
+        if loc[0] is not None and loc[0].poll() is None:
+            os.killpg(loc[0].pid, signal.SIGINT)
+            try:
+                loc[0].wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(loc[0].pid, signal.SIGKILL)
+        sp = os.path.join(state, 'localizer_state.yaml')
+        if os.path.exists(sp):
+            os.remove(sp)
+        loc[0] = subprocess.Popen([sys.executable, '-u', os.path.join(DEMO, 'nav2', 'ts_localizer.py'), '--config', cfg_path,
+                                   '--ros-args', '-p', 'use_sim_time:=true'], env=env, start_new_session=True,
+                                  stdout=open(os.path.join(logdir_ep, '%s_ep%03d_localizer.log' % (RUN_ID, ep)), 'w'), stderr=subprocess.STDOUT)
+        with open(os.path.join(state, 'localizer.pid'), 'w') as f:
+            f.write(str(loc[0].pid))
+
+    drv = [None]
+
+    def stop_driver():
+        p = drv[0]
+        pf = os.path.join(state, 'driver.pid')
+        if p is None and os.path.exists(pf):        # run_webots_demo.sh 가 띄운 첫 드라이버
+            try:
+                pid = int(open(pf).read().strip())
+                os.killpg(pid, signal.SIGINT)
+                for _ in range(40):
+                    os.kill(pid, 0)
+                    time.sleep(0.2)
+                os.killpg(pid, signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+        if p is not None and p.poll() is None:
+            os.killpg(p.pid, signal.SIGINT)
+            try:
+                p.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+        drv[0] = None
+
+    def restart_driver(ep):
+        """LIMO Webots 드라이버(limo_sensors + ros2_control) 를 다시 켠다: /odom 이 지금 자리에서 (0, 0, 0°) 로 시작 (실물 베이스 드라이버 다시 켜기)."""
+        stop_driver()
+        time.sleep(1.0)
+        drv[0] = subprocess.Popen(['ros2', 'launch', os.path.join(PKG, 'launch', 'demo_driver_launch.py')], env=env, start_new_session=True,
+                                  stdout=open(os.path.join(logdir_ep, '%s_ep%03d_driver.log' % (RUN_ID, ep)), 'w'), stderr=subprocess.STDOUT)
+        with open(os.path.join(state, 'driver.pid'), 'w') as f:
+            f.write(str(drv[0].pid))
+        t0 = time.time()
+        while time.time() - t0 < 90:
+            try:
+                o = subprocess.run(['ros2', 'control', 'list_controllers'], env=env, capture_output=True, text=True, timeout=8).stdout
+            except subprocess.TimeoutExpired:
+                o = ''
+            if o.count('active') >= 4 and 'diffdrive_controller' in o:
+                R.stow_arm()
+                time.sleep(2.5)
+                return True
+            time.sleep(2.0)
+        return False
+
+    def driver_alive():
+        try:
+            pid = drv[0].pid if drv[0] is not None else int(open(os.path.join(state, 'driver.pid')).read().strip())
+            os.kill(pid, 0)
+            return drv[0] is None or drv[0].poll() is None
+        except (OSError, ValueError):
+            return False
+
+    stop = [False]
+    signal.signal(signal.SIGTERM, lambda *_: stop.__setitem__(0, True))
+    signal.signal(signal.SIGINT, lambda *_: stop.__setitem__(0, True))
+    ep = 0
+    while not stop[0] and (a.episodes <= 0 or ep < a.episodes):
+        ep += 1
+        kind = types[(ep - 1) % len(types)]
+        L = sample_layout(kind, rng, names)
+        L['id'] = ep
+        R.events.clear()
+        R.text(['Episode %d  [%s] %s' % (ep, kind, TYPE_EN[kind]), 'preparing layout', tally_en(tally)])
+        if not driver_alive():
+            # Webots 는 LIMO 드라이버(extern) 가 없으면 시뮬을 멈춘다 -> 감독도 멈춰 배치를 못 함. 먼저 드라이버를 켬
+            log_line(a.log, 'EP %d LIMO 드라이버가 없음 -> 먼저 켬' % ep)
+            restart_driver(ep)
+        t0 = time.time()
+        while R.cmd.get_subscription_count() == 0 and time.time() - t0 < 30:     # 감독이 보일 때까지 (처음 보낸 것이 사라지지 않게)
+            time.sleep(0.2)
+        done = False
+        for _try in range(5):
+            R.send(op='layout', **{k: L[k] for k in ('id', 'start', 'holder', 'table', 'items')})
+            t0 = time.time()
+            while time.time() - t0 < 5:
+                if any(e.get('ev') == 'layout_done' and e.get('id') == ep for e in R.events):
+                    done = True
+                    break
+                time.sleep(0.1)
+            if done:
+                break
+        if not done:
+            log_line(a.log, 'EP %d 감독이 배치를 안 받음 -> 다시' % ep)
+            continue
+        time.sleep(1.5)                     # 물리 가라앉음
+        # 실물 출발 순서와 같게 (리드 11/22: 에피소드마다 상태를 모두 처음으로): 기억 파일 지움 -> LIMO 드라이버 다시 켬 (odom 0) ->
+        # home 기록 (demo.sh pose home) -> 위치 추정 노드 다시 켬 -> 실행기
+        for f in ('objects.yaml', 'map.yaml', 'stations.yaml', 'localizer_state.yaml'):
+            if os.path.exists(os.path.join(state, f)):
+                os.remove(os.path.join(state, f))
+        if not restart_driver(ep):
+            log_line(a.log, 'EP %d LIMO 드라이버가 안 켜짐 -> 다시' % ep)
+            continue
+        import yaml
+        R.odom = None
+        t0 = time.time()
+        while R.odom is None and time.time() - t0 < 20:
+            time.sleep(0.2)
+        time.sleep(0.5)
+        o = R.odom
+        if o is None or math.hypot(o[0], o[1]) > 0.05:
+            log_line(a.log, 'EP %d 경고: 드라이버를 다시 켰는데 odom 이 0 이 아님 %s' % (ep, o))
+        yaml.safe_dump({'poses': {'home': [round(float(v), 4) for v in o]},
+                        'meta': {'home': {'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'topic': '/odometry/filtered', 'by': 'webots_demo_episodes'}}},
+                       open(os.path.join(state, 'poses.yaml'), 'w'))
+        R.set_start(o)
+        cfg_path, nav_dir = make_state(state)     # 에피소드마다 실물 설정을 다시 읽음 (실행기 설정을 고치면 다음 에피소드부터)
+        start_localizer(ep)
+        time.sleep(3.0)                     # 위치 추정 노드가 새 map->odom 을 낸 뒤 지움 (전역 costmap 은 map 틀)
+        if backend_of(cfg_path) == 'nav2':
+            n_clr = R.clear_costmaps()
+            time.sleep(1.0)
+            n_clr = min(n_clr, R.clear_costmaps())
+            if n_clr < 2:
+                log_line(a.log, 'EP %d 경고: Nav2 costmap 지우기 %d/2' % (ep, n_clr))
+        log_line(a.log, 'EP %d 시작 type=%s (%s) 식기함 (%.2f, %.2f, %.0f°) 식탁 (%.2f, %.2f, %.0f°) 물건 %s 사람 %s' % (
+            ep, kind, TYPE_KO[kind], L['holder'][0], L['holder'][1], math.degrees(L['holder'][2]), L['table'][0], L['table'][1],
+            math.degrees(L['table'][2]), json.dumps(L['items']), '있음' if L['people'] else '없음'))
+        t0 = time.time()                    # 팔 대역이 보일 때까지 (실행기는 팔 상태가 없으면 주행 안 함)
+        while time.time() - R.arm_t > 1.0 and time.time() - t0 < 60:
+            time.sleep(0.2)
+        before = set(glob.glob(os.path.join(state, 'logs', '*')))
+        rlog = os.path.join(logdir_ep, '%s_ep%03d_runner.log' % (RUN_ID, ep))
+        rn = subprocess.Popen([sys.executable, '-u', RUNNER, '--config', cfg_path, 'run', '--live', '--items', ','.join(names)],
+                              env=env, start_new_session=True, stdout=open(rlog, 'w'), stderr=subprocess.STDOUT, cwd=os.path.dirname(RUNNER))
+        with open(os.path.join(state, 'runner.pid'), 'w') as f:
+            f.write(str(rn.pid))
+        t_start = time.time()
+        last_step = None
+        ped = Pedestrians(R, L, rng, kind, t_start) if L['people'] else None
+        rfh = open(rlog, errors='replace')
+        while rn.poll() is None and not stop[0]:
+            time.sleep(0.5)
+            st = R.status or {}
+            step = st.get('step')
+            last_step = step
+            lines = rfh.read().splitlines()
+            if ped is not None:
+                ped.step(step in ('holder', 'table', 'home'), lines)
+            n_people = ped.n if ped else 0
+            T = R.truth or {}
+            on_tab = sum(1 for it in names if (T.get('items') or {}).get(it, {}).get('state') == 'table')
+            R.text(['Episode %d  [%s] %s' % (ep, kind, TYPE_EN[kind]),
+                    'phase: %s %s' % (STEP_EN.get(step, step or '-'), st.get('item') or ''),
+                    'on table %d/%d   %.0f s   people events %d%s' % (on_tab, len(names), time.time() - t_start, n_people,
+                                                                  ('  (now: %s)' % ped.cur['kind']) if ped and ped.cur else ''),
+                    tally_en(tally)])
+            if time.time() - t_start > a.timeout:
+                log_line(a.log, 'EP %d 시간 초과 %.0f s -> 실행기 멈춤' % (ep, a.timeout))
+                os.killpg(rn.pid, signal.SIGINT)
+                try:
+                    rn.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(rn.pid, signal.SIGKILL)
+                break
+        if stop[0] and rn.poll() is None:
+            os.killpg(rn.pid, signal.SIGINT)
+            try:
+                rn.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(rn.pid, signal.SIGKILL)
+        dur = time.time() - t_start
+        T = R.truth or {}
+        on_tab = [it for it in names if (T.get('items') or {}).get(it, {}).get('state') == 'table']
+        new = sorted(set(glob.glob(os.path.join(state, 'logs', '*'))) - before)
+        res = summarize(new[-1] if new else None, rlog)
+        ok = rn.returncode == 0 and len(on_tab) == len(names)
+        p_wait = sum(1 for e in R.events if e.get('ev') == 'person_wait')
+        pev = (ped.events + ([ped.cur] if ped.cur else [])) if ped else []
+        crossings = pev
+        block = any('stop' in e['react'] for e in pev) or p_wait > 0
+        for line in (ped.summary_lines(ep) if ped else []):
+            log_line(a.log, line)
+        react = []
+        if res['waited']:
+            react.append('기다림 %d' % res['waited'])
+        if res['replan']:
+            react.append('다른 길 %d' % res['replan'])
+        if res['abort_block']:
+            react.append('막힘 포기 %d' % res['abort_block'])
+        if p_wait:
+            react.append('사람이 비켜 줌 %d' % p_wait)
+        if pev:
+            react.append('사건별 ' + ' | '.join('%s:%s' % (e['kind'], '>'.join(e['react']) or 'none') for e in pev))
+        tally.setdefault(kind, [0, 0])
+        tally[kind][0] += int(ok)
+        tally[kind][1] += 1
+        log_line(a.log, 'RESULT ep=%d type=%s ok=%s reason=%s time=%.0fs placed=%d/%d(%s) touched_furniture=%s clear_min=%.3f '
+                        'people=%d person_blocked=%s reaction=%s person_min=%.2f runner_exit=%s log=%s' % (
+                            ep, kind, 'OK' if ok else 'FAIL', json.dumps((res['reason'] or '-')[:160], ensure_ascii=False), dur, len(on_tab), len(names),
+                            ','.join(on_tab) or '-', T.get('clear_min', 9) <= 0.0, T.get('clear_min', 9.0), len(crossings),
+                            'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), rn.returncode, new[-1] if new else rlog))
+        log_line(a.log, 'TALLY ' + tally_text(tally))
+        time.sleep(2.0)
+    if loc[0] is not None and loc[0].poll() is None:
+        os.killpg(loc[0].pid, signal.SIGINT)
+    stop_driver()
+
+
+def backend_of(cfg_path):
+    import yaml
+    return ((yaml.safe_load(open(cfg_path)) or {}).get('nav') or {}).get('backend', 'legacy')
+
+
+def tally_en(tally):
+    return 'tally (ok/run): ' + ('  '.join('%s %d/%d' % (k, v[0], v[1]) for k, v in sorted(tally.items())) if tally else '-')
+
+
+def tally_text(tally):
+    if not tally:
+        return '누계: -'
+    return '누계: ' + '  '.join('%s %d/%d' % (k, v[0], v[1]) for k, v in sorted(tally.items()))
+
+
+def summarize(logdir, rlog):
+    """실행기 로그에서: 마지막 실패 이유, 막힘 횟수, 기다려 풀린 횟수, 다른 길, 막힘으로 포기."""
+    out = {'reason': None, 'blocked': 0, 'waited': 0, 'replan': 0, 'abort_block': 0}
+    lines = []
+    for p in ([os.path.join(logdir, 'run.log')] if logdir else []) + [rlog]:
+        if p and os.path.exists(p):
+            lines = open(p, errors='replace').read().splitlines()
+            break
+    for s in lines:
+        if '막힘:' in s and '정지' in s:
+            out['blocked'] += 1
+        if '비었음 -> 계속' in s:
+            out['waited'] += 1
+        if '막힘이' in s and '안 풀림' in s:
+            out['abort_block'] += 1
+    if logdir and os.path.exists(os.path.join(logdir, 'events.jsonl')):
+        for s in open(os.path.join(logdir, 'events.jsonl'), errors='replace'):
+            try:
+                e = json.loads(s)
+            except ValueError:
+                continue
+            k = e.get('kind') or e.get('ev') or e.get('type')
+            if k in ('replan', 'view_replan', 'nav2_replan'):
+                out['replan'] += 1
+    tb = [i for i, s in enumerate(lines) if s.startswith('Traceback')]
+    if tb:                                 # 실행기가 죽음: 마지막 예외 줄
+        out['reason'] = '실행기 예외: ' + lines[-1].strip()
+        return out
+    fails = [s for s in lines if ('실패' in s or '중단' in s or '!!' in s) and 'DRY' not in s]
+    for s in reversed(lines):
+        if '중단' in s or 'Abort' in s:
+            out['reason'] = s.split('] ', 1)[-1].strip()
+            break
+    if out['reason'] is None and fails:
+        out['reason'] = fails[-1].split('] ', 1)[-1].strip()
+    return out
+
+
+if __name__ == '__main__':
+    main()
