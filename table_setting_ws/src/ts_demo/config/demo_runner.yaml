@@ -34,7 +34,7 @@ items:
   # yaw (리드 11/22): 놓는 방향. inward = 자리 변과 수직으로 곧게 (숟가락 머리·젓가락 끝이 식탁 안쪽, 서로 나란히), edge = 변과 나란히.
   #   place 요청에 'yaw' (LIMO 틀 rad) 로 실어 보낸다 (팔이 모르면 무시 = 예전과 같음, 팔 담당 확인 필요)
   plate:      {object: plate,      preset: plate_1,      uv: [0.0, 0.11],    yaw: edge}     # 면 가운데, 가장자리에서 0.11 (리드 11/18: ≥ 0.11)
-  cup:        {object: cup,        preset: cup_1,        uv: [0.21, 0.11],   yaw: edge}     # 오른쪽 (리드 11/22 '오른쪽 위'): 젓가락 오른쪽. 더 안쪽(위)은 팔 0.25 m 가 안 닿음 (0.12 면 간격 3.6 cm 에서 0.265 m 로 실패, 가짜 세상)
+  cup:        {object: cup,        preset: cup_1,        uv: [-0.125, 0.11], yaw: edge}     # 접시 왼쪽 12.5 cm (접시 반지름 7.5 + 컵 3.5 + 1.5 틈) (리드 11/22 바로잡음: 자리에서 보아 오른쪽부터 수저 -> 접시 -> 물컵 (가장 왼쪽))
   spoon:      {object: spoon,      preset: spoon_1,      uv: [0.09, 0.10],   yaw: inward}   # 접시 오른쪽. 손잡이 = 손님 쪽(LIMO 쪽). 길이 17 -> 끝이 가장자리 안 1.5 cm
   chopsticks: {object: chopsticks, preset: chopsticks_1, uv: [0.14, 0.115],  yaw: inward}   # 숟가락 오른쪽, 숟가락과 나란히. 길이 21 -> 끝이 가장자리 안 1 cm. 11/22: 0.125 -> 0.14 (숟가락 머리 지름 4 cm 와 겹침, Webots 사진)
 #   어느 식기함 자리에 설지는 물건마다 정하지 않는다: 옆면 가운데에 서서 scan -> 팔이 알려 준 만큼 옆면 따라 옮겨 섬 (pick 아래).
