@@ -209,10 +209,13 @@ def main():
     s.append(person(1, (9.0, 9.0)))
     s.append(person(2, (9.0, -9.0)))
     s.append('''Robot {
+  translation %.2f %.2f %.2f
+  rotation %.4f %.4f %.4f %.4f
+  children [ Camera { name "rec_cam" width 1280 height 720 fieldOfView 1.0 far 60 } ]   # 녹화·사진용 (감독이 시점에 맞춰 옮김)
   name "ts_demo_sup"
   supervisor TRUE
   controller "<extern>"  # demo_sim_supervisor.py (webots-controller --robot-name=ts_demo_sup)
-}''')
+}''' % (eye + vp[:4] if len(vp) >= 4 else eye + (0, 0, 1, 0)))
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, 'w') as f:
         f.write('\n'.join(s) + '\n')

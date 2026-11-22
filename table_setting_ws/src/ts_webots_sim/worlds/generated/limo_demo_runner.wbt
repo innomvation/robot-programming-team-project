@@ -261,6 +261,9 @@ DEF PERSON2 Pedestrian {
 }
 
 Robot {
+  translation 0.60 -4.60 6.60
+  rotation -0.4101 0.4275 0.8057 1.7443
+  children [ Camera { name "rec_cam" width 1280 height 720 fieldOfView 1.0 far 60 } ]   # 녹화·사진용 (감독이 시점에 맞춰 옮김)
   name "ts_demo_sup"
   supervisor TRUE
   controller "<extern>"  # demo_sim_supervisor.py (webots-controller --robot-name=ts_demo_sup)

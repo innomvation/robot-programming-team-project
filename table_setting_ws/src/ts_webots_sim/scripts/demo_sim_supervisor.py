@@ -19,6 +19,7 @@
 import json
 import math
 import os
+import subprocess
 import sys
 
 from controller import Supervisor
@@ -68,6 +69,8 @@ class Sup:
         self.ev_pub = self.n.create_publisher(String, '/ts/sim/event', 10)
         self.n.create_subscription(String, '/ts/sim/cmd', self.on_cmd, 20)
         self.cmds = []
+        self.cam = self.s.getDevice('rec_cam')
+        self.rec, self.rec_file, self.rec_t = None, None, None
         self.t_pub = 0.0
         self.n.get_logger().info('[sim] 감독 시작 (link5 %s)' % ('있음' if self.link5 else '없음'))
 
@@ -148,26 +151,37 @@ class Sup:
                 eye, tgt = (c.get('eye'), c.get('target')) if not c.get('reset') else ((0.6, -4.6, 6.6), (0.8, 0.2, 0.0))
                 vp.getField('position').setSFVec3f([float(v) for v in eye])
                 vp.getField('orientation').setSFRotation(list(look_at(tuple(eye), tuple(tgt))))
+            me = self.s.getSelf()              # 녹화 카메라 (감독 로봇) 도 같은 시점
+            me.getField('translation').setSFVec3f([float(v) for v in eye])
+            me.getField('rotation').setSFRotation(list(look_at(tuple(eye), tuple(tgt))))
         elif op == 'movie_start':
-            # Webots 자체 녹화 (3D 화면만, 다른 창이 앞에 와도 Webots 가 그린 화면을 씀): {"op":"movie_start","file":..,"w":1920,"h":1080}
-            if getattr(self, '_movie', None) or getattr(self, '_movie_wait', None):
-                self.n.get_logger().warn('[sim] 녹화가 이미 켜져 있거나 저장 중 -> 새 녹화 안 함')
+            # 녹화 = 감독 로봇의 카메라 (rec_cam, 1280x720) 를 시뮬 25 fps 로 찍어 ffmpeg 로 h264. Webots 자체 녹화 (movieStartRecording) 는
+            # 11/22 에 멈춘 직후 세 번 Webots 를 죽여서 (17:13·17:29 Segmentation fault, 18:24 그냥 꺼짐) 버림. 카메라는 화면 밖에서 그려 다른 창과 무관
+            if self.rec is not None or self.cam is None:
                 self.ev(ev='movie_busy', file=c['file'])
             else:
-                self.s.movieStartRecording(c['file'], int(c.get('w', 1920)), int(c.get('h', 1080)), 0, int(c.get('q', 85)), 1, False)
-                self._movie = c['file']
+                W, H = self.cam.getWidth(), self.cam.getHeight()
+                self.cam.enable(40)
+                self.rec = subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', '%dx%d' % (W, H),
+                                             '-r', '25', '-i', '-', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+                                             c['file']], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.rec_file, self.rec_t = c['file'], None
         elif op == 'shot':
-            # Webots 3D 화면 사진 (화면 캡처는 앞에 뜬 다른 창이 찍힘): {"op":"shot","file":".../x.png"}
-            if getattr(self, '_movie', None) or getattr(self, '_movie_wait', None):
-                # 11/22 17:13: 녹화 중 exportImage 뒤 Webots 가 Segmentation fault 로 죽음 -> 녹화 중에는 사진을 찍지 않음
-                self.n.get_logger().warn('[sim] 녹화 중이라 사진 안 찍음')
-            else:
-                self.s.exportImage(c['file'], 90)
+            # 사진 = 같은 카메라 한 장 (PNG). Webots exportImage 는 쓰지 않음
+            if self.cam is not None:
+                self.cam.enable(40)
+                self.s.step(self.dt * 5)
+                self.cam.saveImage(c['file'], 90)
+                if self.rec is None:
+                    self.cam.disable()
         elif op == 'movie_stop':
-            if getattr(self, '_movie', None):
-                self.s.movieStopRecording()
-                self._movie_wait = c.get('file') or self._movie
-                self._movie = None
+            if self.rec is not None:
+                p_, f_ = self.rec, self.rec_file
+                self.rec = None
+                self.cam.disable()
+                p_.stdin.close()
+                import threading
+                threading.Thread(target=lambda: (p_.wait(), self.ev(ev='movie_ready', file=f_, failed=p_.returncode != 0)), daemon=True).start()
         elif op == 'person':
             k = int(c.get('k', 1))
             path = [tuple(map(float, p)) for p in c['path']]
@@ -257,18 +271,21 @@ class Sup:
         self._done_at = None
         while self.s.step(self.dt) != -1:
             rclpy.spin_once(self.n, timeout_sec=0)
-            # 녹화를 멈춘 뒤 Webots 가 영상을 만드는 동안에는 다른 명령 (배치 옮기기·시점·사진) 을 미룬다:
-            # 11/22 17:13·17:29 에 그 사이 배치·사진 명령을 받자 Webots 가 Segmentation fault 로 죽음 (멈춘 뒤 기다렸을 때는 괜찮았음)
-            while self.cmds and not (getattr(self, '_movie_wait', None) and not self.s.movieIsReady()):
+            while self.cmds:
                 try:
                     self.do(self.cmds.pop(0))
                 except Exception as e:  # noqa: BLE001
                     self.n.get_logger().error('[sim] 명령 오류: %s' % e)
             t = self.s.getTime()
             dt, t_prev = t - t_prev, t
-            if getattr(self, '_movie_wait', None) and self.s.movieIsReady():
-                self.ev(ev='movie_ready', file=self._movie_wait, failed=bool(self.s.movieFailed()))
-                self._movie_wait = None
+            if self.rec is not None and (self.rec_t is None or t - self.rec_t >= 0.04 - 1e-6):
+                self.rec_t = t if self.rec_t is None else self.rec_t + 0.04
+                img = self.cam.getImage()
+                if img:
+                    try:
+                        self.rec.stdin.write(img)
+                    except (BrokenPipeError, OSError):
+                        self.rec = None
             if self._done_at is not None and t >= self._done_at:
                 self._done_at = None
                 self.ev(ev='layout_done', id=self.layout_id)
