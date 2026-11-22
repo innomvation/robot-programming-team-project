@@ -749,7 +749,7 @@ def main():
         freg = false_regs(new[-1] if new else None, L)
         for fr in freg:
             log_line(a.log, 'FALSEREG ep=%d type=%s %s' % (ep, kind, fr))
-        ok = rn.returncode == 0 and len(on_tab) == len(names)
+        ok = rn.returncode == 0 and len(on_tab) == len(names) and T.get('clear_min', 9.0) > 0.0   # 가구에 닿으면 성공 아님
         p_wait = sum(1 for e in R.events if e.get('ev') == 'person_wait')
         pev = (ped.events + ([ped.cur] if ped.cur else [])) if ped else []
         crossings = pev
