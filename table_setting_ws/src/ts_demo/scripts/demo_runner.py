@@ -1792,7 +1792,9 @@ class Runner:
                         Gb = Gb[(Gb[:, 0] < -back + 0.05) & (Gb[:, 0] > -back - reach - 0.05) & (np.abs(Gb[:, 1]) < 0.2)]
                         P2 = np.vstack([P2, Gb]) if len(Gb) else P2
                 m = (P2[:, 0] < -back + 0.02) & (P2[:, 0] > -back - reach) & (np.abs(P2[:, 1]) < half_min)
-                side = (P2[:, 0] > -back) & (P2[:, 0] < back) & (np.abs(P2[:, 1]) < half_min)
+                # 몸 옆 점은 뒤쪽 반만: 곧게 후진하면 몸 앞쪽 옆 점은 상대적으로 앞으로 멀어질 뿐 닿지 않는다 (11/22 Webots: 판 쪽으로 기운 채
+                # 몸 앞 모서리가 판 1.2 cm 에서 멈춘 뒤, 그 판 점 (x +0.16) 때문에 물러나지도 못해 다시 주차가 막힘)
+                side = (P2[:, 0] > -back) & (P2[:, 0] < 0.0) & (np.abs(P2[:, 1]) < half_min)
                 if m.sum() + side.sum() >= 2:
                     q = P2[m | side]
                     self.remember_block(q, p_now, now_t)
@@ -4592,7 +4594,12 @@ class Runner:
         r_body = max(float(G.get('clear_body_m', 0.15)), float(self.c['corridor_half_m']) + res + 0.01)
         r_rot = max(float(G.get('clear_rot_m', 0.25)), self.rot_clear() + res + 0.03)
         last = None
-        for attempt in range(int(G.get('replan_max', 6))):
+        waited = False
+        for attempt in range(2 * int(G.get('replan_max', 6))):
+            if attempt == int(G.get('replan_max', 6)):
+                if waited or last is None or not self._wait_people():
+                    break
+                waited = True
             self.map_update(force=True)
             occ = self.grid.occupied() | rect_mask(self.grid.v.shape, self.grid.o, self.grid.res, self.geo_rects())
             p = self.pose()
@@ -4647,6 +4654,26 @@ class Runner:
             finally:
                 self.wait_s = old
         raise last or Abort('길 다시 고르기 횟수 넘음')
+
+    def _wait_people(self):
+        """지도 길 다시 고르기를 다 써도 막힘 (11/22 Webots: 사람이 LIMO 바로 옆에 서서 회전 반지름 안 -> 6 번 다시 골라도 몇 초 만에 실행 전체 중단):
+        몸 둘레 (회전 원·앞 통로) 막은 점이 등록 가구가 아니면 (사람·옮겨질 것) blocked_max_s 까지 비기를 기다린다. 비었으면 True (다시 고르기 한 번 더)."""
+        if self.block_is_furniture(0.0, 0.3) and self.block_is_furniture(0.05, 0.0):
+            return False
+        lim = float(self.c.get('blocked_max_s', 40.0))
+        self.log('  다른 길을 다 골라도 막힘 -> 가구가 아니므로 비킬 때까지 기다림 (최대 %.0f s)' % lim)
+        self.say('blocked')
+        t0 = time.time()
+        while time.time() - t0 < lim:
+            self.check_stop()
+            time.sleep(0.3)
+            if not len(self.block_points(0.0, 0.3)) or not len(self.block_points(0.05, 0.0)):
+                self.wait_total += time.time() - t0
+                self.log('  비었음 (%.0f s) -> 길 다시 고르기' % (time.time() - t0))
+                if self.grid is not None:
+                    self.map_update(force=True)
+                return True
+        return False
 
     def escape_to_turn(self, occ, r_rot):
         """지금 자리가 제자리 회전 반지름 안에 막힌 칸이 있으면: 지금 방향 앞(최대 0.8 m)으로 회전할 수 있는 첫 곳까지 곧게 간다."""
@@ -5197,6 +5224,7 @@ class Runner:
         gm_, gdeg_ = float(SF.get('gate_m', 0.03)), math.radians(float(SF.get('gate_deg', 4.0)))
         im_, ideg_ = float(SF.get('init_m', 0.10)), math.radians(float(SF.get('init_deg', 10.0)))
         trk, cand, n_rej, t_trk0 = None, [], 0, time.time()
+        rej = []                                        # 추적과 달라 버린 라이다 장 (odom 틀): 서로 맞으면 추적을 다시 맞춤
         try:
             t1 = time.time()
             while True:
@@ -5233,11 +5261,26 @@ class Runner:
                         nd = 0.5 * (pd_[0] + m['d'])
                         nphi = la.wrap(pd_[1] + 0.5 * la.wrap(m['phi'] - pd_[1]))
                         trk = self._line_to_odom(nd, nphi, o_now)
-                        n_rej = 0
+                        n_rej, rej = 0, []
                         use = dict(m, d=nd, phi=nphi)
                     else:
                         if lid:
                             n_rej += 1
+                            rej.append(self._line_to_odom(m['d'], m['phi'], o_now))
+                            rej = rej[-3:]
+                            R_ = [self._line_from_odom(L_, o_now) for L_ in rej]
+                            if n_rej >= 3 and len(R_) == 3 and all(self._line_close(a_, b_, gm_, gdeg_) for a_ in R_ for b_ in R_) \
+                                    and (m.get('model') is None or self._line_close((m['d'], m['phi']), m['model'], im_, ideg_)):
+                                # 추적값이 odom 으로만 옮겨지며 라이다와 벌어짐 (스키드 바퀴는 돌 때 옆으로 미끄러지는데 odom 은 그것을 모름:
+                                # 11/22 Webots·실물 - 추적 16 cm·+13° 인데 라이다 10 cm·+9°, 라이다를 모두 버린 채 판 쪽으로 더 꺾음).
+                                # 서로 맞는 라이다 3 장 (등록 가구와도 init 안) 이면 추적을 라이다로 다시 맞춤 (버리기만 하지 않고 합침)
+                                d0 = float(np.median([c_[0] for c_ in R_]))
+                                p0 = float(np.median([c_[1] for c_ in R_]))
+                                self.log('  옆면 추적을 라이다로 다시 맞춤: 추적 %.1f cm, %+.1f° -> 라이다 %.1f cm, %+.1f° (서로 맞는 %d 장)' % (
+                                    100 * (sw * pd_[0] - 0.11), math.degrees(pd_[1]), 100 * (sw * d0 - 0.11), math.degrees(p0), len(R_)))
+                                trk = self._line_to_odom(d0, p0, o_now)
+                                n_rej, rej = 0, []
+                                pd_ = (d0, p0)
                             if n_rej in (1, 10):
                                 self.log('  옆면 (%s) 간격 %.1f cm, %+.1f° 는 추적 %.1f cm, %+.1f° 와 달라 버림 (%d 장째)' % (
                                     m['src'], 100 * (sw * m['d'] - 0.11), math.degrees(m['phi']), 100 * (sw * pd_[0] - 0.11), math.degrees(pd_[1]), n_rej))
