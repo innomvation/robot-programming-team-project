@@ -1796,10 +1796,16 @@ class Runner:
                         Gb = np.stack([ip[0] + ca * G_[:, 0] - sa * G_[:, 1], ip[1] + sa * G_[:, 0] + ca * G_[:, 1]], axis=1)
                         Gb = Gb[(Gb[:, 0] < -back + 0.05) & (Gb[:, 0] > -back - reach - 0.05) & (np.abs(Gb[:, 1]) < 0.2)]
                         P2 = np.vstack([P2, Gb]) if len(Gb) else P2
-                m = (P2[:, 0] < -back + 0.02) & (P2[:, 0] > -back - reach) & (np.abs(P2[:, 1]) < half_min)
+                # 옆에 둔 등록 가구 (판) 점: 곧게 후진하면 옆 거리가 그대로라 몸 반폭 + 5 mm 만 넘으면 안 닿는다 -> 그 점에는 최소 간격 대신
+                # 몸 반폭 + 5 mm (11/22 Webots: 판 옆에서 모서리 1.2 cm 로 멈춘 뒤 판 점 y -0.12 (최소 간격 0.122 안) 때문에 물러나지 못해 '중단')
+                hm = np.full(len(P2), half_min)
+                nr_ = self.near_rect(0.3)
+                if nr_ is not None and len(P2):
+                    hm[in_rect(P2, *nr_, pad=0.03)] = 0.115
+                m = (P2[:, 0] < -back + 0.02) & (P2[:, 0] > -back - reach) & (np.abs(P2[:, 1]) < hm)
                 # 몸 옆 점은 뒤쪽 반만: 곧게 후진하면 몸 앞쪽 옆 점은 상대적으로 앞으로 멀어질 뿐 닿지 않는다 (11/22 Webots: 판 쪽으로 기운 채
                 # 몸 앞 모서리가 판 1.2 cm 에서 멈춘 뒤, 그 판 점 (x +0.16) 때문에 물러나지도 못해 다시 주차가 막힘)
-                side = (P2[:, 0] > -back) & (P2[:, 0] < 0.0) & (np.abs(P2[:, 1]) < half_min)
+                side = (P2[:, 0] > -back) & (P2[:, 0] < 0.0) & (np.abs(P2[:, 1]) < hm)
                 if m.sum() + side.sum() >= 2:
                     q = P2[m | side]
                     self.remember_block(q, p_now, now_t)
@@ -5074,12 +5080,22 @@ class Runner:
                 # 어느 쪽이든 고친 값으로 출발점을 다시 계산해 옆 redrive_side_m·앞뒤 redrive_fwd_m 넘게 틀리면 다시 가서 돎 (판 뒤라 회전 가능).
                 # 예전: 등록을 고친 경우에는 자세가 그대로라 다시 안 가서 판에서 35 cm 떨어져 출발 -> 실패. 그보다 작은 옆 오차는 따라가기가 줄인다
                 # (몇 cm 옮기려고 돌고-가고-돌면 큰 회전 두 번의 odom 오차가 오히려 커짐: 가짜 세상 0.09 m 다시 가기 뒤 6° 틀어짐)
-                start, x_near, x0 = self.side_start(name, self.side_back)
-                sp = self.station_pose(name)
-                e0 = compose(inv(start), self.pose())
-                if abs(e0[1]) > float(SF.get('redrive_side_m', 0.08)) or abs(e0[0]) > float(SF.get('redrive_fwd_m', 0.15)):
-                    self.log('  고친 자세로 출발점과 앞뒤 %+.1f cm, 옆 %+.1f cm -> 출발점으로 다시' % (100 * e0[0], 100 * e0[1]))
+                # 11/22: 다시 간 뒤에도 다시 보고 아직 틀리면 한 번 더 (최대 redrive_max). 출발 간격이 8 cm 라 옆 오차 8 cm 를 남기면 판에 붙은 채
+                # 출발한다 (Webots: 옆 -10.5 cm 고친 뒤 다시 갔는데 간격 1.2 cm 로 출발 -> 바로 '몸 모서리 간격' 실패) -> redrive_side_m 0.08 -> 0.04
+                for k_r in range(int(SF.get('redrive_max', 2)) + 1):
+                    start, x_near, x0 = self.side_start(name, self.side_back)
+                    sp = self.station_pose(name)
+                    e0 = compose(inv(start), self.pose())
+                    if not (abs(e0[1]) > float(SF.get('redrive_side_m', 0.04)) or abs(e0[0]) > float(SF.get('redrive_fwd_m', 0.15))):
+                        break
+                    if k_r == int(SF.get('redrive_max', 2)):
+                        self.log('  출발점과 아직 앞뒤 %+.1f cm, 옆 %+.1f cm - 그대로 따라가기 (따라가기가 줄임)' % (100 * e0[0], 100 * e0[1]))
+                        break
+                    self.log('  고친 자세로 출발점과 앞뒤 %+.1f cm, 옆 %+.1f cm -> 출발점으로 다시 (%d)' % (100 * e0[0], 100 * e0[1], k_r + 1))
                     self.geo_drive(start, near_to=sp)
+                    self._guarded(self.rotate_to, sp[2], sp)
+                    if not self.side_relocal(name, '다시 간 출발점'):
+                        break
                 self._guarded(self.rotate_to, sp[2], sp)
         except NoPath as e:
             return self._fail_park(name, str(e), t)
@@ -5296,7 +5312,11 @@ class Runner:
                             rej.append(self._line_to_odom(m['d'], m['phi'], o_now))
                             rej = rej[-3:]
                             R_ = [self._line_from_odom(L_, o_now) for L_ in rej]
-                            if n_rej >= 3 and len(R_) == 3 and all(self._line_close(a_, b_, gm_, gdeg_) for a_ in R_ for b_ in R_) \
+                            # 판 앞 끝 가까이 (남은 앞뒤 resync_min_left_m 안) 는 직선 맞추기가 앞 끝면·다리 줄 같은 다른 선을 꾸준히 잡을 수 있어
+                            # 다시 맞추지 않음 (Webots: 끝 0.1 m 에서 '라이다 -5.0°' 로 다시 맞춰 실제로 5° 비스듬히 섬 -> 팔이 못 집음)
+                            left_now = -compose(inv(sp), self.pose())[0]
+                            if n_rej >= 3 and len(R_) == 3 and left_now > float(SF.get('resync_min_left_m', 0.30)) \
+                                    and all(self._line_close(a_, b_, gm_, gdeg_) for a_ in R_ for b_ in R_) \
                                     and (m.get('model') is None or self._line_close((m['d'], m['phi']), m['model'], im_, ideg_)):
                                 # 추적값이 odom 으로만 옮겨지며 라이다와 벌어짐 (스키드 바퀴는 돌 때 옆으로 미끄러지는데 odom 은 그것을 모름:
                                 # 11/22 Webots·실물 - 추적 16 cm·+13° 인데 라이다 10 cm·+9°, 라이다를 모두 버린 채 판 쪽으로 더 꺾음).
