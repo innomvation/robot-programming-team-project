@@ -382,11 +382,13 @@ class Pedestrians:
 
 def frame_view(L):
     """출발 자리·식기함·식탁·바닥 물체를 모두 담는 Webots 시점 (남쪽 위에서 비스듬히, 화면 세로 45° 기준)."""
-    pts = [L['start'][:2], L['holder'][:2], L['table'][:2]] + [q[:2] for q in (L.get('clutter') or {}).values() if abs(q[0]) < 6 and abs(q[1]) < 6]
+    pts = [L['start'][:2], L['holder'][:2], L['table'][:2]] + ([q[:2] for q in (L.get('clutter') or {}).values()] if L.get('kind') == 'g' else [])
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
     c = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
-    r = max(1.6, max(math.hypot(p[0] - c[0], p[1] - c[1]) for p in pts) + 0.8)
-    return {'eye': [round(c[0], 2), round(c[1] - 1.1 * r, 2), round(2.0 * r, 2)], 'target': [round(c[0], 2), round(c[1] - 0.1 * r, 2), 0.0]}
+    r = max(1.6, max(math.hypot(p[0] - c[0], p[1] - c[1]) for p in pts) + 0.6)
+    # 첫 판 (y -1.1r, z 2.0r) 은 세로 약 3 m 만 보여 식기함이 위로 잘림 (16:9 화면은 세로 시야가 좁음) -> 약 1.7 배 멀리
+    # 1.9r/3.4r 은 바닥 물체까지 넣으니 LIMO 가 너무 작음 -> 출발 자리·식기함·식탁 (g 는 사이 장애물까지) 만, 1.5r/2.7r
+    return {'eye': [round(c[0], 2), round(c[1] - 1.5 * r, 2), round(2.7 * r, 2)], 'target': [round(c[0], 2), round(c[1] + 0.05 * r, 2), 0.0]}
 
 
 # ------------------------------------------------------------------ ROS
@@ -758,7 +760,10 @@ def main():
             time.sleep(0.2)
         before = set(glob.glob(os.path.join(state, 'logs', '*')))
         rlog = os.path.join(logdir_ep, '%s_ep%03d_runner.log' % (RUN_ID, ep))
-        R.send(op='view', **frame_view(L))       # 화면 시점: 출발 자리·식기함·식탁·장애물이 모두 들어오게 (영상에서 식탁이 잘리지 않게)
+        R.send(op='view', **frame_view(dict(L, kind=kind)))       # 화면 시점: 출발 자리·식기함·식탁·장애물이 모두 들어오게 (영상에서 식탁이 잘리지 않게)
+        time.sleep(1.0)
+        R.send(op='shot', file=os.path.join(state, 'view_last.png'))     # 녹화 켜기 전 시점 확인용 사진 (녹화 중에는 찍지 않음)
+        time.sleep(2.0)
         rec = None
         if os.environ.get('SIM_RECORD') == '1':
             # 발표용 녹화 (리드 11/22): Webots 자체 녹화 (3D 화면, 1080p). 화면 :1 을 x11grab 으로 찍으면 원격 데스크탑에서 앞에 뜬 다른 창
@@ -802,6 +807,9 @@ def main():
                 break
         if stop[0] and rec is not None:
             R.send(op='movie_stop', file=rec_tmp)          # 멈춤 요청: 녹화를 켠 채로 두지 않음 (다음 감독·다음 실행이 녹화를 못 켬)
+            t0 = time.time()                               # 영상이 다 만들어질 때까지 기다린 뒤 끝냄 (그 사이 다른 명령이 오면 Webots 가 죽은 적 있음)
+            while time.time() - t0 < 120 and not any(e.get('ev') == 'movie_ready' for e in R.events):
+                time.sleep(0.5)
         if stop[0] and rn.poll() is None:
             os.killpg(rn.pid, signal.SIGINT)
             try:

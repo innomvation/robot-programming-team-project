@@ -257,7 +257,9 @@ class Sup:
         self._done_at = None
         while self.s.step(self.dt) != -1:
             rclpy.spin_once(self.n, timeout_sec=0)
-            while self.cmds:
+            # 녹화를 멈춘 뒤 Webots 가 영상을 만드는 동안에는 다른 명령 (배치 옮기기·시점·사진) 을 미룬다:
+            # 11/22 17:13·17:29 에 그 사이 배치·사진 명령을 받자 Webots 가 Segmentation fault 로 죽음 (멈춘 뒤 기다렸을 때는 괜찮았음)
+            while self.cmds and not (getattr(self, '_movie_wait', None) and not self.s.movieIsReady()):
                 try:
                     self.do(self.cmds.pop(0))
                 except Exception as e:  # noqa: BLE001
