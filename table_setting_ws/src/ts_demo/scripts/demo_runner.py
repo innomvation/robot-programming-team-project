@@ -1624,6 +1624,7 @@ class Runner:
         self.pend = []                         # 아직 못 가린 윤곽 (애매·최소 길이) [(세상 xy, 시각)] -> 찾을 때 다가가 다른 변을 봄
         self.visited = []
         self.visited_vp = []
+        self.solid_rej = []                    # 깊이로 '아래가 꽉 찬 상자' 로 판정해 안 받은 윤곽 가운데 (세상 xy)
         self.spun_at = []                      # 넓게 찾기: 한 바퀴 둘러본 자리 (세상 xy)
         self.wide_failed = []                   # 가 본 '보는 자리' (같은 각도로 또 보지 않게)
         self.assign = {}                       # 식탁 번호 지정 {"table1": "tA"} (앱 /ts/demo/assign)
@@ -1839,6 +1840,49 @@ class Runner:
                 self.remember_block(pts[d < rc], p_now, now_t)
                 return '회전 반지름 %.2f m 안에 점' % rc
         return None
+
+    def solid_under(self, c, yaw, dims):
+        """[11/22 리드 '비슷한 물체'] 식기함·식탁은 상판·스커트 (바닥 위 약 0.09 m 부터) 아래가 종이컵 다리 4 개뿐이라 그 사이로 뒤가 보인다.
+        라이다 (0.111 m) 에는 같은 직사각형으로 보이는 '꽉 찬 상자' 는 아래까지 막혀 있다 -> 본체 깊이로 후보 면이 보이는 방향마다
+        스커트 높이 (바닥 위 0.10~0.15) 점의 거리와 아래 띠 (0.025~0.07) 점의 거리를 비교한다. 방향 칸 (2°) 중 아래 띠도 같은 거리 (±6 cm) 인
+        칸이 solid_frac (0.6) 넘으면 True (꽉 찬 상자), 아니면 False, 깊이로 못 보면 None. 카메라 앞뒤 위치 차이는 같은 방향끼리 비교라 상관없음."""
+        f = self.io.depth_frame()
+        if f is None:
+            return None
+        z, K = f
+        try:
+            x, y, h, _fit = depth_cloud(z, K, self.c, step=2, zmax=2.5)
+        except Exception:  # noqa: BLE001
+            return None
+        if not len(x):
+            return None
+        x0 = float(self.c['cam_xyz'][0])
+        p = self.pose()
+        Q = [compose(inv(p), (q[0], q[1], 0.0))[:2] for q in rect_corners(c, yaw, dims)]
+        bq = [math.atan2(q[1], q[0] - x0) for q in Q]
+        if min(q[0] for q in Q) - x0 < 0.3 or max(abs(b_) for b_ in bq) > 0.55:
+            return None                                   # 너무 가깝거나 카메라 시야 (약 ±33°) 밖
+        b = np.arctan2(y, x - x0)
+        r = np.hypot(x - x0, y)
+        lo_b, hi_b = min(bq), max(bq)
+        ins = (b > lo_b) & (b < hi_b)
+        mid = ins & (h > 0.10) & (h < 0.15)
+        low = ins & (h > 0.025) & (h < 0.07)
+        if mid.sum() < 30:
+            return None
+        bins = np.floor((b - lo_b) / math.radians(2.0)).astype(int)
+        n_b, n_solid = 0, 0
+        for k in np.unique(bins[mid]):
+            fr = float(np.median(r[mid & (bins == k)]))
+            lw = low & (bins == k)
+            n_b += 1
+            if lw.sum() >= 3 and float(np.mean(np.abs(r[lw] - fr) < 0.06)) >= 0.5:
+                n_solid += 1
+        if n_b < 4:
+            return None
+        frac = n_solid / n_b
+        self._solid_last = round(frac, 2)
+        return frac > float((self.c.get('geom') or {}).get('solid_frac', 0.6))
 
     def near_rect(self, within):
         """몸 (322 x 220) 에서 within m 안의 가장 가까운 등록 가구 직사각형 (LIMO 틀: 가운데 xy, 방향, 치수) 또는 None."""
@@ -3283,6 +3327,16 @@ class Runner:
                     if not quiet:
                         self.log('  식탁 윤곽 보임 (%.2f, %.2f) - 식기함을 먼저 등록해야 몇 번 식탁인지 정함' % (c[0], c[1]))
                     continue
+                if kind in ('holder', 'table') and not any(q['how'] == 'legs' for q in best):
+                    sol = self.solid_under(c, y, dims)
+                    if sol:
+                        # 라이다 윤곽은 맞지만 아래가 꽉 찬 상자 (다리 사이로 뒤가 안 보임) -> 가구 아님 (리드 11/22 '비슷한 물체')
+                        if not quiet:
+                            self.log('  %s 크기 윤곽 (%.2f, %.2f) 이지만 깊이로 보니 아래가 꽉 막힘 (막힌 방향 %.0f %%) -> 가구 아님' % (
+                                gd.NAME[kind], c[0], c[1], 100 * getattr(self, '_solid_last', 0)))
+                        self.event('solid_reject', furn=kind, center=[float(c[0]), float(c[1])], frac=getattr(self, '_solid_last', None))
+                        self.solid_rej.append(np.asarray(c, float))
+                        continue
                 robot = best[0]['robot']
                 ent = {'kind': kind, 'center': [round(float(c[0]), 4), round(float(c[1]), 4)], 'yaw': round(y, 5), 'dims': dims,
                        'n': len(best), 'how': hows, 'seen_from': [round(robot[0], 3), round(robot[1], 3)], 'verified': True,
@@ -4140,6 +4194,8 @@ class Runner:
         regs = self.geo_rects()
 
         def explained(q):
+            if any(np.linalg.norm(np.asarray(q, float) - r_) < 0.4 for r_ in self.solid_rej):
+                return True                              # 깊이로 '꽉 찬 상자' 로 판정한 윤곽
             return any(float(rect_dist(np.asarray(q, float)[None], c, y, d)[0]) < 0.25 for c, y, d in regs)
 
         def tired(q):
@@ -4527,6 +4583,8 @@ class Runner:
             for q, t, views in self.pend:
                 if any(np.linalg.norm(q - np.asarray(v['center'])) < 0.9 for v in self.reg.values()):
                     continue
+                if any(np.linalg.norm(q - r_) < 0.4 for r_ in self.solid_rej):
+                    continue
                 if sum(np.linalg.norm(q - w) < 0.6 for w in self.visited) >= 2:     # 한 윤곽은 두 번까지 (두 면을 하나씩 정면으로)
                     continue
                 cand.append((q, views))
@@ -4682,6 +4740,10 @@ class Runner:
                 if '막힘이' not in str(e) or isinstance(e, NoPath):
                     raise
                 last = e
+                if '깊이' in str(e):
+                    self.mark_depth_block(str(e))
+                if '회전' in str(e):
+                    self.escape_rotation()
                 self.log('  막힘 -> 지도에 넣고 다른 길 (%d)' % (attempt + 1))
                 self.event('replan', why=str(e))
             finally:
@@ -4707,6 +4769,51 @@ class Runner:
                     self.map_update(force=True)
                 return True
         return False
+
+    def escape_rotation(self):
+        """제자리 회전이 라이다 점에 막힘 (지도로는 돌 곳이 있다고 나왔는데 몸 둘레에 점: 의자 다리·옆 물체·쥔 물체만큼 커진 회전 원).
+        다시 골라도 같은 자리에서 돌려 해서 12 번을 다 썼다 (11/22 Webots) -> 지금 방향으로 앞 (0.1~0.3 m) 또는 뒤 (max_reverse_m) 로
+        회전 원이 빌 때까지 곧게 옮긴 뒤 다시 고른다. 회전 검사는 몸 둘레 라이다 그대로."""
+        p0 = self.pose()
+
+        def rot_free():
+            keep = self._rot_left
+            try:
+                ok_ = True
+                for a_ in (math.radians(90), -math.radians(90)):      # 막힌 회전은 대개 수십 도: 양쪽 90° 쓸기가 비어야 '돌 곳'
+                    self._rot_left = a_
+                    ok_ = ok_ and not self.blocked(0.0, math.copysign(0.3, a_))
+                return ok_
+            finally:
+                self._rot_left = keep
+        for dx in (0.1, 0.2, 0.3, -float(self.c['max_reverse_m'])):
+            if rot_free():
+                return True
+            tgt = compose(p0, (dx, 0.0, 0.0))[:2]
+            try:
+                self._guarded(self.straight_to, tgt, p0[2], None, dx < 0)
+            except Abort as e_:
+                self.log('  돌 곳 찾아 %+.1f m 못 감: %s' % (dx, e_))
+                continue
+            self.log('  회전이 막혀 곧게 %+.2f m 옮김 -> 돌 곳 다시 봄' % dx)
+        return rot_free()
+
+    def mark_depth_block(self, why):
+        """깊이 카메라로만 본 막힘 (라이다 높이 밖: 의자 앉는 판·낮은 다리·너무 가까운 상자) 을 지역 지도에 넣는다. 지역 지도는 라이다만 넣어서
+        (11/22 Webots '비슷한 물체': 앞 가운데 깊이 빈칸으로 12 번 막혔는데 다시 고른 길이 매번 같아 실행 전체 중단) 다른 길이 안 나왔다.
+        막힌 거리 (메시지의 '앞 X m', 없으면 몸 앞 0.15 m) 에 폭 0.3 m 띠를 막힌 칸으로."""
+        g = self.grid
+        if g is None:
+            return
+        m_ = re.search(r'앞 ([0-9.]+) m', why)
+        d = float(m_.group(1)) if m_ and '빈칸' not in why and '비어' not in why else float(self.c['body_front_m']) + 0.15
+        p = self.pose()
+        pts = np.array([compose(p, (d + dx, dy, 0.0))[:2] for dx in (0.0, 0.05, 0.10) for dy in np.linspace(-0.15, 0.15, 7)])
+        c = g.cells(pts)
+        g.v[c[:, 0], c[:, 1]] = 8
+        g.hits[c[:, 0], c[:, 1]] += 5
+        g.t_hit[c[:, 0], c[:, 1]] = time.time()
+        self.log('  깊이로만 본 막힘을 지역 지도에 넣음 (몸 가운데 앞 %.2f m, 폭 0.3 m)' % d)
 
     def escape_to_turn(self, occ, r_rot):
         """지금 자리가 제자리 회전 반지름 안에 막힌 칸이 있으면: 지금 방향 앞(최대 0.8 m)으로 회전할 수 있는 첫 곳까지 곧게 간다."""
@@ -5380,7 +5487,9 @@ class Runner:
                 L_h, k_s = D_now / 2.0, 1.0 / (2.0 * D_now)
                 # 판 쪽 각도 상한 = 몸 앞 모서리 간격 (가운데 간격 - body_front·tan 각) 이 최소 간격 + corner_margin_m 아래로 안 내려가게.
                 # 간격이 줄수록 각이 작아져 (8 cm 에서 약 15°, 4 cm 에서 약 4°) 모서리가 판에 붙지 않는다
-                st_c = math.atan(max(0.0, gap_now - gmin - float(SF.get('corner_margin_m', 0.015))) / float(self.c['body_front_m']))
+                # 여유는 목표 간격까지만: 간격 줄이기 (close_gap 1.5 cm) 때도 목표로 다가갈 수 있게 (목표 - 최소 - 3 mm 를 넘지 않음)
+                cm_ = min(float(SF.get('corner_margin_m', 0.015)), max(0.003, gap - gmin - 0.003))
+                st_c = math.atan(max(0.0, gap_now - gmin - cm_) / float(self.c['body_front_m']))
                 th_ref = max(-steer, min(steer, st_c, math.atan(k_s * err)))   # 판 쪽 + (멀면 판 쪽으로)
                 v_now = max(0.03, abs(getattr(self, '_v_out', (v, 0.0))[0]))   # 지금 실제로 보낸 속도 (가속 한계 뒤) 로 굽음 -> 각속도
                 w = max(-w_max, min(w_max, sw * v_now * la.wrap(th_ref - th_w) / L_h))
@@ -6734,6 +6843,11 @@ class Runner:
             # 구역이 지금 옆면이거나, 지금 옆면에서 닿는다고 예측되는 물체 (지금 옆면 우선: 다른 옆면으로 가기 전에 간격부터 줄여 봄)
             own = [o for o in far if o.get('w') is None or k is None or zone_side(S, hc, o['w']) == k
                    or all(side_reach(S[k], hc, o['w'], P, self.taught_x)[:2])]
+            # 간격을 줄여도 (gap - close_gap 만큼만 가까워짐) 팔 닿는 깊이 reach_depth_m 밖이면 줄이지 않음 (11/22 Webots: 깊이가 먼 물체에
+            # 1.5 cm 로 다시 붙다 몸 모서리 1.1 cm 로 실패하고 판에 붙은 채 남음 -> 바로 다른 옆면 후보로)
+            gain = self.side_gap(self.c['holder']) - max(float(P.get('close_gap_m', 0.015)), gmin + 0.002)
+            own = [o for o in own if o.get('w') is None or k is None
+                   or side_xy(S[k], hc, o['w'])[0] <= float(P.get('reach_depth_m', 0.16)) + gain]
             if own:
                 return own[0], 'closer'
         if allow_other and S and k is not None:
