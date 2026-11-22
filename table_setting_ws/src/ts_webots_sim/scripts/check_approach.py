@@ -2,7 +2,8 @@
 """손목 노드의 approach (녹화 시작 자세로 가기) 와 grip_check (그리퍼 점검) 를 데스크탑에서 돌려 본다: 가짜 팔 + 진짜 팔 데몬 + 노드 (카메라·YOLO·TF 없이).
 usage (ROS 2 Jazzy 를 source 한 셸, 이 폴더에서): python3 check_approach.py
 가르친 파일은 LIMO 에만 있어서, cup_2_taught.json 의 grasp 를 grasp_ref 로, pre 를 전체 보기 자세로 쓴 가짜 파일을 만든다.
-보는 것: ① dry 시작 자세 ② 실제 가기 → 시작 자세 도착·hold 뒤 데몬이 스스로 접음 ③ 안 닿는 물체 → need_move ④ 쥔 채 거부 ⑤ grip_check 요약.
+보는 것: ① dry 표준 접근 자세 (쥘 자리 + 9 cm, 숙임 1.0, 11/22) ② 실제 가기 (대기점 → 접근 자세) → 도착·hold 뒤 데몬이 스스로 접음
+③ 안 닿는 물체 → need_move (팔 안 움직임) ④ 모르는 id 거부 ⑤ grip_check 요약.
 실물·화면 안 씀. 도메인 86, 포트 47881."""
 import os, sys, json, time, subprocess, threading, tempfile, shutil
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -72,11 +73,9 @@ try:
         def feature(self, *a, **k):
             return None, []
 
-        def locate_target(self, target, obj, rid, k, tol=0.06, clear=0.08):   # 사진 대신 저장 자리를 그대로 '다시 찾음'
-            Tt, gref, preset = self.nearest_taught(target['xy'])
-            ax, ay = self.anchor_of(preset, gref)
+        def locate_seen(self, target, obj, rid, k, tol=0.06, clear=0.08):   # 사진 대신 저장 자리를 그대로 '다시 찾음'
             w = target['xy']
-            return [w[0] - ax, w[1] - ay], {'target': target['id'], 'seen_xy': [round(w[0], 3), round(w[1], 3)], 'how': 'fake'}, Tt, gref, preset
+            return (w[0], w[1], 0.0), {'target': target['id'], 'seen_xy': [round(w[0], 3), round(w[1], 3)], 'how': 'fake'}
 
     v = V(); ex = MultiThreadedExecutor(); ex.add_node(v); threading.Thread(target=ex.spin, daemon=True).start()
     t0 = time.time()
@@ -87,10 +86,12 @@ try:
     r = v.approach({'id': 'ap_dry', 'object_id': 'paper_cup#1', 'dry': True})
     sq = r.get('start_q')
     tip = omx_ik.fk(sq) if sq else None
-    check('① dry 시작 자세', r.get('ok') and tip is not None and abs(tip[2] - (W.Vision.BOARD_Z_FIXED + 0.22)) < 0.005,
+    import approach_pose as AP, approach_plan as APL
+    gz_cup = W.Vision.BOARD_Z_FIXED + APL.CUP_H - APL.GRIP_BELOW_TOP
+    check('① dry 표준 접근 자세', r.get('ok') and tip is not None and abs(tip[2] - (gz_cup + AP.H0)) < 0.002 and abs(AP.pitch_of(sq) - AP.PITCH0) < 0.002,
           json.dumps({k: r.get(k) for k in ('start_q', 'warnings', 'why')}, ensure_ascii=False) + ' tip %s' % (tip and [round(x, 3) for x in tip]))
     if r.get('ok'):
-        print('   meta', json.dumps({k: r['meta'][k] for k in ('obj_rel_tip_xy', 'obj_rel_tip_rt', 'joint1', 'board_z', 'board_z_src', 'tip_start_xyz')}, ensure_ascii=False))
+        print('   meta', json.dumps({k: r['meta'][k] for k in ('obj_rel_tip_xy', 'obj_rel_tip_rt', 'joint1', 'board_z', 'board_z_src', 'tip_start_xyz', 'grasp_xyz', 'pre_q')}, ensure_ascii=False))
     r2 = v.approach({'id': 'ap_bz', 'object_id': 'paper_cup#1', 'dry': True, 'board_z': 0.10})
     check('①b 이상한 깊이 board_z → 고정값', r2.get('ok') and r2['meta']['board_z_src'] == 'fixed' and r2['warnings'], str(r2.get('warnings')))
     r3 = v.approach({'id': 'ap_bz2', 'object_id': 'paper_cup#1', 'dry': True, 'board_z': W.Vision.BOARD_Z_FIXED + 0.01})

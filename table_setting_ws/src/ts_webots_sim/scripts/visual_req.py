@@ -454,28 +454,18 @@ def high_above(grasp_q, tip_h=0.50):
     raise ValueError('쥔 자리 위로 높이 0.42 m 도 못 올림: %s' % err)
 
 
-def start_above(grasp_q, tip_z, dps=(0.0, -0.1, 0.1, -0.2, 0.2)):
-    """녹화 시작 자세 (11/21 팀장·정후 통화, approach): 쥐기 자세 손끝 바로 위 (바닥 x, y 그대로), 손끝 높이 tip_z (base_link m, 판 높이 + h).
-    숙임·손목 굴림은 쥐기 자세 그대로가 먼저 → 카메라가 물체마다 같은 각도로 내려다본다. 안 되면 숙임만 조금씩 바꿔 본다.
-    높이·x·y 는 바꾸지 않는다 (above_grasp 처럼 당기거나 낮추면 녹화 시작이 물체마다 달라짐). 반환 (q, 바꾼 숙임 rad). 안 되면 ValueError."""
-    import omx_ik
-    x, y, z = omx_ik.fk(list(grasp_q))
-    if tip_z < z + 0.04:
-        raise ValueError('시작 높이 %.3f 가 쥐기 손끝 %.3f 보다 4 cm 넘게 위가 아님 (h 를 키울 것)' % (tip_z, z))
-    pitch = grasp_q[1] + grasp_q[2] + grasp_q[3]
-    err = None
-    for dp in dps:
-        try:
-            return [round(v, 4) for v in omx_ik.ik_q5(x, y, tip_z, grasp_q[4], pitch + dp)], dp
-        except ValueError as e:
-            err = e
-    raise ValueError('쥐기 자리 (%.3f, %.3f) 바로 위 높이 %.3f 에 안 닿음: %s' % (x, y, tip_z, err))
-
-
-def approach_go(rid, q_from, start_q, open_g=0.70, hold_s=10.0, speed=0.5, obj='cup'):
-    """전체 보기 자세 → 녹화 시작 자세 (그리퍼 연 채, overview_descend 의 '컵 위' 까지와 같은 길) → hold (chain).
+def approach_go(rid, q_from, start_q, pre_q=None, open_g=0.55, hold_s=10.0, speed=0.5, obj='cup'):
+    """전체 보기 자세 → (접근 자세 바로 위 대기점) → 표준 접근 자세 → hold (chain). 11/22 정후: approach_plan 의 자세를 받는다.
+    그리퍼는 첫 구간에서 움직이며 연다 (g_move, 빈손일 때만 데몬이 받음). open_g 0.55 = 시범 시작 그리퍼 중앙값 (11/13·접시·test3 0.545~0.557).
+    대기점 → 접근 자세는 손끝이 거의 수직으로 내려가는 짧은 구간이다 (옆 물체 위를 낮게 지나지 않게).
     hold 안에 이어 받는 traj 가 없으면 데몬이 스스로 접는다 (들기 → 당기기 → 돌리기, 팔을 뻗은 채 10 s 넘게 두지 않음)."""
-    wps = subdivide([{'q': list(q_from)}, {'q': list(start_q), 'tag': 'rec_start', 'g': open_g, 'g_move': True}], 0.9)[1:]
+    pts = [{'q': list(q_from)}]
+    if pre_q:
+        pts.append({'q': list(pre_q), 'tag': 'appr_pre', 'g': open_g, 'g_move': True})
+        pts.append({'q': list(start_q), 'tag': 'rec_start'})
+    else:
+        pts.append({'q': list(start_q), 'tag': 'rec_start', 'g': open_g, 'g_move': True})
+    wps = subdivide(pts, 0.9)[1:]
     return {'id': rid, 'waypoints': wps, 'speed_scale': speed, 'end': 'hold', 'hold_s': float(hold_s), 'chain': True, 'object': obj,
             'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 90}
 

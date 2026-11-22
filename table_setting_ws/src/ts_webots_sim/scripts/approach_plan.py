@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""표준 접근 자세로 가는 계획 (ROS 없음, 11/22 정후: 603c4b7 approach 를 approach_pose 정의로 맞춤).
+
+wrist_vision_node.approach 가 부른다. ROS·카메라 없이 계산만 하므로 데스크탑·윈도우에서 바로 시험할 수 있다 (test_approach_plan.py).
+  ① 물체 위치 (base_link x, y) → ② 쥘 자리 (손끝 x, y, z) → ③ 표준 접근 자세 IK (approach_pose.approach_q) → ④ 가는 길의 자세 목록
+가르친 쥐기 자세(*_taught.json)를 쓰지 않는다 → 컵이 아닌 물체(접시·숟가락·젓가락)도 같은 방법으로 접근 자세를 만든다.
+안 닿으면 숙임을 바꾸지 않는다 (ACT 가 본 적 없는 시작 자세가 되므로). 대신 LIMO 가 옆면을 따라 얼마나 가면 닿는지(need_move)를 돌려준다.
+
+usage: approach_plan.py OBJ X Y [BOARD_Z]   -> 계획 JSON (BOARD_Z 기본: 식기함 판 고정값)
+"""
+import json
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import omx_ik  # noqa: E402
+import approach_pose as AP  # noqa: E402
+
+# object_markers.py 와 같은 값 (그 파일은 ROS 를 import 해서 여기서 부르지 않는다). 바꿀 때 같이 바꾼다.
+CUP_H = 0.092             # 엎은 종이컵 높이 (environment.yaml cups.E1_height, 실측 11-02)
+GRIP_BELOW_TOP = 0.018    # 컵을 쥐는 손끝 높이: 컵 윗면에서 아래로
+BOARD_Z_FIXED = -0.145 + 0.16   # 식기함 판 높이 (base_link m), wrist_vision_node.Vision.BOARD_Z_FIXED 와 같음
+
+# 물체 가운데 → 쥘 손끝 자리 (팔 축 기준 앞(+ 팔에서 멀어짐), 왼(+)) m.
+# 확인 필요: 지금은 모두 0 (물체 가운데 바로 위). 접시는 테두리를 쥐므로 0 이 아닐 것 (11/18 시험: dx +4 cm).
+# 시범의 쥐는 순간 손끝과 물체 위치를 비교해 정한다. 요청의 grasp_offset_rt 로 덮어쓸 수 있다.
+GRASP_OFFSET_RT = {'cup': (0.0, 0.0), 'plate': (0.0, 0.0), 'spoon': (0.0, 0.0), 'chopsticks': (0.0, 0.0)}
+
+PRE_UP = 0.06             # 접근 자세 바로 위 대기점 (m). 전체 보기 → 대기점 → 수직으로 접근 자세 (11/19 컵 집기의 '14 cm 위 → 수직' 과 같은 생각)
+DIP_TOL = 0.02            # 가는 길에서 손끝이 접근 자세보다 이만큼 넘게 낮아지면 거부 (옆 물체 위를 낮게 지나지 않게)
+ALONG_MAX = 0.40          # need_move: 옆면을 따라 앞뒤로 찾아볼 거리 (m)
+
+
+def joint1_frame(x, y):
+    """팔 축에서 본 (거리 r, 방향 각)."""
+    return math.hypot(x - omx_ik.J1[0], y - omx_ik.J1_Y), math.atan2(y - omx_ik.J1_Y, x - omx_ik.J1[0])
+
+
+def grasp_spot(obj, obj_xy, board_z, grasp_z=None, offset_rt=None):
+    """물체 가운데 (x, y) + 판 높이 → 쥘 손끝 (x, y, z).
+    z: 컵은 판 + 컵 높이 − 윗면에서 쥐는 깊이, 납작한 물체는 approach_pose.grasp_z_of (판 + 1~2 cm). grasp_z 를 주면 그 값."""
+    x, y = float(obj_xy[0]), float(obj_xy[1])
+    fr, lt = offset_rt if offset_rt is not None else GRASP_OFFSET_RT.get(obj, (0.0, 0.0))
+    _, a = joint1_frame(x, y)
+    gx = x + fr * math.cos(a) - lt * math.sin(a)
+    gy = y + fr * math.sin(a) + lt * math.cos(a)
+    if grasp_z is None:
+        grasp_z = board_z + CUP_H - GRIP_BELOW_TOP if obj == 'cup' else AP.grasp_z_of(board_z, obj)
+    return gx, gy, float(grasp_z)
+
+
+def _solve(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt):
+    g = grasp_spot(obj, obj_xy, board_z, grasp_z, offset_rt)
+    return g, AP.approach_q(g[0], g[1], g[2], yaw=yaw, h0=h0, pitch=pitch)
+
+
+def need_move(obj, obj_xy, board_z, h0=AP.H0, pitch=AP.PITCH0, yaw=None, grasp_z=None, offset_rt=None):
+    """안 닿는 물체 → LIMO 가 식기함 옆면을 따라 (base_link x 방향) 얼마나 가면 표준 접근 자세가 닿나.
+    LIMO 가 앞으로 s 가면 물체는 팔 기준 x − s 로 보인다 (wrist_vision_node.reach_info 와 같은 약속). 1 cm 씩, 가까운 쪽 먼저."""
+    x, y = float(obj_xy[0]), float(obj_xy[1])
+    gz = grasp_spot(obj, obj_xy, board_z, grasp_z, offset_rt)[2]
+    r, _ = joint1_frame(x, y)
+    out = {'target_base_xy': [round(x, 3), round(y, 3)], 'from_joint1_m': round(r, 3), 'grasp_z': round(gz, 4), 'along_x_m': None,
+           'note': 'along_x_m: 옆면을 따라 앞(+)/뒤(−)로 이만큼 가면 표준 접근 자세가 닿음 (IK 확인, 몸통 충돌은 데몬이 따로 검사)'}
+    for k in range(0, int(round(ALONG_MAX * 100)) + 1):
+        for sgn in ((1,) if k == 0 else (1, -1)):
+            s = sgn * 0.01 * k
+            try:
+                _solve(obj, (x - s, y), board_z, h0, pitch, yaw, grasp_z, offset_rt)
+            except ValueError:
+                continue
+            out['along_x_m'] = round(s, 3)
+            return out
+    out['why'] = '앞뒤로 %.0f cm 안에서는 안 닿음 (옆으로 %.2f m) → 식기함 옆면에 더 붙거나 다른 옆면에서' % (ALONG_MAX * 100, y)
+    return out
+
+
+def path_min_z(qs, n=20):
+    """자세 목록을 관절 공간에서 곧게 이을 때 (데몬 traj 와 같은 꼴) 손끝이 가장 낮아지는 높이."""
+    zmin = min(omx_ik.fk(list(q[:5]))[2] for q in qs)
+    for a, b in zip(qs, qs[1:]):
+        for k in range(1, n):
+            t = k / n
+            zmin = min(zmin, omx_ik.fk([u + (v - u) * t for u, v in zip(a[:5], b[:5])])[2])
+    return zmin
+
+
+def plan(obj, obj_xy, board_z, q_from=None, h0=AP.H0, pitch=AP.PITCH0, yaw=None, grasp_z=None, offset_rt=None, pre_up=PRE_UP):
+    """표준 접근 자세 계획. 성공: {'ok': True, 'grasp_xyz', 'start_q', 'pre_q' (없으면 None), 'tip_start_xyz', 'r_from_joint1', 'path_min_z', 'warnings'}
+    실패: {'ok': False, 'why', 'need_move'?}. q_from (지금 자세, 보통 전체 보기) 을 주면 가는 길이 접근 자세보다 낮아지는지 본다."""
+    warnings = []
+    if abs(h0 - AP.H0) > 1e-9 or abs(pitch - AP.PITCH0) > 1e-9:
+        warnings.append('표준과 다른 접근 자세 (h0 %.3f, 숙임 %.2f; 표준 %.3f, %.2f) → 시범 자르기 기준과 다름' % (h0, pitch, AP.H0, AP.PITCH0))
+    try:
+        g, sq = _solve(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt)
+    except ValueError as e:
+        return {'ok': False, 'why': '표준 접근 자세가 안 닿음: %s' % e,
+                'need_move': need_move(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt)}
+    sq = [round(float(v), 4) for v in sq]
+    pre, pre_used = None, 0.0
+    # 대기점: pre_up 이 안 닿으면 2/3, 1/3 로 낮춰 본다 (도달 끝에서는 위로 갈수록 안 닿음. 컵은 r 0.27~0.31 m 에서 6 cm 위가 안 닿음)
+    for up in ([pre_up, pre_up * 2 / 3, pre_up / 3] if pre_up > 0 else []):
+        try:
+            pre = [round(float(v), 4) for v in AP.approach_q(g[0], g[1], g[2], yaw=yaw, h0=h0 + up, pitch=pitch)]
+            pre_used = round(up, 4)
+            break
+        except ValueError:
+            pass
+    if pre_up > 0 and pre is None:
+        warnings.append('접근 자세 위 대기점이 %.0f cm 위까지 모두 안 닿음 → 대기점 없이 바로 감' % (pre_up * 100 / 3))
+    tip = omx_ik.fk(sq)
+    r, _ = joint1_frame(g[0], g[1])
+    out = {'ok': True, 'grasp_xyz': [round(v, 4) for v in g], 'start_q': sq, 'pre_q': pre, 'pre_up': pre_used,
+           'tip_start_xyz': [round(v, 4) for v in tip], 'r_from_joint1': round(r, 4), 'h0': h0, 'pitch': pitch, 'warnings': warnings}
+    if q_from is not None:
+        qs = [list(q_from)] + ([pre] if pre else []) + [sq]
+        zmin = path_min_z(qs)
+        out['path_min_z'] = round(zmin, 4)
+        if zmin < tip[2] - DIP_TOL:
+            return {'ok': False, 'why': '가는 길에서 손끝이 접근 자세보다 %.1f cm 낮아짐 (옆 물체 위를 낮게 지날 수 있음) → 거부' % ((tip[2] - zmin) * 100),
+                    'plan': out}
+    return out
+
+
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    if len(a) < 3:
+        print(__doc__)
+        sys.exit(1)
+    print(json.dumps(plan(a[0], (float(a[1]), float(a[2])), float(a[3]) if len(a) > 3 else BOARD_Z_FIXED), ensure_ascii=False, indent=1))
