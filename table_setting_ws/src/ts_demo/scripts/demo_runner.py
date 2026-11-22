@@ -2698,7 +2698,12 @@ class Runner:
         gap = abs(E['d']) - 0.11
         dx = float(p[0]) - float(lay['arm_x'])
         reach = abs(float(p[1]))
-        out = {'obj': obj, 'x': round(float(p[0]), 4), 'y': round(float(p[1]), 4), 'gap': round(gap, 4), 'phi_deg': round(math.degrees(E['phi']), 2),
+        # 놓는 방향 (리드 11/22): 자리 변 기준. inward = 물건 머리(숟가락 머리·젓가락 끝)가 자리 변에서 식탁 안쪽으로 곧게 (변과 수직, 서로 나란히),
+        # edge = 변과 나란히 (접시·컵, 둥글어서 상관없음). LIMO 틀 각도 (rad): 변 방향 phi, 식탁 쪽 = phi + s·90° (s: 식탁이 왼쪽 +1, 오른쪽 -1)
+        mode = str(self.c['items'][obj].get('yaw', 'edge'))
+        yaw_b = la.wrap(E['phi'] + s * math.pi / 2) if mode == 'inward' else la.wrap(E['phi'])
+        out = {'obj': obj, 'x': round(float(p[0]), 4), 'y': round(float(p[1]), 4), 'yaw': round(float(yaw_b), 4), 'yaw_mode': mode,
+               'gap': round(gap, 4), 'phi_deg': round(math.degrees(E['phi']), 2),
                'mid': [round(float(v), 4) for v in E['mid']], 'L': round(E['L'], 3), 'dx': round(dx, 4), 'reach': round(reach, 4)}
         why = []
         if abs(dx) > float(lay['arm_x_tol']):
@@ -7003,7 +7008,8 @@ class Runner:
                 return False, pl
             req = {'cmd': 'place', 'object': ic['object'], 'preset': ic['preset'], 'side': (self.eg(base_name(tname)) or {}).get('side', c['place']['side']),
                    'x': round(pl['x'] + float(ic.get('cmd_offset', [0, 0])[0]), 4), 'y': round(pl['y'] + float(ic.get('cmd_offset', [0, 0])[1]), 4),
-                   'z_top': c['place']['z_top'], 'at': ic.get('at', c['place'].get('at', 'tip'))}
+                   'z_top': c['place']['z_top'], 'at': ic.get('at', c['place'].get('at', 'tip')),
+                   'yaw': pl.get('yaw', 0.0)}        # 놓을 때 물건 방향 (LIMO 틀 rad, 11/22 추가: 팔이 모르면 무시해도 됨 = 예전과 같음)
             if self.arm(req, 'place_' + it):
                 return True, pl
             if k + 1 < n:
