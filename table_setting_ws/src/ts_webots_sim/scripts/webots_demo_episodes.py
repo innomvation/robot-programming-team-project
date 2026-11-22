@@ -34,9 +34,9 @@ DEMO = os.path.abspath(os.path.join(PKG, '..', 'ts_demo'))
 RUNNER = os.path.join(DEMO, 'scripts', 'demo_runner.py')
 NAV_SRC = os.path.expanduser(os.environ.get('TS_NAV_SRC', '~/rpt-aruco/table_setting_ws/src/ts_navigation'))
 RUN_ID = time.strftime('%m%d_%H%M%S')   # 에피소드 로그 이름 앞 (관리자를 다시 켜도 안 덮어씀)
-TYPE_KO = {'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감', 'f': '비슷한 물체 많음'}
+TYPE_KO = {'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감', 'f': '비슷한 물체 많음', 'g': '사이에 장애물'}
 # RViz 글자는 한글 글꼴이 없어 영어로 (RViz TEXT_VIEW_FACING 은 기본 글꼴만)
-TYPE_EN = {'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing', 'f': 'look-alikes'}
+TYPE_EN = {'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing', 'f': 'look-alikes', 'g': 'obstacle between'}
 STEP_EN = {'holder': 'to holder', 'pick': 'pick', 'table': 'to table', 'place': 'place', 'home': 'to start'}
 STEP_KO = {'holder': '식기함으로', 'pick': '집기', 'table': '식탁으로', 'place': '놓기', 'home': '출발 자리로'}
 
@@ -110,9 +110,35 @@ def sample_layout(kind, rng, names):
         L = {'start': [0.0, 0.0, 0.0], 'holder': [round(v, 4) for v in h], 'table': [round(v, 4) for v in t],
              'items': items_on(h, mode, rng, names)}
         L['people'] = kind == 'e' or (kind in ('c', 'd') and rng.random() < 0.5)
-        L['clutter'] = place_clutter(L, rng, 9 if kind == 'f' else rng.randint(2, 4), near_zone=(kind == 'f'))
+        if kind == 'g':
+            L['clutter'] = place_between(L, rng)
+            if not L['clutter']:
+                continue
+        else:
+            L['clutter'] = place_clutter(L, rng, 9 if kind == 'f' else rng.randint(2, 4), near_zone=(kind == 'f'))
         return L
     raise RuntimeError('배치를 못 만듦 (%s)' % kind)
+
+
+def place_between(L, rng):
+    """배치 g (리드 11/22): 식기함-식탁 곧은 선 위에 상자·의자·통 1~2 개 (가구 윤곽과 0.6 m 넘게) -> 들고 돌아가야 함."""
+    h, t = L['holder'], L['table']
+    out, polys = {}, []
+    H = C.rect_corners(h[:2], h[2], C.HOLDER['top'])
+    T = C.rect_corners(t[:2], t[2], C.TABLE['top'])
+    names = rng.sample(['box5050', 'chair', 'bin', 'box5535', 'stool'], rng.choice([1, 1, 2]))
+    for i, nm in enumerate(names):
+        for _ in range(200):
+            f = rng.uniform(0.35, 0.65) if len(names) == 1 else (rng.uniform(0.3, 0.45) if i == 0 else rng.uniform(0.55, 0.7))
+            x, y = h[0] + f * (t[0] - h[0]), h[1] + f * (t[1] - h[1])
+            yaw = rng.uniform(-math.pi, math.pi)
+            P = C.rect_corners((x, y), yaw, C.clutter_footprint(nm))
+            if C.poly_gap(P, H) < 0.6 or C.poly_gap(P, T) < 0.6 or any(C.poly_gap(P, Q) < 0.5 for Q in polys):
+                continue
+            out[nm] = [round(x, 3), round(y, 3), round(yaw, 3)]
+            polys.append(P)
+            break
+    return out
 
 
 def place_clutter(L, rng, n, near_zone=False):
@@ -481,7 +507,7 @@ def make_state(state):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--state', default=os.path.expanduser('~/.ts_webots_demo'))
-    ap.add_argument('--types', default='a,b,c,d,e,f')
+    ap.add_argument('--types', default='a,b,c,d,e,f,g')
     ap.add_argument('--items', default='plate,cup,spoon,chopsticks')
     ap.add_argument('--seed', type=int, default=int(time.time()) % 100000)
     ap.add_argument('--log', default=os.path.expanduser('~/webots_demo.log'))
@@ -670,6 +696,13 @@ def main():
             time.sleep(0.2)
         before = set(glob.glob(os.path.join(state, 'logs', '*')))
         rlog = os.path.join(logdir_ep, '%s_ep%03d_runner.log' % (RUN_ID, ep))
+        rec = None
+        if os.environ.get('SIM_RECORD') == '1':
+            # 발표용 녹화 (리드 11/22): 화면 :1 전체 (Webots 왼쪽 + RViz 오른쪽) 1080p 30 fps h264. 성공한 에피소드만 남김
+            rec_tmp = os.path.join(state, 'rec_ep%03d.mp4' % ep)
+            rec = subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'x11grab', '-framerate', '30', '-video_size', '1920x1080',
+                                    '-i', os.environ.get('DISPLAY', ':1'), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26',
+                                    '-pix_fmt', 'yuv420p', rec_tmp], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         rn = subprocess.Popen([sys.executable, '-u', RUNNER, '--config', cfg_path, 'run', '--live', '--items', ','.join(names)],
                               env=env, start_new_session=True, stdout=open(rlog, 'w'), stderr=subprocess.STDOUT, cwd=os.path.dirname(RUNNER))
         with open(os.path.join(state, 'runner.pid'), 'w') as f:
@@ -743,6 +776,12 @@ def main():
                             ','.join(on_tab) or '-', T.get('clear_min', 9) <= 0.0, T.get('clear_min', 9.0), len(crossings),
                             'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), len(freg), len(L['clutter']), rn.returncode, new[-1] if new else rlog))
         log_line(a.log, 'TALLY ' + tally_text(tally))
+        if rec is not None:
+            try:
+                rec.communicate(b'q', timeout=20)
+            except subprocess.TimeoutExpired:
+                rec.kill()
+            save_clip(a.log, kind, ep, ok, rec_tmp, tally, freg)
         time.sleep(2.0)
     if loc[0] is not None and loc[0].poll() is None:
         os.killpg(loc[0].pid, signal.SIGINT)
@@ -781,6 +820,37 @@ def false_regs(logdir, L):
             seen.add(tag)
             out.append(tag)
     return out
+
+
+CLIP_DIR = os.path.expanduser('~/Videos/ts_sim_clips')
+CAPTION = {'a': 'Default layout: one full seat setting', 'b': 'Items on the far side: LIMO goes around the holder',
+           'c': 'Holder outside its expected zone: wide search', 'd': 'Table in an unexpected place', 'e': 'People block the path: stop, wait, detour',
+           'f': 'Look-alike objects are rejected', 'g': 'Obstacle between holder and table: detour while carrying'}
+
+
+def save_clip(log, kind, ep, ok, tmp, tally, freg):
+    """성공 (식탁 위 4/4, 잘못 등록 0) 이고 그 종류 첫 성공이면 ~/Videos/ts_sim_clips/raw/ 에 남기고 3 배 빠른 자막판을 만든다. 아니면 지움.
+    몇 번째 시도였는지 (그 종류 에피소드 수) 를 clips.log 에 적는다 (골라 찍기 없음)."""
+    os.makedirs(os.path.join(CLIP_DIR, 'raw'), exist_ok=True)
+    os.makedirs(os.path.join(CLIP_DIR, 'edited'), exist_ok=True)
+    have = glob.glob(os.path.join(CLIP_DIR, 'raw', '%s_*.mp4' % kind))
+    if not ok or freg or have or not os.path.exists(tmp):
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        return
+    raw = os.path.join(CLIP_DIR, 'raw', '%s_ep%03d.mp4' % (kind, ep))
+    os.replace(tmp, raw)
+    tries = tally.get(kind, [0, 0])[1]
+    font = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
+    cap = '%s (x3 speed, try %d)' % (CAPTION.get(kind, kind), tries)
+    ed = os.path.join(CLIP_DIR, 'edited', '%s_ep%03d_x3.mp4' % (kind, ep))
+    subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-y', '-i', raw, '-vf',
+                      "setpts=PTS/3,drawtext=fontfile=%s:text='%s':x=20:y=h-60:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.6" % (font, cap.replace("'", "").replace(':', ' -').replace(',', ' ')),
+                      '-r', '30', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', ed],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    with open(os.path.join(CLIP_DIR, 'clips.log'), 'a') as f:
+        f.write('%s type=%s ep=%d try=%d raw=%s edited=%s\n' % (time.strftime('%m-%d %H:%M:%S'), kind, ep, tries, raw, ed))
+    log_line(log, 'CLIP type=%s ep=%d try=%d raw=%s' % (kind, ep, tries, raw))
 
 
 def backend_of(cfg_path):

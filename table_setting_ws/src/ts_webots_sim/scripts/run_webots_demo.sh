@@ -64,5 +64,5 @@ say "실행기 주행 방식 nav.backend = $BACKEND (실물 설정 demo_runner.y
 bg rviz rviz2 -d "$PKG/rviz/webots_demo.rviz" --ros-args -p use_sim_time:=true
 sleep 8
 bg episodes python3 -u "$SCR/webots_demo_episodes.py" --state "$STATE" --log "$LOG" \
-   --types "${DEMO_TYPES:-a,b,c,d,e,f}" --items "${DEMO_ITEMS:-plate,cup,spoon,chopsticks}" ${DEMO_SEED:+--seed $DEMO_SEED}
+   --types "${DEMO_TYPES:-a,b,c,d,e,f,g}" --items "${DEMO_ITEMS:-plate,cup,spoon,chopsticks}" ${DEMO_SEED:+--seed $DEMO_SEED}
 say "모두 시작. 결과: tail -f $LOG | grep -E 'RESULT|TALLY'   멈춤: bash $SCR/stop_webots_demo.sh"
