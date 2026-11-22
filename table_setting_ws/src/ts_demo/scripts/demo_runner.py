@@ -1874,6 +1874,16 @@ class Runner:
         p = self.pose()
         return np.array([compose(p, (q[0], q[1], 0.0))[:2] for q in P[m]]).reshape(-1, 2)
 
+    def block_is_furniture(self, v, w, tol=0.12):
+        """막은 점이 모두 등록 가구 윤곽 tol 안 (판 자체에 막힘, 사람 아님) 인가. 점이 없으면 False.
+        tol 0.12: 한 옆면으로 등록한 자세는 4~8 cm 틀릴 수 있음 (Webots 11/22). 사람 다리는 가구에서 0.35 m 넘게 떨어져 다님 (시뮬)"""
+        P = self.block_points(v, w)
+        regs = self.geo_rects()
+        if not len(P) or not regs:
+            return False
+        d = np.min(np.stack([rect_dist(P, c, y, dm) for c, y, dm in regs]), axis=0)
+        return bool(np.all(d < tol))
+
     def block_moving(self, v, w, dt=0.6):
         """막은 점이 움직이나 (사람): dt 사이 두 장을 비교해 점들이 평균 4 cm 넘게 옮겨졌거나 사라졌으면 움직임."""
         A = self.block_points(v, w)
@@ -2269,8 +2279,13 @@ class Runner:
                 t0 = time.time()
                 wait = float(self.wait_s if self.wait_s is not None else self.c['blocked_wait_s'])
                 if self.wait_s is not None and not self.block_moving(e.v, e.w):
-                    # 지도 길 따라가는 중 막은 것이 움직이지 않음 (의자·가구): 기다리지 않고 바로 다른 길 (지도에 이미 들어감)
-                    raise Abort('막힘이 0 s 동안 안 풀림 (정지물): %s' % e)
+                    # 지도 길 따라가는 중 막은 것이 움직이지 않음 (의자·가구·멈춰 선 사람): 잠깐 (geom.blocked_static_s) 기다려 보고
+                    # 그래도 막혀 있으면 다른 길 (지도에 이미 들어감). 리드 11/22: '멈춤 -> 조금 기다림 -> 그래도 막히면 돌아감'.
+                    # 예전에는 0 s 로 바로 다른 길 -> 막 멈춰 선 사람 앞에서 기다리지 않고 바로 크게 돌아감
+                    # (앞으로 갈 때만: 제자리 회전·후진을 막는 것은 몸 둘레 가구·의자라 기다려도 같음 -> 예전처럼 바로)
+                    wait = min(wait, float((self.c.get('geom') or {}).get('blocked_static_s', 2.0))) if e.v > 0.005 else 0.0
+                    if wait <= 0.0:
+                        raise Abort('막힘이 0 s 동안 안 풀림 (정지물): %s' % e)
                 while time.time() - t0 < wait:
                     self.check_stop()
                     time.sleep(0.2)
@@ -2282,6 +2297,14 @@ class Runner:
                         self._rot_left, self._move_left = keep
                     if free:
                         break
+                    if time.time() - t0 >= wait and self.wait_s is None and wait < float(self.c.get('blocked_max_s', wait)) \
+                            and e.v > 0.005 and len(self.block_points(e.v, e.w)) and not self.block_is_furniture(e.v, e.w):
+                        # 다른 길이 없는 앞으로 가기 (판 옆에서 빠지기 등) 를 앞 통로의 가구 아닌 것 (대개 사람) 이 막음: 사람은 결국 비킨다 -> blocked_max_s 까지 더 기다림
+                        # (후진·회전·몸 옆 간격 막힘은 몸 둘레 가구라 예전처럼 blocked_wait_s 에서 그만)
+                        # (11/22 Webots: 사람이 빠지는 길에 12 s 서 있자 10 s 에 실행 전체가 '중단'). 그동안 다시 알림
+                        wait = float(self.c.get('blocked_max_s', wait))
+                        self.log('  아직 막힘 (%.0f s) -> %.0f s 까지 더 기다림 (다른 길이 없는 동작)' % (time.time() - t0, wait))
+                        self.say('blocked')
                 else:
                     raise Abort('막힘이 %.0f s 동안 안 풀림: %s' % (wait, e))
                 self.wait_total += time.time() - t0
@@ -5285,7 +5308,30 @@ class Runner:
         except Blocked as e_:
             self.halt()
             self.side_wall = None
-            # 막힘은 기다림 (사람) 뒤 다시: _guarded 와 같은 규칙으로 한 번 더
+            # 막힘 (판 옆이라 돌아갈 길 없음, 대개 사람): 비킬 때까지 blocked_max_s 기다린 뒤 지금 자리에서 따라가기를 이어 감
+            # (11/22 Webots: 예전에는 바로 주차 실패 -> 빠지는 길도 같은 사람에게 막혀 실행 전체 중단). 다시 이어 가기는 두 번까지
+            if self.block_is_furniture(0.05, 0.0):
+                # 막은 것이 판 자체 (판 쪽으로 비스듬히 붙다가 판 끝이 앞에 보임): 기다려도 안 비킴 -> 예전처럼 바로 주차 실패 (빠졌다가 다시)
+                P_ = self.block_points(0.05, 0.0)
+                p_ = self.pose()
+                self.log('  막은 것이 판 자체 (점 LIMO 틀 %s) -> 기다리지 않음' % [(round(float(q_[0]), 3), round(float(q_[1]), 3))
+                                                                         for q_ in [compose(inv(p_), (q[0], q[1], 0.0)) for q in P_[:6]]])
+                return self._fail_park(name, '옆면 따라가다 판에 막힘: %s' % e_, t)
+            self.log('막힘 (옆면 따라가는 중): %s -> 정지, 비킬 때까지 기다림' % e_)
+            self.say('blocked')
+            t0 = time.time()
+            n_re = getattr(self, '_sf_resume', 0)
+            while time.time() - t0 < float(self.c.get('blocked_max_s', 40.0)) and n_re < 2:
+                self.check_stop()
+                time.sleep(0.2)
+                if not self.blocked(0.05, 0.0):
+                    self.wait_total += time.time() - t0
+                    self.log('비었음 (%.0f s) -> 옆면 따라가기 이어 감' % (time.time() - t0))
+                    self._sf_resume = n_re + 1
+                    try:
+                        return self._side_follow(name, t, stop_lidar)
+                    finally:
+                        self._sf_resume = n_re
             return self._fail_park(name, '옆면 따라가다 막힘: %s' % e_, t)
         except SideLost as e_:
             self.halt()
