@@ -150,14 +150,24 @@ class Sup:
                 vp.getField('orientation').setSFRotation(list(look_at(tuple(eye), tuple(tgt))))
         elif op == 'movie_start':
             # Webots 자체 녹화 (3D 화면만, 다른 창이 앞에 와도 Webots 가 그린 화면을 씀): {"op":"movie_start","file":..,"w":1920,"h":1080}
-            self.s.movieStartRecording(c['file'], int(c.get('w', 1920)), int(c.get('h', 1080)), 0, int(c.get('q', 85)), 1, False)
-            self._movie = c['file']
+            if getattr(self, '_movie', None) or getattr(self, '_movie_wait', None):
+                self.n.get_logger().warn('[sim] 녹화가 이미 켜져 있거나 저장 중 -> 새 녹화 안 함')
+                self.ev(ev='movie_busy', file=c['file'])
+            else:
+                self.s.movieStartRecording(c['file'], int(c.get('w', 1920)), int(c.get('h', 1080)), 0, int(c.get('q', 85)), 1, False)
+                self._movie = c['file']
         elif op == 'shot':
             # Webots 3D 화면 사진 (화면 캡처는 앞에 뜬 다른 창이 찍힘): {"op":"shot","file":".../x.png"}
-            self.s.exportImage(c['file'], 90)
+            if getattr(self, '_movie', None) or getattr(self, '_movie_wait', None):
+                # 11/22 17:13: 녹화 중 exportImage 뒤 Webots 가 Segmentation fault 로 죽음 -> 녹화 중에는 사진을 찍지 않음
+                self.n.get_logger().warn('[sim] 녹화 중이라 사진 안 찍음')
+            else:
+                self.s.exportImage(c['file'], 90)
         elif op == 'movie_stop':
-            self.s.movieStopRecording()
-            self._movie_wait = c.get('file')
+            if getattr(self, '_movie', None):
+                self.s.movieStopRecording()
+                self._movie_wait = c.get('file') or self._movie
+                self._movie = None
         elif op == 'person':
             k = int(c.get('k', 1))
             path = [tuple(map(float, p)) for p in c['path']]
