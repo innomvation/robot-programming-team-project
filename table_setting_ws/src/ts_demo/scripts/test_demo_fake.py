@@ -2085,6 +2085,13 @@ def navgoal(verbose=True, parts='ABC'):
                 and near(ends[0]['odom'], st[0]['odom'], 0.01, 1.0), ends[0].get('why') if ends else seq(st))
             if tag != 'G_timeout' and tag != 'G_noq_ok_noop':
                 chk('%s -> 접기 명령 안 보냄' % tag, 'arm_traj' not in txt)
+        # 안 쥐었다는 명시 근거가 있으면 g 하나로 쥠을 판정하지 않음 (11/23 Webots: 팔 대역 g 가 없어 '쥐고 있음' 으로 실패)
+        for tag, arm in (('G_goal_open_g_closed', dict(bad, grip_goal=0.0184, g=0.04)),
+                         ('G_last_not_held_g_missing', dict(bad, g=None, last_result={'held': False}))):
+            rc, st, txt = run(tag, ['goto', '--fake'], {'FAKE_ARM': json.dumps(arm), goal: '0.5,0.3,90,map,0'})
+            ends = [x for x in st if x['state'] != 'going']
+            chk('%s -> 쥔 것으로 안 봄, 접고 목표 도착 (done)' % tag, rc == 0 and ends and ends[0]['state'] == 'done' and '[fake] arm_traj' in txt,
+                ends[0].get('why') if ends else seq(st))
         C_ = yaml.safe_load(open(cfgp))
         C_['arm']['fold_on_start'] = False
         off = os.path.join(tmp, 'off.yaml')

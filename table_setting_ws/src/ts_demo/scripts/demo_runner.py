@@ -442,7 +442,7 @@ def depth_holes(z, K, cfg, near_pts=None, side_wall=None, reach=None, ignore_rec
             if not use[i_]:
                 continue
             xs = np.linspace(float(c['body_front_m']), near_x, 12)
-            if in_rect(np.stack([xs, y0c + t_ * (xs - x0c)], axis=1), *ignore_rect, pad=0.02).any():
+            if in_rects(np.stack([xs, y0c + t_ * (xs - x0c)], axis=1), ignore_rect, pad=0.02).any():
                 use[i_] = False
     if not use.any():
         return 0.0, ''
@@ -454,7 +454,7 @@ def depth_holes(z, K, cfg, near_pts=None, side_wall=None, reach=None, ignore_rec
         if ylim is not None:
             m &= ~(P[:, 1] * side_wall[0] > ylim)
         if ignore_rect is not None:
-            m &= ~in_rect(P, *ignore_rect, pad=0.02)
+            m &= ~in_rects(P, ignore_rect, pad=0.02)
         if m.sum() >= 2:
             return float(hole.mean()), '라이다·가구 점이 앞 %.2f m 에 있음' % (float(P[m][:, 0].min()) - c['body_front_m'])
     sub = z[r0:, c0:c1]
@@ -502,7 +502,7 @@ def depth_obstacle(z, K, cfg, step=4, near_pts=None, side_wall=None, reach=None,
         m &= ~(yb * sw > max(0.115, dist - 0.025))
     if ignore_rect is not None and m.any():
         mi = np.where(m)[0]
-        m[mi[in_rect(np.stack([xb[mi], yb[mi]], axis=1), *ignore_rect, pad=0.02)]] = False
+        m[mi[in_rects(np.stack([xb[mi], yb[mi]], axis=1), ignore_rect, pad=0.02)]] = False
     if m.sum() >= int(c['depth_obstacle_px']):
         return '깊이: 앞 %.2f m 에 물체 (점 %d)' % (float(np.min(xb[m])) - c['body_front_m'], int(m.sum()))
     return None
@@ -573,6 +573,19 @@ def rect_corners(c, yaw, dims, inflate=0.0):
     hx, hy = dims[0] / 2 + inflate, dims[1] / 2 + inflate
     c = np.asarray(c, float)
     return [c + sx * hx * u + sy * hy * v for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+
+
+def in_rects(P, rects, pad=0.0):
+    """점들이 직사각형 목록 (각 (가운데, 방향, 치수)) 중 하나 + pad 안인가. rects 가 직사각형 하나 (가운데, 방향, 치수) 여도 됨."""
+    P = np.asarray(P, float).reshape(-1, 2)
+    if not rects:
+        return np.zeros(len(P), bool)
+    if len(rects) == 3 and np.ndim(rects[1]) == 0:
+        rects = [rects]
+    out = np.zeros(len(P), bool)
+    for r_ in rects:
+        out |= in_rect(P, *r_, pad=pad)
+    return out
 
 
 def in_rect(P, c, yaw, dims, pad=0.0):
@@ -1816,8 +1829,8 @@ class Runner:
 
     def arm_holding(self, a):
         """쥐고 있다고 볼 근거 (문자열) 또는 ''. 실물 /ts/arm/status 에는 holding 필드가 없다 (11/23 15:00: ok code alive mode dry busy locked lock_reasons enabled q g
-        grip_goal alarm chain_* last_result ros_*). 그래서: 실행기가 쥔 채 (self.carrying) / grip_goal 이 열림이 아님 / last_result 가 held / g 가 열림 근처가 아님.
-        g 가 없으면 확인할 수 없어 쥔 것으로 본다 (접지 않음)."""
+        grip_goal alarm chain_* last_result ros_*). 그래서: 실행기가 쥔 채 (self.carrying) / grip_goal 이 열림이 아님 / last_result 가 held 이면 쥔 것.
+        grip_goal 이 열림이거나 last_result 가 held false 이면 안 쥔 것 (g 안 봄). 둘 다 말이 없을 때만 g 로: 열림 근처가 아니거나 없으면 쥔 것 (접지 않음)."""
         A = self.c.get('arm') or {}
         op, tol = float(A.get('grip_open', 0.0184)), float(A.get('grip_open_tol', 0.01))
         if getattr(self, 'carrying', False):
@@ -1830,6 +1843,10 @@ class Runner:
             return 'last_result 가 held'
         if any(a.get(k) for k in ('holding', 'held', 'holding_object', 'grasped')):
             return 'status 가 holding'
+        # 안 쥐었다는 명시 근거 (리드 11/23 Webots: g 하나로만 판단하지 않음): 마지막 그리퍼 명령이 열림 (grip_goal) 이거나
+        # 마지막 결과가 held false 이면 g 가 열림 근처가 아니어도 (그리퍼 위치 잡음·g 안 옴) 쥔 것으로 보지 않는다
+        if isinstance(gg, (int, float)) or lr.get('held') is False:
+            return ''
         g = a.get('g')
         if not isinstance(g, (int, float)):
             return '그리퍼 위치 g 가 안 옴 (열림을 확인 못 함)'
@@ -1887,6 +1904,7 @@ class Runner:
         for a0, a1 in self.lidar_mask:                 # 쥔 물체가 가리는 빔은 빼고 (그 방향은 깊이 카메라가 대신 봄)
             ok &= ~((ang >= math.radians(a0)) & (ang <= math.radians(a1)))
         pts = np.stack([self.c['lidar_x'] + r[ok] * np.cos(ang[ok]), r[ok] * np.sin(ang[ok])], axis=1)
+        lid_pts = pts                                  # 라이다 점만 (가구 모델·기억 점 넣기 전): 깊이 빈칸을 등록 가구로 설명할 때 그 가구가 정말 거기 있나
         self.map_update(sr)
         mp = self.model_points()
         if len(mp):                                    # 가구 모델 점: 검은 스커트를 비스듬히 보면 라이다에 안 보여도 거기 있음
@@ -1951,7 +1969,11 @@ class Runner:
             rch = None if self._move_left is None else max(0.0, self._move_left) + float(c.get('stop_margin_m', 0.06))
             # 판 옆이 아닐 때도 등록 가구가 몸 0.3 m 안이면 (주차 실패 뒤 판 옆에서 빠져나가는 중 등) 그 가구가 채운 깊이 빈칸은 뺀다
             # (11/22 Webots: 판 바로 옆에서 '돌 곳까지 곧게' 가 '깊이 앞 가운데 83 % 비어 있음' 으로 매번 막혀 실행 전체 중단). 라이다 점 검사는 그대로
-            irect = srect if srect is not None else self.near_rect(0.3)
+            irect = [srect] if srect is not None else ([self.near_rect(0.3)] if self.near_rect(0.3) is not None else [])
+            # 11/23 리드: 검은 판 앞 깊이 빈칸 (80 % 넘게 0) 이 확인 (verified) 한 등록 가구로 설명되면 막힘으로 안 봄. 설명 = 깊이 검사 거리 안에
+            # 그 가구 윤곽이 있고 라이다가 그 윤곽 (+3 cm) 에서 치마 점 3 개 넘게 봄. 판 자체는 라이다 앞·몸 옆 검사와 가구 모델 점이 그대로 막음.
+            # 설명 안 되는 빈칸 (등록 가구 없음) 은 예전처럼 멈춤
+            irect = irect + self.depth_explained_rects(lid_pts, rch)
             why = depth_obstacle(f[0], f[1], c, near_pts=pts, side_wall=self.side_wall, reach=rch, ignore_rect=irect)
             if why:
                 return why
@@ -2091,6 +2113,27 @@ class Runner:
         frac = n_solid / n_b
         self._solid_last = round(frac, 2)
         return frac > float((self.c.get('geom') or {}).get('solid_frac', 0.6))
+
+    def depth_explained_rects(self, lid_pts, reach=None):
+        """깊이 빈칸을 설명할 수 있는 등록 가구 직사각형 (LIMO 틀) 목록: 확인 (verified) 했고, 몸 앞 깊이 검사 거리 (+0.1 m) 안에 윤곽이 있고,
+        라이다 점 3 개 넘게가 그 윤곽 + 3 cm 안 (치마를 지금 봄). side_follow.depth_explain (기본 true) 이 꺼지면 빈 목록."""
+        if not (self.c.get('geom') or {}).get('depth_explain', True) or not self.reg or lid_pts is None or not len(lid_pts):
+            return []
+        c = self.c
+        near_x = float(c['body_front_m']) + (float(c['depth_obstacle_m']) if reach is None else min(float(c['depth_obstacle_m']), reach)) + 0.1
+        p = self.pose()
+        Q = np.array([[x_, y_] for x_ in np.linspace(float(c['body_front_m']), near_x, 6) for y_ in (-0.3, -0.15, 0.0, 0.15, 0.3)])
+        out = []
+        for v in self.reg.values():
+            if not v.get('verified'):
+                continue
+            cb = compose(inv(p), (v['center'][0], v['center'][1], v['yaw']))
+            R_ = ((cb[0], cb[1]), cb[2], list(v['dims']))
+            if not in_rect(Q, *R_, pad=0.05).any():
+                continue
+            if int(in_rect(lid_pts, *R_, pad=0.03).sum()) >= 3:
+                out.append(R_)
+        return out
 
     def near_rect(self, within):
         """몸 (322 x 220) 에서 within m 안의 가장 가까운 등록 가구 직사각형 (LIMO 틀: 가운데 xy, 방향, 치수) 또는 None."""
@@ -2542,6 +2585,7 @@ class Runner:
         return dp <= 3.0 * self.unc[0] + 0.03 and dy <= 3.0 * self.unc[1] + math.radians(1.5), dp, dy
 
     def unc_set(self, pos_m, yaw_deg):
+        self._fix_t = time.time()                     # 마지막으로 가구에 맞춘 때 (loc_trusted)
         self.unc_step()
         self.unc = [min(self.unc[0], pos_m), min(self.unc[1], math.radians(yaw_deg))]
 
@@ -2559,6 +2603,7 @@ class Runner:
                 return fn(*a)
             except Blocked as e:
                 self.halt()
+                self._block_t = time.time()                # 막힘이 있었음 (loc_trusted: 그 뒤에는 다시 보기)
                 self.log('막힘: %s -> 정지' % e)
                 if not said:
                     self.say('blocked')
@@ -5525,7 +5570,16 @@ class Runner:
         try:
             self._start_rotate(sp)
             # 출발점에서 그 가구가 윤곽으로도 옆면으로도 안 보이면 (자세가 크게 틀림) 판 뒤 모서리를 비스듬히 보는 자리로 가서 다시 본다
-            if self.live and (self.side_relocal(name, '출발점') or self.side_look(name, force=True)):
+            seen_ = self.live and self.side_relocal(name, '출발점')
+            if self.live and not seen_:
+                tr_, why_ = self.loc_trusted()
+                if tr_:
+                    # 11/23 리드: 출발점에서 가구가 안 보여도 위치를 믿을 만하면 (불확실성 작음·최근 맞춤·막힘 없음) 보는 자리를 다녀오지 않고 바로 따라가기.
+                    # 따라가기 추적 시작이 등록 가구와 init_m (10 cm)·init_deg 안인 라이다 옆면 3 장으로 마지막 몇 cm 를 고침
+                    self.log('  출발점에서 안 보이지만 위치를 믿음 (%s) -> 보는 자리 안 다녀오고 따라가기' % why_)
+                else:
+                    seen_ = self.side_look(name, force=True)
+            if seen_:
                 # 출발점에서 다시 본 가구로 자세를 고쳤거나 (odom 이 틀림) 등록 위치를 고쳤다 (가구 둘의 등록이 서로 틀어져 있었음 = '옮겨짐'):
                 # 어느 쪽이든 고친 값으로 출발점을 다시 계산해 옆 redrive_side_m·앞뒤 redrive_fwd_m 넘게 틀리면 다시 가서 돎 (판 뒤라 회전 가능).
                 # 예전: 등록을 고친 경우에는 자세가 그대로라 다시 안 가서 판에서 35 cm 떨어져 출발 -> 실패. 그보다 작은 옆 오차는 따라가기가 줄인다
@@ -5575,6 +5629,17 @@ class Runner:
         if abs(e_) <= lim:
             return
         self._guarded(self.rotate_to, sp[2], sp)
+
+    def loc_trusted(self):
+        """위치를 믿고 출발점 '보는 자리' 다녀오기를 건너뛰어도 되나 (11/23 리드). 자세 불확실성 (odom 으로 키운 값) 이 side_follow.trust_unc_m·
+        trust_unc_deg 안이고, 마지막 가구 맞춤이 trust_age_s 안이고, 그 뒤 막힘 (정지) 이 없었을 때. 돌려줌 (믿음, 설명)."""
+        SF = self.c.get('side_follow') or {}
+        self.unc_step()
+        age = time.time() - getattr(self, '_fix_t', 0.0)
+        blk = getattr(self, '_block_t', 0.0) > getattr(self, '_fix_t', 0.0)
+        ok = (self.unc[0] <= float(SF.get('trust_unc_m', 0.06)) and self.unc[1] <= math.radians(float(SF.get('trust_unc_deg', 3.0)))
+              and age <= float(SF.get('trust_age_s', 60.0)) and not blk)
+        return ok, '불확실성 %.0f cm·%.1f°, 마지막 맞춤 %.0f s 전%s' % (100 * self.unc[0], math.degrees(self.unc[1]), age, ', 그 뒤 막힘' if blk else '')
 
     def side_relocal(self, name, where):
         """옆면 따라가기 전에 그 가구를 여러 장 보고 (geo_look) LIMO 자세를 가구 기준으로 고친다 (11/22 밤). 보였으면 True.
