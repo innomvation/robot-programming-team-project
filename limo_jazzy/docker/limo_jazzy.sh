@@ -31,6 +31,7 @@
 #   TS_ROS_DOMAIN_ID 기본 0 (팔과 같게). 우리 두 컨테이너의 ROS_DOMAIN_ID. 팀 전용 번호로 바꿀 때 env 에 한 줄 (문서 12절)
 #   TS_STATIC_PEERS  데스크탑 RViz 직접 연결 (Tailscale IP, ';' 로 여럿). 우리 컨테이너 모든 프로세스에 ROS_STATIC_PEERS 로 넣는다 (문서 13절).
 #                    예) TS_STATIC_PEERS=100.96.240.111   비우면 안 넣음
+#   BOOT_NAV2        1 이면 boot 가 Nav2 도 켬 (기본 0: 11/22·11/23 리드 결정, 이동은 모두 실행기 길 찾기. Nav2 는 비교한 대안이라 nav2-up 으로만)
 #   BOOT_UP_ARGS     boot 가 센서 launch 에 주는 인자 (기본 'arm_tf:=true': base_link->world 로 팔 TF 를 한 나무로. 팔 높이 0.06 m 확인 필요)
 #   RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp
 #   NET_SCOPE       subnet(기본, **임시**) | lo
@@ -77,6 +78,7 @@ APP_PORT=${APP_PORT:-9093}
 APP_YAML=$HERE/../apps/rosbridge_app.yaml
 TS_DEMO_DIR=${TS_DEMO_DIR:-$HOME/ts_demo}
 BOOT_UP_ARGS=${BOOT_UP_ARGS:-arm_tf:=true}
+BOOT_NAV2=${BOOT_NAV2:-0}
 RB_PORT=${RB_PORT:-9091}
 RB_YAML=$HERE/../limo_jazzy_bringup/config/rosbridge_9091.yaml
 SRC='source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install/setup.bash'
@@ -354,8 +356,9 @@ case "${1:-status}" in
 
   # ---------------------------------------------------------------- 부팅·부하
   boot)
-    # limo_boot.sh (팔) 가 끝난 뒤 부른다: 팔 -> 센서 -> 위치 추정 -> Nav2 -> 음성 -> 앱 rosbridge.
-    # 실행기(바퀴를 스스로 움직이는 것)는 자동으로 켜지 않는다. Nav2 는 목표를 받을 때만 움직인다 (RViz·앱이 보낼 때).
+    # limo_boot.sh (팔) 가 끝난 뒤 부른다: 팔 -> 센서 -> 위치 추정 -> (BOOT_NAV2=1 이면 Nav2) -> 음성 -> 앱 rosbridge.
+    # 실행기(바퀴를 스스로 움직이는 것)는 자동으로 켜지 않는다. 앱·RViz 목표는 실행기 /ts/nav/goal (demo.sh serve·goto) 이 받는다.
+    # Nav2 는 기본으로 안 켠다 (11/22·11/23 리드: 이동은 모두 실행기 길 찾기 = 지역 지도 + A*. 켜 두면 /goal_pose 로 Nav2 가 따로 바퀴를 움직일 수 있음)
     [ -f "$HOME/ts_noauto" ] && { say "~/ts_noauto 가 있어 켜지 않음"; exit 0; }
     for _ in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
     sleep "${BOOT_SETTLE_S:-20}"     # 호스트 자동 시작(teleop 등)이 있으면 그것이 먼저 뜰 시간을 준 뒤 본다
@@ -369,11 +372,12 @@ case "${1:-status}" in
     nav_ok=1
     if [ -f "$TS_DEMO_DIR/nav2/ts_localizer.py" ]; then
       bash "$SELF" loc-up || { nav_ok=0; say "위치 추정을 못 켬 -> Nav2 도 안 켬 (loc-log)"; }
-      [ $nav_ok = 1 ] && { bash "$SELF" nav2-up || { nav_ok=0; say "Nav2 를 못 켬 (nav2-log). 센서·음성·앱은 그대로"; }; }
+      [ $nav_ok = 1 ] && [ "$BOOT_NAV2" = 1 ] && { bash "$SELF" nav2-up || { nav_ok=0; say "Nav2 를 못 켬 (nav2-log). 센서·음성·앱은 그대로"; }; }
+      [ $nav_ok = 1 ] && [ "$BOOT_NAV2" != 1 ] && nav_ok=2
     else nav_ok=0; say "$TS_DEMO_DIR/nav2/ts_localizer.py 없음 (deploy_demo.sh 먼저) -> 위치 추정·Nav2 안 켬"; fi
     bash "$SELF" voice-up
     bash "$SELF" app-bridge-up || say "앱 rosbridge 를 못 켬 (센서·음성은 그대로). app-bridge-log 확인"
-    say "boot 끝 (센서 + $([ $nav_ok = 1 ] && echo '위치 추정 + Nav2 + ')음성 + 앱 rosbridge $APP_PORT). 실행기는 사람이 demo.sh 로 켠다" ;;
+    say "boot 끝 (센서 + $([ $nav_ok = 1 ] && echo '위치 추정 + Nav2 + ')$([ $nav_ok = 2 ] && echo '위치 추정 + ')음성 + 앱 rosbridge $APP_PORT). 실행기는 사람이 demo.sh 로 켠다" ;;
   load)
     s=${2:-10}
     say "부하 ${s} s (팔 YOLO + Orbbec + 컨테이너들이 다 켜진 상태에서 잰다)"
