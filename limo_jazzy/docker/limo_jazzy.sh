@@ -29,19 +29,20 @@
 #   LIMO_LIDAR_DEV  라이다 장치 (기본 /dev/ydlidar). /dev/ttyUSB* 번호는 거부 -> /dev/serial/by-id/...
 #   DEV_MODE        devices(기본) | privileged(모든 /dev, 카메라가 안 잡힐 때만)
 #   TS_ROS_DOMAIN_ID 기본 0 (팔과 같게). 우리 두 컨테이너의 ROS_DOMAIN_ID. 팀 전용 번호로 바꿀 때 env 에 한 줄 (문서 12절)
-#   TS_STATIC_PEERS  데스크탑 RViz 직접 연결 (Tailscale IP, ';' 로 여럿). 우리 컨테이너 모든 프로세스에 ROS_STATIC_PEERS 로 넣는다 (문서 13절).
-#                    예) TS_STATIC_PEERS=100.96.240.111   비우면 안 넣음
+#   TS_DESKTOP_DDS  1 이면 데스크탑이 DDS 로 직접 붙는 옛 방식 (RViz ROS_STATIC_PEERS, 문서 13절). 기본 0 = 켜지 않음.
+#                    1 일 때만 NET_SCOPE=subnet 으로 바뀌고 TS_STATIC_PEERS 가 쓰인다 (와이파이 의존, LIMO 안 통신도 와이파이를 탐).
+#   TS_STATIC_PEERS  데스크탑 Tailscale IP (';' 로 여럿). TS_DESKTOP_DDS=1 일 때만 ROS_STATIC_PEERS 로 넣는다. 아니면 무시하고 경고.
 #   BOOT_NAV2        1 이면 boot 가 Nav2 도 켬 (기본 0: 11/22·11/23 리드 결정, 이동은 모두 실행기 길 찾기. Nav2 는 비교한 대안이라 nav2-up 으로만)
 #   BOOT_UP_ARGS     boot 가 센서 launch 에 주는 인자 (기본 'arm_tf:=true': base_link->world 로 팔 TF 를 한 나무로. 팔 높이 0.06 m 확인 필요)
 #   RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp
-#   NET_SCOPE       subnet(기본, **임시**) | lo
-#                   subnet = SUBNET + UDPv4 (팔 rb9092·손목 노드와 같은 값). 같은 와이파이의 다른 LIMO(도메인 0 기본)와 토픽이 섞여
-#                            남의 /cmd_vel 이 우리 바퀴로 들어올 수 있다 -> 안전 문제. 근본 해결 = LIMO 의 모든 컨테이너(팔 포함)를
-#                            팀 전용 ROS_DOMAIN_ID 로 + Fast DDS 인터페이스를 lo 로 제한 (팔 세션과 맞춰서, 문서 9-5)
-#                   lo     = Fast DDS XML(fastdds_localhost_udp.xml)로 루프백(127.0.0.1) UDP 만 (위 근본 해결의 lo 제한 부분, 시험판)
-#                   ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST 는 쓰지 않는다: 컨테이너끼리 /dev/shm 이 달라 데이터가 0 개 (11-19 실물)
-#   ROS_AUTOMATIC_DISCOVERY_RANGE 기본 SUBNET
-#   FASTDDS_BUILTIN_TRANSPORTS 기본 UDPv4 (컨테이너끼리 공유 메모리로는 안 넘어감, 11/02·11/17·11/19)
+#   NET_SCOPE       lo(기본, 11/23 근본 해결) | subnet(옛 방식, 비상용)
+#                   lo     = Fast DDS XML(fastdds_localhost_udp.xml): 루프백(127.0.0.1) UDP 만 (공유 메모리 끔). LIMO 안 컨테이너끼리 통신이
+#                            와이파이·Tailscale 인터페이스와 무관해진다 (와이파이를 바꾸거나 끊겨도 odom·팔 상태가 안 끊김). 팔 쪽도 같은 XML (limo_boot.sh)
+#                   subnet = SUBNET + UDPv4: 와이파이 인터페이스에 붙어서 와이파이가 바뀌면 컨테이너끼리 DDS 가 깨졌다 (11/23 실물)
+#                   ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST 는 쓰지 않는다: rmw_fastrtps 가 공유 메모리(/dev/shm)를 켜서 컨테이너끼리 0 개
+#                   (11/19 실물, 11/23 데스크탑 컨테이너 둘 재현: XML 이 있어도 LOCALHOST 면 0 개). XML + SUBNET + UDPv4 는 받음
+#   ROS_AUTOMATIC_DISCOVERY_RANGE 기본 SUBNET (XML 이 인터페이스를 127.0.0.1 로 묶으므로 이 값은 와이파이와 무관. LOCALHOST 로 바꾸지 말 것)
+#   FASTDDS_BUILTIN_TRANSPORTS 기본 UDPv4 (공유 메모리 끔)
 #   TS_VOICE_SRC (기본 ~/table_setting_ws/src/ts_voice)  TS_VOICE_DIR (기본 ~/.local/share/ts_voice)
 #   TS_VOICE_CARDS (기본 'GeneralPlus,USB PnP Audio Device')
 #   APP_PORT (기본 9093) 앱 전용 rosbridge 포트. 9091 = 센서 컨테이너(모든 토픽, 개발용), 9092 = 팔
@@ -66,7 +67,10 @@ RMW=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
 RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}
 FDDS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
 PEERS=${TS_STATIC_PEERS:-}       # 데스크탑 Tailscale IP (ROS_STATIC_PEERS, Jazzy 공식 'Improved Dynamic Discovery')
-NET_SCOPE=${NET_SCOPE:-subnet}   # 임시 (위 설명)
+NET_SCOPE=${NET_SCOPE:-lo}       # 위 설명. 기본은 루프백만
+if [ "${TS_DESKTOP_DDS:-0}" = 1 ]; then NET_SCOPE=subnet   # 데스크탑 DDS 직접 연결은 루프백 XML 과 같이 못 쓴다 (127.0.0.1 만 열려 있어서)
+elif [ -n "$PEERS" ]; then echo "경고: TS_STATIC_PEERS 는 TS_DESKTOP_DDS=1 일 때만 쓴다 (기본은 루프백 전용, 데스크탑은 rosbridge) -> 무시" >&2; PEERS=""
+fi
 DDS_XML_HOST=$HERE/fastdds_localhost_udp.xml          # 호스트 파일 (컨테이너에 읽기 전용으로 연결)
 DDS_XML=/etc/limo_jazzy/fastdds_localhost_udp.xml      # 컨테이너 안 경로
 [ "${LOCAL:-0}" = 1 ] && DDS_XML=$DDS_XML_HOST
@@ -190,7 +194,10 @@ case "${1:-status}" in
     echo -n "팔 드라이버(open_manipulator ros2_control_node): "
     docker exec open_manipulator bash -c 'p=$(pgrep -f ros2_control_node | head -1); [ -n "$p" ] && tr "\0" "\n" < /proc/$p/environ | grep -E "^(ROS_DOMAIN_ID|RMW_IMPLEMENTATION|ROS_AUTOMATIC_DISCOVERY_RANGE|ROS_LOCALHOST_ONLY|FASTDDS_BUILTIN_TRANSPORTS)=" | tr "\n" " " || echo "안 켜짐"' 2>/dev/null || echo "(컨테이너 없음)"
     echo
-    echo "-> 도메인·RMW 가 같아야 서로 보인다. 우리 쪽은 루프백 UDP 라 팔이 SUBNET·LOCALHOST 어느 쪽이어도 같은 컴퓨터 안에서 통한다 (11-19 실물, 문서 9-5)." ;;
+    echo -n "팔 드라이버 FASTRTPS_DEFAULT_PROFILES_FILE: "
+    docker exec open_manipulator bash -c 'p=$(pgrep -f ros2_control_node | head -1); [ -n "$p" ] && tr "\0" "\n" < /proc/$p/environ | sed -n "s/^FASTRTPS_DEFAULT_PROFILES_FILE=//p" | grep . || echo "(없음 -> 팔이 와이파이 인터페이스를 탐, restart-arm 필요)"' 2>/dev/null
+    [ -n "$XMLV" ] && for c in "$NAME" "$APPS"; do docker exec "$c" test -f "$DDS_XML" 2>/dev/null && echo "$c: XML 있음" || echo "$c: XML 없음 또는 컨테이너 없음 (옛 컨테이너면 remove 후 create)"; done
+    echo "-> 도메인·RMW·XML 이 팔과 같아야 루프백으로 통한다 (LOCALHOST 범위는 컨테이너끼리 0 개, 문서 9-5)." ;;
   create)
     docker inspect "$NAME" >/dev/null 2>&1 && { say "$NAME 이미 있음 (지우려면 remove)"; exit 0; }
     devs=()

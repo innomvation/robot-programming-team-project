@@ -44,9 +44,8 @@ RUN echo 'source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-jazzy-navigation2 ros-jazzy-nav2-bringup \
     && rm -rf /var/lib/apt/lists/*
-# 통신 기본값 (limo_jazzy.sh 가 docker run/exec 때 같은 값을 다시 넣는다): 팔 컨테이너와 같은 도메인 0·Fast DDS·UDPv4,
-# 통신 기본값 = 팔 rb9092·손목 노드와 같은 SUBNET + UDPv4 (**임시**, 11-19). LOCALHOST 는 컨테이너끼리 /dev/shm 이 달라 데이터가 0 개였다.
-# 위험: 같은 와이파이의 다른 LIMO(도메인 0)와 섞임 -> 근본 해결은 팀 전용 ROS_DOMAIN_ID + lo 제한 (문서 9-5). limo_jazzy.sh 가 실행 때 -e 로 덮어쓴다.
+# 통신 기본값 (limo_jazzy.sh 가 docker run/exec 때 FASTRTPS_DEFAULT_PROFILES_FILE=루프백 XML 과 같이 다시 넣는다).
+# SUBNET + UDPv4 는 XML 이 인터페이스를 127.0.0.1 로 묶을 때만 와이파이와 무관하다. LOCALHOST 는 공유 메모리가 켜져 컨테이너끼리 0 개 (문서 9-5).
 # ROS_LOCALHOST_ONLY 는 Jazzy 에서 폐기 예정이라 안 씀
 ENV ROS_DOMAIN_ID=0 RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 CMD ["sleep", "infinity"]

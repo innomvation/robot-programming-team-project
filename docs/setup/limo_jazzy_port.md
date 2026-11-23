@@ -134,7 +134,7 @@ bash limo_jazzy.sh check 15           # 아래 체크리스트 자동 점검
 - 카메라 USB (Orbbec, libusb·LibUVC 방식): `-v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule 'c 189:* rmw' -v /run/udev:/run/udev:ro`. 컨테이너 안은 root 라 udev 권한 규칙은 필요 없다.
 - udev 규칙: **호스트에 새로 깔지 않는다** (호스트 수정). 호스트에 이미 있는 규칙(wego 설치 때 들어간 것, 5-1 에서 목록 저장)과 별칭을 그대로 쓴다.
 - 카메라가 안 잡히면: `bash limo_jazzy.sh remove && DEV_MODE=privileged bash limo_jazzy.sh create` (`--privileged -v /dev:/dev`, 모든 장치).
-- 통신: `--network host`, 기본 `ROS_DOMAIN_ID=0`, `rmw_fastrtps_cpp`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (팔 드라이버가 11/16·11/18 실물에서 Fast DDS·도메인 0 이었음; 컨테이너끼리 공유 메모리 문제 피하기), **`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`** (9-5). 5-2 에서 다르면 바꾼다.
+- 통신: `--network host`, 기본 `ROS_DOMAIN_ID=0`, `rmw_fastrtps_cpp`, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` (팔 드라이버가 11/16·11/18 실물에서 Fast DDS·도메인 0 이었음; 컨테이너끼리 공유 메모리 문제 피하기), `FASTRTPS_DEFAULT_PROFILES_FILE` 루프백 XML + `SUBNET` (9-5, `LOCALHOST` 는 컨테이너끼리 0 개). 5-2 에서 다르면 바꾼다.
 - 포트: `up` 은 9091 을 누가 이미 쓰면(호스트 rosbridge) 거부한다. 9092(팔 rosbridge, physical_ai_server)는 건드리지 않는다.
 
 ### 5-5. 확인 체크리스트
@@ -235,14 +235,40 @@ source /opt/ros/humble/setup.bash && source ~/wego_ws/install/setup.bash && ros2
 - 이미지에 `espeak-ng` 가 들어가서 **목록 밖 문장(도움 요청)도 읽는다** (호스트에는 apt 금지라 없었음).
 - LIMO 에서 확인할 것: `limo_jazzy.sh apps-status` 에 카드 두 개가 보이는지, `voice-up` 시작 로그의 `출력 장치: plughw:N,0, plughw:M,0`, PulseAudio/PipeWire 가 카드를 잡고 있지 않은지 (`capture_host_reference.sh` 가 모음). 호스트 say_node 를 끄지 않고 켜면 같은 카드를 둘이 열려다 "장치 사용 중" 이 날 수 있다.
 
-### 9-5. 통신 설정
+### 9-5. 통신 설정 (11/23 확정: 루프백 UDP 전용, 더는 임시 아님)
 | 무엇 | 값 | 이유 |
 |---|---|---|
-| `ROS_DOMAIN_ID` | 0 | 팔 쪽 확정값 (팔 드라이버·데몬·rb9092·손목 노드) |
+| `ROS_DOMAIN_ID` | 53 (`TS_ROS_DOMAIN_ID`) | 팀 전용, 다른 팀 LIMO 와 안 섞임 (12절) |
 | `RMW_IMPLEMENTATION` | `rmw_fastrtps_cpp` | 팔과 같게 |
-| `FASTDDS_BUILTIN_TRANSPORTS` | `UDPv4` | 컨테이너끼리 공유 메모리로는 안 넘어감 (11/02·11/17) |
-| `ROS_AUTOMATIC_DISCOVERY_RANGE` | ~~`LOCALHOST`~~ → **`SUBNET` (임시, 11-19 실물, 11절)** | LOCALHOST 는 컨테이너끼리 데이터가 0 개였다 (11절). 그래서 팔 rb9092·손목 노드와 같은 SUBNET 으로 둔다 → 아래 "남는 노출" 이 우리 바퀴에도 해당 |
-| `ROS_LOCALHOST_ONLY` | 쓰지 않음 | Jazzy 에서 폐기 예정. `ROS_AUTOMATIC_DISCOVERY_RANGE`·`ROS_STATIC_PEERS` 로 대체 (rcl 경고 문구, 데스크탑 확인) |
+| `FASTRTPS_DEFAULT_PROFILES_FILE` | `fastdds_localhost_udp.xml` (`NET_SCOPE=lo`, 기본) | 소켓을 127.0.0.1 UDP 에만 연다. 공유 메모리 끔. 와이파이·Tailscale 인터페이스와 무관 |
+| `FASTDDS_BUILTIN_TRANSPORTS` | `UDPv4` | XML 과 같이 (공유 메모리 안 씀) |
+| `ROS_AUTOMATIC_DISCOVERY_RANGE` | `SUBNET` 그대로 (**LOCALHOST 로 바꾸지 말 것**) | XML 이 주소를 127.0.0.1 로 묶으므로 범위 값은 와이파이와 무관. LOCALHOST 는 rmw_fastrtps 가 공유 메모리를 켜서 컨테이너끼리 0 개 (아래) |
+| `ROS_STATIC_PEERS` | 기본 없음. `TS_DESKTOP_DDS=1` 일 때만 `TS_STATIC_PEERS` | 데스크탑은 rosbridge(9091/9092/9093, TCP)로 붙는다. DDS 직접 연결(RViz, 13절)은 선택 사항 |
+| `ROS_LOCALHOST_ONLY` | 쓰지 않음 | Jazzy 에서 폐기 예정 |
+
+**왜 임시가 아닌가 (근본 원인, 11/23):** 전에는 `SUBNET`+`UDPv4` 라 DDS 가 와이파이 인터페이스에 붙었다. 와이파이를 바꾸면(IP·인터페이스가 바뀜) 컨테이너끼리(센서·실행기·팔) DDS 가 깨져 실행기가 odom 과 팔 상태를 잃었다. 게다가 `ROS_STATIC_PEERS`(데스크탑 Tailscale)도 모든 프로세스에 들어가 있었다.
+LIMO 안 통신은 같은 컴퓨터 안이므로 외부 인터페이스가 필요 없다. 그래서 루프백 UDP 로 고정했고, 바깥 길은 rosbridge(TCP) 웹소켓만 남긴다.
+
+**데스크탑 시험 (11/23, 컨테이너 둘, `--network host`, 도메인 79, 서로 다른 /dev/shm, rclpy 발행·구독 14초):**
+| 설정 | 받은 수 | 소켓 |
+|---|---|---|
+| 기본 SUBNET + UDPv4 (옛) | 61 | 0.0.0.0 (와이파이 인터페이스 포함) |
+| 기본 LOCALHOST | **0** | 공유 메모리 파일 10 개 |
+| **XML + SUBNET + UDPv4 (채택)** | **56** | **127.0.0.1 만** (239.255.0.1 은 멀티캐스트 수신 그룹 주소) |
+| XML + LOCALHOST (±UDPv4) | **0** | 공유 메모리 파일 10 개 (rmw 가 공유 메모리를 다시 켬) |
+→ LOCALHOST 는 XML 이 있어도 안 된다. 실물(LIMO)에서 와이파이를 바꾸는 시험은 리드가 로봇 앞에서 한다 (아래 배포 순서 마지막).
+참고: `ros2 topic echo` 는 데몬(데몬이 옛 환경으로 남음) 때문에 XML 환경에서 토픽을 못 찾는 것처럼 보일 수 있다. 시험은 rclpy 노드로 했다.
+
+**배포 순서 (LIMO, 로봇 앞에서 리드가, 실행기·Nav2 가 안 도는 때):**
+1. 코드 넣기: 이 저장소 `docker/limo_jazzy.sh`·`Dockerfile`(주석만)·`fastdds_localhost_udp.xml` 을 `~/limo_jazzy/docker/` 에, 팔 저장소 브랜치 `feature/arm-loopback-dds` 의 `limo_boot.sh` 를 `~/ts_sim/scripts/` 에 (정후 검토 뒤).
+2. `~/limo_jazzy/limo_jazzy.env` 에서 `TS_STATIC_PEERS=...` 줄은 그대로 둬도 된다 (기본은 무시하고 경고). 지워도 된다.
+3. 실행기·Nav2 끄기: `bash ~/limo_jazzy/docker/limo_jazzy.sh demo stop` (돌고 있으면).
+4. 팔 먼저: `bash ~/ts_sim/scripts/limo_boot.sh restart-arm` (팔을 내려놓기 자세로 천천히 보낸 뒤 끄고 다시 켬. 이때 XML 을 두 팔 컨테이너 /tmp 에 복사하고 드라이버·데몬·rb9092·손목 노드를 루프백으로 켠다. 팔을 받치고 지켜볼 것).
+5. 센서·앱 컨테이너: `limo_jazzy.sh down` (센서·9091) 후 `limo_jazzy.sh boot` (또는 센서 `up`, 앱 `app-bridge-up`). 새 환경 변수는 `docker exec` 마다 새로 들어가므로 컨테이너를 지울 필요는 없다. `ros-env` 에서 "XML 있음" 이 안 나오면 (옛 컨테이너) `apps-remove`·`remove` 뒤 `create`.
+6. 실행기: `bash ~/limo_jazzy/docker/limo_jazzy.sh demo serve --live`.
+7. 확인: `limo_jazzy.sh ros-env` (팔 드라이버의 `FASTRTPS_DEFAULT_PROFILES_FILE` 가 보이는지), `ss -ulnp | grep -E ':(2[0-9]{4}|[0-9]{5})'` 로 DDS 소켓이 127.0.0.1 뿐인지, 폰/데스크탑에서 9091·9092·9093 이 붙는지, 실행기가 odom·팔 상태를 받는지.
+8. 와이파이 시험: 와이파이를 바꾸거나 껐다 켜도 `/odometry/filtered`, `/ts/arm/status` 가 계속 오는지 (바퀴·팔은 안 움직이는 상태로).
+되돌리기: 옛 방식 = `NET_SCOPE=subnet` (센서·앱), `TS_NET_SCOPE=subnet` (limo_boot.sh). 데스크탑 DDS = `TS_DESKTOP_DDS=1`.
 
 - 공식 설명: "LOCALHOST means a node will only try to discover other nodes on the same machine." 다른 컴퓨터의 노드는 그쪽이 `ROS_STATIC_PEERS` 로 이 컴퓨터를 지정해야만 붙는다
   ([ROS 2 Jazzy 문서 Improved Dynamic Discovery](https://github.com/ros2/ros2_documentation/blob/jazzy/source/Tutorials/Advanced/Improved-Dynamic-Discovery.rst) 의 "Different hosts" 표).
@@ -367,7 +393,7 @@ bash limo_jazzy.sh load 30                                           # 팔 YOLO 
 - **시험 (LIMO, 일회용 컨테이너):** 우리 쪽 `LOCALHOST` 는 팔과도, 우리 컨테이너끼리도(`/odometry/filtered`) 0 개. `--ipc host` + root 일 때만 받음 (uid 1000 은 `--ipc host` 여도 0 개: 팔이 만든 `/dev/shm/fastrtps_*` 가 root 0644).
   우리 쪽 `SUBNET`+UDPv4 는 uid 1000·root 모두 받음. → LOCALHOST 는 같은 컴퓨터 상대에게 공유 메모리로 보내려 하고, `/dev/shm` 이 다른 컨테이너끼리는 안 닿는 것으로 본다 (추정, Fast DDS 소스로 확인 필요). 데스크탑 시험(9-5)은 컨테이너가 없어 이 문제가 안 보였다.
 - **실제 팔 쪽 값 (/proc environ, 읽기만):** `arm_daemon` = SUBNET·FASTDDS 변수 없음, `ros2_control_node` = LOCALHOST·FASTDDS 변수 없음, rb9092·손목 노드 = SUBNET+UDPv4.
-- **지금 (임시):** 우리 두 컨테이너 = SUBNET + UDPv4 (`NET_SCOPE=subnet` 기본, Dockerfile ENV 도 SUBNET 으로 — 이미지 0.2 는 LOCALHOST 지만 `-e` 로 덮어씀).
+- **(11/19 당시 임시, 11/23 에 9-5 로 대체됨):** 우리 두 컨테이너 = SUBNET + UDPv4 (`NET_SCOPE=subnet` 기본, Dockerfile ENV 도 SUBNET 으로 — 이미지 0.2 는 LOCALHOST 지만 `-e` 로 덮어씀).
 - **위험 (안전 문제):** 도메인 0 + SUBNET 이면 같은 와이파이의 다른 팀 LIMO(도메인 0 기본)와 토픽이 섞인다. **남의 `/cmd_vel` 이 우리 limo_base 로 들어올 수 있다.** 바퀴 시험 전에 리드에게 알림.
 - **근본 해결 (계획, 팔 세션과 맞춰서):** LIMO 안의 모든 컨테이너(팔 포함)를 팀 전용 `ROS_DOMAIN_ID` 로 바꾸고, Fast DDS 인터페이스를 lo 로 제한한다.
   lo 제한은 `limo_jazzy/docker/fastdds_localhost_udp.xml` (루프백 UDP 만, `NET_SCOPE=lo`) 로 시험했다: 일회용 컨테이너에서 팔 `/ts/arm/status` 를 받았고 소켓이 127.0.0.1 에만 열렸다. 다만 그 뒤 재시험에서 SUBNET 쪽도 같이 0 개였던 때가 있어 결과가 한 번뿐이다 → **다시 시험 필요.**
@@ -439,7 +465,7 @@ bash limo_jazzy.sh load 30                                           # 팔 YOLO 
 그래서 실행기가 꺼져 있어도 RViz 의 Nav2 기능이 그대로 된다. 구조와 근거는 실행기 저장소 `docs/setup/limo_demo_nav2.md` '표준 Nav2 구조'(브랜치 `feature/limo-std-nav2`)에 있다.
 
 ### 13-1. 바뀐 것 (이 저장소)
-- `limo_jazzy.sh`: `loc-up|loc-down|loc-log`, `nav2-up|nav2-down|nav2-log` 를 새로 넣었다. `boot` 순서도 바꿨다. `TS_STATIC_PEERS` 는 데스크탑 Tailscale IP 로, 우리 컨테이너 모든 프로세스에 `ROS_STATIC_PEERS` 로 들어간다.
+- `limo_jazzy.sh`: `loc-up|loc-down|loc-log`, `nav2-up|nav2-down|nav2-log` 를 새로 넣었다. `boot` 순서도 바꿨다. `TS_STATIC_PEERS` 는 데스크탑 Tailscale IP 로, `TS_DESKTOP_DDS=1` 일 때만 우리 컨테이너 모든 프로세스에 `ROS_STATIC_PEERS` 로 들어간다 (11/23 부터 기본은 안 넣음, 9-5).
   `BOOT_UP_ARGS` 의 기본값은 `arm_tf:=true` 다.
 - 팔 TF: 재부팅하면 센서가 `arm_tf` 없이 떠서 팔 TF 가 'world' 뿌리로 따로 떨어졌다. 그래서 boot 기본을 `arm_tf:=true` 로 하고, launch 기본값도 true 로 바꿨다 (다음 이미지부터).
   **팔 높이 `arm_z` 0.06 m 는 시뮬레이션 추정값이라 확인 필요** (실물 줄자).
@@ -454,7 +480,7 @@ bash limo_jazzy.sh load 30                                           # 팔 YOLO 
 2. 코드 넣기
    - 데스크탑 `rpt-demo` `feature/limo-std-nav2` 에서 `bash table_setting_ws/src/ts_demo/scripts/deploy_demo.sh` 를 실행한다 (~/ts_demo).
    - 이 저장소의 `docker/limo_jazzy.sh`, `limo_jazzy_bringup/config/rosbridge_9091.yaml`, `apps/rosbridge_app.yaml`, `apps/rosbridge_app.launch.py` 를 `~/limo_jazzy/` 같은 자리에 복사한다.
-3. `~/limo_jazzy/limo_jazzy.env` 에 `TS_STATIC_PEERS=<데스크탑 Tailscale IP>` 한 줄을 넣는다.
+3. (선택, 11/23 부터) 데스크탑 RViz 를 DDS 로 직접 붙일 때만 `~/limo_jazzy/limo_jazzy.env` 에 `TS_DESKTOP_DDS=1` 과 `TS_STATIC_PEERS=<데스크탑 Tailscale IP>` 를 넣는다. 기본은 루프백 전용 (9-5).
 4. 우리 프로세스만 PID 로 끈다 (팔 컨테이너는 그대로).
    - `demo stop` (goto 등 실행기), 손으로 켠 Nav2 (`/tmp/ts_nav2.pid` 또는 그 launch PID 묶음)
    - `app-bridge-down`, `voice-down`, `down` (센서와 9091)
