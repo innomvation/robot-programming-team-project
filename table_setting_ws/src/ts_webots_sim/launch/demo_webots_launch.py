@@ -8,7 +8,9 @@ S = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '.
 
 
 def generate_launch_description():
-    webots = WebotsLauncher(world=os.path.join(S, 'worlds', 'generated', 'limo_demo_runner.wbt'), mode='realtime', ros2_supervisor=True)
+    # 여러 개 함께 (run_webots_demo.sh TS_SIM_INST): 포트·그리기 (0 이면 --no-rendering --minimize --batch)
+    webots = WebotsLauncher(world=os.path.join(S, 'worlds', 'generated', 'limo_demo_runner.wbt'), mode='realtime', ros2_supervisor=True,
+                            port=os.environ.get('TS_WEBOTS_PORT', '1234'), gui=os.environ.get('TS_WEBOTS_GUI', '1') == '1')
     rsp = Node(package='robot_state_publisher', executable='robot_state_publisher', output='screen',
                parameters=[{'robot_description': '<robot name=""><link name=""/></robot>', 'use_sim_time': True}])
     return LaunchDescription([webots, webots._supervisor, rsp])

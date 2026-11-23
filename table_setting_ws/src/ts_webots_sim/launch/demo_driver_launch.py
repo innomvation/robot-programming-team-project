@@ -9,7 +9,7 @@ S = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '.
 
 
 def generate_launch_description():
-    driver = WebotsController(robot_name='LIMO', parameters=[{'robot_description': os.path.join(S, 'resource', 'limo_omx.urdf'), 'use_sim_time': True,
+    driver = WebotsController(robot_name='LIMO', port=os.environ.get('TS_WEBOTS_PORT', '1234'), parameters=[{'robot_description': os.path.join(S, 'resource', 'limo_omx.urdf'), 'use_sim_time': True,
                                                               'set_robot_state_publisher': True}, os.path.join(S, 'resource', 'ros2control.yaml')])
     sp = [Node(package='controller_manager', executable='spawner', output='screen',
                arguments=['joint_state_broadcaster', 'diffdrive_controller', 'arm_controller', 'gripper_controller', '--controller-manager-timeout', '50'])]

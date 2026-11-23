@@ -256,6 +256,98 @@ DEF CLUTTER_backpack Solid {
   boundingObject Group { children [ Pose { translation 0.000 0.000 0.170 rotation 0 0 1 0.3 children [ Box { size 0.300 0.200 0.340 } ] } Pose { translation 0.060 0.130 0.120 rotation 0 0 1 0.3 children [ Box { size 0.180 0.080 0.200 } ] } Pose { translation -0.030 -0.020 0.370 rotation 0 0 1 0.3 children [ Box { size 0.240 0.160 0.100 } ] } ] }
 }
 
+DEF CLUTTER_wall_l Solid {
+  translation -9.00 0.90 0
+  name "clutter_wall_l"
+  children [
+    Pose { translation 0 0 0.250 children [ Shape { appearance PBRAppearance { baseColor 0.850 0.850 0.820 roughness 0.90 metalness 0 } geometry Box { size 3.000 0.050 0.500 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0 0 0.250 children [ Box { size 3.000 0.050 0.500 } ] } ] }
+}
+
+DEF CLUTTER_wall_r Solid {
+  translation -9.00 1.80 0
+  name "clutter_wall_r"
+  children [
+    Pose { translation 0 0 0.250 children [ Shape { appearance PBRAppearance { baseColor 0.850 0.850 0.820 roughness 0.90 metalness 0 } geometry Box { size 3.000 0.050 0.500 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0 0 0.250 children [ Box { size 3.000 0.050 0.500 } ] } ] }
+}
+
+DEF CLUTTER_case4535 Solid {
+  translation -9.00 2.70 0
+  name "clutter_case4535"
+  children [
+    Pose { translation 0 0 0.175 children [ Shape { appearance PBRAppearance { baseColor 0.060 0.060 0.070 roughness 0.90 metalness 0 } geometry Box { size 0.450 0.350 0.350 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0 0 0.175 children [ Box { size 0.450 0.350 0.350 } ] } ] }
+}
+
+DEF CLUTTER_bag Solid {
+  translation -9.00 3.60 0
+  name "clutter_bag"
+  children [
+    Pose { translation 0.000 0.000 0.170 rotation 0 0 1 0.3 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.300 0.600 roughness 0.90 metalness 0 } geometry Box { size 0.300 0.200 0.340 } } ] }
+    Pose { translation 0.060 0.130 0.120 rotation 0 0 1 0.3 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.300 0.600 roughness 0.90 metalness 0 } geometry Box { size 0.180 0.080 0.200 } } ] }
+    Pose { translation -0.030 -0.020 0.370 rotation 0 0 1 0.3 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.300 0.600 roughness 0.90 metalness 0 } geometry Box { size 0.240 0.160 0.100 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0.000 0.000 0.170 rotation 0 0 1 0.3 children [ Box { size 0.300 0.200 0.340 } ] } Pose { translation 0.060 0.130 0.120 rotation 0 0 1 0.3 children [ Box { size 0.180 0.080 0.200 } ] } Pose { translation -0.030 -0.020 0.370 rotation 0 0 1 0.3 children [ Box { size 0.240 0.160 0.100 } ] } ] }
+}
+
+DEF CLUTTER_stool2 Solid {
+  translation -9.00 4.50 0
+  name "clutter_stool2"
+  children [
+    Pose { translation 0.130 0.000 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation -0.065 0.113 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation -0.065 -0.113 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation 0 0 0.450 children [ Shape { appearance PBRAppearance { baseColor 0.600 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.175 height 0.03 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0.130 0.000 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } Pose { translation -0.065 0.113 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } Pose { translation -0.065 -0.113 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } ] }
+}
+
+DEF CLUTTER_stool3 Solid {
+  translation -9.00 5.40 0
+  name "clutter_stool3"
+  children [
+    Pose { translation 0.130 0.000 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation -0.065 0.113 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation -0.065 -0.113 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation 0 0 0.450 children [ Shape { appearance PBRAppearance { baseColor 0.600 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.175 height 0.03 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0.130 0.000 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } Pose { translation -0.065 0.113 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } Pose { translation -0.065 -0.113 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } ] }
+}
+
+DEF CLUTTER_stool4 Solid {
+  translation -9.00 6.30 0
+  name "clutter_stool4"
+  children [
+    Pose { translation 0.130 0.000 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation -0.065 0.113 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation -0.065 -0.113 0.225 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.015 height 0.450 } } ] }
+    Pose { translation 0 0 0.450 children [ Shape { appearance PBRAppearance { baseColor 0.600 0.200 0.200 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.175 height 0.03 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0.130 0.000 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } Pose { translation -0.065 0.113 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } Pose { translation -0.065 -0.113 0.225 children [ Cylinder { radius 0.015 height 0.450 } ] } ] }
+}
+
+DEF CLUTTER_bench Solid {
+  translation -9.00 7.20 0
+  name "clutter_bench"
+  children [
+    Pose { translation 0 0 0.400 children [ Shape { appearance PBRAppearance { baseColor 0.200 0.500 0.250 roughness 0.90 metalness 0 } geometry Box { size 1.200 0.600 0.800 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0 0 0.400 children [ Box { size 1.200 0.600 0.800 } ] } ] }
+}
+
+DEF CLUTTER_wall_back Solid {
+  translation -9.00 8.10 0
+  name "clutter_wall_back"
+  children [
+    Pose { translation 0 0 0.300 children [ Shape { appearance PBRAppearance { baseColor 0.850 0.850 0.820 roughness 0.90 metalness 0 } geometry Box { size 5.000 0.050 0.600 } } ] }
+  ]
+  boundingObject Group { children [ Pose { translation 0 0 0.300 children [ Box { size 5.000 0.050 0.600 } ] } ] }
+}
+
 DEF PERSON1 Pedestrian {
   translation 9.00 9.00 1.27
   name "person1"

@@ -30,13 +30,13 @@ sys.path.insert(0, HERE)
 import demo_sim_common as C  # noqa: E402
 
 PKG = os.path.abspath(os.path.join(HERE, '..'))
-DEMO = os.path.abspath(os.path.join(PKG, '..', 'ts_demo'))
+DEMO = os.path.abspath(os.environ.get('TS_DEMO_DIR') or os.path.join(PKG, '..', 'ts_demo'))   # TS_DEMO_DIR: 다른 실행기 (A/B 비교의 예전 코드 worktree)
 RUNNER = os.path.join(DEMO, 'scripts', 'demo_runner.py')
 NAV_SRC = os.path.expanduser(os.environ.get('TS_NAV_SRC', '~/rpt-aruco/table_setting_ws/src/ts_navigation'))
 RUN_ID = time.strftime('%m%d_%H%M%S')   # 에피소드 로그 이름 앞 (관리자를 다시 켜도 안 덮어씀)
-TYPE_KO = {'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감', 'f': '비슷한 물체 많음', 'g': '사이에 장애물'}
+TYPE_KO = {'real': '실제 방 (11/23 사진·16:43 등록)', 'r': '실제 시연 배치 (식기함 왼쪽 벽, 식탁 오른쪽 벽)', 'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감', 'f': '비슷한 물체 많음', 'g': '사이에 장애물'}
 # RViz 글자는 한글 글꼴이 없어 영어로 (RViz TEXT_VIEW_FACING 은 기본 글꼴만)
-TYPE_EN = {'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing', 'f': 'look-alikes', 'g': 'obstacle between'}
+TYPE_EN = {'real': 'real room (photo 11/23)', 'r': 'real demo layout (walls)', 'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing', 'f': 'look-alikes', 'g': 'obstacle between'}
 STEP_EN = {'holder': 'to holder', 'pick': 'pick', 'table': 'to table', 'place': 'place', 'home': 'to start'}
 STEP_KO = {'holder': '식기함으로', 'pick': '집기', 'table': '식탁으로', 'place': '놓기', 'home': '출발 자리로'}
 
@@ -82,7 +82,23 @@ def items_on(h, mode, rng, names):
     return out
 
 
+def real_layout(names, rng):
+    """실제 시연 방 (리드 11/23 사진 + 실물 실행기 16:43 등록, 맵 틀 -> 출발 자리 home (-0.97, 3.10, 24°) 틀로 옮김):
+    식기함 맵 (0.00, 4.36, +112°) -> (1.40, 0.76, +88°), 식탁 맵 (1.61, 4.14, +113°) -> (2.78, -0.10, +89°) (두 판 나란히, 1.6 m 사이).
+    뒤 벽 = 식기함 긴 축 방향 (+y) 뒤 (가정: 사진의 '식기함 뒤 벽'). 그 벽 앞에 검은 케이스·파란 가방 (식기함 뒤 약 1.5 m)·둥근 의자 2 개,
+    식탁 앞오른쪽 약 1.5 m 에 의자 2 개와 초록 작업대. 바닥 멀티탭·전선은 낮고 가늘어 라이다·감독 판정에 안 넣음."""
+    h, t = (1.399, 0.757, math.radians(88.0)), (2.78, -0.099, math.radians(89.0))
+    L = {'start': [0.0, 0.0, 0.0], 'holder': [round(v, 4) for v in h], 'table': [round(v, 4) for v in t],
+         'items': items_on(h, 'near', rng, names), 'people': False}
+    L['clutter'] = {'wall_back': [1.5, 2.65, 0.0], 'case4535': [1.15, 2.35, 0.3], 'bag': [1.75, 2.40, 0.0],
+                    'stool2': [0.35, 2.35, 0.0], 'stool3': [2.55, 2.35, 0.0],
+                    'stool4': [3.95, -1.15, 0.0], 'stool': [4.30, -0.70, 0.0], 'bench': [4.60, -1.70, 0.0]}
+    return L
+
+
 def sample_layout(kind, rng, names):
+    if kind == 'real':
+        return real_layout(names, rng)
     for _ in range(4000):
         g = rng.gauss
         h = (1.05 + g(0, 0.08), 0.75 + g(0, 0.08), math.radians(90 + g(0, 8)))
@@ -102,6 +118,11 @@ def sample_layout(kind, rng, names):
             box = {'left': ((0.8, 2.6), (1.9, 3.0)), 'behind': ((-2.4, -1.2), (-1.0, 0.6)),
                    'far': ((3.4, 4.3), (-1.4, 0.6)), 'right_far': ((1.0, 2.5), (-3.2, -2.3))}[zone]
             t = (rng.uniform(*box[0]), rng.uniform(*box[1]), rng.uniform(-math.pi, math.pi))
+        elif kind == 'r':
+            # 실제 시연 배치 (CLAUDE.md·ADR: 식탁은 오른쪽 벽에 붙여 한 줄, 식기함은 짧은 변을 왼쪽 벽에). 시뮬 식탁은 하나라 첫 식탁만.
+            # 벽 = 얇은 긴 상자 (wall_l y +1.75, wall_r y -1.90). 식기함 긴 변이 벽과 수직 (yaw 90°) -> 짧은 변 (40 cm) 이 왼쪽 벽에 닿음
+            h = (1.0 + g(0, 0.05), 1.75 - 0.30 - 0.005, math.radians(90 + g(0, 2)))
+            t = (2.3 + g(0, 0.08), -1.90 + 0.305 + 0.005, math.radians(g(0, 2)))
         elif kind == 'e':
             h = (1.0 + g(0, 0.1), 1.0 + g(0, 0.1), math.radians(90 + g(0, 10)))
             t = (2.9 + g(0, 0.2), -1.5 + g(0, 0.2), math.radians(g(0, 20)))
@@ -111,6 +132,9 @@ def sample_layout(kind, rng, names):
              'items': items_on(h, mode, rng, names)}
         # 리드 11/22 저녁: 모든 배치에 방해하는 사람 (a 만 가끔 사람 없는 기준 에피소드). 첫 방해는 1~2 분 안에 (Pedestrians.t_next)
         L['people'] = True          # 리드 11/23: 모든 에피소드에 방해하는 사람 (예전: a 는 30 % 를 사람 없는 기준으로)
+        if kind == 'r':
+            L['clutter'] = {'wall_l': [1.0, 1.775, 0.0], 'wall_r': [2.3, -1.925, 0.0]}
+            return L
         if kind == 'g':
             L['clutter'] = place_between(L, rng)
             if not L['clutter']:
@@ -145,7 +169,7 @@ def place_between(L, rng):
 def place_clutter(L, rng, n, near_zone=False):
     """헷갈리는 물체 n 개 (리드 11/22): 가구 윤곽과 0.65 m 넘게 (옆면 통로 0.6 m), 출발 자리와 0.9 m, 서로 0.4 m 떨어지게.
     near_zone (배치 f) 이면 절반은 고정 배치 구역 근처 (식기함 구역 x 0.25~1.6 y 0.1~1.7, 식탁 구역 x 1.3~3.2 y -1.9~-0.15) 에."""
-    names = list(C.CLUTTER_ORDER)
+    names = [n for n in C.CLUTTER_ORDER if n not in C.REAL_ONLY]   # 벽·실제 방 물건은 배치 r·real 에서만
     rng.shuffle(names)
     if near_zone:                     # 배치 f: 가장 헷갈리는 것 (다리 없는 60x40 상자, 긴 장, 60x60) 은 늘 넣음
         for nm in ('box6060', 'cabinet', 'solid6040'):
@@ -439,6 +463,69 @@ class Pedestrians:
                 e['shifts'], e['min_gap'], e['min_gap'] <= 0.0, json.dumps(am, separators=(',', ':')) if am else '-', mover, '>'.join(e['react']) or 'none'))
         return out
 
+class ScriptedPedestrians(Pedestrians):
+    """[벤치마크] 씨앗마다 같은 사람 움직임 (리드 11/23): 실행기 시작 뒤 시뮬 시각 (감독 t) 으로 정한 때에 식기함-식탁 사이 선을 정한 자리에서
+    가로질러 걷는다 (LIMO 를 따라오거나 막아서지 않음). 그 때 걸어갈 선이 LIMO 몸 0.6 m 안을 지나면 그 사건만 1 s 씩 미룸 (사람이 LIMO 를 뚫고
+    지나가지 않게). 사건 시각·자리는 씨앗으로만 정해짐."""
+    def __init__(self, R, L, seed, t0):
+        super().__init__(R, L, random.Random(seed), 'e', t0)
+        r = random.Random(seed * 7 + 1)
+        self.plan = []
+        t = 20.0
+        while t < 900.0:
+            self.plan.append({'t': t, 'f': r.uniform(0.3, 0.7), 'side': r.choice([-1, 1]), 'speed': r.uniform(0.6, 1.0)})
+            t += r.uniform(35.0, 60.0)
+        self.sim_t0 = None
+
+    def step(self, driving, runner_lines, step=None):
+        T = self.R.truth or {}
+        limo, st = T.get('limo'), T.get('t')
+        if limo is None or st is None:
+            return
+        if self.sim_t0 is None:
+            self.sim_t0 = st
+        now = time.time()
+        ev = self.cur
+        if ev is not None:
+            k = ev['k'] - 1
+            g = (T.get('people_gap') or [9.0, 9.0])[k]
+            if g < ev['min_gap']:
+                ev['min_gap'] = g
+                ev['at_min'] = {'t': round(now - ev['t0'], 1), 'limo_v': round(self.speed, 3), 'limo_w': 0.0, 'person_moving': True, 'phase': 'crossing'}
+            for s_ in runner_lines:
+                for key, tag in (('막힘', 'stop'), ('비었음', 'resume'), ('다른 길', 'replan'), ('지도 길', 'new_path')):
+                    if key in s_ and (not ev['react'] or ev['react'][-1] != tag):
+                        ev['react'].append(tag)
+            for e in self.R.events:
+                if e.get('ev') == 'person_done' and e.get('id') == ev['id']:
+                    ev['t1'] = now
+                    self.events.append(ev)
+                    self.cur = None
+                    break
+            if self.last_limo is not None:
+                self.speed = math.hypot(limo[0] - self.last_limo[0], limo[1] - self.last_limo[1]) / 0.5
+            self.last_limo = limo
+            return
+        self.last_limo = limo
+        if not self.plan or st - self.sim_t0 < self.plan[0]['t']:
+            return
+        P = self.plan[0]
+        h, t_ = self.L['holder'], self.L['table']
+        M = (h[0] + P['f'] * (t_[0] - h[0]), h[1] + P['f'] * (t_[1] - h[1]))
+        d = math.atan2(t_[1] - h[1], t_[0] - h[0])
+        nx, ny = -math.sin(d) * P['side'], math.cos(d) * P['side']
+        A, B = (M[0] - 1.6 * nx, M[1] - 1.6 * ny), (M[0] + 1.6 * nx, M[1] + 1.6 * ny)
+        if C.seg_rect_gap(A, B, limo[:2], limo[2], (C.BODY[0] + 1.2, C.BODY[1] + 1.2)) <= 0.0:
+            P['t'] += 1.0                               # LIMO 가 그 선 0.6 m 안: 이 사건만 1 s 미룸
+            return
+        self.plan.pop(0)
+        ev = {'id': self.n + 1, 'kind': 'cut', 'k': self.k, 't0': now, 'phase': 'crossing', 'shifts': 0, 'min_gap': 9.0, 'react': [], 'hold_s': 0.0}
+        self.walk(k=self.k, path=[list(A), list(B)], speed=P['speed'], hold=False, id=ev['id'])
+        self.cur = ev
+        self.n += 1
+        self.k = 3 - self.k
+
+
 def frame_view(L):
     """출발 자리·식기함·식탁·바닥 물체를 모두 담는 Webots 시점 (남쪽 위에서 비스듬히, 화면 세로 45° 기준)."""
     pts = [L['start'][:2], L['holder'][:2], L['table'][:2]] + ([q[:2] for q in (L.get('clutter') or {}).values()] if L.get('kind') == 'g' else [])
@@ -465,6 +552,9 @@ class Ros:
         from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
         self.JT, self.JTP = JointTrajectory, JointTrajectoryPoint
         self.arm_pub = self.n.create_publisher(JointTrajectory, '/arm_controller/joint_trajectory', 10)
+        from sensor_msgs.msg import JointState
+        self.arm_q = None              # Webots 팔 관절 joint1..5 (접기 확인용)
+        self.n.create_subscription(JointState, '/joint_states', self._on_js, 10)
         lat = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.mk = self.n.create_publisher(MarkerArray, '/ts/sim/episode_markers', lat)
         self.truth, self.odom, self.status, self.events = None, None, {}, []
@@ -539,6 +629,11 @@ class Ros:
     def send(self, **kw):
         self.cmd.publish(self.String(data=json.dumps(kw)))
 
+    def _on_js(self, m):
+        d = dict(zip(m.name, m.position))
+        if all('joint%d' % i in d for i in range(1, 6)):
+            self.arm_q = [float(d['joint%d' % i]) for i in range(1, 6)]
+
     def stow_arm(self):
         """[시뮬 전용] 드라이버를 다시 켜면 팔 컨트롤러가 그때 자세(중력으로 앞으로 누운 팔)를 잡아 라이다 앞을 가림 ->
         접은 자세로 (실물은 팔 데몬이 스스로 접음). 팔 동작을 만드는 것이 아니라 에피소드 처음 자세 맞추기."""
@@ -549,9 +644,22 @@ class Ros:
         pt.positions = [0.0, -0.798, 0.983, 0.939, 0.0]     # 실물 접기 자세 fold_q (실행기 arm.drive_safe_poses 의 fold: 주행 전 팔 확인을 통과)
         pt.time_from_start = Duration(sec=2)
         m.points = [pt]
-        for _ in range(3):
-            self.arm_pub.publish(m)
-            time.sleep(0.3)
+        # 팔 컨트롤러가 막 켜져 구독이 아직 없으면 보낸 것이 사라짐 (11/23 18:12 EP1: q 가 전부 0 인 채 시작 -> '주행 자세가 아님' 으로 실패).
+        # 구독을 기다리고, /joint_states 로 접기 자세에 왔는지 확인될 때까지 다시 보냄 (최대 4 번)
+        t0 = time.time()
+        while self.arm_pub.get_subscription_count() == 0 and time.time() - t0 < 10:
+            time.sleep(0.2)
+        for _try in range(4):
+            for _ in range(3):
+                self.arm_pub.publish(m)
+                time.sleep(0.3)
+            t1 = time.time()
+            while time.time() - t1 < 5:
+                q = self.arm_q
+                if q is not None and max(abs(q[i] - pt.positions[i]) for i in range(5)) < 0.05:
+                    return True
+                time.sleep(0.2)
+        return False
 
     def set_start(self, home):
         t = self.TS()
@@ -631,6 +739,10 @@ def make_state(state):
         # 11/23 리드: 팔을 빼고 주행·주차만 먼저 (집기 건너뜀 pick.skip + 주행 전 팔 확인 끔 arm.required false). 시뮬 설정만, 실물 설정은 그대로
         cfg.setdefault('pick', {})['skip'] = True
         cfg.setdefault('arm', {})['required'] = False
+    if os.environ.get('SIM_NO_ARM') == '1':
+        # 11/23 리드: 실물 --no-arm 과 같은 arm.off (팔 명령 토픽을 아예 안 냄, scan 도 안 함). SIM_ARM_OFF 처럼 집기 건너뜀 성공 판정
+        cfg.setdefault('arm', {})['off'] = True
+        cfg.setdefault('pick', {})['skip'] = True
     p = os.path.join(state, 'demo_runner_sim.yaml')
     yaml.safe_dump(cfg, open(p, 'w'), allow_unicode=True, sort_keys=False)
     return p, nav
@@ -646,6 +758,7 @@ def main():
     ap.add_argument('--episodes', type=int, default=0, help='0 = 끝없이')
     ap.add_argument('--timeout', type=float, default=1500.0)
     ap.add_argument('--prepare', action='store_true', help='시뮬 설정만 만들고 끝 (경로 출력)')
+    ap.add_argument('--bench', default='', help='정해진 배치 묶음 "종류:씨앗,..." (예 r:101,b:102,e:103) - 한 번씩 돌고 끝. e 만 정해진 사람, 나머지는 사람 없음')
     a = ap.parse_args()
     state = os.path.expanduser(a.state)
     cfg_path, nav_dir = make_state(state)
@@ -654,6 +767,10 @@ def main():
         return
     rng = random.Random(a.seed)
     types = [t.strip() for t in a.types.split(',') if t.strip()]
+    bench = [(x.split(':')[0].strip(), int(x.split(':')[1])) for x in a.bench.split(',') if ':' in x]
+    if bench:
+        types = [k for k, _ in bench]
+        a.episodes = len(bench)
     names = [s.strip() for s in a.items.split(',') if s.strip()]
     R = Ros()
     env = dict(os.environ, TS_NAV_DIR=nav_dir, TS_USE_SIM_TIME='1', PYTHONUNBUFFERED='1')
@@ -696,7 +813,7 @@ def main():
             except OSError:
                 continue
             argv = [c.decode(errors='replace') for c in cmd]
-            if 'python' in os.path.basename(argv[0]) and any(x.endswith(script) for x in argv) and any(state in x for x in argv):
+            if 'python' in os.path.basename(argv[0]) and any(x.endswith(script) for x in argv) and any((state.rstrip('/') + '/') in x for x in argv):   # '/' 까지: 다른 인스턴스 (~/.ts_webots_demo_i1) 것은 안 끔
                 try:
                     os.kill(int(d), signal.SIGKILL)
                     n += 1
@@ -742,8 +859,9 @@ def main():
             except subprocess.TimeoutExpired:
                 o = ''
             if o.count('active') >= 4 and 'diffdrive_controller' in o:
-                R.stow_arm()
-                time.sleep(2.5)
+                if not R.stow_arm():
+                    log_line(a.log, 'EP %d 경고: 팔 접기 자세 확인 못 함 (q %s)' % (ep, R.arm_q))
+                time.sleep(0.5)
                 return True
             time.sleep(2.0)
         return False
@@ -787,7 +905,10 @@ def main():
     while not stop[0] and (a.episodes <= 0 or ep < a.episodes):
         ep += 1
         kind = types[(ep - 1) % len(types)]
-        L = sample_layout(kind, rng, names)
+        bseed = bench[ep - 1][1] if bench else None
+        L = sample_layout(kind, random.Random(bseed) if bench else rng, names)
+        if bench:
+            L['people'] = (kind == 'e')            # 벤치마크: e 만 정해진 사람, 나머지는 사람 없음 (같은 씨앗 = 같은 배치·같은 사람)
         L['id'] = ep
         R.events.clear()
         R.text(['Episode %d  [%s] %s' % (ep, kind, TYPE_EN[kind]), 'preparing layout', tally_en(tally)])
@@ -872,7 +993,12 @@ def main():
             f.write(str(rn.pid))
         t_start = time.time()
         last_step = None
-        ped = Pedestrians(R, L, rng, kind, t_start) if L['people'] else None
+        if not L['people']:
+            ped = None
+        elif bench:
+            ped = ScriptedPedestrians(R, L, bseed, t_start)
+        else:
+            ped = Pedestrians(R, L, rng, kind, t_start)
         rfh = open(rlog, errors='replace')
         sim_dead = None
         while rn.poll() is None and not stop[0]:
@@ -931,7 +1057,7 @@ def main():
         for fr in freg:
             log_line(a.log, 'FALSEREG ep=%d type=%s %s' % (ep, kind, fr))
         skipped = skipped_items(new[-1] if new else None)
-        skip_mode = os.environ.get('SIM_ARM_OFF') == '1'
+        skip_mode = os.environ.get('SIM_ARM_OFF') == '1' or os.environ.get('SIM_NO_ARM') == '1'
         # 집기 건너뜀 (SIM_ARM_OFF=1): 물건이 식탁에 안 감 -> 물건마다 식기함 주차 + scan + 식탁 주차를 끝낸 것 (pick_skipped 이벤트 + 실행기 성공) 으로 셈
         done_n = len(skipped) if skip_mode else len(on_tab)
         touched = T.get('clear_min', 9.0) <= 0.0 or T.get('clutter_min', 9.0) <= 0.0
@@ -962,9 +1088,9 @@ def main():
             tally[kind][0] += int(ok)
             tally[kind][1] += 1
         log_line(a.log, 'RESULT ep=%d type=%s ok=%s reason=%s time=%.0fs placed=%d/%d(%s) touched_furniture=%s clear_min=%.3f clutter_min=%.3f '
-                        'skipped=%s people=%d person_blocked=%s reaction=%s person_min=%.2f false_reg=%d clutter=%d runner_exit=%s log=%s' % (
+                        '%sskipped=%s people=%d person_blocked=%s reaction=%s person_min=%.2f false_reg=%d clutter=%d runner_exit=%s log=%s' % (
                             ep, kind, 'INVALID' if sim_dead else ('OK' if ok else 'FAIL'), json.dumps((res['reason'] or '-')[:160], ensure_ascii=False), dur, len(on_tab), len(names),
-                            ','.join(on_tab) or '-', touched, T.get('clear_min', 9.0), T.get('clutter_min', 9.0), (','.join(skipped) or '-') if skip_mode else 'no', len(crossings),
+                            ','.join(on_tab) or '-', touched, T.get('clear_min', 9.0), T.get('clutter_min', 9.0), ('bench=%s:%d ' % (kind, bseed)) if bench else '', (','.join(skipped) or '-') if skip_mode else 'no', len(crossings),
                             'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), len(freg), len(L['clutter']), rn.returncode, new[-1] if new else rlog))
         log_line(a.log, 'TALLY ' + tally_text(tally))
         if rec is not None and not sim_dead:
