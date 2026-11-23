@@ -7848,8 +7848,18 @@ class Runner:
             t1 = time.time()
             self.carry_base = None
             self.carrying = False                      # 안 쥐었음: 라이다 carry 규칙·팔 확인이 쥔 물체를 가정하지 않음
-            res_, code = self.holder_scan(it)
-            o_ = dict(self.last_arm or {})
+            pl_ = self.holder_plan(it) if (c.get('pick') or {}).get('skip_reuse_scan', True) else []
+            P_ = c.get('pick') or {}
+            if pl_ and pl_[0][0] == self.holder_n and abs(float(pl_[0][1]) - float(self.holder_s)) <= float(P_.get('reach_along_m', 0.05)):
+                # 11/23 리드 (시간 줄이기): 첫 scan 이 준 물체 자리로 이 옆면·이 s 에서 닿음이 예측되면 다시 scan 안 함 (집기 건너뜀 모드만.
+                # 실제 집기는 예전처럼 그 자리에서 scan 한 번 뒤 get)
+                res_, code = [], 'reused'
+                o_ = {}
+                self.log('  [집기 건너뜀] 지난 scan 의 %s 자리 (%.2f, %.2f) 가 이 옆면 s %+.2f m 에서 닿음 예측 -> scan 생략' % (
+                    it, pl_[0][2][0], pl_[0][2][1], self.holder_s))
+            else:
+                res_, code = self.holder_scan(it)
+                o_ = dict(self.last_arm or {})
             self.log('  [집기 건너뜀] scan 결과: %s, counts %s, reach %s, 물체 %s' % (
                 code, o_.get('counts'), o_.get('reach'), [(x.get('id'), (x.get('reach') or {}).get('ok')) for x in res_]))
             self.event('pick_skipped', item=it, code=code, counts=o_.get('counts'), reach=o_.get('reach'), objects=[x.get('id') for x in res_])

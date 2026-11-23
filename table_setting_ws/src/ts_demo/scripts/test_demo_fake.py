@@ -2263,12 +2263,14 @@ def navgoal(verbose=True, parts='ABC'):
         parks = [ln.split("'name': '")[1].split("'")[0] for ln in txt.splitlines() if ln.startswith('[fake] 주차 {')]
         stat = [json.loads(ln.split('/ts/demo/status ', 1)[1]) for ln in txt.splitlines() if ln.startswith('[fake] /ts/demo/status ')]
         chk('K 주문 끝: 성공 (rc 0)', rc == 0 and '): 성공' in txt, rc)
-        chk('K 팔 명령은 scan 뿐 (get/pick/place 없음)', cmds == ['scan', 'scan'], cmds)
-        chk('K scan 요청에 side', len(armlines) == 2 and all('"side": "left"' in ln for ln in armlines), armlines[:1])
+        reused = txt.count('닿음 예측 -> scan 생략')
+        # 11/23 리드 (시간): 두 번째 물건이 첫 scan 자리로 같은 옆면·s 에서 닿음 예측이면 scan 생략 (pick.skip_reuse_scan)
+        chk('K 팔 명령은 scan 뿐 (get/pick/place 없음), 생략한 만큼 적음', cmds == ['scan'] * (2 - reused) and reused <= 1, (cmds, reused))
+        chk('K scan 요청에 side', len(armlines) == 2 - reused and all('"side": "left"' in ln for ln in armlines), armlines[:1])
         chk('K 주차: 식기함·식탁 물건마다 차례로', parks == ['holder', 'table1_seat1@plate', 'holder', 'table1_seat1@cup'], parks)
         chk('K 물건마다 skipped (실패 아님)', len(recs_) == 2 and all(r.get('skipped') and r.get('ok') and r.get('pick_skipped') and r.get('place_skipped') for r in recs_), recs_)
         chk('K 음성 집기 건너뜀 x2·놓기 건너뜀 x2', txt.count('음성: 집기 건너뜀') == 2 and txt.count('음성: 놓기 건너뜀') == 2)
-        chk('K 쥔 물체 없음: 팔 일 없음, 물건 결과에 pick_s 가 scan 시간', all(r.get('pick_code') == 'ok' for r in recs_))
+        chk('K 쥔 물체 없음: 팔 일 없음, 물건 결과에 pick_s 가 scan 시간', all(r.get('pick_code') in ('ok', 'reused') for r in recs_) and recs_[0].get('pick_code') == 'ok')
         chk('K 끝에 처음 자리로 (home 결과)', '"stage": "home"' in txt, '')
         chk('K 전체 결과 done (pick skipped)', bool(stat) and stat[-1].get('state') == 'done' and stat[-1].get('result') == 'done (pick skipped)', stat[-1:] and stat[-1].get('result'))
         chk('K 실패 목록 비어 있음 (건너뜀은 실패 아님), 한 일 = 두 물건', bool(stat) and stat[-1].get('failed') == [] and stat[-1].get('done') == ['plate', 'cup'], stat[-1:] and (stat[-1].get('failed'), stat[-1].get('done')))
