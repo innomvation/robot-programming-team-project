@@ -62,6 +62,10 @@ class Abort(Exception):
     pass
 
 
+class ParkGone(Abort):
+    """주차 도중 그 가구 등록이 사라짐 (다시 등록 등). park_side 가 받아 그 주차만 실패로 끝냄. 못 받은 곳에서는 Abort 로 이유와 함께 중단."""
+
+
 class BgSeen(Abort):
     """찾는 중 이동하며 찾던 종류 후보를 봄 (멈추고 확인). 메시지에 '후보' 가 들어감 (예전 Nav2 경로와 같은 처리)."""
 
@@ -3445,7 +3449,11 @@ class Runner:
             L = res[kind]
             sym = sym_of(kind)
             left = list(L)
+            popped = None          # 다시 등록하려고 지운 등록 (key, 값, 그때 등록 id 들). 새로 등록이 안 됐으면 되돌린다 (아래 restore)
             while left:            # 겹치는 무리를 큰 것부터 (식탁은 여러 개일 수 있음)
+                if popped is not None:
+                    self._restore_popped(popped, kind)
+                    popped = None
                 best = None
                 for o in left:
                     grp = [q for q in left if np.linalg.norm(q['center'] - o['center']) < mm and q.get('merged') == o.get('merged')
@@ -3492,10 +3500,20 @@ class Runner:
                         if not quiet:
                             self.log('  식기함 같은 윤곽이 등록 위치에서 %.2f m 떨어진 곳에 보임 -> 잘못 본 것으로 버림' % d)
                         continue
+                    if kind == 'holder' and d >= float(G.get('reregister_max_m', 0.3)):
+                        # 11/23 실물 16:06: 옆면 주차 중 1.71 m 떨어진 비슷한 물체 (3 장) 로 확인한 식기함을 다시 등록해 등록이 비어 죽음.
+                        # 가까이 (< reregister_max_m) 가 아니면 등록한 식기함이 지금 자리에서 보여야 하는데 안 보일 때만 (없어진 것) 바꾼다
+                        sb_, why_sb = self.should_be_seen(r)
+                        if not sb_:
+                            if not quiet:
+                                self.log('  식기함 후보가 등록 위치에서 %.2f m 떨어짐 (%.2f, %.2f) - 등록한 식기함이 여기서 안 보여야 할 이유가 없다고 확인 못 함 (없어진 게 아님) '
+                                         '-> 비슷한 물체로 보고 등록 그대로 (버림)' % (d, c[0], c[1]))
+                            self.event('reg_reject_far', furn=kind, center=[float(c[0]), float(c[1])], old=[float(r['center'][0]), float(r['center'][1])], d=round(float(d), 3))
+                            continue
                     if kind == 'holder' or d < 1.0:
                         self.log('  %s 등록 위치와 %.2f m, %+.0f° 다름 -> 다시 등록' % (gd.NAME[kind], d, math.degrees(dy)))
                         self._carry_uid = self.reg[key].get('uid')     # 같은 식탁을 다시 등록: id·번호 유지
-                        self.reg.pop(key, None)
+                        popped = (key, self.reg.pop(key, None), {id(v) for v in self.reg.values()})
                 strict_new = not all(q.get('amb') for q in best)     # 짧은 변 40 / 61·65 쌍 / 다리처럼 종류를 가르는 기하로 본 것
                 if kind == 'holder':
                     near_t = [k_ for k_, v in self.reg.items() if v.get('kind') == 'table' and np.linalg.norm(c - np.asarray(v['center'])) < 0.8]
@@ -3565,6 +3583,8 @@ class Runner:
                 self.geo_save()
                 self.geo_apply()
                 self.pub_scene()
+            if popped is not None:        # while 을 break 로 나왔을 때
+                self._restore_popped(popped, kind)
         if len(fixes) >= 2:
             fixes = self.drop_moved(fixes)          # 옮겨진 가구는 LIMO 자세 고치기에서 빼고 등록 위치를 고친다 (맵 갱신)
         if len(fixes) == 1:
@@ -4052,6 +4072,17 @@ class Runner:
 
     def label(self, key):
         return {'table': '1번 식탁', 'table2': '2번 식탁', 'table3': '3번 식탁'}.get(key, gd.NAME.get(key, key))
+
+    def _restore_popped(self, popped, kind):
+        """다시 등록하려고 지운 등록을 새 등록이 안 됐으면 (후보가 중간에 버려짐) 되돌린다. 11/23 실물: 지우고 새로 안 만들어 등록이 비어 주차가 죽음."""
+        key, val, ids = popped
+        if val is None or key in self.reg:
+            return
+        if any(id(v) not in ids and v.get('kind', 'table' if k.startswith('table') else k) == kind for k, v in self.reg.items()):
+            return                       # 새로 등록됨
+        self.reg[key] = val
+        self.log('  다시 등록하려던 %s 가 새로 등록되지 않음 -> 예전 등록 되돌림 (%s)' % (gd.NAME[kind], key))
+        self.event('reg_restore', obj=key)
 
     def reg_near(self, kind, c):
         """등록한 같은 종류 중 c 에 가장 가까운 것 (이름, 거리) 또는 None."""
@@ -5369,6 +5400,13 @@ class Runner:
         return None
 
     def park_side(self, name):
+        t0_ = time.time()
+        try:
+            return self._park_side(name)
+        except ParkGone as e:
+            return self._fail_park(name, str(e), t0_)
+
+    def _park_side(self, name):
         """옆면 따라가기 주차 (리드 11/19 저녁, 라이다만): A) 판 긴 옆면과 평행, 옆면에서 start_gap_m, 판 뒤 끝보다 조금 뒤인 출발점까지
         길 고르기(Nav2/예전 길) + 그 자리 회전으로 줄 방향 B) 라이다로 옆면 거리·방향을 계속 재며 (side_measure) 간격 gap_m·평행을
         유지하고 천천히 전진: 목표 방향 = 면 방향 + atan(k_y * 간격 오차) 쪽, w = k_head * (목표 - 방향) (follow_line 과 같은 식,
@@ -5536,6 +5574,8 @@ class Runner:
         b = base_name(name)
         g = self.eg(b) or {}
         r = self.reg.get(self.reg_key_of(name))
+        if r is None:                      # 11/23 실물: 주차 도중 다시 등록 (지움) 으로 등록이 사라짐 -> 죽지 말고 이 주차만 그만둠
+            raise ParkGone('%s 등록이 없어짐 (주차 도중 다시 등록·합쳐짐)' % self.reg_key_of(name))
         SF = self.c.get('side_follow') or {}
         sw = -1.0 if g.get('side', 'right') == 'right' else 1.0
         sp = self.station_pose(name)
@@ -8720,6 +8760,16 @@ def cmd_serve(cfg, lcfg, io, live):
         idle['seq'] += 1
         idle['t'] = round(time.time(), 2)
         getattr(io, 'status', lambda j: None)(json.dumps(idle, ensure_ascii=False))
+
+    def serve_fail(what, e):
+        import traceback
+        traceback.print_exc()
+        io.send(0.0, 0.0)                # 바퀴 0
+        try:
+            io.arm_stop()
+        except Exception:
+            pass
+        pub(state='idle', message='%s 실행 중 오류로 멈춤: %s: %s (다음 주문을 기다립니다)' % (what, type(e).__name__, e), result='fail', order='', step='', item='')
     time.sleep(2.0)
     print('주문 기다림 (/ts/order, %s)' % ('LIVE' if live else 'DRY'), flush=True)
     last = 0.0
@@ -8733,6 +8783,13 @@ def cmd_serve(cfg, lcfg, io, live):
             gdesk.busy = '배달 요청'
             try:
                 handle_fetch(cfg, lcfg, io, live, desk, f, fetch_last)
+            except Exception as e_:          # 일 하나가 죽어도 serve 는 계속 (11/23 실물: 주차 중 TypeError 로 서버째 죽음)
+                serve_fail('배달 요청', e_)
+                try:
+                    d_ = json.loads(f)
+                    desk.pub(d_.get('req'), state='failed', reason='실행기 오류: %s' % e_)
+                except Exception:
+                    pass
             finally:
                 gdesk.busy = ''
             if fetch_last.get('rn') is not None:
@@ -8751,8 +8808,14 @@ def cmd_serve(cfg, lcfg, io, live):
                 gl['rn'] = Runner(cfg, lcfg, io, live, logdir)
                 gl['rn'].goal_prepare(prev=gl['prev'])
             pub(message='앱 목표로 이동 중 (/ts/nav/goal, 상태 /ts/nav/goal/status)')
-            st_ = gl['rn'].goal_go(g)
-            gl['prev'] = gl['rn']
+            try:
+                st_ = gl['rn'].goal_go(g)
+            except Exception as e_:
+                serve_fail('목표 이동', e_)
+                nav_goal_status(io, 'failed', g[1], *g[2:], why='실행기 오류: %s' % e_)
+                gl['rn'] = None
+                st_ = 'failed'
+            gl['prev'] = gl['rn'] or gl['prev']
             pub(message='주문을 기다립니다 (지난 목표 이동: %s)' % st_)
             continue
         if getattr(io, 'stop_requested', lambda: False)():
@@ -8795,6 +8858,10 @@ def cmd_serve(cfg, lcfg, io, live):
         gdesk.busy = '주문 실행'
         try:
             ok = rn.run(['holder', 'pick', 'table', 'place', 'home'], cfg['start'], list(cfg['objects']), order=o, table_no=tno, people=people)
+        except Exception as e_:
+            serve_fail('주문 "%s"' % o, e_)
+            ok = False
+            rn.st['state'] = 'failed'
         finally:
             gdesk.busy = ''
         gl.update(rn=None, prev=rn)

@@ -2095,10 +2095,96 @@ def navgoal(verbose=True, parts='ABC'):
         rc, st, txt = run('G_run_holding', ['run', '--live', '--fake', '--items', 'plate'], dict(FAKE_SCENE='layout', FAKE_ARM=json.dumps(dict(bad, holding=True))))
         chk('G 실행 시작: 쥐고 있음 -> 중단 (주행 안 함)', '주행 안 함' in txt and '쥐고 있음' in txt and 'arm_traj' not in txt,
             [ln for ln in txt.splitlines() if '주행 안 함' in ln][:1])
+    # H 11/23 실물 16:06 죽음 (식기함 다시 등록 도중 TypeError): 주차 중 등록이 사라져도 죽지 않고, 먼 비슷한 물체로 식기함을 바꾸지 않고, 일 하나가 죽어도 serve 는 계속
+    if 'H' in parts:
+        import yaml
+        C_ = yaml.safe_load(open(cfgp))
+        # (a) 주차 도중 등록이 없어짐 -> side_start 가 ParkGone (Abort), park_side 는 실패로 끝냄 (TypeError 아님)
+        fails = []
+        rn_ = SimpleNamespace(c=C_, reg={}, eg=lambda b: {'side': 'right'}, reg_key_of=lambda n: 'holder', station_pose=lambda n: (0, 0, 0), side_gap=lambda b: 0.03)
+        try:
+            dr.Runner.side_start(rn_, 'holder')
+            raised = None
+        except Exception as e_:
+            raised = e_
+        chk('H 등록이 없어진 뒤 side_start -> Abort 계열 (이유 있음), TypeError 아님', isinstance(raised, dr.Abort) and '등록이 없어짐' in str(raised), repr(raised))
+        rn_.t0 = 0
+        rn_._park_side = lambda n: dr.Runner.side_start(rn_, n)
+        rn_._fail_park = lambda n, why, t: fails.append(why) or False
+        out = dr.Runner.park_side(rn_, 'holder')
+        chk('H park_side: 등록이 사라지면 그 주차만 실패 (False + 이유)', out is False and fails and '등록이 없어짐' in fails[0], fails)
+
+        # (b) 등록 근처 vs 먼 비슷한 물체: geo_look 를 가짜 관측으로
+        def mk(obs_c, sees):
+            reg = {'holder': {'kind': 'holder', 'center': [0.05, 4.25], 'yaw': math.radians(122), 'dims': [0.6, 0.2], 'verified': True, 'face': 0.0, 'uid': 'h1'}}
+            logs = []
+            r = dr.Runner.__new__(dr.Runner)
+            o = dict(kind='holder', center=np.array(obs_c, float), yaw=math.radians(122), how='legs', dims=[0.6, 0.2], amb=False, merged=False,
+                     robot=(0.0, 0.0, 0.0), sides={}, check=False)
+            r.__dict__.update(c=C_, reg=reg, pend=[], solid_rej=[], _dets=[], poses={}, prior_mem={}, spec=C_.get('spec', {}) if isinstance(C_.get('spec'), dict) else {},
+                              log=logs.append, event=lambda *a, **k: None, geo_scan=lambda: [dict(o) for _ in range(1)],
+                              check_merge=lambda d: None, check_merge_grid=lambda q=False: None, geo_save=lambda: None, geo_apply=lambda: None,
+                              pub_scene=lambda: None, pose_known=False, grid=None, io=SimpleNamespace(odom_pose=lambda: (0.0, 0.0, 0.0)), try_map_relocalize=lambda: None, learn_geom=lambda: None, leg_obs=[], _unc_o=None, anchor=(0.0, 0.0, 0.0), should_be_seen=lambda ent, rmax=2.5: (sees, 'fake'), unc=(0.05, 0.05), live=False,
+                              pose=lambda: (0.0, 0.0, 0.0), solid_under=lambda *a: None, unc_explains=lambda *a, **k: False)
+            return r, reg, logs
+        for nm, cc, sees, want_far in (('먼 비슷한 물체 1.7 m (등록 식기함은 안 볼 이유 없음 확인 못 함)', (0.05, 5.96), False, 'keep'),
+                                       ('0.6 m 옆 후보 (고침 범위 0.5 m 밖, 등록 식기함이 안 보임 확인 못 함)', (0.05, 4.85), False, 'keep'),
+                                       ('먼 후보 + 등록 식기함이 여기서 보여야 하는데 없음 -> 없어진 것: 다시 등록', (0.05, 5.96), True, 'move')):
+            r, reg, logs = mk(cc, sees)
+            C_['geom']['confirm_scans'] = 1
+            try:
+                r.geo_look(n=1, quiet=False)
+                err = None
+            except Exception as e_:                          # 가짜 틀에 없는 속성: 시험이 못 가는 길
+                err = repr(e_)
+            kept = 'holder' in reg and abs(reg['holder']['center'][1] - 4.25) < 1e-6
+            moved = 'holder' in reg and abs(reg['holder']['center'][1] - cc[1]) < 1e-3
+            chk('H %s -> %s' % (nm, '등록 그대로' if want_far == 'keep' else '다시 등록'),
+                err is None and ((kept and want_far == 'keep') or (moved and want_far == 'move')), err or (reg.get('holder', {}).get('center'), [x for x in logs][-2:]))
+        # 등록이 지워진 채 후보가 버려지면 되돌림 (한 끝 후보만)
+        r, reg, logs = mk((0.05, 5.96), True)
+        r.geo_scan = lambda: [dict(kind='holder', center=np.array([0.05, 5.96]), yaw=math.radians(122), how='end', dims=[0.6, 0.2], amb=False, merged=False,
+                                   robot=(0.0, 0.0, 0.0), sides={}, check=False)]
+        r.geo_look(n=1)
+        chk('H 다시 등록하려고 지웠다가 후보가 버려지면 예전 등록 되돌림 (등록이 비지 않음)', 'holder' in reg and abs(reg['holder']['center'][1] - 4.25) < 1e-6, [x for x in logs][-2:])
+
+        # (c) 일 하나가 죽어도 serve 는 계속: 첫 주문의 Runner.run 이 TypeError, 둘째 주문은 정상
+        import tempfile as _tf
+        C2_ = json.loads(json.dumps(C_))
+        C2_['log_root'] = _tf.mkdtemp(prefix='ts_serve_exc_')
+        orders, stats, sent = ['1번 테이블 1명', '1번 테이블 1명'], [], []
+        runs = []
+
+        class FR:
+            def __init__(self, *a):
+                self.st, self.at_holder = {}, False
+
+            def log(self, m):
+                pass
+
+            def run(self, *a, **k):
+                runs.append(1)
+                if len(runs) == 1:
+                    return None + 1                      # TypeError 흉내
+                self.st['state'] = 'done'
+                return True
+        io_ = SimpleNamespace(next_order=lambda: orders.pop(0) if orders else None, status=stats.append, send=lambda v, w: sent.append((v, w)),
+                              arm_stop=lambda: None, serve_done=lambda n: n >= 2, stop_requested=lambda: False)
+        keep_R = dr.Runner
+        dr.Runner = FR
+        try:
+            rc_ = dr.cmd_serve(C2_, {}, io_, True)
+        except BaseException as e_:
+            rc_ = repr(e_)
+        finally:
+            dr.Runner = keep_R
+        msgs = [json.loads(x).get('message', '') for x in stats]
+        chk('H 첫 주문이 TypeError 로 죽어도 serve 는 안 죽고 둘째 주문을 함', rc_ == 0 and len(runs) == 2, (rc_, len(runs)))
+        chk('H 죽은 일은 failed 상태 + 이유 + 바퀴 0 으로 알림', any('오류' in m and 'TypeError' in m for m in msgs) and (0.0, 0.0) in sent, [m for m in msgs if '오류' in m][:1])
     return res
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFG'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGH'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)
