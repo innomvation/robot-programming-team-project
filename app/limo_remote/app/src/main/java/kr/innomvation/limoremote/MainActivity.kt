@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -122,7 +123,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
         FetchCard(objects, photo, fetch, connected, scene.objects.filter { it.kind == "table" }.mapNotNull { it.number }.distinct().sorted(),
             onScan = vm::requestScan, onFetch = vm::requestFetch)
     }
-    val map: @Composable () -> Unit = {
+    val map: @Composable (Boolean) -> Unit = { fill ->
         // 자세·지나온 길은 odom 기준 → 실행기 지도(home 기준)에 맞춰 바꿔 그림
         MapCard(pose?.let(frame::apply), trail.map(frame::apply), scene, live = connected && nowMs - poseAt < 2000,
             assign = status?.tableAssign ?: "", canAssign = connected,
@@ -130,7 +131,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
             marks = (locMarks + marks + armMarks).mapNotNull { mk -> RosMsg.toOdom(mk.frame, mapToOdom, pose)?.let { mk.moved(it).moved(frame) } },
             plan = RosMsg.toOdom(plan.first, mapToOdom, pose)?.let { f -> plan.second.map { frame.apply(f.apply(it)) } } ?: emptyList(),
             goal = goal?.let { RosMsg.mapToDisplay(it, frame, mapToOdom) }, hasMapTf = mapToOdom != null,
-            onGoal = vm::sendGoal, onInitialPose = vm::sendInitialPose, onCancelGoal = vm::cancelGoal)
+            onGoal = vm::sendGoal, onInitialPose = vm::sendInitialPose, onCancelGoal = vm::cancelGoal, fill = fill)
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -138,17 +139,20 @@ fun RemoteScreen(vm: RemoteViewModel) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth >= 720.dp     // 갤럭시 탭 가로: 두 칸
             if (wide) {
+                // 태블릿: 왼쪽 = 상태·주문·배달·말 (스크롤), 오른쪽 = 지도 (세로를 꽉 채우고 고정, 스크롤 안 됨)
                 Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    Pane(Modifier.weight(1f)) {
+                    Pane(Modifier.weight(0.42f)) {
                         StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
                         OrderCard(connected, scene.objects.filter { it.kind == "table" }) { t, p -> vm.sendOrder(t, p) }
+                        fetchCard()
+                        SayCard(say)
                     }
-                    Pane(Modifier.weight(1f)) { map(); fetchCard(); SayCard(say) }
+                    Column(Modifier.weight(0.58f).fillMaxHeight().padding(vertical = 12.dp)) { map(true) }
                 }
             } else {
                 Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
-                    map()
+                    map(false)
                     OrderCard(connected, scene.objects.filter { it.kind == "table" }) { t, p -> vm.sendOrder(t, p) }
                     fetchCard()
                     SayCard(say)
@@ -393,18 +397,19 @@ fun SayCard(lines: List<String>) {
 
 // ───────────────────────── 공통 카드 ─────────────────────────
 @Composable
-private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) = SectionCardPublic(title, null, content)
+private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) = SectionCardPublic(title, null, content = content)
 
 @Composable
-fun SectionCardPublic(title: String, trailing: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+fun SectionCardPublic(title: String, trailing: (@Composable () -> Unit)? = null, modifier: Modifier = Modifier,
+                      content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        Modifier.fillMaxWidth(),
+        modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
         shadowElevation = 2.dp,
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f))

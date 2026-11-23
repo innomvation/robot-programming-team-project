@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,7 +81,8 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
             marks: List<Mark> = emptyList(), plan: List<Pose2> = emptyList(),
             goal: Pose2? = null, hasMapTf: Boolean = true,
             goalEnabled: Boolean = false,   // Nav2 를 안 쓰기로 함 (리드 11/22): 실행기 목표 입구가 정해질 때까지 숨김
-            onGoal: (Pose2) -> Unit = {}, onInitialPose: (Pose2) -> Unit = {}, onCancelGoal: () -> Unit = {}) {
+            onGoal: (Pose2) -> Unit = {}, onInitialPose: (Pose2) -> Unit = {}, onCancelGoal: () -> Unit = {},
+            fill: Boolean = false) {   // true = 태블릿: 카드가 받은 높이를 지도로 꽉 채움
     val cs = MaterialTheme.colorScheme
     val view = remember { View() }                       // 마지막으로 그린 화면 ↔ 세계 변환 (누른 곳 찾기용)
     var picking by remember { mutableStateOf<SceneObject?>(null) }
@@ -100,7 +103,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
         return Pose2(a.first, a.second, yaw)
     }
     var manual by remember { mutableStateOf<Triple<Double, Double, Float>?>(null) }   // (가운데 x, y, 축척 px/m)
-    SectionCardPublic("실시간 위치", trailing = {
+    SectionCardPublic("실시간 위치", modifier = if (fill) Modifier.fillMaxHeight() else Modifier, trailing = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(if (live) Palette.Ok else Palette.Idle))
             Spacer(Modifier.width(6.dp))
@@ -135,8 +138,9 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
         }
         if (goalEnabled) Text(if (initMode) "지도를 길게 눌러 LIMO 가 있는 자리를 고르고, 끌어서 LIMO 가 보는 방향을 정하세요"
             else "지도를 길게 눌러 갈 자리를 고르고, 끌어서 도착 방향을 정하세요", fontSize = 12.sp, color = cs.onSurfaceVariant)
-        Box(Modifier.fillMaxWidth().aspectRatio(1.1f).clip(MaterialTheme.shapes.medium).background(cs.surfaceVariant.copy(alpha = 0.5f))) {
-            Canvas(Modifier.fillMaxWidth().aspectRatio(1.1f).pointerInput(tables) {
+        val mapSize = if (fill) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().aspectRatio(1.1f)
+        Box(mapSize.clip(MaterialTheme.shapes.medium).background(cs.surfaceVariant.copy(alpha = 0.5f))) {
+            Canvas(Modifier.fillMaxSize().pointerInput(tables) {
                 detectTapGestures(onDoubleTap = { manual = null }, onLongPress = { }) { off ->
                     val (wx, wy) = view.toWorld(off)
                     tables.firstOrNull { it.contains(wx, wy) }?.let { picking = it }
@@ -352,7 +356,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
         // 항목이 많아 좁은 폰에서 넘치면 다음 줄로 (글자가 세로로 깨지지 않게)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Legend(Palette.Running, "LIMO"); Legend(Palette.Accent, "식기함"); Legend(Palette.Ok, "식탁")
-            Legend(GOAL, "목적지"); Legend(PLAN, "경로"); Legend(MYGOAL, "목표")
+            Legend(GOAL, "목적지"); Legend(PLAN, "경로"); if (goalEnabled) Legend(MYGOAL, "목표")
         }
     }
 
