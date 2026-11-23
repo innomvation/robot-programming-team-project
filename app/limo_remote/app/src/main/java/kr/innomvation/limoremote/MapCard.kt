@@ -447,7 +447,11 @@ private class View {
 }
 
 private fun DrawScope.label(m: androidx.compose.ui.text.TextMeasurer, t: String, at: Offset, c: Color, bold: Boolean = false) {
-    drawText(m, t, at, TextStyle(color = c, fontSize = 11.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium))
+    // 줌·옮기기로 글자가 지도 칸 밖으로 나가면 그리지 않음. drawText(measurer, 글, 위치)는 위치가 칸 밖이면
+    // 남은 높이가 음수가 되어 앱이 죽었다 (11/23 탭 두 손가락 줌). 먼저 재고(크기 제한 없음) 결과를 그린다
+    if (t.isEmpty() || at.x > size.width || at.y > size.height || at.x < -400f || at.y < -100f) return
+    val r = m.measure(t, TextStyle(color = c, fontSize = 11.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium))
+    drawText(r, topLeft = at)
 }
 
 @Composable
