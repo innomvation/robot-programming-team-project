@@ -20,6 +20,26 @@ unset ROS_STATIC_PEERS ROS_LOCALHOST_ONLY FASTRTPS_DEFAULT_PROFILES_FILE CYCLONE
 export WEBOTS_HOME=${WEBOTS_HOME:-/usr/local/webots} DISPLAY=${DISPLAY_SIM:-:1}
 export TS_NAV_DIR=$STATE/nav   # lidar_align.py 등 (feature/aruco-align 사본 연결 + 시뮬 자리 파일, webots_demo_episodes.py --prepare 가 만듦)
 export WEBOTS_WORLD=generated/limo_demo_runner.wbt WEBOTS_MODE=realtime WEBOTS_GUI=1
+# 시작 전 검사: 이 도메인에 이미 다른 ROS 프로세스·노드가 있으면 시작 안 함 (11/23 18:xx: ~/limo_viz/limo_relay.py 가 도메인 77 에
+# 실물 LIMO 의 /scan·/odometry/filtered·/tf·카메라를 내서 시뮬 실행기가 실물 라이다 점을 몸 옆 점으로 보고 6 분 막힘.
+# 그 중계는 도메인 77 의 /ts/nav/goal 을 실물 LIMO 로도 보냄 -> 시뮬 RViz 목표가 실물을 움직일 수 있음).
+# 1) 이 사용자 프로세스 중 ROS_DOMAIN_ID 가 같은 것 (환경값)  2) DDS 로 보이는 노드 (ros2 node list, 데몬 없이)
+bad=()
+for p in $(pgrep -u "$USER" -f 'python|ros2|rviz2|_node' 2>/dev/null); do
+  [ "$p" = "$$" ] && continue
+  tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -qx "ROS_DOMAIN_ID=$ROS_DOMAIN_ID" || continue
+  c=$(tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null)
+  case "$c" in *ros2cli.daemon*|*ros2-daemon*|*_ros2_daemon*) continue;; esac   # ros2 명령 데몬 (노드 아님)
+  bad+=("PID $p: ${c:0:160}")
+done
+nodes=$(timeout 15 ros2 node list --no-daemon --spin-time 3 2>/dev/null | grep -v '^$')
+if [ ${#bad[@]} -gt 0 ] || [ -n "$nodes" ]; then
+  echo "도메인 $ROS_DOMAIN_ID 에 이미 ROS 프로세스·노드가 있음 -> 시작 안 함 (실물 데이터가 섞이거나 시뮬 목표가 실물로 갈 수 있음):"
+  for x in "${bad[@]}"; do echo "  $x"; done
+  [ -n "$nodes" ] && echo "$nodes" | sed 's/^/  노드 /'
+  echo "  그것을 끄거나 (실물 중계면 다른 도메인으로), 시뮬을 다른 도메인으로: ROS_DOMAIN_ID=78 bash $0"
+  exit 1
+fi
 : > "$PIDS"
 say(){ echo "$(date '+%m-%d %H:%M:%S') [run] $*" | tee -a "$LOG"; }
 bg(){ # 이름 명령... : 새 세션(프로세스 묶음)으로 띄우고 PID 기록
@@ -42,6 +62,8 @@ s = re.sub(r'\[MainWindow\][^\[]*', '[MainWindow]\nmaximized=false\nposition=@Po
 open(p, 'w').write(s)
 PY
 fi
+# 지난 실행이 남긴 Webots extern 연결 파일 (/tmp/webots/$USER/<port>) 은 다른 Webots 가 안 돌 때만 지움 (남으면 extern 컨트롤러가 '목록에 없음' 으로 재시도만 함)
+if ! pgrep -u "$USER" -f 'webots-bin' >/dev/null; then rm -rf "/tmp/webots/$USER/"* 2>/dev/null; fi
 bg webots ros2 launch "$PKG/launch/demo_webots_launch.py"
 sleep 6
 bg sim_supervisor "$WEBOTS_HOME/webots-controller" --robot-name=ts_demo_sup "$SCR/demo_sim_supervisor.py"
