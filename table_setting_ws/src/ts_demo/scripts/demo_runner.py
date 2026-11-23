@@ -5529,7 +5529,18 @@ class Runner:
                     start, x_near, x0 = self.side_start(name, self.side_back)
                     sp = self.station_pose(name)
                     e0 = compose(inv(start), self.pose())
-                    if not (abs(e0[1]) > float(SF.get('redrive_side_m', 0.04)) or abs(e0[0]) > float(SF.get('redrive_fwd_m', 0.15))):
+                    # 11/23 리드 (시간 줄이기): 옆 오차를 판 쪽 / 바깥쪽으로 나눔. 바깥쪽 (간격이 출발 간격보다 큼) 은 따라가기가 간격을 줄이며 흡수하므로
+                    # redrive_side_away_m (10 cm) 까지 다시 안 감. 판 쪽은 출발 간격 8 cm - 최소 간격 1.2 cm 라 예전 그대로 redrive_side_m (4 cm).
+                    # 방향은 아래 rotate_to 가 맞추므로 다시 가지 않음 (redrive_yaw_deg 넘을 때만 다시 감)
+                    g_ = self.eg(b) or {}
+                    sw_ = -1.0 if g_.get('side', 'right') == 'right' else 1.0
+                    toward = e0[1] * sw_ > 0.0                       # 판 쪽으로 틀림 (간격이 작음)
+                    lim_side = float(SF.get('redrive_side_m', 0.04)) if toward else float(SF.get('redrive_side_away_m', 0.10))
+                    big_yaw = abs(math.degrees(la.wrap(self.pose()[2] - start[2]))) > float(SF.get('redrive_yaw_deg', 8.0))
+                    if not (abs(e0[1]) > lim_side or abs(e0[0]) > float(SF.get('redrive_fwd_m', 0.15)) or big_yaw):
+                        if abs(e0[1]) > float(SF.get('redrive_side_m', 0.04)):
+                            self.log('  출발점과 옆 %+.1f cm (판 %s) - 다시 안 가고 따라가기가 줄임 (바깥쪽 %.0f cm 까지)' % (
+                                100 * e0[1], '쪽' if toward else '반대쪽', 100 * float(SF.get('redrive_side_away_m', 0.10))))
                         break
                     if k_r == int(SF.get('redrive_max', 2)):
                         self.log('  출발점과 아직 앞뒤 %+.1f cm, 옆 %+.1f cm - 그대로 따라가기 (따라가기가 줄임)' % (100 * e0[0], 100 * e0[1]))
