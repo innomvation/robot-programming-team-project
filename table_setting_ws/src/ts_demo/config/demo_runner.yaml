@@ -375,6 +375,7 @@ pick:                          # 식기함에서 집기 (리드 11/19 밤): 옆�
                                #   그 물체에 팔이 닿는 방향만, 그중 park_side 출발점이 가까운 쪽 (짧은 길). get 요청에 side (left|right) 를 실어 보냄.
                                #   실물 팔의 오른쪽 집기는 팔 담당이 할 일 (확인 필요: 오른쪽 자세를 배우기 전에는 실물에서 false 로)
   side_choice: shorter         # allow_right 일 때: shorter = 출발점이 가까운 쪽 | right = 되면 늘 오른쪽 (팔 오른쪽 시험용)
+  skip: false                  # 11/23 리드: true = 집기 건너뜀 (--skip-pick). 식기함 주차 -> scan (결과 로그) -> 집지 않음 -> 식탁 주차 -> 놓기 건너뜀 -> 다음 물건. 팔은 주행 자세 그대로
   search_step_m: 0.08         # 11/23 실물: 보였지만 reach 가 없고 자리 힌트도 없으면 옆면을 따라 이 간격 자리로 옮겨 가며 다시 scan
                                #   (팔 앞뒤 닿는 폭 ±5 cm 가정 -> 0.08 이면 빈틈 없음). 다 봐도 안 닿으면 판 먼 쪽 반이라 보고 다른 옆면
 place: {side: right, z_top: 0.162, at: tip}   # 보내는 것: {cmd: place, object, preset, side, x, y (주차 뒤 계산), z_top, at}
@@ -425,3 +426,5 @@ say:                           # ~/.local/share/ts_voice/manifest.json 에 있�
   fail_chopsticks: 1번 테이블 1번 자리에 젓가락을 놓지 못했습니다. 젓가락을 직접 놓아 주세요
   blocked: 사람이 가까이에 있습니다. 잠시 멈추겠습니다
   check: 안내 내용을 확인해 주세요
+  pick_skip: 집기 건너뜀
+  place_skip: 놓기 건너뜀

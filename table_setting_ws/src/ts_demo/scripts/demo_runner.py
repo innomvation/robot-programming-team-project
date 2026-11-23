@@ -7822,7 +7822,24 @@ class Runner:
                 return self.item_fail(it, '식기함 주차' if code == 'park_fail' else '식기함을 못 찾음 (기록한 자리도 없음)', rec, code)
             rec['holder_s'] = round(time.time() - t0, 1)
             rec['holder_move_s'] = round(self.tm_move, 1)
-        if 'pick' in steps:
+        skip = bool((c.get('pick') or {}).get('skip'))       # 11/23 리드: 집기 건너뜀 (식기함 주차 -> scan -> 식탁 주차 -> 놓기 건너뜀)
+        if 'pick' in steps and skip:
+            self.step('pick', it, '%s 집기 건너뜀' % KO.get(it, it))
+            self.say('pick_skip')
+            t1 = time.time()
+            self.carry_base = None
+            self.carrying = False                      # 안 쥐었음: 라이다 carry 규칙·팔 확인이 쥔 물체를 가정하지 않음
+            res_, code = self.holder_scan(it)
+            o_ = dict(self.last_arm or {})
+            self.log('  [집기 건너뜀] scan 결과: %s, counts %s, reach %s, 물체 %s' % (
+                code, o_.get('counts'), o_.get('reach'), [(x.get('id'), (x.get('reach') or {}).get('ok')) for x in res_]))
+            self.event('pick_skipped', item=it, code=code, counts=o_.get('counts'), reach=o_.get('reach'), objects=[x.get('id') for x in res_])
+            rec['pick_s'] = round(time.time() - t1, 1)
+            rec['pick_code'] = code
+            rec['pick_skipped'] = True
+            rec['holder_at'] = {'s_m': round(self.holder_s, 3), 'gap_m': round(self.side_gap(holder), 3), 'side': self.cur_side(),
+                                'side_name': self.side_label()}
+        elif 'pick' in steps:
             self.step('pick', it, '%s 집는 중' % KO.get(it, it))
             t1 = time.time()
             self.carry_base = None
@@ -7852,7 +7869,11 @@ class Runner:
                 raise Abort('%s 를 쥔 채 식탁 주차 실패 (되놓을 곳이 없어 멈춤)' % it)
             rec['table_s'] = round(time.time() - t1, 1)
             rec['table_move_s'] = round(self.tm_move, 1)
-        if 'place' in steps:
+        if 'place' in steps and skip:
+            self.step('place', it, '%s 놓기 건너뜀' % KO.get(it, it))
+            self.say('place_skip')
+            rec['place_skipped'] = True                # 팔은 주행 자세 그대로, 놓기 명령 없음
+        elif 'place' in steps:
             self.step('place', it, '%s 놓는 중' % KO.get(it, it))
             t1 = time.time()
             ok, pl = self.place_item(tname, it)
@@ -7870,10 +7891,12 @@ class Runner:
         if 'table' in steps and not last:
             self.depart(tname)
         rec.update(ok=True, s=round(time.time() - t0, 1), wait_s=round(self.wait_total - w0, 1))
+        if skip:
+            rec['skipped'] = True                      # 실패 아님
         jk = getattr(self, 'job_key', it)
         self.st['done'] = self.st.get('done', []) + [jk]
         self.st['left'] = [x for x in self.st.get('left', []) if x != jk]
-        self.set_status(result='ok', message='%s 놓음' % KO.get(it, it))
+        self.set_status(result='skipped' if skip else 'ok', message='%s 집기·놓기 건너뜀' % KO.get(it, it) if skip else '%s 놓음' % KO.get(it, it))
         self.log('======== %s 끝 (%.0f s)' % (it, rec['s']))
         return rec
 
@@ -8003,8 +8026,9 @@ class Runner:
                 self.snap('home')
             ok = all(r.get('ok') for r in recs)
             self.say('done' if ok else 'done_partial')
-            self.set_status(state='done' if ok else 'failed', step='', item='', result='ok' if ok else 'fail',
-                            message='세팅 완료' if ok else '일부 물건을 놓지 못했습니다', error='')
+            sk_ = ok and bool(recs) and all(r.get('skipped') for r in recs)
+            self.set_status(state='done' if ok else 'failed', step='', item='', result=('done (pick skipped)' if sk_ else 'ok') if ok else 'fail',
+                            message=('세팅 완료 (집기 건너뜀)' if sk_ else '세팅 완료') if ok else '일부 물건을 놓지 못했습니다', error='')
         except Abort as e:
             ok = False
             stopped = self.stop or self.io.stop_requested()
@@ -8974,6 +8998,7 @@ def main():
     r.add_argument('--start-at', help='출발 자리 이름 (기본 설정 start)')
     r.add_argument('--items', help='놓을 물건 순서 (기본 설정 objects). 예: plate 또는 plate,cup')
     r.add_argument('--fake', action='store_true', help='가짜 세상으로 시험 (ROS 없음, test_demo_fake.py)')
+    r.add_argument('--skip-pick', action='store_true', help='집기 건너뜀 모드 (설정 pick.skip): 식기함 주차 -> scan -> (안 집음) -> 식탁 주차 -> (안 놓음)')
     r.add_argument('--table', type=int, help='식탁 번호 (1, 2). 기본 설정 table_no')
     r.add_argument('--people', type=int, default=1, help='인원 (1, 2). 2 이면 식탁 맞은편 자리도')
     p = sub.add_parser('pose')
@@ -8985,6 +9010,7 @@ def main():
                                       '쉬는 중에는 /ts/nav/goal 도 받음 (상태 /ts/nav/goal/status)')
     sv.add_argument('--live', action='store_true', help='바퀴·팔·음성 명령을 실제로 보냄 (없으면 DRY)')
     sv.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_ORDER 로 주문)')
+    sv.add_argument('--skip-pick', action='store_true', help='집기 건너뜀 모드 (설정 pick.skip)')
     sub.add_parser('check')
     gt = sub.add_parser('goto', help='목표 대기: /ts/nav/goal (PoseStamped, frame map|odom) 을 받으면 실행기 길 찾기 (지역 지도 + A*) 로 그리로, '
                                      '상태 /ts/nav/goal/status')
@@ -9000,6 +9026,8 @@ def main():
     dt.add_argument('--fake', action='store_true', help='가짜 세상 스캔으로 (ROS 없음)')
     args = ap.parse_args()
     cfg, lcfg = load_cfgs(args)
+    if getattr(args, 'skip_pick', False):
+        cfg.setdefault('pick', {})['skip'] = True
     if args.cmd in ('run', 'detect', 'serve', 'refl', 'map', 'goto') and args.fake:
         import test_demo_fake
         io = test_demo_fake.FakeIO(cfg, lcfg)

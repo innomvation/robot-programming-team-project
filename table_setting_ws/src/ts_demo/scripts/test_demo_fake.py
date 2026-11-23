@@ -2226,7 +2226,7 @@ def navgoal(verbose=True, parts='ABC'):
         def guard(gap):
             rn_ = dr.Runner.__new__(dr.Runner)
             e_ = {'d': -(0.11 + gap), 'phi': 0.0, 'n': 20, 'front': None}
-            rn_.__dict__.update(c=C_, side_wall=(-1.0, 0.14), _sg_t=_rt.time() + 100, _sg=e_, halt=lambda: None,
+            rn_.__dict__.update(c=C_, side_wall=(-1.0, 0.14), _sg_t=1e12, _sg=e_, halt=lambda: None,
                                 model_side=lambda *a, **k: None, log=lambda m: None)
             try:
                 dr.Runner.side_guard(rn_, (0.0, 0.0, 0.0), 0.0, 0.1)
@@ -2253,10 +2253,29 @@ def navgoal(verbose=True, parts='ABC'):
         rn_.reg = {}
         f_ = dr.Runner.furniture_side_fields(rn_, C_['holder'])
         chk('J 등록 위치를 모르면 side 만 (bearing 없음)', f_ == {'side': 'right'}, f_)
+    # K 11/23 리드 '집기 건너뜀' (--skip-pick / pick.skip): 주문 한 번 = 식기함 주차 + scan, 식탁 주차, 집기·놓기 명령 없음, 물건마다 skipped
+    if 'K' in parts:
+        rc, st, txt = run('K_skip', ['run', '--live', '--fake', '--skip-pick', '--items', 'plate,cup'], dict(FAKE_SCENE='layout'), tmo=1500)
+        import re as _re
+        armlines = [ln for ln in txt.splitlines() if '== 팔 ' in ln]
+        cmds = [json.loads(ln.split(': ', 1)[1]).get('cmd') for ln in armlines if ': {' in ln]
+        recs_ = [json.loads(ln.split('  물건 ', 1)[1]) for ln in txt.splitlines() if '  물건 {' in ln]
+        parks = [ln.split("'name': '")[1].split("'")[0] for ln in txt.splitlines() if ln.startswith('[fake] 주차 {')]
+        stat = [json.loads(ln.split('/ts/demo/status ', 1)[1]) for ln in txt.splitlines() if ln.startswith('[fake] /ts/demo/status ')]
+        chk('K 주문 끝: 성공 (rc 0)', rc == 0 and '): 성공' in txt, rc)
+        chk('K 팔 명령은 scan 뿐 (get/pick/place 없음)', cmds == ['scan', 'scan'], cmds)
+        chk('K scan 요청에 side', len(armlines) == 2 and all('"side": "left"' in ln for ln in armlines), armlines[:1])
+        chk('K 주차: 식기함·식탁 물건마다 차례로', parks == ['holder', 'table1_seat1@plate', 'holder', 'table1_seat1@cup'], parks)
+        chk('K 물건마다 skipped (실패 아님)', len(recs_) == 2 and all(r.get('skipped') and r.get('ok') and r.get('pick_skipped') and r.get('place_skipped') for r in recs_), recs_)
+        chk('K 음성 집기 건너뜀 x2·놓기 건너뜀 x2', txt.count('음성: 집기 건너뜀') == 2 and txt.count('음성: 놓기 건너뜀') == 2)
+        chk('K 쥔 물체 없음: 팔 일 없음, 물건 결과에 pick_s 가 scan 시간', all(r.get('pick_code') == 'ok' for r in recs_))
+        chk('K 끝에 처음 자리로 (home 결과)', '"stage": "home"' in txt, '')
+        chk('K 전체 결과 done (pick skipped)', bool(stat) and stat[-1].get('state') == 'done' and stat[-1].get('result') == 'done (pick skipped)', stat[-1:] and stat[-1].get('result'))
+        chk('K 실패 목록 비어 있음 (건너뜀은 실패 아님), 한 일 = 두 물건', bool(stat) and stat[-1].get('failed') == [] and stat[-1].get('done') == ['plate', 'cup'], stat[-1:] and (stat[-1].get('failed'), stat[-1].get('done')))
     return res
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGHIJ'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGHIJK'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)
