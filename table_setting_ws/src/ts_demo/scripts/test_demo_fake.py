@@ -2235,10 +2235,28 @@ def navgoal(verbose=True, parts='ABC'):
                 return x_
         chk('I side_guard 간격 1.0 cm -> 멈추지 않음', guard(0.010) is None, guard(0.010))
         chk('I side_guard 간격 0.2 cm -> SideTooClose (다시)', isinstance(guard(0.002), dr.SideTooClose))
+    # J 11/23 실물 17:32 (scan 에 판 쪽): 왼쪽·오른쪽 주차 모두 scan 요청이 side + 판 방향을 싣는다
+    if 'J' in parts:
+        import yaml
+        C_ = yaml.safe_load(open(cfgp))
+        for want, sw, py, bearing in (('left', 1.0, 0.30, 90.0), ('right', -1.0, -0.30, -90.0)):
+            sent = []
+            rn_ = dr.Runner.__new__(dr.Runner)
+            rn_.__dict__.update(c=json.loads(json.dumps(C_)), live=True, holder_sw=sw, seat_side={}, seen=[], log=lambda m: None, stage=lambda x: None,
+                                reg={'holder': {'center': [1.0, py], 'yaw': 0.0}}, pose=lambda: (1.0, 0.0, 0.0),
+                                arm=lambda req, st: sent.append(req) or False, io=SimpleNamespace())
+            out = dr.Runner.holder_scan(rn_, 'cup')
+            r = sent[0] if sent else {}
+            chk('J %s 주차 scan 요청: cmd scan + side %s' % (want, want), r.get('cmd') == 'scan' and r.get('side') == want, r)
+            chk('J %s 주차 scan 요청: board_bearing_deg %+.0f' % (want, bearing), abs(r.get('board_bearing_deg', 999) - bearing) < 0.5, r)
+            chk('J scan 요청 기존 필드 (objects) 그대로 = 호환', r.get('objects') == [C_['items']['cup']['object']] and out == ([], 'scan_fail'), r)
+        rn_.reg = {}
+        f_ = dr.Runner.furniture_side_fields(rn_, C_['holder'])
+        chk('J 등록 위치를 모르면 side 만 (bearing 없음)', f_ == {'side': 'right'}, f_)
     return res
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGHI'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGHIJ'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)

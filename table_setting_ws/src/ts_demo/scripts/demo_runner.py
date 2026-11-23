@@ -7137,6 +7137,21 @@ class Runner:
             return []
         return [(self._n_of(k), s_, best[1]) for k, s_ in best[0][:2]]
 
+    def furniture_side_fields(self, b):
+        """팔 요청에 실을 가구 쪽 {"side": "left"|"right", "board_bearing_deg": 도}: 판·식탁이 LIMO 왼쪽/오른쪽 어느 쪽에 있는지 (주차한 쪽, pick.allow_right)와
+        그 가구 가운데가 base_link 에서 보이는 방향 (앞 0°, 왼쪽 +, 도). 11/23 실물 17:32: 판이 LIMO 왼쪽인데 팔 scan 이 방향 없이 한 쪽 자세로만 가
+        물체가 '없음'. 팔이 모르는 필드는 무시하면 예전과 같다 (docs/status/2026-11-23-arm-scan-side-request.md). 등록 가구 위치를 모르면 side 만."""
+        g = self.eg(b) or {}
+        out = {'side': 'left' if g.get('side', 'left') == 'left' else 'right'}
+        try:
+            r = (getattr(self, 'reg', None) or {}).get(self.reg_key_of(b))
+            if r is not None and r.get('center') is not None:
+                rel = compose(inv(self.pose()), (float(r['center'][0]), float(r['center'][1]), 0.0))
+                out['board_bearing_deg'] = round(math.degrees(math.atan2(rel[1], rel[0])), 1)
+        except Exception:
+            pass
+        return out
+
     def holder_scan(self, it):
         """팔 scan 한 번 -> 식기함 위의 그 물건 종류 물체 [{id, kind, xyz, reach: {ok, along_x_m, along_x_to_taught_m}}].
         reach 는 찍은 순간의 주차 자리 기준 (옮긴 뒤에는 다시 scan)."""
@@ -7147,7 +7162,8 @@ class Runner:
         old = self.c['arm_timeout_s']
         self.c['arm_timeout_s'] = float(P.get('scan_timeout_s', 40))
         try:
-            ok = self.arm({'cmd': 'scan', 'objects': [self.c['items'][it]['object']]}, 'scan_' + it)
+            req_ = dict({'cmd': 'scan', 'objects': [self.c['items'][it]['object']]}, **self.furniture_side_fields(self.c['holder']))
+            ok = self.arm(req_, 'scan_' + it)
         finally:
             self.c['arm_timeout_s'] = old
         if not ok:
@@ -7574,8 +7590,8 @@ class Runner:
         c, ic = self.c, self.c['items'][it]
         if c['pick'].get('cmd', 'get') == 'get':     # 모든 물건 공통 집기 입구 (feature/arm-daemon)
             req = {'cmd': 'get', 'object_id': o['id'], 'mode': 'carry'} if o else {'cmd': 'get', 'object': ic['object'], 'mode': 'carry'}
-            if (c.get('pick') or {}).get('allow_right'):          # 식기함 오른쪽 주차 (팔은 거울 시연으로 오른쪽을 배울 예정, 리드 11/22)
-                req['side'] = (self.eg(c['holder']) or {}).get('side', 'left')
+            if (c.get('pick') or {}).get('allow_right') or (self.eg(c['holder']) or {}).get('side', 'left') == 'right':   # 식기함 오른쪽 주차 (팔은 거울 시연으로 오른쪽을 배울 예정, 리드 11/22)
+                req.update(self.furniture_side_fields(c['holder']))
         else:                                         # 예비: 예전 preset 방식
             req = {'cmd': 'pick', 'object': ic['object'], 'preset': ic['preset'], 'tol_px': int(c['pick'].get('tol_px', 25)), 'mode': 'carry'}
         self.stage('pick')
@@ -7755,6 +7771,7 @@ class Runner:
                    'x': round(pl['x'] + float(ic.get('cmd_offset', [0, 0])[0]), 4), 'y': round(pl['y'] + float(ic.get('cmd_offset', [0, 0])[1]), 4),
                    'z_top': c['place']['z_top'], 'at': ic.get('at', c['place'].get('at', 'tip')),
                    'yaw': pl.get('yaw', 0.0)}        # 놓을 때 물건 방향 (LIMO 틀 rad, 11/22 추가: 팔이 모르면 무시해도 됨 = 예전과 같음)
+            req.update({k_: v_ for k_, v_ in self.furniture_side_fields(tname).items() if k_ != 'side'})   # 11/23: side 는 위 값 (식탁 쪽) 그대로, board_bearing_deg = 식탁 가운데 방향 (팔이 모르면 무시)
             if self.arm(req, 'place_' + it):
                 return True, pl
             if k + 1 < n:
@@ -8758,7 +8775,7 @@ def handle_fetch(cfg, lcfg, io, live, desk, msg, last):
                     desk.pub(req, state='failed', stage='to_holder', reason=rec.get('code') or rec.get('why') or rn0.st.get('error') or '식기함 주차 실패')
                     return None
             desk.pub(req, state='running', stage='scan')
-            ok = rn0.arm({'cmd': 'scan'}, 'scan_app')
+            ok = rn0.arm(dict({'cmd': 'scan'}, **rn0.furniture_side_fields(rn0.c['holder'])), 'scan_app')
             out = rn0.last_arm or {}
             desk.pub(req, state='done' if ok else 'failed', stage='scan', reason='' if ok else str(out.get('why') or '팔 scan 실패'),
                      result={k: out.get(k) for k in ('seen', 'counts', 'reach') if k in out})
