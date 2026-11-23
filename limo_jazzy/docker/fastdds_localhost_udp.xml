@@ -14,8 +14,8 @@
       <transport_descriptor>
         <transport_id>udp_loopback</transport_id>
         <type>UDPv4</type>
-        <!-- 초기 상대 127.0.0.1 의 참가자 번호 0..31 포트를 찾는다 (기본 4 는 이 컴퓨터의 ROS 프로세스 수보다 적음) -->
-        <maxInitialPeersRange>32</maxInitialPeersRange>
+        <!-- 초기 상대 127.0.0.1 의 참가자 번호 0..119 포트를 찾는다 (lo 에 멀티캐스트가 없어 이 유니캐스트로만 발견. 11/23 실물: 32 로는 와이파이 바꾼 뒤 다시 켠 팔 쪽을 못 찾음 -> 120) -->
+        <maxInitialPeersRange>120</maxInitialPeersRange>
         <interfaceWhiteList>
           <address>127.0.0.1</address>
         </interfaceWhiteList>
