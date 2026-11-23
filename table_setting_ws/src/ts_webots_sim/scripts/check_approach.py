@@ -5,7 +5,7 @@ usage (ROS 2 Jazzy 를 source 한 셸, 이 폴더에서): python3 check_approach
 보는 것: ① dry 표준 접근 자세 (쥘 자리 + 9 cm, 숙임 1.0, 11/22) ② 실제 가기 (대기점 → 접근 자세) → 도착·hold 뒤 데몬이 스스로 접음
 ③ 안 닿는 물체 → need_move (팔 안 움직임) ④ 모르는 id 거부 ⑤ grip_check 요약.
 실물·화면 안 씀. 도메인 86, 포트 47881."""
-import os, sys, json, time, subprocess, threading, tempfile, shutil
+import os, sys, json, math, time, subprocess, threading, tempfile, shutil
 HERE = os.path.dirname(os.path.abspath(__file__))
 S = tempfile.mkdtemp(prefix='check_appr_')
 os.makedirs(S + '/teach')
@@ -43,7 +43,9 @@ try:
     class FakeMarkers:            # 저장된 물체 목록 (odom = base_link 로 둠)
         def __init__(self):
             self.lock = threading.Lock(); self.surface_z = None; self.picking = None
-            self.tracks = {'paper_cup#1': {'id': 'paper_cup#1', 'obj': 'cup', 'odom': (gx + 0.02, gy - 0.01, 0.0, 0.0), 'frame': 'odom', 'state': 'seen', 'where': 'holder'},
+            self.tracks = {'spoon#1': {'id': 'spoon#1', 'obj': 'spoon', 'odom': (omx_ik.J1[0] + 0.22 * math.cos(1.2), omx_ik.J1[1] + 0.22 * math.sin(1.2), 0.0, 0.0),
+                                       'frame': 'odom', 'state': 'seen', 'where': 'holder'},
+                           'paper_cup#1': {'id': 'paper_cup#1', 'obj': 'cup', 'odom': (gx + 0.02, gy - 0.01, 0.0, 0.0), 'frame': 'odom', 'state': 'seen', 'where': 'holder'},
                            'paper_cup#2': {'id': 'paper_cup#2', 'obj': 'cup', 'odom': (gx, gy + 0.45, 0.0, 0.0), 'frame': 'odom', 'state': 'seen', 'where': 'holder'}}
 
         def find(self, tid):
@@ -117,6 +119,19 @@ try:
         time.sleep(0.3)
     time.sleep(1.0)
     r = v.approach({'id': 'ap_x', 'object_id': 'nope#9'})
+    # 11/23: 젓가락·숟가락은 접근 높이 18 cm 이고 '다른 식기가 화면에 들어옴' 점검을 끈다 (접시·컵은 켠다). 점검 결과만 바꿔 시험 (dry)
+    v.others_in_view = lambda *a, **k: ['paper_cup#9']
+    rs = v.approach({'id': 'ap_sp', 'object_id': 'spoon#1', 'dry': True})
+    h0_sp = (omx_ik.fk(rs['start_q'])[2] - rs['meta']['grasp_xyz'][2]) if rs.get('ok') else None
+    check('④a 숟가락: 쥘 자리 위 18 cm, 다른 식기가 보여도 점검 끔 (경고만)',
+          rs.get('ok') and abs(h0_sp - 0.18) < 0.002 and any('점검을 끔' in w for w in rs.get('warnings', [])), json.dumps({k: rs.get(k) for k in ('why', 'warnings')}, ensure_ascii=False))
+    rc = v.approach({'id': 'ap_cup', 'object_id': 'paper_cup#1', 'dry': True})
+    check('④a2 컵: 다른 식기가 보이면 거부 (점검 켬)', not rc.get('ok') and '다른 식기' in (rc.get('why') or ''), rc.get('why', ''))
+    rc = v.approach({'id': 'ap_cup2', 'object_id': 'paper_cup#1', 'dry': True, 'only_target': False})
+    check('④a3 컵: only_target=false 면 통과', rc.get('ok'), str(rc.get('warnings')))
+    rs = v.approach({'id': 'ap_sp2', 'object_id': 'spoon#1', 'dry': True, 'only_target': True})
+    check('④a4 숟가락: only_target=true 를 주면 점검함', not rs.get('ok') and '다른 식기' in (rs.get('why') or ''), rs.get('why', ''))
+    v.others_in_view = W.Vision.others_in_view.__get__(v)
     check('④ 모르는 id 거부', not r.get('ok'), r.get('why', ''))
     # 11/23: 접근 전 점검 — 직전 접기가 실패했으면 (쥔 채라 접지 않음) 팔을 뻗지 않고 거부해야 함 (상태만 바꿔 시험, 팔은 안 움직임)
     saved = v.arm

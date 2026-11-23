@@ -53,7 +53,7 @@ class T(unittest.TestCase):
             for r in (0.15, 0.22, 0.28):
                 for ang in (0.6, 1.2, 1.8, -1.2):
                     xy = at(r, ang)
-                    p = APL.plan(obj, xy, BZ)
+                    p = APL.plan(obj, xy, BZ, h0=AP.H0)     # 표준 정의 시험: 종류별 기본 (젓가락·숟가락 0.18) 이 아니라 표준 h0 를 명시
                     self.assertTrue(p['ok'], (obj, r, ang, p.get('why')))
                     q, g = p['start_q'], p['grasp_xyz']
                     tip = omx_ik.fk(q)
@@ -137,6 +137,38 @@ class T(unittest.TestCase):
     def test_path_min_z(self):
         q = AP.approach_q(*at(0.22, 1.0), BZ + 0.02)
         self.assertAlmostEqual(APL.path_min_z([q, q]), omx_ik.fk(q)[2], places=9)
+
+    def test_h0_by_kind(self):
+        """11/23: 젓가락·숟가락은 쥘 자리 위 18 cm, 접시·컵은 표준 9 cm. 요청의 h0 가 있으면 그 값."""
+        xy = at(0.22, 1.0)
+        for obj, want in (('chopsticks', 0.18), ('spoon', 0.18), ('plate', AP.H0), ('cup', AP.H0)):
+            p = APL.plan(obj, xy, BZ)
+            self.assertTrue(p['ok'], (obj, p.get('why')))
+            self.assertAlmostEqual(p['h0'], want, places=9)
+            self.assertAlmostEqual(p['tip_start_xyz'][2], p['grasp_xyz'][2] + want, delta=0.001, msg=obj)
+        # 표준과 다르면 경고가 남고, 표준(접시·컵)에서는 안 남는다
+        self.assertTrue(APL.plan('chopsticks', xy, BZ)['warnings'])
+        self.assertFalse(APL.plan('plate', xy, BZ)['warnings'])
+        # 요청 h0 가 종류별 기본보다 먼저
+        p = APL.plan('chopsticks', xy, BZ, h0=0.12)
+        self.assertAlmostEqual(p['h0'], 0.12, places=9)
+        p = APL.plan('plate', xy, BZ, h0=0.18)
+        self.assertAlmostEqual(p['h0'], 0.18, places=9)
+
+    def test_h0_reach_shrinks(self):
+        """높이를 올리면 닿는 범위가 줄어든다: 같은 자리가 표준 9 cm 는 되고 18 cm 는 안 닿는 구간이 있다. need_move 도 종류별 높이로 계산."""
+        found = False
+        for r100 in range(28, 36):
+            xy = at(r100 / 100.0, 1.2)
+            std = APL.plan('chopsticks', xy, BZ, h0=AP.H0)
+            hi = APL.plan('chopsticks', xy, BZ)
+            if std['ok'] and not hi['ok']:
+                found = True
+                self.assertIn('need_move', hi)
+                self.assertEqual(hi['need_move']['along_x_m'] is None or isinstance(hi['need_move']['along_x_m'], float), True)
+        self.assertTrue(found)
+        # 가까운 쪽은 18 cm 도 닿는다
+        self.assertTrue(APL.plan('chopsticks', at(0.20, 1.2), BZ)['ok'])
 
 
 if __name__ == '__main__':

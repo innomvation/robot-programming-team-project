@@ -27,6 +27,21 @@ BOARD_Z_FIXED = -0.145 + 0.16   # 식기함 판 높이 (base_link m), wrist_visi
 # 시범의 쥐는 순간 손끝과 물체 위치를 비교해 정한다. 요청의 grasp_offset_rt 로 덮어쓸 수 있다.
 GRASP_OFFSET_RT = {'cup': (0.0, 0.0), 'plate': (0.0, 0.0), 'spoon': (0.0, 0.0), 'chopsticks': (0.0, 0.0)}
 
+# 11/23 정후: 젓가락·숟가락은 컵에 꽂혀 컵 밖으로 길게 튀어나와 있다. 납작한 물체 기준 표준 접근 자세 (쥘 자리 위 9 cm = 판 위 약 10 cm) 로 내려오면
+# 컵·젓가락 끝에 손이 닿을 수 있어서 쥘 자리 위 18 cm 에서 선다. 요청의 h0 를 주면 그 값이 먼저다.
+# 높이를 올리면 닿는 범위가 줄어든다 (팔 축 0.34 → 0.30 m, 가짜 계산). 표준 (시범 자르기 기준) 과 달라서 ACT 시작 자세로는 쓰지 못한다.
+H0_BY_KIND = {'spoon': 0.18, 'chopsticks': 0.18}
+# 11/23 정후: 컵에 꽂힌 젓가락·숟가락은 이웃 (같은 컵의 다른 젓가락) 이 접근 자세 화면에 늘 들어오고, 컵마다 인식 id 가 바뀌어 옛 기록도 섞인다.
+# 그래서 이 종류는 '다른 식기가 화면에 들어오면 거부' 점검을 기본으로 끈다 (요청에 only_target 을 주면 그 값). 접시·컵은 켜 둔다.
+# 접근만 하므로 충돌 위험이 커지지는 않지만, ACT 로 넘길 때는 시작 화면 정리가 필요해서 다시 켜야 한다 (확인 필요).
+NO_OTHERS_CHECK = ('spoon', 'chopsticks')
+
+
+def h0_of(obj):
+    """물체 종류별 접근 높이 (쥘 자리 위 m). 정해 둔 것이 없으면 표준 AP.H0."""
+    return H0_BY_KIND.get(obj, AP.H0)
+
+
 PRE_UP = 0.06             # 접근 자세 바로 위 대기점 (m). 전체 보기 → 대기점 → 수직으로 접근 자세 (11/19 컵 집기의 '14 cm 위 → 수직' 과 같은 생각)
 DIP_TOL = 0.02            # 가는 길에서 손끝이 접근 자세보다 이만큼 넘게 낮아지면 거부 (옆 물체 위를 낮게 지나지 않게)
 ALONG_MAX = 0.40          # need_move: 옆면을 따라 앞뒤로 찾아볼 거리 (m)
@@ -55,9 +70,11 @@ def _solve(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt):
     return g, AP.approach_q(g[0], g[1], g[2], yaw=yaw, h0=h0, pitch=pitch)
 
 
-def need_move(obj, obj_xy, board_z, h0=AP.H0, pitch=AP.PITCH0, yaw=None, grasp_z=None, offset_rt=None):
+def need_move(obj, obj_xy, board_z, h0=None, pitch=AP.PITCH0, yaw=None, grasp_z=None, offset_rt=None):
     """안 닿는 물체 → LIMO 가 식기함 옆면을 따라 (base_link x 방향) 얼마나 가면 표준 접근 자세가 닿나.
     LIMO 가 앞으로 s 가면 물체는 팔 기준 x − s 로 보인다 (wrist_vision_node.reach_info 와 같은 약속). 1 cm 씩, 가까운 쪽 먼저."""
+    if h0 is None:
+        h0 = h0_of(obj)
     x, y = float(obj_xy[0]), float(obj_xy[1])
     gz = grasp_spot(obj, obj_xy, board_z, grasp_z, offset_rt)[2]
     r, _ = joint1_frame(x, y)
@@ -86,10 +103,12 @@ def path_min_z(qs, n=20):
     return zmin
 
 
-def plan(obj, obj_xy, board_z, q_from=None, h0=AP.H0, pitch=AP.PITCH0, yaw=None, grasp_z=None, offset_rt=None, pre_up=PRE_UP):
+def plan(obj, obj_xy, board_z, q_from=None, h0=None, pitch=AP.PITCH0, yaw=None, grasp_z=None, offset_rt=None, pre_up=PRE_UP):
     """표준 접근 자세 계획. 성공: {'ok': True, 'grasp_xyz', 'start_q', 'pre_q' (없으면 None), 'tip_start_xyz', 'r_from_joint1', 'path_min_z', 'warnings'}
     실패: {'ok': False, 'why', 'need_move'?}. q_from (지금 자세, 보통 전체 보기) 을 주면 가는 길이 접근 자세보다 낮아지는지 본다."""
     warnings = []
+    if h0 is None:
+        h0 = h0_of(obj)       # 종류별 기본 (젓가락·숟가락 0.18, 그 밖에는 표준 0.09)
     if abs(h0 - AP.H0) > 1e-9 or abs(pitch - AP.PITCH0) > 1e-9:
         warnings.append('표준과 다른 접근 자세 (h0 %.3f, 숙임 %.2f; 표준 %.3f, %.2f) → 시범 자르기 기준과 다름' % (h0, pitch, AP.H0, AP.PITCH0))
     try:

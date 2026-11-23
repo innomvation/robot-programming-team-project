@@ -1617,8 +1617,8 @@ class Vision(Node):
     def approach(self, req):
         """표준 접근 자세로 가서 멈춘다 (11/22 정후: 603c4b7 을 approach_pose 정의로 맞춤, 계산은 approach_plan.py).
         {"cmd": "approach", "object_id": "paper_cup#1", "board_z": 선택(깊이, base_link m), "hold_s": 3, "dry": false,
-         "only_target": true, "speed": 0.5, "open_g": 0.60 (11/23: 0.55 는 쥠 점검에 걸려 0.60, 이미 더 열려 있으면 그 값 유지),
-         선택(표준과 다르게 할 때만, 경고가 남음): "h0": 0.09, "pitch": 1.0, "yaw": null, "grasp_z": null, "grasp_offset_rt": [앞, 왼] m}
+         "only_target": true (11/23: 안 주면 젓가락·숟가락은 false, 나머지는 true), "speed": 0.5, "open_g": 0.60 (11/23: 0.55 는 쥠 점검에 걸려 0.60, 이미 더 열려 있으면 그 값 유지),
+         선택(표준과 다르게 할 때만, 경고가 남음): "h0": 0.09 (11/23: 안 주면 젓가락·숟가락은 0.18, 나머지는 0.09), "pitch": 1.0, "yaw": null, "grasp_z": null, "grasp_offset_rt": [앞, 왼] m}
         ① 물체 자리: 기본은 scan 목록에 저장된 자리 그대로 (11/23 정후: 다시 찍지 않고 접은 자세에서 접근 자세까지 한 번에 감).
            "relocate": true 면 예전처럼 전체 보기 사진에서 다시 찾는다 (locate_seen: 6 cm 안, 옆 물체 8 cm 거부). dry 는 항상 저장된 자리.
         ② 쥘 자리: 물체 가운데 (+ 물체별 오프셋) 손끝 x, y, 쥐는 높이 z (컵 = 판 + 컵 높이 − 1.8 cm, 납작한 것 = 판 + 1~2 cm)
@@ -1647,7 +1647,7 @@ class Vision(Node):
             open_g = round(float(g_cur), 4)
         hold_s = max(0.0, min(10.0, float(req.get('hold_s', 3.0))))     # 11/23: 기다릴 이유가 없어 10 → 3 s (뻗은 채 오래 두면 ID12 과부하)
         off = req.get('grasp_offset_rt')
-        kw = {'h0': float(req.get('h0', AP.H0)), 'pitch': float(req.get('pitch', AP.PITCH0)),
+        kw = {'h0': None if req.get('h0') is None else float(req['h0']), 'pitch': float(req.get('pitch', AP.PITCH0)),
               'yaw': None if req.get('yaw') is None else float(req['yaw']),
               'grasp_z': None if req.get('grasp_z') is None else float(req['grasp_z']),
               'offset_rt': None if off is None else (float(off[0]), float(off[1]))}
@@ -1656,7 +1656,7 @@ class Vision(Node):
         relocate = bool(req.get('relocate', False))      # 11/23: 기본은 scan 목록의 저장된 자리를 그대로 씀 (다시 찍어 찾으려면 relocate=true)
         merged_go = None
         if 'h' in req:
-            warnings.append('h 는 더 안 씀 (11/22: 판 위 h 대신 쥐는 높이 위 h0 = %.2f m)' % kw['h0'])
+            warnings.append('h 는 더 안 씀 (11/22: 판 위 h 대신 쥐는 높이 위 h0 = %.2f m)' % (kw['h0'] if kw['h0'] is not None else APL.h0_of(obj)))
         ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
         ovq = [round(float(v), 4) for v in ov['q']]
         # 팔을 움직이기 전에 저장된 자리로 먼저 계산해 본다: 안 닿으면 전체 보기로 뻗지 않고 바로 need_move (어깨 ID12 부담 줄임)
@@ -1713,8 +1713,11 @@ class Vision(Node):
         others = self.others_in_view(sq, tid, bz)
         if others is None:
             warnings.append('손-눈·카메라 보정이 없어 다른 물체가 화면에 들어오는지 확인 못 함')
-        elif others and req.get('only_target', True):
+        elif others and req.get('only_target', obj not in APL.NO_OTHERS_CHECK):
             return {'ok': False, 'why': '접근 자세 손목 화면에 다른 식기 %s 가 들어옴 → 멈춤 (only_target=false 로 무시 가능)' % others, 'start_q': sq}
+        elif others:
+            # 11/23: 젓가락·숟가락은 점검을 끄고 (컵 안 이웃이 늘 보임, 옛 id 가 섞임) 보이는 것만 경고로 남긴다
+            warnings.append('다른 식기 %s 가 접근 자세 화면에 들어오지만 점검을 끔 (only_target=false: 요청에서 껐거나 %s 의 기본값)' % (others, obj))
         tip = p['tip_start_xyz']
         jx, jy = omx_ik.J1[0], omx_ik.J1_Y
         a = math.atan2(tip[1] - jy, tip[0] - jx)
