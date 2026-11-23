@@ -142,6 +142,38 @@ def plan(obj, obj_xy, board_z, q_from=None, h0=None, pitch=AP.PITCH0, yaw=None, 
     return out
 
 
+def pick_target(tracks, kind, rule='leftmost', want_id=None, now=None, max_age=60.0, min_conf=0.4):
+    """scan 직후 목록 (object_markers.tracks: id → {'id','obj','conf','state','where','t','box'}) 에서 접근할 물체를 고른다 (11/23).
+    kind: cup | plate | spoon | chopsticks.  rule: leftmost | rightmost (전체 보기 사진 상자의 x 중심) | only (그 종류가 하나일 때만).
+    want_id 를 주면 그 id. 최근 max_age s 안에 본 것만 (옛 배치의 기록은 뺀다). 신뢰도 min_conf 이상이 있으면 그 안에서만 고른다.
+    (고른 track, 이유) 또는 (None, 이유). 안 닿는 물체를 다른 물체로 바꾸지는 않는다 (그건 부르는 쪽이 정한다)."""
+    import time as _time
+    now = _time.time() if now is None else now
+    seen = [t for t in tracks.values() if t.get('state') == 'seen' and t.get('where') == 'holder' and now - float(t.get('t') or 0.0) <= max_age]
+    if want_id:
+        for t in seen:
+            if t.get('id') == want_id:
+                return t, 'id 지정'
+        return None, '%s 가 최근 %d s 안에 본 목록에 없음 (있는 것: %s)' % (want_id, max_age, sorted(t['id'] for t in seen))
+    cand = [t for t in seen if t.get('obj') == kind]
+    if not cand:
+        return None, '%s 가 안 보임 (최근 본 것: %s)' % (kind, sorted(t['id'] for t in seen))
+    if rule == 'only':
+        if len(cand) != 1:
+            return None, '%s 가 %d 개라 only 규칙으로 못 고름: %s' % (kind, len(cand), sorted(t['id'] for t in cand))
+        return cand[0], 'only'
+
+    def cx(t):
+        b = t.get('box')
+        return (b[0] + b[2]) / 2.0 if b else None
+    boxed = [t for t in cand if cx(t) is not None]
+    if not boxed:
+        return None, '사진 위 위치 (box) 가 없어 %s 규칙을 못 씀' % rule
+    good = [t for t in boxed if float(t.get('conf') or 0.0) >= min_conf] or boxed
+    best = min(good, key=cx) if rule == 'leftmost' else max(good, key=cx)
+    return best, '%s (사진 x 중심 %.0f, 후보 %s)' % (rule, cx(best), [(t['id'], round(cx(t)), t.get('conf')) for t in boxed])
+
+
 if __name__ == '__main__':
     a = sys.argv[1:]
     if len(a) < 3:

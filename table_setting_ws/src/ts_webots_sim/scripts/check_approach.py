@@ -5,7 +5,7 @@ usage (ROS 2 Jazzy 를 source 한 셸, 이 폴더에서): python3 check_approach
 보는 것: ① dry 표준 접근 자세 (쥘 자리 + 9 cm, 숙임 1.0, 11/22) ② 실제 가기 (대기점 → 접근 자세) → 도착·hold 뒤 데몬이 스스로 접음
 ③ 안 닿는 물체 → need_move (팔 안 움직임) ④ 모르는 id 거부 ⑤ grip_check 요약.
 실물·화면 안 씀. 도메인 86, 포트 47881."""
-import os, sys, json, math, time, subprocess, threading, tempfile, shutil
+import os, re, sys, json, math, time, subprocess, threading, tempfile, shutil
 HERE = os.path.dirname(os.path.abspath(__file__))
 S = tempfile.mkdtemp(prefix='check_appr_')
 os.makedirs(S + '/teach')
@@ -142,6 +142,33 @@ try:
     r = v.approach({'id': 'ap_guard2', 'object_id': 'paper_cup#1'})
     check('④c 접힌·전체 보기 자세가 아니면 접근 거부', not r.get('ok') and '접힌 자세도 전체 보기' in (r.get('why') or ''), r.get('why', ''))
     v.arm = saved
+
+    # 11/23: scan 의 hold 창 안에서 접지 않고 바로 접근 (scan 의 approach 옵션이 쓰는 경로). 팔이 전체 보기에 선 채로 chain_open 인 때 approach 가
+    # 바쁨을 기다리지 않고 이어 받아야 하고, 접힘은 접근 뒤 한 번만 일어나야 한다 (scan 뒤 접고 → 다시 올라가는 왕복이 없음)
+    import visual_req as vr
+    from std_msgs.msg import String as _S
+    ovj = json.load(open(S + '/teach/overview_ref.json'))
+    _fold_re = re.compile(r'접기 \((direct|reverse)')      # 실제 접는 줄만 ("hold N s 뒤 접기 (그 안에 ...)" 안내 줄은 세지 않음)
+    log_n0 = len(_fold_re.findall(open(S + '/daemon.log', errors='replace').read()))
+    go = vr.overview_go('ap_ovgo', ovj['q'], list(v.arm['q']), speed=1.0)
+    go['hold_s'] = 8.0
+    v.traj_pub.publish(_S(data=json.dumps(go)))
+    v.arm_wait(lambda s_: s_.get('ros_run_id') == 'ap_ovgo' and max(abs(x - y) for x, y in zip(s_['q'], ovj['q'])) < 0.2, 60, '전체 보기 도착', rid='ap_ovgo')   # 0.2 = scan() 의 도착 판정과 같음
+    check('⑥a 전체 보기에 서서 이어받기 창이 열림 (chain_open)', bool(v.arm.get('chain_open')), 'busy %s chain_open %s' % (v.arm.get('busy'), v.arm.get('chain_open')))
+    # 가짜 팔은 손목이 일부러 0.12 덜 가서 (실물 기록 0.1~0.15) 전체 보기 기준에 못 미친다. 실물은 scan 이 at_overview (0.08 rad) 를 먼저 확인하므로,
+    # 도착한 자세를 전체 보기 기준으로 다시 기록해 실제 scan 직후와 같은 상태로 만든다 (노드는 approach 마다 이 파일을 읽는다)
+    json.dump({'q': [round(float(x), 4) for x in v.arm['q']][:5]}, open(S + '/teach/overview_ref.json', 'w'))
+    t6 = time.time()
+    r = v.approach({'id': 'ap_chain', 'object_id': 'paper_cup#1', 'hold_s': 3, 'speed': 1.0})
+    check('⑥b 바쁨 (hold 창) 이어도 접지 않고 바로 접근', r.get('ok') and not r.get('why'), '%s (%.1f s)' % (r.get('why'), time.time() - t6))
+    t1 = time.time()
+    while time.time() - t1 < 60 and (v.arm.get('busy') or (r.get('traj') not in v.results)):
+        time.sleep(0.3)
+    time.sleep(1.0)
+    res6 = v.results.get(r.get('traj')) or {}
+    n_fold = len(_fold_re.findall(open(S + '/daemon.log', errors='replace').read())) - log_n0
+    check('⑥c 접힘은 접근 뒤 한 번만 (scan 뒤 접기 없음) + 끝에 접힘', n_fold == 1 and (res6.get('fold') or {}).get('done') and max(abs(a_ - b_) for a_, b_ in zip(v.arm['q'], fold)) < 0.15,
+          '접기 %d 번, fold %s' % (n_fold, res6.get('fold')))
 
     # 지금 자세가 전체 보기면 grip_check 는 접은 자세가 아니라 거부해야 함
     if max(abs(a - b) for a, b in zip(v.arm['q'], fold)) > 0.15:

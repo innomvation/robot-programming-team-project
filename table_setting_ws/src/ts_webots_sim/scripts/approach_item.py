@@ -192,12 +192,50 @@ def finish(result, code, out_dir):
     sys.exit(code)
 
 
+def tail(a, res, ap_r):
+    # 4. 접근 결과 정리 (접근 전 점검과 계산은 노드 안에서; 안 닿으면 팔 안 움직임)
+    m = ap_r.get('meta') or {}
+    tip_t, tip_a = m.get('tip_start_xyz'), m.get('tip_arrived_xyz')
+    err = [round((x - y) * 1000, 1) for x, y in zip(tip_a, tip_t)] if tip_t and tip_a else None
+    res['approach'] = {'ok': ap_r.get('ok'), 'why': ap_r.get('why'), 't_s': ap_r.get('t_s'), 'hold_s': ap_r.get('hold_s'), 'settled': m.get('settled'),
+                       'target_tip': tip_t, 'arrived_tip': tip_a, 'err_mm_xyz': err, 'r_from_joint1': m.get('r_from_joint1'),
+                       'g_arrived': m.get('g_arrived'), 'warnings': ap_r.get('warnings'), 'need_move': ap_r.get('need_move'), 'photo': m.get('start_photo')}
+    log('approach: ok=%s %s t_s=%s settled=%s err_mm=%s' % (ap_r.get('ok'), ap_r.get('why') or '', ap_r.get('t_s'), m.get('settled'), err))
+    if m.get('start_photo'):
+        rc, _ = run('docker cp physical_ai_server:/tmp/ts_vision/%s %s/' % (m['start_photo'], shlex.quote(a.out_dir)), 30)
+        res['approach']['photo_file'] = os.path.join(a.out_dir, m['start_photo']) if rc == 0 else None
+
+    # 5. 접힘 확인 (hold 뒤 데몬이 접는다). 안 접히면 접힌 자세로 보낸다.
+    st, folded, fwhy = wait_idle_folded(25, 'approach')
+    if fwhy == '경보':
+        run('docker exec open_manipulator python3 /root/ts_sim/scripts/arm_cli.py stop', 20)
+        res['why'] = '경보 → 팔 멈춤 (모터 재부팅은 사람이)'
+        finish(res, 3, a.out_dir)
+    if not folded:
+        if st and not st.get('busy'):
+            force_fold('approach 후 ' + fwhy)
+            st, folded, fwhy = wait_idle_folded(15, '접기')
+        res['approach']['auto_fold_failed'] = fwhy
+    st = arm_status() or st
+    res['final'] = {'q': (st or {}).get('q'), 'g': (st or {}).get('g'), 'alarm': ((st or {}).get('alarm') or {}).get('state'),
+                    'temp_max_c': ((st or {}).get('alarm') or {}).get('temp_max_c'), 'folded': bool(folded)}
+    log('최종: 접힘=%s q=%s g=%s 경보=%s' % (folded, res['final']['q'], res['final']['g'], res['final']['alarm']))
+    if not folded:
+        res['why'] = '접근은 했지만 접히지 못함: %s' % fwhy
+        finish(res, 6, a.out_dir)
+    res['ok'] = bool(ap_r.get('ok'))
+    res['why'] = None if ap_r.get('ok') else ap_r.get('why')
+    finish(res, 0 if ap_r.get('ok') else 5, a.out_dir)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--kind', choices=sorted(KIND_OF))
     ap.add_argument('--rule', choices=['leftmost', 'rightmost', 'only'], default='leftmost')
     ap.add_argument('--id', dest='want_id')
     ap.add_argument('--dry-select', action='store_true')
+    ap.add_argument('--speed', type=float, default=0.6, help='scan 이동과 approach 이동 속도 배수 (기본 0.6, 이전 기본 0.5)')
+    ap.add_argument('--no-chain', action='store_true', help='예전 방식: scan 뒤 접고, 목록을 읽어 고른 뒤 접근 (scan 과 접근 사이에 접힘)')
     ap.add_argument('--out-dir', default=os.path.expanduser('~/approach_runs/%s' % time.strftime('%Y%m%d_%H%M%S')))
     a = ap.parse_args()
     if not a.kind and not a.want_id:
@@ -215,8 +253,35 @@ def main():
         finish(res, 3 if '경보' in why else 2, a.out_dir)
     log('점검 통과 (경보 없음, 접힌 자세, 그리퍼 %.2f)' % st['g'])
 
+    # 2'. 새 방식 (기본): scan 요청 하나에 접근을 붙인다. 사진·인식 직후 접지 않고 노드 안에서 대상을 골라 바로 접근한다 (11/23 정후).
+    #     hold_s 8 s: 인식이 끝날 때까지 팔이 전체 보기에 선 채로 기다림. 접근이 안 이어지면 (못 고름·안 닿음) 그 뒤 데몬이 접는다.
+    if not a.no_chain and not a.dry_select:
+        apq = {'kind': a.kind, 'rule': a.rule, 'speed': a.speed}
+        if a.want_id:
+            apq = {'object_id': a.want_id, 'speed': a.speed}
+        sc = vision([json.dumps({'cmd': 'scan', 'hold_s': 8, 'speed': a.speed, 'approach': apq})], 170)
+        res['scan'] = {k: sc.get(k) for k in ('ok', 'why', 't_s', 'counts', 'seen', 'reach')}
+        res['select'] = sc.get('select')
+        log('scan+접근: scan ok=%s %s seen=%s 선택=%s' % (sc.get('ok'), sc.get('why') or '', sc.get('seen'), sc.get('select')))
+        if not sc.get('ok'):
+            res['why'] = 'scan 실패: %s' % sc.get('why')
+            st, folded, fwhy = wait_idle_folded(20, 'scan')
+            if not folded and fwhy != '경보' and st and not st.get('busy'):
+                force_fold(fwhy)
+            finish(res, 5, a.out_dir)
+        ap_r = sc.get('approach') or {'ok': False, 'why': '접근 결과 없음'}
+        if not ap_r.get('ok') and (not (sc.get('select') or {}).get('target') or '안 닿' in (ap_r.get('why') or '')):
+            res['approach'] = {'ok': False, 'why': ap_r.get('why'), 'need_move': ap_r.get('need_move')}
+            res['why'] = ap_r.get('why')
+            st, folded, fwhy = wait_idle_folded(25, 'scan')
+            if not folded and fwhy != '경보' and st and not st.get('busy'):
+                force_fold(fwhy)
+                wait_idle_folded(15, '접기')
+            finish(res, 4, a.out_dir)
+        tail(a, res, ap_r)
+
     # 2. scan (팔이 잠깐 뻗었다 접힘)
-    sc = vision(['scan'], 150)
+    sc = vision(['scan', 'speed=%s' % a.speed], 150)
     res['scan'] = {k: sc.get(k) for k in ('ok', 'why', 't_s', 'counts', 'seen', 'reach')}
     log('scan: ok=%s %s seen=%s' % (sc.get('ok'), sc.get('why') or '', sc.get('seen')))
     if not sc.get('ok'):
@@ -262,39 +327,8 @@ def main():
         finish(res, 0, a.out_dir)
 
     # 4. 접근 (접근 전 점검과 계산은 노드 안에서; 안 닿으면 팔 안 움직임)
-    ap_r = vision(['approach', 'object_id=%s' % tid], 120)
-    m = ap_r.get('meta') or {}
-    tip_t, tip_a = m.get('tip_start_xyz'), m.get('tip_arrived_xyz')
-    err = [round((x - y) * 1000, 1) for x, y in zip(tip_a, tip_t)] if tip_t and tip_a else None
-    res['approach'] = {'ok': ap_r.get('ok'), 'why': ap_r.get('why'), 't_s': ap_r.get('t_s'), 'hold_s': ap_r.get('hold_s'), 'settled': m.get('settled'),
-                       'target_tip': tip_t, 'arrived_tip': tip_a, 'err_mm_xyz': err, 'r_from_joint1': m.get('r_from_joint1'),
-                       'g_arrived': m.get('g_arrived'), 'warnings': ap_r.get('warnings'), 'need_move': ap_r.get('need_move'), 'photo': m.get('start_photo')}
-    log('approach: ok=%s %s t_s=%s settled=%s err_mm=%s' % (ap_r.get('ok'), ap_r.get('why') or '', ap_r.get('t_s'), m.get('settled'), err))
-    if m.get('start_photo'):
-        rc, _ = run('docker cp physical_ai_server:/tmp/ts_vision/%s %s/' % (m['start_photo'], shlex.quote(a.out_dir)), 30)
-        res['approach']['photo_file'] = os.path.join(a.out_dir, m['start_photo']) if rc == 0 else None
-
-    # 5. 접힘 확인 (hold 뒤 데몬이 접는다). 안 접히면 접힌 자세로 보낸다.
-    st, folded, fwhy = wait_idle_folded(25, 'approach')
-    if fwhy == '경보':
-        run('docker exec open_manipulator python3 /root/ts_sim/scripts/arm_cli.py stop', 20)
-        res['why'] = '경보 → 팔 멈춤 (모터 재부팅은 사람이)'
-        finish(res, 3, a.out_dir)
-    if not folded:
-        if st and not st.get('busy'):
-            force_fold('approach 후 ' + fwhy)
-            st, folded, fwhy = wait_idle_folded(15, '접기')
-        res['approach']['auto_fold_failed'] = fwhy
-    st = arm_status() or st
-    res['final'] = {'q': (st or {}).get('q'), 'g': (st or {}).get('g'), 'alarm': ((st or {}).get('alarm') or {}).get('state'),
-                    'temp_max_c': ((st or {}).get('alarm') or {}).get('temp_max_c'), 'folded': bool(folded)}
-    log('최종: 접힘=%s q=%s g=%s 경보=%s' % (folded, res['final']['q'], res['final']['g'], res['final']['alarm']))
-    if not folded:
-        res['why'] = '접근은 했지만 접히지 못함: %s' % fwhy
-        finish(res, 6, a.out_dir)
-    res['ok'] = bool(ap_r.get('ok'))
-    res['why'] = None if ap_r.get('ok') else ap_r.get('why')
-    finish(res, 0 if ap_r.get('ok') else 5, a.out_dir)
+    ap_r = vision(['approach', 'object_id=%s' % tid, 'speed=%s' % a.speed], 120)
+    tail(a, res, ap_r)
 
 
 if __name__ == '__main__':

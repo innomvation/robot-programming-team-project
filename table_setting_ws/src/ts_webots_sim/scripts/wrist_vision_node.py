@@ -1248,6 +1248,7 @@ class Vision(Node):
 
     def scan(self, req):
         """식기함을 한 장 찍어 물체 목록(/ts/arm/objects)을 채운다 (앱에서 고르기 전에). {"cmd": "scan", "objects": [...], "hold_s": 2}
+        11/23: "approach": {"kind", "rule", ...} 를 주면 인식 직후 접지 않고 바로 그 물체로 접근한다 (hold_s 를 8 로 줘야 인식이 끝날 때까지 팔이 선 채로 기다린다).
         전체 보기 자세로 가서 멈춘 사진 한 장 → 팔은 hold_s 뒤 데몬이 스스로 접는다 (뻗은 채 오래 기다리지 않음, ID12 과부하 방지).
         네 모델은 그 사진 한 장에 차례로 돌린다 (모델 바꾸기가 몇 초씩이라 팔을 그동안 세워 두지 않는다)."""
         import visual_req as vr
@@ -1285,7 +1286,27 @@ class Vision(Node):
         with m.lock:
             ts = [dict(t) for t in m.tracks.values() if t.get('state') == 'seen']
         reach = {t['id']: self.reach_info(*t['base']) for t in ts if t['obj'] == 'cup' and t.get('base')}
-        return {'ok': True, 'counts': counts, 'seen': sorted(t['id'] for t in ts), 'reach': reach}
+        res = {'ok': True, 'counts': counts, 'seen': sorted(t['id'] for t in ts), 'reach': reach}
+        ap = req.get('approach')
+        if ap:
+            # 11/23 정후: scan 직후 팔이 전체 보기에 있는 채로 (접지 않고) 바로 접근한다. 사진·인식 뒤 hold 창 안에 접근 요청이 와야 해서
+            # 대상 고르기를 이 노드 안에서 한다 (밖에서 목록을 읽어 고르면 4 s 걸려 창 (hold_s 최대 8 s) 을 놓친다).
+            # 요청: "approach": {"kind": "cup|plate|spoon|chopsticks", "rule": "leftmost|rightmost|only", "object_id": 선택, ...approach 인자 (speed, pitch, h0 ...)}
+            import approach_plan as APL
+            with m.lock:
+                tracks = {k: dict(v) for k, v in m.tracks.items()}
+            target, how = APL.pick_target(tracks, ap.get('kind'), ap.get('rule', 'leftmost'), ap.get('object_id'))
+            res['select'] = {'target': target and target['id'], 'how': how}
+            if target is None:
+                res['approach'] = {'ok': False, 'why': '대상 못 고름: %s' % how}
+            else:
+                req2 = {k: v for k, v in ap.items() if k not in ('kind', 'rule')}
+                req2.update(object_id=target['id'], id='%s_ap' % rid)
+                try:
+                    res['approach'] = self.approach(req2)
+                except RuntimeError as e:
+                    res['approach'] = {'ok': False, 'why': str(e)}
+        return res
 
     def check_fix(self, gq, cinfo, max_fix=0.03):
         """쥐기 직전 사진의 어긋남 (상자 가운데 x, 위 변 y; 기준 사진 대비 px) → 컵이 실제로 있는 바닥 이동량 [dx, dy] m.
@@ -1675,7 +1696,8 @@ class Vision(Node):
             if al.get('state') == 'unknown':
                 warnings.append('모터 온도 값이 안 옴 (alarm unknown) → ID12 온도를 따로 확인')
             self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
-            self.arm_wait(lambda s_: not s_.get('busy') and not s_.get('locked'), 10, '팔이 바쁨/잠김')
+            # 11/23: scan 의 hold 창 (chain_open) 이 열려 있으면 바쁨이어도 이어 받는다 (scan → 접지 않고 접근, scan 의 approach 옵션)
+            self.arm_wait(lambda s_: (not s_.get('busy') or bool(s_.get('chain_open'))) and not s_.get('locked'), 10, '팔이 바쁨/잠김')
             g_now = (self.arm or {}).get('g')
             if g_now is not None and 0.2 < float(g_now) < 0.55:
                 return {'ok': False, 'why': '그리퍼 %.2f: 무언가 쥐고 있음 → 먼저 놓기' % float(g_now)}

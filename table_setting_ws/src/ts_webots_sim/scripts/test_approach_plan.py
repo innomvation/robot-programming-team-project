@@ -170,6 +170,29 @@ class T(unittest.TestCase):
         # 가까운 쪽은 18 cm 도 닿는다
         self.assertTrue(APL.plan('chopsticks', at(0.20, 1.2), BZ)['ok'])
 
+    def test_pick_target(self):
+        """11/23: scan 직후 대상 고르기 (노드 안). 종류·왼쪽/오른쪽·최근·신뢰도 우선."""
+        now = 1000.0
+        T = lambda i, obj, x, conf, age=5.0, st='seen', wh='holder': {'id': i, 'obj': obj, 'conf': conf, 'state': st, 'where': wh, 't': now - age,
+                                                                      'box': [x - 50, 100, x + 50, 300]}
+        tr = {t['id']: t for t in [T('paper_cup#1', 'cup', 546, 0.77), T('paper_cup#2', 'cup', 405, 0.78), T('chopsticks#3', 'chopsticks', 290, 0.61, age=112),
+                                   T('chopsticks#5', 'chopsticks', 521, 0.68), T('chopsticks#6', 'chopsticks', 476, 0.25), T('plate#1', 'plate', 280, 0.85),
+                                   T('spoon#9', 'spoon', 100, 0.9, st='held')]}
+        pk = lambda *a, **k: APL.pick_target(tr, *a, now=now, **k)
+        self.assertEqual(pk('cup', 'leftmost')[0]['id'], 'paper_cup#2')
+        self.assertEqual(pk('cup', 'rightmost')[0]['id'], 'paper_cup#1')
+        self.assertIsNone(pk('cup', 'only')[0])                                   # 둘이라 못 고름
+        self.assertEqual(pk('plate', 'only')[0]['id'], 'plate#1')
+        # 옛 배치의 기록 (age 112) 은 뺀다, 신뢰도 0.25 는 0.4 이상이 있으면 뺀다 → 남은 것은 #5
+        self.assertEqual(pk('chopsticks', 'leftmost')[0]['id'], 'chopsticks#5')
+        # 0.4 이상이 하나도 없으면 있는 것 중에서
+        tr2 = {k: v for k, v in tr.items() if k != 'chopsticks#5'}
+        self.assertEqual(APL.pick_target(tr2, 'chopsticks', 'leftmost', now=now)[0]['id'], 'chopsticks#6')
+        self.assertIsNone(pk('spoon', 'leftmost')[0])                              # held 는 제외
+        self.assertEqual(pk(None, 'leftmost', want_id='plate#1')[0]['id'], 'plate#1')
+        self.assertIsNone(pk(None, 'leftmost', want_id='chopsticks#3')[0])         # 지정해도 옛 기록이면 없음
+        self.assertIsNone(APL.pick_target({}, 'cup', 'leftmost', now=now)[0])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
