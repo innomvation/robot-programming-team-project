@@ -2,7 +2,7 @@
 
 세상 좌표 = LIMO 출발 자세 (x 앞, y 왼쪽). 실행기의 home 틀과 같다 (에피소드마다 LIMO 를 여기로 옮기고 home 을 다시 기록).
 치수 출처: docs/setup/limo_demo_runner.md, config/demo_runner.yaml geom (식기함 60 x 40 윗면 0.167, 식탁 65 x 61 윗면 0.162,
-종이컵 다리, 상판 아래 끝 0.09 = 라이다(0.111) 가 옆면(스커트)을 직사각형으로 봄).
+종이컵 다리, 상판 아래 끝 0.09 = 라이다(0.12) 가 옆면(스커트)을 직사각형으로 봄).
 """
 import math
 
@@ -93,7 +93,7 @@ def seg_rect_gap(a, b, c, yaw, size):
     return min(d, min(_seg_dist(q, a, b) for q in R))
 
 
-# 헷갈리게 하는 물체 (리드 11/22 'look-alikes'): 라이다 높이 (0.111 m) 에서 식기함·식탁과 비슷하게 보이는 것들. 이름 -> (모양, 치수 m, 색)
+# 헷갈리게 하는 물체 (리드 11/22 'look-alikes'): 라이다 높이 (0.12 m) 에서 식기함·식탁과 비슷하게 보이는 것들. 이름 -> (모양, 치수 m, 색)
 #   box: 바닥부터 높이 h 의 상자 (x, y, h). solid6040 = 식기함과 같은 60 x 40 이지만 다리·상판 구조 없이 꽉 찬 상자 (윗면 0.167)
 #   chair: 다리 4 개 (40 x 40, 반지름 1.5 cm) + 앉는 판 (0.45 m), stool: 둥근 다리 3 개 + 둥근 판, bin: 원통, cabinet: 긴 낮은 장, backpack: 불규칙
 CLUTTER = {
