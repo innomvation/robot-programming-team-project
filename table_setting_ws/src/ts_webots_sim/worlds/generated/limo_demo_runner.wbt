@@ -59,19 +59,27 @@ DEF HOLDER Solid {
   rotation 0 0 1 1.5708
   name "holder"
   children [
-    Pose { translation 0 0 0.1610 children [ Shape { appearance PBRAppearance { baseColor 0.120 0.120 0.130 roughness 0.90 metalness 0 } geometry Box { size 0.600 0.400 0.012 } } ] }
-    Pose { translation 0 0 0.1225 children [ Shape { appearance PBRAppearance { baseColor 0.180 0.180 0.200 roughness 0.90 metalness 0 } geometry Box { size 0.590 0.390 0.065 } } ] }
-    Pose { translation 0.2485 0.1560 0.0450 children [ Shape { appearance PBRAppearance { baseColor 0.950 0.950 0.920 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.035 height 0.090 } } ] }
-    Pose { translation -0.2485 0.1560 0.0450 children [ Shape { appearance PBRAppearance { baseColor 0.950 0.950 0.920 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.035 height 0.090 } } ] }
-    Pose { translation -0.2485 -0.1560 0.0450 children [ Shape { appearance PBRAppearance { baseColor 0.950 0.950 0.920 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.035 height 0.090 } } ] }
-    Pose { translation 0.2485 -0.1560 0.0450 children [ Shape { appearance PBRAppearance { baseColor 0.950 0.950 0.920 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.035 height 0.090 } } ] }
+    Pose { translation 0 0 0.1620 children [ Shape { appearance PBRAppearance { baseColor 0.070 0.070 0.080 roughness 0.90 metalness 0 } geometry Box { size 0.600 0.400 0.010 } } ] }
+    Pose { translation 0 0 0.1245 children [ Shape { appearance PBRAppearance { baseColor 0.070 0.070 0.080 roughness 0.90 metalness 0 } geometry Box { size 0.600 0.400 0.065 } } ] }
+    Pose { translation 0.2485 0.1560 0.0153 children [ Shape { appearance DEF HOLDER_LEG0 PBRAppearance { baseColor 0.100 0.250 0.650 roughness 0.8 metalness 0 } geometry Cylinder { radius 0.0336 height 0.0307 } } ] }
+    Pose { translation 0.2485 0.1560 0.0460 children [ Shape { appearance USE HOLDER_LEG0 geometry Cylinder { radius 0.0307 height 0.0307 } } ] }
+    Pose { translation 0.2485 0.1560 0.0767 children [ Shape { appearance USE HOLDER_LEG0 geometry Cylinder { radius 0.0279 height 0.0307 } } ] }
+    Pose { translation -0.2485 0.1560 0.0153 children [ Shape { appearance DEF HOLDER_LEG1 PBRAppearance { baseColor 0.950 0.780 0.100 roughness 0.8 metalness 0 } geometry Cylinder { radius 0.0336 height 0.0307 } } ] }
+    Pose { translation -0.2485 0.1560 0.0460 children [ Shape { appearance USE HOLDER_LEG1 geometry Cylinder { radius 0.0307 height 0.0307 } } ] }
+    Pose { translation -0.2485 0.1560 0.0767 children [ Shape { appearance USE HOLDER_LEG1 geometry Cylinder { radius 0.0279 height 0.0307 } } ] }
+    Pose { translation -0.2485 -0.1560 0.0153 children [ Shape { appearance DEF HOLDER_LEG2 PBRAppearance { baseColor 0.800 0.150 0.120 roughness 0.8 metalness 0 } geometry Cylinder { radius 0.0336 height 0.0307 } } ] }
+    Pose { translation -0.2485 -0.1560 0.0460 children [ Shape { appearance USE HOLDER_LEG2 geometry Cylinder { radius 0.0307 height 0.0307 } } ] }
+    Pose { translation -0.2485 -0.1560 0.0767 children [ Shape { appearance USE HOLDER_LEG2 geometry Cylinder { radius 0.0279 height 0.0307 } } ] }
+    Pose { translation 0.2485 -0.1560 0.0153 children [ Shape { appearance DEF HOLDER_LEG3 PBRAppearance { baseColor 0.950 0.950 0.930 roughness 0.8 metalness 0 } geometry Cylinder { radius 0.0336 height 0.0307 } } ] }
+    Pose { translation 0.2485 -0.1560 0.0460 children [ Shape { appearance USE HOLDER_LEG3 geometry Cylinder { radius 0.0307 height 0.0307 } } ] }
+    Pose { translation 0.2485 -0.1560 0.0767 children [ Shape { appearance USE HOLDER_LEG3 geometry Cylinder { radius 0.0279 height 0.0307 } } ] }
   ]
   boundingObject Group { children [
-    Pose { translation 0 0 0.1285 children [ Box { size 0.600 0.400 0.077 } ] }
-    Pose { translation 0.2485 0.1560 0.0450 children [ Cylinder { radius 0.035 height 0.090 } ] }
-    Pose { translation -0.2485 0.1560 0.0450 children [ Cylinder { radius 0.035 height 0.090 } ] }
-    Pose { translation -0.2485 -0.1560 0.0450 children [ Cylinder { radius 0.035 height 0.090 } ] }
-    Pose { translation 0.2485 -0.1560 0.0450 children [ Cylinder { radius 0.035 height 0.090 } ] }
+    Pose { translation 0 0 0.1295 children [ Box { size 0.600 0.400 0.075 } ] }
+    Pose { translation 0.2485 0.1560 0.0460 children [ Cylinder { radius 0.031 height 0.092 } ] }
+    Pose { translation -0.2485 0.1560 0.0460 children [ Cylinder { radius 0.031 height 0.092 } ] }
+    Pose { translation -0.2485 -0.1560 0.0460 children [ Cylinder { radius 0.031 height 0.092 } ] }
+    Pose { translation 0.2485 -0.1560 0.0460 children [ Cylinder { radius 0.031 height 0.092 } ] }
   ] }
 }
 
@@ -80,19 +88,27 @@ DEF TABLE Solid {
   rotation 0 0 1 0.0000
   name "table"
   children [
-    Pose { translation 0 0 0.1560 children [ Shape { appearance PBRAppearance { baseColor 0.450 0.300 0.180 roughness 0.90 metalness 0 } geometry Box { size 0.650 0.610 0.012 } } ] }
-    Pose { translation 0 0 0.1200 children [ Shape { appearance PBRAppearance { baseColor 0.300 0.200 0.120 roughness 0.90 metalness 0 } geometry Box { size 0.645 0.605 0.060 } } ] }
-    Pose { translation 0.2735 0.2610 0.0450 children [ Shape { appearance PBRAppearance { baseColor 0.950 0.950 0.920 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.035 height 0.090 } } ] }
-    Pose { translation -0.2735 0.2610 0.0450 children [ Shape { appearance PBRAppearance { baseColor 0.950 0.950 0.920 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.035 height 0.090 } } ] }
-    Pose { translation -0.2735 -0.2610 0.0450 children [ Shape { appearance PBRAppearance { baseColor 0.950 0.950 0.920 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.035 height 0.090 } } ] }
-    Pose { translation 0.2735 -0.2610 0.0450 children [ Shape { appearance PBRAppearance { baseColor 0.950 0.950 0.920 roughness 0.90 metalness 0 } geometry Cylinder { radius 0.035 height 0.090 } } ] }
+    Pose { translation 0 0 0.1570 children [ Shape { appearance PBRAppearance { baseColor 0.160 0.160 0.170 roughness 0.90 metalness 0 } geometry Box { size 0.650 0.610 0.010 } } ] }
+    Pose { translation 0 0 0.1220 children [ Shape { appearance PBRAppearance { baseColor 0.070 0.070 0.080 roughness 0.90 metalness 0 } geometry Box { size 0.650 0.610 0.060 } } ] }
+    Pose { translation 0.2735 0.2610 0.0153 children [ Shape { appearance DEF TABLE_LEG0 PBRAppearance { baseColor 0.100 0.250 0.650 roughness 0.8 metalness 0 } geometry Cylinder { radius 0.0336 height 0.0307 } } ] }
+    Pose { translation 0.2735 0.2610 0.0460 children [ Shape { appearance USE TABLE_LEG0 geometry Cylinder { radius 0.0307 height 0.0307 } } ] }
+    Pose { translation 0.2735 0.2610 0.0767 children [ Shape { appearance USE TABLE_LEG0 geometry Cylinder { radius 0.0279 height 0.0307 } } ] }
+    Pose { translation -0.2735 0.2610 0.0153 children [ Shape { appearance DEF TABLE_LEG1 PBRAppearance { baseColor 0.950 0.780 0.100 roughness 0.8 metalness 0 } geometry Cylinder { radius 0.0336 height 0.0307 } } ] }
+    Pose { translation -0.2735 0.2610 0.0460 children [ Shape { appearance USE TABLE_LEG1 geometry Cylinder { radius 0.0307 height 0.0307 } } ] }
+    Pose { translation -0.2735 0.2610 0.0767 children [ Shape { appearance USE TABLE_LEG1 geometry Cylinder { radius 0.0279 height 0.0307 } } ] }
+    Pose { translation -0.2735 -0.2610 0.0153 children [ Shape { appearance DEF TABLE_LEG2 PBRAppearance { baseColor 0.800 0.150 0.120 roughness 0.8 metalness 0 } geometry Cylinder { radius 0.0336 height 0.0307 } } ] }
+    Pose { translation -0.2735 -0.2610 0.0460 children [ Shape { appearance USE TABLE_LEG2 geometry Cylinder { radius 0.0307 height 0.0307 } } ] }
+    Pose { translation -0.2735 -0.2610 0.0767 children [ Shape { appearance USE TABLE_LEG2 geometry Cylinder { radius 0.0279 height 0.0307 } } ] }
+    Pose { translation 0.2735 -0.2610 0.0153 children [ Shape { appearance DEF TABLE_LEG3 PBRAppearance { baseColor 0.950 0.950 0.930 roughness 0.8 metalness 0 } geometry Cylinder { radius 0.0336 height 0.0307 } } ] }
+    Pose { translation 0.2735 -0.2610 0.0460 children [ Shape { appearance USE TABLE_LEG3 geometry Cylinder { radius 0.0307 height 0.0307 } } ] }
+    Pose { translation 0.2735 -0.2610 0.0767 children [ Shape { appearance USE TABLE_LEG3 geometry Cylinder { radius 0.0279 height 0.0307 } } ] }
   ]
   boundingObject Group { children [
-    Pose { translation 0 0 0.1260 children [ Box { size 0.650 0.610 0.072 } ] }
-    Pose { translation 0.2735 0.2610 0.0450 children [ Cylinder { radius 0.035 height 0.090 } ] }
-    Pose { translation -0.2735 0.2610 0.0450 children [ Cylinder { radius 0.035 height 0.090 } ] }
-    Pose { translation -0.2735 -0.2610 0.0450 children [ Cylinder { radius 0.035 height 0.090 } ] }
-    Pose { translation 0.2735 -0.2610 0.0450 children [ Cylinder { radius 0.035 height 0.090 } ] }
+    Pose { translation 0 0 0.1270 children [ Box { size 0.650 0.610 0.070 } ] }
+    Pose { translation 0.2735 0.2610 0.0460 children [ Cylinder { radius 0.031 height 0.092 } ] }
+    Pose { translation -0.2735 0.2610 0.0460 children [ Cylinder { radius 0.031 height 0.092 } ] }
+    Pose { translation -0.2735 -0.2610 0.0460 children [ Cylinder { radius 0.031 height 0.092 } ] }
+    Pose { translation 0.2735 -0.2610 0.0460 children [ Cylinder { radius 0.031 height 0.092 } ] }
   ] }
 }
 
@@ -100,7 +116,7 @@ DEF ITEM_plate Solid {
   translation 1.050 0.550 0.173
   name "item_plate"
   children [
-    Pose { children [ Shape { appearance PBRAppearance { baseColor 0.970 0.970 0.970 roughness 0.50 metalness 0 } geometry Cylinder { radius 0.075 height 0.012 } } ] }
+    Pose { children [ Shape { appearance PBRAppearance { baseColor 0.970 0.970 0.970 roughness 0.50 metalness 0 } geometry Cylinder { radius 0.070 height 0.012 } } ] }
   ]
 }
 
