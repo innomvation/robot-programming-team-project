@@ -27,12 +27,17 @@ say() { echo "$(date '+%F %T') $*"; }
 TSDOM=${TS_ROS_DOMAIN_ID:-53}
 XML_SRC=${TS_DDS_XML:-$HOME/limo_jazzy/docker/fastdds_localhost_udp.xml}
 XML_DST=/tmp/fastdds_localhost_udp.xml
-if [ "${TS_NET_SCOPE:-lo}" = lo ] && [ -f "$XML_SRC" ]; then
+if [ "${TS_NET_SCOPE:-local}" = local ]; then
+  # 11/23 밤 근본 해결: Jazzy 표준 LOCALHOST (공유 메모리 + 루프백). open_manipulator·physical_ai_server·limo_jazzy·ts_apps 가
+  # 모두 --ipc host + root 일 때 와이파이와 무관하게 통한다 (메인 저장소 문서 9-5, 데스크탑 재현). XML 은 쓰지 않는다
+  USE_XML=0
+  DISC="-e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e ROS_DOMAIN_ID=$TSDOM"
+elif [ "${TS_NET_SCOPE:-local}" = lo ] && [ -f "$XML_SRC" ]; then
   USE_XML=1
   DISC="-e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 -e FASTRTPS_DEFAULT_PROFILES_FILE=$XML_DST -e ROS_DOMAIN_ID=$TSDOM"
 else
   USE_XML=0
-  [ "${TS_NET_SCOPE:-lo}" = lo ] && echo "$(date '+%F %T') 경고: $XML_SRC 없음 -> 루프백 설정 없이 옛 방식(와이파이 의존)으로 켬"
+  [ "${TS_NET_SCOPE:-local}" = lo ] && echo "$(date '+%F %T') 경고: $XML_SRC 없음 -> 루프백 설정 없이 옛 방식(와이파이 의존)으로 켬"
   DISC="-e ROS_AUTOMATIC_DISCOVERY_RANGE=${TS_DISCOVERY:-LOCALHOST} -e ROS_DOMAIN_ID=$TSDOM"
 fi
 
@@ -78,8 +83,8 @@ if docker exec open_manipulator pgrep -f ros2_control_node >/dev/null; then say 
   fi
 fi
 
-# 데몬은 드라이버 프로세스의 RMW·도메인·발견 범위를 복사한다 (arm_daemon.sh)
-say "팔 데몬: $(docker exec open_manipulator bash /root/ts_sim/scripts/arm_daemon.sh start 2>&1 | grep -E '켜짐|켜져|켜지지' | head -1)"
+# 데몬은 드라이버 프로세스의 RMW·도메인을 복사한다 (arm_daemon.sh). 발견 범위는 $DISC 로 직접 준다: 셸에 이미 값이 있으면 복사를 건너뛰어 SUBNET 으로 남았다 (11/23 밤)
+say "팔 데몬: $(docker exec $DISC open_manipulator bash /root/ts_sim/scripts/arm_daemon.sh start 2>&1 | grep -E '켜짐|켜져|켜지지' | head -1)"
 
 envs=$(docker exec open_manipulator bash -c 'tr "\0" "\n" < /proc/$(pgrep -f ros2_control_node | head -1)/environ | grep -E "^(RMW_IMPLEMENTATION|ROS_DOMAIN_ID)="' 2>/dev/null)
 rmw=$(echo "$envs" | sed -n 's/^RMW_IMPLEMENTATION=//p'); dom=$(echo "$envs" | sed -n 's/^ROS_DOMAIN_ID=//p')
