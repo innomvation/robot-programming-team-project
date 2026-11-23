@@ -154,6 +154,16 @@ def depth_to_legs(z, K, cfg, lcfg, step=2):
     return legs, floor
 
 
+def park_gap_verdict(gap, gmin, contact):
+    """주차 옆 간격 판정 (리드 11/23 실물 17:32: 몸 모서리 1.0~1.2 cm 라고 세 번 물러나 판 주차 실패).
+    'contact' = 닿았거나 곧 닿음 (gap <= contact: 라이다 잡음 포함) -> 멈추고 물러나 다시.
+    'tight'   = 최소 간격 아래지만 아직 닿지 않음 -> 물러나지 않음, 판 쪽 수정만 멈추고 (th_ref <= 0) 옆면 따라 계속.
+    'ok'      = 최소 간격 이상."""
+    if gap <= contact:
+        return 'contact'
+    return 'tight' if gap < gmin else 'ok'
+
+
 def fit_edge(pts, side=-1.0, max_side=1.0, tol=0.015, gap=0.25, rng=None, d_range=None, max_deg=40.0):
     """라이다 점 (N,2) base_link 에서 LIMO 옆(side -1 = 오른쪽)의 곧은 면(식탁 옆면·치마) 하나를 찾는다 (RANSAC 직선 + 끊긴 곳 나누기).
     d_range = (최소, 최대) |선까지 거리|: 이 밖의 직선(벽 등)은 후보에서 뺀다 (기대한 간격 근처의 면만).
@@ -2767,9 +2777,11 @@ class Runner:
             e = dict(e, phi=ms[1], d=sw * (gap_now + 0.11))
         # 지금 간격이 최소보다 작거나, 진행 방향을 고쳐도 몸 앞 모서리가 곧 닿을 때(앞 0.5 cm 안)만 멈춘다. 비스듬히 줄어드는 것은
         # 아래에서 진행 방향을 고친다 (앞만 보고 멈추면 판 옆에 비스듬히 선 채 빠지다가 오히려 판에 닿음: 가짜 세상 회귀)
-        if gap_now < gmin or gap_ahead < 0.005:
+        # 11/23: 최소 간격 아래라도 닿기 전 (> contact_gap_m) 이면 멈추지 않고 아래에서 진행 방향만 판 반대로 고침. 닿음·앞 0.5 cm 안만 멈춤
+        contact = float((self.c.get('park') or {}).get('contact_gap_m', 0.003))
+        if park_gap_verdict(gap_now, gmin, contact) == 'contact' or gap_ahead < 0.005:
             self.halt()
-            raise SideTooClose('판 옆 간격이 %.1f cm (앞 끝 %.1f cm) 로 최소 %.1f cm 아래 -> 멈춤' % (100 * gap_now, 100 * gap_ahead, 100 * gmin))
+            raise SideTooClose('판 옆 간격이 %.1f cm (앞 끝 %.1f cm) 로 닿음 (접촉 %.1f cm 이하, 최소 %.1f cm) -> 멈춤' % (100 * gap_now, 100 * gap_ahead, 100 * contact, 100 * gmin))
         want = dist - 0.11
         # 면과 나란히 (phi 만큼 돌리기) + 간격 오차를 0.3 m 앞에서 없애는 각도. 원래 방향에서 ±4° 안
         d_yaw = e['phi'] + sw * math.atan2(gap_now - want, 0.3)
@@ -5689,6 +5701,7 @@ class Runner:
         self.side_wall = (sw, want)
         self.at_board, self.board_at = True, name
         last_src, t_log = None, 0.0
+        self._tight_logged = False
         stop_how = 'odom'
         # 옆면 추적 (11/22 밤): 라이다 장마다 잰 옆면을 그대로 쓰지 않고 odom 틀의 직선 하나로 따라간다. 새 장은 추적값(odom 으로 옮긴 예측)과
         # gate_m·gate_deg 안일 때만 받고 (반쯤 섞음), 아니면 버린다. 예전에는 (1) 판 끝 가까이에서 직선 맞추기가 다른 선(앞 끝면·다리 줄)을
@@ -5778,9 +5791,16 @@ class Runner:
                                    'band': max(gap, float(SF.get('board_noise_m', 0.025)))}
                 gap_now = sw * m['d'] - 0.11
                 gap_corner = gap_now - float(self.c['body_front_m']) * abs(math.tan(m['phi']))   # 비스듬하면 몸 앞·뒤 모서리가 더 가까움
-                if gap_corner < gmin:
+                # 11/23 리드: '이미 판에 붙어 들어왔고 3 cm 이내라 잘 된 거다. 부딪히기 전에만 다시 하면 된다' -> 닿았거나 곧 닿을 때만 물러남.
+                # 0 < 모서리 간격 < 최소 (1.0~1.2 cm) 는 판 쪽 수정만 멈추고 (아래 th_ref <= 0) 따라가기를 이어 감
+                verdict = park_gap_verdict(gap_corner, gmin, float((self.c.get('park') or {}).get('contact_gap_m', 0.003)))
+                if verdict == 'contact':
                     self.send(0.0, 0.0)
-                    raise SideTooClose('옆면 따라가는 중 몸 모서리 간격 %.1f cm (가운데 %.1f, %s) 로 최소 %.1f cm 아래' % (100 * gap_corner, 100 * gap_now, m['src'], 100 * gmin))
+                    raise SideTooClose('옆면 따라가는 중 몸 모서리 간격 %.1f cm (가운데 %.1f, %s) 로 닿음 (접촉 %.1f cm 이하)' % (
+                        100 * gap_corner, 100 * gap_now, m['src'], 100 * float((self.c.get('park') or {}).get('contact_gap_m', 0.003))))
+                if verdict == 'tight' and not getattr(self, '_tight_logged', False):
+                    self._tight_logged = True
+                    self.log('  몸 모서리 간격 %.1f cm < 최소 %.1f cm 이지만 닿지 않음 -> 물러나지 않고 판 쪽 수정만 멈춘 채 따라감' % (100 * gap_corner, 100 * gmin))
                 # 앞뒤: 라이다로 본 판 앞 끝 (옆면 직선 앞 끝·다리) 이 자리에서의 판 앞 끝 x_far 에 오면 멈춤. 못 보면 등록 + odom
                 left_odom = -e_sp[0]
                 left = left_odom
@@ -5814,6 +5834,8 @@ class Runner:
                 cm_ = min(float(SF.get('corner_margin_m', 0.015)), max(0.003, gap - gmin - 0.003))
                 st_c = math.atan(max(0.0, gap_now - gmin - cm_) / float(self.c['body_front_m']))
                 th_ref = max(-steer, min(steer, st_c, math.atan(k_s * err)))   # 판 쪽 + (멀면 판 쪽으로)
+                if verdict == 'tight':
+                    th_ref = min(th_ref, 0.0)                          # 더 가까워지지 않게: 판 쪽으로 꺾는 수정 멈춤 (나란히나 판에서 멀어지는 쪽만)
                 v_now = max(0.03, abs(getattr(self, '_v_out', (v, 0.0))[0]))   # 지금 실제로 보낸 속도 (가속 한계 뒤) 로 굽음 -> 각속도
                 w = max(-w_max, min(w_max, sw * v_now * la.wrap(th_ref - th_w) / L_h))
                 self.send(v, w)

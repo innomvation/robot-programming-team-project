@@ -2206,10 +2206,39 @@ def navgoal(verbose=True, parts='ABC'):
         msgs = [json.loads(x).get('message', '') for x in stats]
         chk('H 첫 주문이 TypeError 로 죽어도 serve 는 안 죽고 둘째 주문을 함', rc_ == 0 and len(runs) == 2, (rc_, len(runs)))
         chk('H 죽은 일은 failed 상태 + 이유 + 바퀴 0 으로 알림', any('오류' in m and 'TypeError' in m for m in msgs) and (0.0, 0.0) in sent, [m for m in msgs if '오류' in m][:1])
+    # I 11/23 실물 17:32 (주차 수용): 닿기 전 작은 양의 간격은 물러나지 않음, 닿음만 다시
+    if 'I' in parts:
+        import yaml
+        C_ = yaml.safe_load(open(cfgp))
+        contact = float(C_['park']['contact_gap_m'])
+        gmin = float(C_['geom']['side_min_gap_m'])
+        gr = C_['park_ok']['gap_range_m']
+        chk('I 설정 park.contact_gap_m 기본 0.003', abs(contact - 0.003) < 1e-9, contact)
+        chk('I 모서리 1.0 cm (최소 1.2 cm 아래, 닿기 전) -> tight (물러나지 않음)', dr.park_gap_verdict(0.010, gmin, contact) == 'tight')
+        chk('I 모서리 1.0 cm 끝 확인 범위 안 -> 주차 수용', gr[0] <= 0.010 <= gr[1], gr)
+        chk('I 모서리 0.2 cm -> contact (멈추고 다시)', dr.park_gap_verdict(0.002, gmin, contact) == 'contact')
+        chk('I 0.3 cm (경계, 잡음 포함) -> contact', dr.park_gap_verdict(0.003, gmin, contact) == 'contact')
+        chk('I 0.2 cm 은 끝 확인 범위 밖 -> 실패 -> 다시', not (gr[0] <= 0.002 <= gr[1]))
+        chk('I 1.2 cm 이상 -> ok', dr.park_gap_verdict(0.012, gmin, contact) == 'ok' and dr.park_gap_verdict(0.03, gmin, contact) == 'ok')
+        # 판 옆 진입 (side_guard): 1.0 cm 는 안 멈추고 진행 방향만 고침, 0.2 cm 는 SideTooClose
+        e_ok = {'d': -(0.11 + 0.010), 'phi': 0.0, 'n': 20, 'front': None}
+
+        def guard(gap):
+            rn_ = dr.Runner.__new__(dr.Runner)
+            e_ = {'d': -(0.11 + gap), 'phi': 0.0, 'n': 20, 'front': None}
+            rn_.__dict__.update(c=C_, side_wall=(-1.0, 0.14), _sg_t=_rt.time() + 100, _sg=e_, halt=lambda: None,
+                                model_side=lambda *a, **k: None, log=lambda m: None)
+            try:
+                dr.Runner.side_guard(rn_, (0.0, 0.0, 0.0), 0.0, 0.1)
+                return None
+            except dr.SideTooClose as x_:
+                return x_
+        chk('I side_guard 간격 1.0 cm -> 멈추지 않음', guard(0.010) is None, guard(0.010))
+        chk('I side_guard 간격 0.2 cm -> SideTooClose (다시)', isinstance(guard(0.002), dr.SideTooClose))
     return res
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGH'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGHI'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)

@@ -125,6 +125,9 @@ far:                           # 멀리서 찾기 (깊이 + 라이다 다리 -> 
 # 라이다 주차 (lidar_align.py 의 LidarAlignController 그대로, 값만 덮어씀). 두 단계:
 #   lane = 자리 뒤 approach m 에서 줄 맞추기 (좌우 1 cm, 비스듬히 옮기기 허용 - 판 앞이라 안전)
 #   in   = 그 줄로 곧게 들어가기 (tol_side 1 m = 좌우는 안 고침 -> 판 옆에서 비스듬히/제자리 크게 돌지 않음). 끝나고 park_ok 넘으면 빠졌다가 다시
+park:
+  contact_gap_m: 0.003         # 11/23 리드: 주차 옆면 따라가기·들어가기에서 몸 모서리가 판에 이 간격 이하일 때만 '닿음' -> 물러나 다시 (라이다 잡음 3 mm).
+                               #   0 < 간격 < geom.side_min_gap_m 는 물러나지 않고 판 쪽 수정만 멈춘 채 계속 (판 윗면 높이에 몸·바퀴가 있고 라이다는 치마를 봄)
 park_mode: side_follow          # 11/19 저녁 리드: 식기함·식탁 옆 주차 = 라이다 옆면 따라가기 (park_side). geo 면 예전 앞 끝면 줄 맞추기 (park_geo)
 side_follow:
   start_gap_m: 0.08            # 출발점: 판 긴 옆면과 나란히, 옆면에서 8 cm (몸 옆 기준), 판 뒤 끝보다 start_back_m 뒤 (몸 앞 끝 기준)
