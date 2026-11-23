@@ -3528,7 +3528,9 @@ class Runner:
             zone_on = not getattr(self, '_zone_off', False)   # 출발 자리 확인 중에는 끔 (구역은 출발 자리 기록 기준인데 그 기록을 확인하는 중)
             if amb and not f.get('merged'):
                 # 고정 배치 구역으로 가르기 (리드 11/22: 구역 안 60 cm 긴 변 하나 = 그 종류), 못 가르면 깊이 둘째 단서 (라이다와 같을 때만)
-                zp = self.zone_pick(ws, f) if zone_on else None
+                zp = self.model_pick(ws, f)            # 11/23 리드 (A): 지역 지도에 두 종류 모양을 겹쳐 보고 모순 없는 쪽 (직접 근거라 구역보다 먼저)
+                if zp is None and zone_on:
+                    zp = self.zone_pick(ws, f)
                 if zp is None and f['how'] != 'end':
                     zp = self.depth_pick(ws, f)
                 if zp is not None:
@@ -4522,6 +4524,89 @@ class Runner:
             return False
         v = [(k, e) for k, e in self.reg.items() if e.get('verified') and e.get('kind') in ('holder', 'table')]
         return bool(v) and all(self.in_zone(e['kind'], e['center']) for _, e in v)
+
+    def model_evidence(self, w):
+        """후보 w (세상 좌표 kind·center·yaw·dims) 모양을 지역 지도 (여러 장·여러 자리에서 본 것) 에 겹쳐 본다.
+        반환 (hit, contra, n): 둘레 표본 중 근처 칸이 막힌 수 (그 모양이 거기 있다는 근거), 모양 둘레·안쪽 표본 중 빔이 지나가 비어 있던 칸 수
+        (그 모양이면 빔이 못 지나감 = 모순), 둘레 표본 수. 반사가 안 온 빔 (검은 면) 은 '본 빈 칸' 을 만들지 않으므로 모순으로 안 셈."""
+        g = self.grid
+        if g is None:
+            return 0, 0, 0
+        occ = g.occupied()
+        free = g.seen & (g.v <= 0)
+        n_ = g.n
+        c = np.asarray(w['center'], float)
+        y = float(w['yaw'])
+        u = np.array([math.cos(y), math.sin(y)])
+        v = np.array([-u[1], u[0]])
+        hx, hy = float(w['dims'][0]) / 2, float(w['dims'][1]) / 2
+
+        def cell(q):
+            ij = np.floor((q - g.o) / g.res).astype(int)
+            return ij if (0 < ij[0] < n_ - 1 and 0 < ij[1] < n_ - 1) else None
+        hit = contra = n = 0
+        step = 0.025
+        for sx, sy, L, d in ((-hx, -hy, 2 * hx, u), (-hx, hy, 2 * hx, u), (-hx, -hy, 2 * hy, v), (hx, -hy, 2 * hy, v)):
+            for t in np.arange(0.0, L + 1e-9, step):
+                q = c + u * sx + v * sy + d * t
+                ij = cell(q)
+                if ij is None:
+                    continue
+                n += 1
+                blk = (slice(ij[0] - 1, ij[0] + 2), slice(ij[1] - 1, ij[1] + 2))
+                if occ[blk].any():
+                    hit += 1
+                elif free[blk].all():
+                    contra += 1
+        sh = 0.07                                   # 안쪽: 가장자리 7 cm 안 (가장자리 칸 오차·다리 자리 피함)
+        for a in np.arange(-hx + sh, hx - sh + 1e-9, 0.05):
+            for b in np.arange(-hy + sh, hy - sh + 1e-9, 0.05):
+                ij = cell(c + u * a + v * b)
+                if ij is None:
+                    continue
+                blk = (slice(ij[0] - 1, ij[0] + 2), slice(ij[1] - 1, ij[1] + 2))
+                if free[blk].all():
+                    contra += 1
+        return hit, contra, n
+
+    def model_pick(self, ws, f):
+        """애매한 윤곽 (식기함 긴 변 60 ≈ 식탁 61 등) 을 모양 모델로 가른다 (11/23 리드 A: 변 길이 대신 모양을 통째로 맞춤).
+        종류마다 가장 그럴듯한 가정 하나를 지역 지도에 겹쳐 (model_evidence), 한쪽만 모순이 뚜렷하고 다른 쪽은 거의 없거나,
+        둘 다 모순이 없고 한쪽 둘레 근거가 훨씬 많으면 그 종류. 못 가르면 None (구역·깊이·다른 자리에서 보기로).
+        한 끝 후보 ('end') 는 새 등록에 안 쓰는 규칙 그대로 (가르지 않음)."""
+        M = (self.c.get('geom') or {}).get('model_fit') or {}
+        if not M.get('enabled', True) or self.grid is None or f.get('how') == 'end':
+            return None
+        best = {}
+        for w in ws:
+            if w['kind'] not in ('holder', 'table') or w.get('merged'):
+                continue
+            h, k, n = self.model_evidence(w)
+            sc = h - 3 * k
+            if w['kind'] not in best or sc > best[w['kind']][0]:
+                best[w['kind']] = (sc, h, k, n, w)
+        if len(best) < 2:
+            return None
+        cmin, cok, hm = int(M.get('contra_min', 4)), int(M.get('contra_ok', 1)), int(M.get('hit_margin', 8))
+        (_, hh, kh, nh, wh), (_, ht, kt, nt, wt) = best['holder'], best['table']
+        pick = None
+        if kt >= cmin and kh <= cok:
+            pick, why = 'holder', '식탁 모양이면 빔이 지나간 칸 %d' % kt
+        elif kh >= cmin and kt <= cok:
+            pick, why = 'table', '식기함 모양이면 빔이 지나간 칸 %d' % kh
+        elif kh <= cok and kt <= cok and abs(hh - ht) >= hm:
+            pick = 'holder' if hh > ht else 'table'
+            why = '둘레 근거 식기함 %d / 식탁 %d' % (hh, ht)
+        key_ = (round(float(wh['center'][0]), 1), round(float(wh['center'][1]), 1))
+        if pick is None:
+            return None
+        if key_ not in getattr(self, '_model_log', set()):
+            self._model_log = getattr(self, '_model_log', set()) | {key_}
+            self.log('  모양 맞추기: (%.2f, %.2f) 는 %s (%s; 식기함 둘레 %d/%d 모순 %d, 식탁 둘레 %d/%d 모순 %d)' % (
+                wh['center'][0], wh['center'][1], gd.NAME[pick], why, hh, nh, kh, ht, nt, kt))
+            self.event('model_pick', furn=pick, center=[float(wh['center'][0]), float(wh['center'][1])],
+                       holder=[hh, nh, kh], table=[ht, nt, kt])
+        return [dict(w, amb=False, why='model') for w in ws if w['kind'] == pick]
 
     def zone_pick(self, ws, f):
         """애매한 특징 (식기함 긴 변 60 ≈ 식탁 61) 의 후보 ws (세상 좌표) 를 구역으로 가른다 (리드 11/22): 한 종류 후보만 그 종류 구역 안이고
