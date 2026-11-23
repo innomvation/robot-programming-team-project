@@ -1116,7 +1116,25 @@ class OccGrid:
         ok = (ij[:, 0] >= 0) & (ij[:, 0] < self.n) & (ij[:, 1] >= 0) & (ij[:, 1] < self.n)
         return ij[ok]
 
-    def update(self, pose, ang, r, lidar_x, rmax=4.0, rmin=0.05, noreturn_free=1.0, protect=None):
+    def transform(self, T):
+        """세상 틀이 바뀜 (새 = T ∘ 옛, 실행기가 가구로 LIMO 위치를 고침): 지도 내용을 같이 옮긴다 (가장 가까운 칸, 범위 밖은 버림).
+        11/23 리드: 예전에는 위치를 고칠 때마다 지도를 빈 것으로 바꿔서 본 장애물을 잊고 같은 곳에 다시 막힘."""
+        if abs(T[0]) < 1e-4 and abs(T[1]) < 1e-4 and abs(T[2]) < 1e-5:
+            return
+        ii, jj = np.mgrid[0:self.n, 0:self.n]
+        P = self.o + (np.stack([ii.ravel(), jj.ravel()], 1) + 0.5) * self.res      # 새 틀의 칸 가운데
+        Ti = inv(T)
+        c, s_ = math.cos(Ti[2]), math.sin(Ti[2])
+        Q = np.stack([Ti[0] + c * P[:, 0] - s_ * P[:, 1], Ti[1] + s_ * P[:, 0] + c * P[:, 1]], 1)   # 옛 틀에서 그 자리
+        src = np.floor((Q - self.o) / self.res).astype(int)
+        ok = (src[:, 0] >= 0) & (src[:, 0] < self.n) & (src[:, 1] >= 0) & (src[:, 1] < self.n)
+        for nm in ('v', 'seen', 'hits', 't_hit'):
+            a = getattr(self, nm)
+            b = np.zeros_like(a)
+            b.reshape(-1)[ok] = a[src[ok, 0], src[ok, 1]]
+            setattr(self, nm, b)
+
+    def update(self, pose, ang, r, lidar_x, rmax=4.0, rmin=0.05, noreturn_free=1.0, protect=None, keep_hits=15):
         """noreturn_free: 반사가 없는 빔(0)도 이 거리까지는 비었다고 본다. 벽 없는 방에서는 사람이 지나간 칸 뒤에 아무것도 없어
         빔이 안 돌아오므로, 이것이 없으면 사람 자국이 지도에 계속 남는다 (가짜 세상: 줄 맞추는 곳이 막혀 '길 없음').
         1 m 안의 검은 면은 63° 보다 비스듬해야 안 보이므로 (실측) 그런 면을 지울 위험은 그 면과 거의 나란히 갈 때뿐이다."""
@@ -1130,7 +1148,9 @@ class OccGrid:
             ts = np.arange(0.0, noreturn_free, self.res)
             Fn = (s[None, None, :] + dn[:, None, :] * ts[None, :, None]).reshape(-1, 2)
             cn = self.cells(Fn)
-            static = self.hits[cn[:, 0], cn[:, 1]] >= 15     # 여러 번 찍힌 붙박이 칸 (아직 등록 안 된 검은 판일 수 있음)은 '반사 없음' 으로 안 지움
+            # 여러 번 찍힌 칸 (아직 등록 안 된 검은 판·검은 상자일 수 있음) 은 '반사 없음' 으로 안 지움. 11/23 리드: 15 번은 너무 많아
+            # 검은 장애물 (비스듬히 보면 반사가 안 옴) 이 몇 번 보였다가 지워짐 -> geom.noreturn_keep_hits (기본 4). 빔이 실제로 지나가면 (뒤가 보이면) 지움
+            static = self.hits[cn[:, 0], cn[:, 1]] >= keep_hits
             cn = cn[~static]
             if protect is not None:
                 # 등록 가구 모델 둘레(protect)만 안 지움: '반사 없음' 이 지우면 안 되는 것은 비스듬히 본 검은 스커트뿐이고, 스커트를 두른 것은
@@ -1323,6 +1343,12 @@ class RosIO:
             self.marker_pub = self.lo.create_publisher(MarkerArray, '/ts/demo/markers', 10)   # RViz 마커 (리드 11/19 저녁)
         except ImportError:  # pragma: no cover
             self.marker_pub = None
+        try:
+            from nav_msgs.msg import OccupancyGrid
+            self.OccupancyGrid = OccupancyGrid
+            self.grid_pub = self.lo.create_publisher(OccupancyGrid, '/ts/demo/grid', 1)   # 실행기 지역 지도 (11/23 리드: 무엇을 기억하는지 RViz 로)
+        except ImportError:  # pragma: no cover
+            self.grid_pub = None
         self.net.create_subscription(String, '/ts/arm/status', lambda m: self._js('arm', m), 10)
         self.net.create_subscription(String, '/ts/arm/vision', lambda m: self._js('vision', m), 10)
         self.net.create_subscription(String, '/ts/arm/objects', lambda m: self._js('objects', m), 10)   # 식기 목록 (팔 scan, 2 Hz)
@@ -1524,6 +1550,26 @@ class RosIO:
             ma.markers.append(m)
         self.marker_pub.publish(ma)
 
+    def grid(self, g, anchor, frame='odom'):
+        """실행기 지역 지도 (세상 틀 OccGrid) -> /ts/demo/grid (nav_msgs/OccupancyGrid, odom 틀). 막힘 100, 본 빈 칸 0, 모름 -1.
+        세상 = anchor ∘ odom 이므로 지도 원점을 inv(anchor) 로 odom 틀에 놓는다."""
+        if getattr(self, 'grid_pub', None) is None or g is None:
+            return
+        import array
+        D = np.full(g.v.shape, -1, np.int8)
+        D[g.seen] = 0
+        D[g.occupied()] = 100
+        m = self.OccupancyGrid()
+        m.header.frame_id = frame
+        m.header.stamp = self.lo.get_clock().now().to_msg()
+        m.info.resolution = float(g.res)
+        m.info.width = m.info.height = int(g.n)
+        o = compose(inv(anchor), (float(g.o[0]), float(g.o[1]), 0.0))
+        m.info.origin.position.x, m.info.origin.position.y = float(o[0]), float(o[1])
+        m.info.origin.orientation.z, m.info.origin.orientation.w = math.sin(o[2] / 2), math.cos(o[2] / 2)
+        m.data = array.array('b', D.T.tobytes())        # OccupancyGrid 는 줄 = y: D[x, y] -> 전치
+        self.grid_pub.publish(m)
+
     def snap(self, path):
         """본체 카메라 한 장 (압축 토픽 그대로 jpg). 손목 카메라는 vision node 가 쥐고 있어 열지 않는다."""
         got = {}
@@ -1583,6 +1629,21 @@ NEXT_OF = {'no_object': 'other', 'unreachable': 'other', 'side_blocked': 'other'
 
 
 class Runner:
+    @property
+    def anchor(self):
+        return self._anchor
+
+    @anchor.setter
+    def anchor(self, a):
+        """추정 자세 = anchor ∘ odom. anchor 가 바뀌면 (가구로 위치 고침·위치 추정 노드·맵 틀) 세상 틀이 T = 새 ∘ 옛⁻¹ 만큼 바뀌므로
+        지역 지도 (세상 틀) 도 같이 옮긴다 (11/23 리드: 위치를 고칠 때 지도를 버려서 본 장애물을 잊음)."""
+        a = tuple(float(v) for v in a)
+        old = getattr(self, '_anchor', None)
+        self._anchor = a
+        g = getattr(self, 'grid', None)
+        if old is not None and g is not None:
+            g.transform(compose(a, inv(old)))
+
     def __init__(self, cfg, lcfg, io, live, logdir):
         self.c, self.lcfg, self.io, self.live, self.logdir = cfg, lcfg, io, live, logdir
         self._last_log, self._last_block = '', (0.0, None)
@@ -1601,6 +1662,7 @@ class Runner:
         except Exception:  # noqa: BLE001
             pass
         self.poses = (load_yaml(cfg['poses_path']).get('poses') or {})
+        self.grid = None
         self.anchor = (0.0, 0.0, 0.0)          # 추정 자세 = anchor ∘ odom  (자리 기록과 같은 틀)
         self.t0 = time.time()
         self.stop = False
@@ -2255,7 +2317,8 @@ class Runner:
                 self._prot = rect_mask(self.grid.v.shape, self.grid.o, self.grid.res, self.geo_rects(), pad=float(G.get('protect_pad_m', 0.10)))
             prot = self._prot
         self.grid.update(P, ang, r, self.c['lidar_x'], rmin=float(self.c.get('carry_self_r', 0.24)) if self.carrying else 0.05,
-                         noreturn_free=float(G.get('noreturn_free_m', 3.0)) if prot is not None else 1.0, protect=prot)
+                         noreturn_free=float(G.get('noreturn_free_m', 3.0)) if prot is not None else 1.0, protect=prot,
+                         keep_hits=int(G.get('noreturn_keep_hits', 4)))
         self.grid.clear_disc(P[:2], 0.17)          # LIMO 몸이 있는 칸은 비어 있다 (자세를 고칠 때 예전 점이 몸 밑으로 밀려 '출발 칸 막힘' 이 됨)
 
     def model_points(self, rmax=1.0):
@@ -3987,8 +4050,7 @@ class Runner:
                 maps[k]['confirmed'] = True
             self.unc_set(0.03, 1.5)
             self.looked = (np.array(compose(T, (pos[0], pos[1], 0.0))[:2]), [la.wrap(y + T[2]) for y in yaws])
-            self.grid = OccGrid(self.grid.res, float(self.c['geom'].get('grid_size_m', 20.0)), self.pose()[:2]) if self.grid is not None else None
-            self.pend = []
+            self.pend = []                             # 지역 지도는 anchor 와 같이 옮겨짐 (예전: 여기서 빈 지도로 바꿈)
             pa = self.pose()
             self.log('  맵과 맞음 (%s: %s) -> LIMO 위치 (%.2f, %.2f, %+.0f°) (출발 자리 기록으로 믿던 자세와 %.2f m, %+.0f° 다름)' % (
                 why, ', '.join(self.label(k) for _, k in pairs), pa[0], pa[1], math.degrees(pa[2]),
@@ -4054,8 +4116,7 @@ class Runner:
         self.numbering = 'map'
         self.pose_known = True
         self.map_hold = None
-        self.grid = OccGrid(self.grid.res, float(self.c['geom'].get('grid_size_m', 20.0)), self.pose()[:2]) if self.grid is not None else None
-        self.pend, self.visited, self.visited_vp = [], [], []
+        self.pend, self.visited, self.visited_vp = [], [], []     # 지역 지도는 anchor 와 같이 옮겨짐 (예전: 빈 지도로 바꿈)
         self.log('== 맵과 맞음 (%s): 찾은 가구로 맵 틀을 찾음 -> 맵 좌표·번호 사용 (%s)' % (
             why, ', '.join('%s=%s' % (self.label(k), self.reg[k].get('uid')) for k in matched.values())))
         self.event('map_relocalize', pairs=list(matched.values()), T=list(T))
@@ -8469,11 +8530,18 @@ class Runner:
 
     def marker_loop(self):
         """2 Hz 로 RViz 마커 (/ts/demo/markers, odom 틀). 목표 대기 모드에서도 계속."""
+        k = 0
         while not getattr(self, '_markers_stop', False):
             try:
                 self.io.markers(self.marker_items(), 'odom')
             except Exception:  # noqa: BLE001
                 pass
+            k += 1
+            if k % 2 == 0 and hasattr(self.io, 'grid') and callable(self.io.grid):   # 지역 지도 1 Hz (/ts/demo/grid)
+                try:
+                    self.io.grid(self.grid, self.anchor, 'odom')
+                except Exception:  # noqa: BLE001  (그림이라 실패해도 주행에 영향 없음)
+                    pass
             time.sleep(0.5)
 
     def plan_here(self):

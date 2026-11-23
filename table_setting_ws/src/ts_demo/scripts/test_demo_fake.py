@@ -2137,7 +2137,7 @@ def navgoal(verbose=True, parts='ABC'):
             r.__dict__.update(c=C_, reg=reg, pend=[], solid_rej=[], _dets=[], poses={}, prior_mem={}, spec=C_.get('spec', {}) if isinstance(C_.get('spec'), dict) else {},
                               log=logs.append, event=lambda *a, **k: None, geo_scan=lambda: [dict(o) for _ in range(1)],
                               check_merge=lambda d: None, check_merge_grid=lambda q=False: None, geo_save=lambda: None, geo_apply=lambda: None,
-                              pub_scene=lambda: None, pose_known=False, grid=None, io=SimpleNamespace(odom_pose=lambda: (0.0, 0.0, 0.0)), try_map_relocalize=lambda: None, learn_geom=lambda: None, leg_obs=[], _unc_o=None, anchor=(0.0, 0.0, 0.0), should_be_seen=lambda ent, rmax=2.5: (sees, 'fake'), unc=(0.05, 0.05), live=False,
+                              pub_scene=lambda: None, pose_known=False, grid=None, io=SimpleNamespace(odom_pose=lambda: (0.0, 0.0, 0.0)), try_map_relocalize=lambda: None, learn_geom=lambda: None, leg_obs=[], _unc_o=None, _anchor=(0.0, 0.0, 0.0), should_be_seen=lambda ent, rmax=2.5: (sees, 'fake'), unc=(0.05, 0.05), live=False,
                               pose=lambda: (0.0, 0.0, 0.0), solid_under=lambda *a: None, unc_explains=lambda *a, **k: False)
             return r, reg, logs
         for nm, cc, sees, want_far in (('먼 비슷한 물체 1.7 m (등록 식기함은 안 볼 이유 없음 확인 못 함)', (0.05, 5.96), False, 'keep'),
