@@ -57,8 +57,10 @@
       </geometry>
     </collision>
   </link>
+  <!-- 11/23 리드 실측: 라이다 가운데는 바닥 위 12 cm. 실물 base_link 는 바닥 위 10.5 cm (깊이로 잰 floor_z -0.105, runner demo_runner.yaml) -> z = 0.12 - 0.105 = +0.015
+       (예전 -0.034 = AgileX 공개 xacro 값, base_link 14.5 cm 가정에서 11.1 cm). 바퀴 z -0.1 + 반지름 0.045 = 14.5 cm 는 이 URDF 의 바퀴 모양 값이라 실물 base_link 높이와 다르다 -->
   <joint name="laser_joint" type="fixed">
-    <origin rpy="0 0 0" xyz="0.103 0 -0.034"/>
+    <origin rpy="0 0 0" xyz="0.103 0 0.015"/>
     <child link="laser_link"/>
     <parent link="base_link"/>
   </joint>
