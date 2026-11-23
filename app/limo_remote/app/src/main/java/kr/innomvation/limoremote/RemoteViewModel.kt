@@ -119,7 +119,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (st == "done" || st == "failed" || st == "canceled" || st == "busy") _goal.value = null
         }
         // RViz 와 같은 그림: 표시용 도형(실행기 2 Hz)·이동 경로. 둘 다 0.5 초에 한 번만 받는다
-        bridge.subscribe(Topics.MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _marks.value = RosMsg.markers(m) }
+        bridge.subscribe(Topics.MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _marks.value = hold("run", RosMsg.markers(m)) }
         bridge.subscribe(Topics.ARM_OBJECTS, Topics.STRING, throttleMs = 500) { m -> ArmObjects.parse(m.optString("data"))?.let { _objects.value = it } }
         bridge.subscribe(Topics.SCAN_PHOTO, Topics.COMPRESSED, throttleMs = 1000) { m -> Photo.bytes(m)?.let { _photo.value = it } }
         bridge.subscribe(Topics.FETCH_STATUS, Topics.STRING) { m ->
@@ -129,8 +129,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (st.req == myReq) _fetch.value = st.copy(cmd = myCmd.ifEmpty { st.cmd })
             else if (myReq.isEmpty() && st.busy) _fetch.value = st
         }
-        bridge.subscribe(Topics.FURNITURE_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _locMarks.value = RosMsg.markers(m) }
-        bridge.subscribe(Topics.ARM_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _armMarks.value = RosMsg.markers(m) }
+        bridge.subscribe(Topics.FURNITURE_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _locMarks.value = hold("loc", RosMsg.markers(m)) }
+        bridge.subscribe(Topics.ARM_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _armMarks.value = hold("arm", RosMsg.markers(m)) }
         bridge.subscribe(Topics.MAP_TO_ODOM, Topics.POSE_STAMPED, throttleMs = 200) { m ->
             RosMsg.poseStamped(m)?.let { _mapToOdom.value = Frame2(it.x, it.y, it.yaw) }
         }
@@ -148,6 +148,19 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val ok = bridge.publish(Topics.ORDER, JSONObject().put("data", text))
         if (ok) _trail.value = emptyList()      // 새 주문부터 지나온 길을 새로 그림
         _notice.value = if (ok) "${now()} 주문 보냄: $text" else "주문 못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    /**
+     * 도형 묶음(ns)마다 마지막으로 본 것을 3 초 동안 붙잡아 둠. 실행기·위치 추정 노드가 가끔 가구 없는 묶음(또는 빈 DELETEALL)을
+     * 한 번씩 보내면 식탁·식기함이 깜빡 사라지던 것을 막는다 (11/23 실물에서 확인). 3 초 넘게 안 오면 지운다.
+     */
+    private val held = HashMap<String, HashMap<String, Pair<List<Mark>, Long>>>()
+    private fun hold(key: String, now: List<Mark>): List<Mark> = synchronized(held) {
+        val t = System.currentTimeMillis()
+        val m = held.getOrPut(key) { HashMap() }
+        now.groupBy { it.ns }.forEach { (ns, items) -> m[ns] = items to t }
+        m.entries.removeIf { t - it.value.second > 3000 }
+        m.values.flatMap { it.first }
     }
 
     private fun newReq() = "app-" + java.util.UUID.randomUUID().toString().take(8)
