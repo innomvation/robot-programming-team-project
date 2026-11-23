@@ -12,7 +12,7 @@ FakeIO.reach_of / arm_req_v2)과 같다:
   /ts/arm/vision     결과 {id, cmd, ok, held, why, seen, reach, need_move}
   /ts/arm/vision_events  {id, phase: held|grasped|clear|released}
   /ts/arm/objects    2 Hz {objects: [{id, kind, state, where, xyz (odom 틀, scan 뒤)}]}
-  /ts/arm/status     5 Hz {busy}
+  /ts/arm/status     5 Hz {busy, enabled, locked, alarm, q} - q 는 Webots /joint_states 팔 관절 (실행기 arm_drive_check 가 주행 자세를 봄)
   /ts/arm/stop       (받으면 하던 일 취소)
 시간: SIM_ARM_SCAN_S (기본 3), SIM_ARM_GET_S (6), SIM_ARM_PLACE_S (6) - 실물(14~18 s)보다 짧게 해서 보기 좋게.
 """
@@ -29,6 +29,7 @@ import demo_sim_common as C  # noqa: E402
 
 import rclpy  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
+from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import Empty, String  # noqa: E402
 
 ARM_REACH = float(os.environ.get('SIM_ARM_REACH', '0.05'))
@@ -60,7 +61,9 @@ class Arm:
         self.n.create_subscription(String, '/ts/sim/truth', lambda m: setattr(self, 'truth', json.loads(m.data)), 10)
         self.n.create_subscription(String, '/ts/sim/event', self.on_sim_ev, 10)
         self.n.create_subscription(Odometry, '/odometry/filtered', self.on_odom, 10)
+        self.n.create_subscription(JointState, '/joint_states', self.on_js, 10)
         self.truth, self.odom = None, None
+        self.q = None                  # 팔 관절 joint1..5 (Webots 참값)
         self.busy, self.gen = False, 0
         self.scanned = False           # 첫 scan 전에는 목록에 자리(xyz)가 없음 (가짜 팔과 같음)
         self.held = None
@@ -73,6 +76,11 @@ class Arm:
         p = m.pose.pose
         self.odom = (p.position.x, p.position.y, yaw_q(p.orientation))
 
+    def on_js(self, m):
+        d = dict(zip(m.name, m.position))
+        if all('joint%d' % i in d for i in range(1, 6)):
+            self.q = [round(float(d['joint%d' % i]), 4) for i in range(1, 6)]
+
     def on_sim_ev(self, m):
         d = json.loads(m.data)
         if d.get('ev') == 'layout_done':     # 새 에피소드: 팔 기억 지움
@@ -84,7 +92,9 @@ class Arm:
         self.busy = False
 
     def pub_status(self):
-        self.stp.publish(String(data=json.dumps({'busy': self.busy, 'sim_standin': True})))
+        # 실물 데몬과 같은 필드 (enabled·locked·alarm·q). 시뮬은 경보 값이 없음 = unknown (실물 데몬도 값이 안 오면 unknown)
+        self.stp.publish(String(data=json.dumps({'busy': self.busy, 'sim_standin': True, 'enabled': True, 'locked': False, 'lock_reasons': [],
+                                                 'alarm': {'state': 'unknown', 'reasons': []}, 'q': self.q})))
         if self.last_vis is not None:          # 결과는 늦게 붙은 구독자도 받게 다시 (실물 노드도 마지막 결과를 계속 냄)
             self.vis.publish(String(data=json.dumps(self.last_vis, ensure_ascii=False)))
 

@@ -482,7 +482,7 @@ class Ros:
         m = self.JT()
         m.joint_names = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5']
         pt = self.JTP()
-        pt.positions = [0.0, -1.2, 0.6, 1.0, 0.0]
+        pt.positions = [0.0, -0.798, 0.983, 0.939, 0.0]     # 실물 접기 자세 fold_q (실행기 arm.drive_safe_poses 의 fold: 주행 전 팔 확인을 통과)
         pt.time_from_start = Duration(sec=2)
         m.points = [pt]
         for _ in range(3):

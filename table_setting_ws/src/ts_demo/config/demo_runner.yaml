@@ -371,6 +371,23 @@ pick:                          # 식기함에서 집기 (리드 11/19 밤): 옆�
 place: {side: right, z_top: 0.162, at: tip}   # 보내는 것: {cmd: place, object, preset, side, x, y (주차 뒤 계산), z_top, at}
 #   11/18 실물 성공: place right x 0.078 ~ 0.16, y -0.27 ~ -0.32, z_top 0.162, at tip (간격 약 8~10 cm 일 때)
 arm_timeout_s: 150
+arm:                           # 11/23 리드: 목표 (/ts/nav/goal) 시작·실행 (run) 시작 때 주행 전에 팔을 더 확인 (Runner.arm_drive_check)
+  #   /ts/arm/status 가 옴 + busy 아님 + enabled + locked 아님 + alarm.state 가 멈춤 상태 아님 (ok·warn 통과, unknown 은 통과하되 로그)
+  #   + 관절값 q (5 개, rad) 가 아래 자세 중 하나의 허용 안. 일 하는 중 (실행기가 시킨 팔 자세로 가는 주행) 에는 안 봄
+  drive_check: true
+  drive_safe_poses:            # 이름: {label (상태 why 에 나옴), q [j1..j5], tol [j1..j5]}
+    fold:                      # 접기 = 들고 다니는 자세. 출처: LIMO ~/ts_sim/config/arm_daemon.yaml fold_q, 11/18 리드 규칙 (물건은 팔을 든 채 나름)
+      label: 접기
+      q: [0.0, -0.798, 0.983, 0.939, 0.0]
+      tol: [0.2, 0.15, 0.15, 0.35, 0.3]
+    rest:                      # 내려놓기. 출처: arm_safe_stop.sh REST_Q (전원 끄기 전 내려놓는 자세)
+      label: 내려놓기
+      q: [0.0, -1.64, 1.66, 1.15, 0.0]
+      tol: [0.25, 0.25, 0.2, 0.35, 0.3]
+    stand:                     # 전원 켠 뒤 받침 위 자세 (11/23 실측 15:00, 실물 /ts/arm/status q)
+      label: 받침
+      q: [-0.1166, -1.9972, 1.672, 1.4281, 0.1304]
+      tol: [0.25, 0.25, 0.2, 0.35, 0.3]
 
 # 안전
 obstacle_m: 0.25               # 진행 방향 이 거리 안에 라이다 점 -> 정지

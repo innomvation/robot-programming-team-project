@@ -833,7 +833,9 @@ class FakeIO:
             print('[fake] 손으로 옮긴 출발 (%s): 참 (%.2f, %.2f, %+.0f°), 실행기는 home (%.2f, %.2f, %+.0f°) 이라고 믿음' % (
                 kd, self.true[0], self.true[1], math.degrees(self.true[2]), self.W['start'][0], self.W['start'][1], math.degrees(self.W['start'][2])))
         self.cmd, self.cmd_t = (0.0, 0.0), 0.0
-        self.vis, self.arm = None, {'busy': False}
+        # 팔 상태 (실물 데몬 /ts/arm/status 와 같은 필드). 처음 = 접은 자세 (arm.drive_safe_poses fold). FAKE_ARM='{json}' 으로 덮어씀 (팔 확인 시험)
+        self.vis, self.arm = None, dict({'busy': False, 'enabled': True, 'locked': False, 'lock_reasons': [], 'alarm': {'state': 'unknown'},
+                                         'q': [0.0, -0.798, 0.983, 0.939, 0.0]}, **json.loads(os.environ.get('FAKE_ARM') or '{}'))
         self.fail = {tuple(x.split(':')) for x in os.environ.get('FAKE_FAIL', '').split(',') if ':' in x}
         self.holding = None
         self.parks, self.placed_true = [], {}
@@ -1066,7 +1068,7 @@ class FakeIO:
         return np.repeat(g[:, :, None], 3, axis=2)
 
     def arm_traj(self, req):
-        self.arm = {'busy': False, 'ros_run_id': req['id'], 'q': req['waypoints'][-1]['q']}
+        self.arm = dict(self.arm, busy=False, ros_run_id=req['id'], q=req['waypoints'][-1]['q'])
 
     def depth_legs(self, lcfg):
         return np.zeros((0, 2)), -0.10
@@ -1958,10 +1960,53 @@ def navgoal(verbose=True, parts='ABC'):
             chk('C 배달은 busy 뒤에도 이어서 pick 까지, 끝 상태 냄 (끊지 않음)',
                 'pick' in stages and fs and fs[-1]['state'] in ('done', 'failed'), '%s, 끝 %s %s' % (
                     sorted(set(stages) - {''}), fs[-1]['state'] if fs else None, fs[-1].get('reason') if fs else ''))
+
+    # D 팔 확인 (11/23 리드): 목표 시작 전에 경보·잠김·주행 자세
+    if 'D' in parts:
+        import yaml
+        C_ = yaml.safe_load(open(cfgp))
+        logs = []
+
+        def adc(st, carrying=False):
+            rn_ = SimpleNamespace(c=C_, carrying=carrying, log=logs.append, io=SimpleNamespace(arm_status=lambda: st, vision=lambda: None))
+            rn_.arm_idle = lambda: dr.Runner.arm_idle(rn_)
+            return dr.Runner.arm_drive_check(rn_)
+        base = {'busy': False, 'enabled': True, 'locked': False, 'alarm': {'state': 'ok'}}
+        for nm, q in (('접기', [0.0, -0.798, 0.983, 0.939, 0.0]), ('내려놓기', [0.0, -1.64, 1.66, 1.15, 0.0]),
+                      ('받침 (11/23 실측)', [-0.1166, -1.9972, 1.672, 1.4281, 0.1304]), ('접기 + 허용 안 흔들림', [0.1, -0.70, 1.08, 0.70, -0.2])):
+            ok_, why_ = adc(dict(base, q=q))
+            chk('D 자세 %s -> 통과' % nm, ok_, why_)
+        ok_, why_ = adc(dict(base, q=[0.0, -1.20, 0.6, 1.0, 0.0]))
+        chk('D 주행 자세 아님 -> 실패 (j2 값, 허용 자세 이름)', not ok_ and '주행 자세가 아님' in why_ and 'j2 -1.20' in why_ and '접기/내려놓기/받침' in why_, why_)
+        ok_, why_ = adc(dict(base, q=[0.0, -1.20, 0.6, 1.0, 0.0]), carrying=True)
+        chk('D 쥔 채 (실행기가 시킨 나르기) 는 자세로 안 막음', ok_, why_)
+        ok_, why_ = adc(dict(base, alarm={'state': 'alarm', 'reasons': ['temp_stop dxl12 56C']}))
+        chk('D 경보 alarm -> 실패', not ok_ and '팔 경보 alarm' in why_ and 'temp_stop' in why_, why_)
+        ok_, why_ = adc(dict(base, alarm={'state': 'unknown'}, q=[0.0, -0.798, 0.983, 0.939, 0.0]))
+        chk('D 경보 unknown -> 통과 + 로그', ok_ and any('unknown' in x for x in logs), why_)
+        ok_, why_ = adc(dict(base, locked=True, lock_reasons=['estop']))
+        chk('D 잠김 -> 실패 (lock_reasons)', not ok_ and '잠김' in why_ and 'estop' in why_, why_)
+        ok_, why_ = adc(dict(base, enabled=False))
+        chk('D enabled false -> 실패', not ok_ and 'enabled' in why_, why_)
+        ok_, why_ = adc(dict(base, q=None))
+        chk('D q 없음 -> 실패', not ok_ and '관절값' in why_, why_)
+        ok_, why_ = adc(None)
+        chk('D 팔 상태 없음 -> 실패', not ok_ and '안 옴' in why_, why_)
+        # 가짜 세상 goto: 나쁜 자세 -> failed (바퀴 안 움직임), 경보 -> failed, 좋은 자세 -> done
+        for tag, arm, want_state, key in (('D_goto_badpose', {'q': [0.0, -1.20, 0.6, 1.0, 0.0]}, 'failed', '주행 자세가 아님'),
+                                          ('D_goto_alarm', {'alarm': {'state': 'alarm', 'reasons': ['hw_error dxl13 0x20']}}, 'failed', '팔 경보'),
+                                          ('D_goto_ok', {}, 'done', '')):
+            rc, st, txt = run(tag, ['goto', '--fake'], dict(FAKE_ARM=json.dumps(arm), FAKE_GOALS='0.5,0.3,90,map,0'))
+            ends = [x for x in st if x['state'] != 'going']
+            chk('%s: rc 0, 상태 %s%s' % (tag, want_state, (' (why: %s)' % key) if key else ''),
+                rc == 0 and 'Traceback' not in txt and ends and ends[0]['state'] == want_state and key in ends[0].get('why', ''),
+                (seq(st), ends[0].get('why') if ends else None))
+            if want_state == 'failed' and ends:
+                chk('%s: 바퀴를 안 움직임 (going -> failed 사이 odom 그대로)' % tag, near(ends[0]['odom'], st[0]['odom'], 0.01, 1.0), (st[0]['odom'], ends[0]['odom']))
     return res
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABC'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCD'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)

@@ -1702,6 +1702,55 @@ class Runner:
             return False, '손목 노드가 일하는 중'
         return True, ''
 
+    def arm_drive_check(self):
+        """주행을 시작해도 되는 팔인가 (11/23 리드): 목표 (/ts/nav/goal) 시작·실행 (run) 시작 때만 부른다.
+        arm_idle (상태 옴·busy 아님) + enabled + locked 아님 + alarm.state 멈춤 상태 아님 + 관절값이 arm.drive_safe_poses 중 하나의 허용 안.
+        일 하는 중 주행 (실행기가 시킨 팔 자세, 쥔 채 나르기) 은 매 주기 arm_idle 만 본다 (그대로). 돌려줌 (ok, why)."""
+        A = self.c.get('arm') or {}
+        if not A.get('drive_check', True):
+            return True, ''
+        ok, why = self.arm_idle()
+        if not ok:
+            return False, why
+        a = self.io.arm_status() or {}
+        if a.get('enabled') is False:
+            return False, '팔이 꺼져 있음 (enabled false)'
+        if a.get('locked'):
+            return False, '팔이 잠김 (%s)' % (', '.join(map(str, a.get('lock_reasons') or [])) or 'locked')
+        al = a.get('alarm') or {}
+        st = al.get('state') if isinstance(al, dict) else None
+        if st is not None and st not in ('ok', 'warn', 'unknown'):
+            rs = al.get('reasons') or []
+            return False, '팔 경보 %s (%s)' % (st, ', '.join(map(str, rs)) or '이유 없음')
+        if st == 'unknown':
+            self.log('  팔 경보 상태 unknown (온도·하드웨어 오류 값이 안 옴) -> 통과')
+        elif st == 'warn':
+            self.log('  팔 경보 warn (%s) -> 통과' % ', '.join(map(str, al.get('warnings') or [])))
+        if self.carrying:
+            return True, ''                    # 쥔 채 (실행기가 시킨 나르기 자세): 예전 규칙 그대로
+        poses = A.get('drive_safe_poses') or {}
+        if not poses:
+            return True, ''
+        labels = '/'.join(str(p.get('label', k)) for k, p in poses.items())
+        q = a.get('q')
+        if not q or len(q) < 5 or any(v is None for v in q[:5]):
+            return False, '팔 관절값 (q) 이 안 옴 (허용 자세: %s)' % labels
+        best = None
+        for k, p in poses.items():
+            pq, tol = p.get('q') or [], p.get('tol') or []
+            if len(pq) < 5 or len(tol) < 5:
+                continue
+            r = [abs(float(q[i]) - float(pq[i])) / max(1e-6, float(tol[i])) for i in range(5)]
+            if max(r) <= 1.0:
+                return True, ''
+            if best is None or max(r) < max(best[1]):
+                best = (k, r)
+        if best is None:
+            return True, ''
+        bad = [i for i in range(5) if best[1][i] > 1.0]
+        return False, '팔 자세가 주행 자세가 아님 (%s, 허용 자세: %s)' % (
+            ', '.join('j%d %+.2f' % (i + 1, float(q[i])) for i in bad), labels)
+
     def blocked(self, v, w):
         why = self._blocked(v, w)
         self._last_block = (time.time(), why, round(float(v), 3), round(float(w), 3))
@@ -7496,6 +7545,9 @@ class Runner:
         ok = True
         recs = []
         try:
+            ok_a, why_a = self.arm_drive_check()       # 11/23 리드: 첫 주행 전에 팔 (경보·잠김·주행 자세). 일 하는 중 주행은 arm_idle 만
+            if not ok_a and self.live:
+                raise Abort('주행 안 함: ' + why_a)
             queue = list(jobs)
             while queue:
                 if 'holder' in steps and 'pick' in steps:
@@ -7673,6 +7725,15 @@ class Runner:
             self.event('goto_goal', frame=frame, goal=[goal[0], goal[1], goal[2]])
             nav_goal_status(self.io, 'going', frame, x, y, yaw)
             nxt, why = None, ''
+            ok_a, why_a = self.arm_drive_check()       # 11/23 리드: 바퀴를 움직이기 전에 팔 (경보·잠김·주행 자세)
+            if not ok_a and self.live:
+                state, why = 'failed', '주행 안 함: ' + why_a
+                self.t_lim = None
+                self.log('  목표 못 감: %s' % why)
+                self.event('goto_done', ok=False, state=state, why=why, pose=None)
+                nav_goal_status(self.io, state, frame, x, y, yaw, why)
+                g = None
+                continue
             try:
                 if self._leave is not None:
                     self.goal_leave_board()
