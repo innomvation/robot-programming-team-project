@@ -18,6 +18,7 @@
 """
 import json
 import math
+import random
 import os
 import subprocess
 import sys
@@ -122,6 +123,12 @@ class Sup:
                 else:
                     self._set(node, q[0], q[1], 0.0, q[2])
                     self.cpose[nm] = list(q)
+            rng_ = random.Random(c.get('id'))              # 다리 색 (실물: 파랑·노랑·빨강·흰색·무늬 종이컵 섞임) 을 에피소드마다
+            for fd in ('HOLDER', 'TABLE'):
+                for i in range(4):
+                    n_ = self.s.getFromDef('%s_LEG%d' % (fd, i))
+                    if n_ is not None:
+                        n_.getField('baseColor').setSFColor(list(rng_.choice(C.LEG_COLORS)))
             for k in self.people:
                 self.pp.pop(k, None)
                 self._set(self.people[k], PARK[k][0], PARK[k][1], PED_Z, 0.0)
@@ -304,6 +311,7 @@ class Sup:
             for c, (x, y, yw) in ((C.HOLDER, self.hpose), (C.TABLE, self.tpose)):
                 self.clear_min = min(self.clear_min, C.poly_gap(body, C.rect_corners((x, y), yw, c['top'])))
             pts = []
+            pgap = {}
             for k in self.people:
                 for q in self.legs_of(k):
                     pts.append(q)
@@ -311,12 +319,14 @@ class Sup:
                     if C.in_rect(q, lp[:2], lp[2], C.BODY):
                         g = 0.0
                     self.person_min = min(self.person_min, g)
+                    pgap[k] = min(pgap.get(k, 9.0), g)
             if t - self.t_pub >= 0.1:
                 self.t_pub = t
                 d = {'t': round(t, 2), 'limo': [round(v, 4) for v in lp], 'holder': list(self.hpose), 'table': list(self.tpose),
                      'items': {it: {'xyz': [round(v, 4) for v in self.items[it].getPosition()], 'state': self.istate[it]} for it in C.ORDER},
                      'people': [list(self.pp[k]['pos']) if k in self.pp else None for k in (1, 2)],
                      'clutter': self.cpose,
+                     'people_gap': [round(pgap.get(k, 9.0), 4) for k in (1, 2)],      # 사람 k 다리 - LIMO 몸 지금 간격 (m, 0 이하 = 닿음)
                      'people_arrived': [bool(self.pp[k].get('arrived')) if k in self.pp else False for k in (1, 2)],
                      'clear_min': round(self.clear_min, 4), 'person_min': round(self.person_min, 4), 'person_wait_s': round(self.person_wait, 1)}
                 self.truth_pub.publish(String(data=json.dumps(d)))

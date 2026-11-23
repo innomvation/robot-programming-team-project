@@ -110,7 +110,7 @@ def sample_layout(kind, rng, names):
         L = {'start': [0.0, 0.0, 0.0], 'holder': [round(v, 4) for v in h], 'table': [round(v, 4) for v in t],
              'items': items_on(h, mode, rng, names)}
         # 리드 11/22 저녁: 모든 배치에 방해하는 사람 (a 만 가끔 사람 없는 기준 에피소드). 첫 방해는 1~2 분 안에 (Pedestrians.t_next)
-        L['people'] = kind != 'a' or rng.random() < 0.7
+        L['people'] = True          # 리드 11/23: 모든 에피소드에 방해하는 사람 (예전: a 는 30 % 를 사람 없는 기준으로)
         if kind == 'g':
             L['clutter'] = place_between(L, rng)
             if not L['clutter']:
@@ -194,8 +194,10 @@ def person_path(limo, goal, L, rng):
 
 
 class Pedestrians:
-    """[시뮬 전용] 일부러 방해하는 사람 (리드 11/22): 가끔 LIMO 가 가려는 길 0.6~1.0 m 앞으로 걸어와 3~15 s 막아서고, LIMO 가 돌아가려 하면
+    """[시뮬 전용] 일부러 방해하는 사람 (리드 11/22·11/23): 가끔 LIMO 가 가려는 길 0.6~1.0 m 앞으로 걸어와 3~15 s 막아서고, LIMO 가 돌아가려 하면
     가끔 옆으로 한 걸음 따라 막고, 그 뒤 비켜 간다 (block). 또는 움직이는 LIMO 바로 앞 (0.9~1.3 m) 을 가로지른다 (cut).
+    식기함 <-> 식탁 사이를 오가는 중이면 그 사이 (두 가구 가운데에 가장 가까운 길 위 점) 에 들어와 서 있는다 (between).
+    닿음 판정 = 감독의 다리 간격 (people_gap). 가장 가까웠던 순간에 LIMO 가 움직였는지 (robot) / 서 있었는지 (person) 를 남긴다.
     가구는 0.4 m 넘게 비켜 다닌다. 세상 좌표 = 출발 자리 틀 (실행기 길 /ts/demo/scene 도 같은 틀). 사건마다 실행기 로그로 반응을 기록."""
     def __init__(self, R, L, rng, kind, t0):
         self.R, self.L, self.rng = R, L, rng
@@ -281,28 +283,67 @@ class Pedestrians:
             return 0.0
         return min(C._seg_dist(q, body[i], body[(i + 1) % 4]) for i in range(4)) - 0.17      # 사람 = 다리 둘레 반지름 약 0.17
 
-    def start(self, limo, moving):
+    def path_point_near(self, limo, target, d_min=0.9, d_max=3.2):
+        """실행기 길 위에서 target 에 가장 가까운 점 (LIMO 에서 길 따라 d_min~d_max m 사이) 과 그 점의 길 방향. 없으면 None."""
+        t, P = self.R.scene_path
+        if time.time() - t > 3.0 or len(P) < 2:
+            return None
+        P = [tuple(limo[:2])] + P[1:]
+        best, acc = None, 0.0
+        for i in range(len(P) - 1):
+            a, b = P[i], P[i + 1]
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            if L < 1e-6:
+                continue
+            for f in [j / 20.0 for j in range(21)]:
+                s_ = acc + f * L
+                if d_min <= s_ <= d_max:
+                    q = (a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]))
+                    dd = math.hypot(q[0] - target[0], q[1] - target[1])
+                    if best is None or dd < best[0]:
+                        best = (dd, q, math.atan2(b[1] - a[1], b[0] - a[0]))
+            acc += L
+        return None if best is None else (best[1], best[2])
+
+    def walk_in(self, ev, limo, T, h):
+        """옆 1.2 m 에서 T 로 걸어 들어와 서기 (block·between). 걸어오는 선이 LIMO 몸에서 0.5 m 넘게 떨어진 것만."""
+        nx, ny = -math.sin(h), math.cos(h)
+        for sgn in self.rng.sample([-1, 1], 2):
+            S = (T[0] + sgn * nx * 1.2, T[1] + sgn * ny * 1.2)
+            if self.pt_ok(T) and self.furn_ok(S, T, 0.35) and self.gap_now(limo, S) > 0.6 and self.gap_now(limo, T) > 0.5 \
+                    and C.seg_rect_gap(S, T, limo[:2], limo[2], C.BODY) > 0.5:
+                ev.update(T=T, n=(nx, ny))
+                self.walk(k=self.k, path=[list(S), list(T)], speed=1.2, hold=True, id=ev['id'])
+                return True
+        return False
+
+    def start(self, limo, moving, step=None):
         r = self.rng
         if not moving:
             return False
-        kind = 'block' if r.random() < 0.65 else 'cut'
+        carrying_leg = step in ('holder', 'table')
+        u = r.random()
+        kind = ('between' if u < 0.45 else ('block' if u < 0.8 else 'cut')) if carrying_leg else ('block' if u < 0.65 else 'cut')
         ev = {'id': self.n + 1, 'kind': kind, 'k': self.k, 't0': time.time(), 'phase': 'walk_in', 'shifts': 0, 'min_gap': 9.0, 'react': [],
               'hold_s': round(r.uniform(3.0, 15.0), 1)}
+        if kind == 'between':
+            # 식기함 <-> 식탁 사이 (리드 11/23): 두 가구 가운데에 가장 가까운 실행기 길 위 점 (LIMO 에서 0.9~3.2 m 앞) 에 들어와 섬
+            if time.time() - self.R.scene_path[0] > 2.0:
+                return False
+            mid = ((self.L['holder'][0] + self.L['table'][0]) / 2, (self.L['holder'][1] + self.L['table'][1]) / 2)
+            got = self.path_point_near(limo, mid)
+            if got is None or not self.walk_in(ev, limo, got[0], got[1]):
+                kind = ev['kind'] = 'block'             # 사이 자리가 안 되면 (길이 짧음·가구 가까움) 막아서기로
         if kind == 'block':
             # LIMO 가 지금 지도 길을 따라 움직일 때만 (길이 2 s 안에 새로 옴): 사람이 1 s 안에 길 위 1.0~1.4 m 앞에 들어섬
             # (LIMO 0.3 m/s 면 그동안 0.3 m 와서 0.7~1.1 m 앞에서 막힘). 서 있는 LIMO 앞은 막지 않음 (막는 의미가 없음)
             if not moving or time.time() - self.R.scene_path[0] > 2.0 or len(self.R.scene_path[1]) < 2:
                 return False
             T, h = self.ahead(limo, r.uniform(1.0, 1.4))
-            nx, ny = -math.sin(h), math.cos(h)
-            for sgn in r.sample([-1, 1], 2):
-                S = (T[0] + sgn * nx * 1.2, T[1] + sgn * ny * 1.2)
-                if self.pt_ok(T) and self.furn_ok(S, T, 0.35) and self.gap_now(limo, S) > 0.6 and self.gap_now(limo, T) > 0.5:
-                    ev.update(T=T, n=(nx, ny))
-                    self.walk(k=self.k, path=[list(S), list(T)], speed=1.2, hold=True, id=ev['id'])
-                    break
-            else:
+            if not self.walk_in(ev, limo, T, h):
                 return False
+        elif kind == 'between':
+            pass
         else:
             d = r.uniform(0.9, 1.3)
             Cq = (limo[0] + d * math.cos(limo[2]), limo[1] + d * math.sin(limo[2]))
@@ -319,7 +360,7 @@ class Pedestrians:
         self.k = 3 - self.k
         return True
 
-    def step(self, driving, runner_lines):
+    def step(self, driving, runner_lines, step=None):
         """0.5 s 마다. driving = 실행기가 식기함·식탁·출발 자리로 가는 단계. runner_lines = 새로 나온 실행기 로그 줄."""
         T = self.R.truth or {}
         limo = T.get('limo')
@@ -328,17 +369,24 @@ class Pedestrians:
         now = time.time()
         if self.last_limo is not None:
             self.speed = math.hypot(limo[0] - self.last_limo[0], limo[1] - self.last_limo[1]) / 0.5
+            self.wrate = abs(math.atan2(math.sin(limo[2] - self.last_limo[2]), math.cos(limo[2] - self.last_limo[2]))) / 0.5
         self.last_limo = limo
         ev = self.cur
         if ev is None:
             if driving and now >= self.t_next and not any(T.get('people') or []):
-                if not self.start(limo, self.speed > 0.08):
+                if not self.start(limo, self.speed > 0.08, step):
                     self.t_next = now + 3.0
             return
         k = ev['k'] - 1
         pp = (T.get('people') or [None, None])[k]
-        if pp is not None:
-            ev['min_gap'] = min(ev['min_gap'], self.gap_now(limo, pp))
+        g = (T.get('people_gap') or [9.0, 9.0])[k]
+        if pp is not None and g < ev['min_gap']:
+            # 가장 가까운 순간: 감독 다리 간격 + 누가 움직였나 (LIMO 0.02 m/s 또는 0.05 rad/s 넘게 = robot, 아니면 사람이 다가옴 = person)
+            pm = ev.get('_pp')
+            ev['min_gap'] = g
+            ev['at_min'] = {'t': round(now - ev['t0'], 1), 'limo_v': round(self.speed, 3), 'limo_w': round(getattr(self, 'wrate', 0.0), 3),
+                            'person_moving': bool(pm is not None and math.hypot(pp[0] - pm[0], pp[1] - pm[1]) > 0.01), 'phase': ev['phase']}
+        ev['_pp'] = pp
         for s_ in runner_lines:                     # 실행기 반응 (그 사건 동안)
             for key, tag in (('막힘', 'stop'), ('비었음', 'resume'), ('다른 길', 'replan'), ('안 풀림', 'gave_up_move'), ('지도 길', 'new_path'),
                              ('돌 곳', 'escape')):
@@ -349,12 +397,21 @@ class Pedestrians:
         elif ev['phase'] == 'hold':
             if now >= ev['hold_until']:
                 P = pp or ev['T']
-                for sgn in self.rng.sample([-1, 1], 2):
-                    E = (P[0] + sgn * ev['n'][0] * 2.5, P[1] + sgn * ev['n'][1] * 2.5)
-                    if self.furn_ok(P, E, 0.35) and C.seg_rect_gap(P, E, limo[:2], limo[2], (0.7, 0.6)) > 0.0:
+                # 비켜 가는 길: 옆 (길과 수직) 두 방향 중 LIMO 몸 둘레 (0.7 x 0.6) 를 지나지 않는 것. 둘 다 지나면 LIMO 에서 멀어지는 쪽.
+                # (예전: 둘 다 안 되면 마지막 후보 = LIMO 를 가로지르는 길로 걸어감)
+                cands = [(P[0] + sgn * ev['n'][0] * 2.5, P[1] + sgn * ev['n'][1] * 2.5) for sgn in self.rng.sample([-1, 1], 2)]
+                dl = math.hypot(P[0] - limo[0], P[1] - limo[1]) or 1.0
+                cands.append((P[0] + 2.5 * (P[0] - limo[0]) / dl, P[1] + 2.5 * (P[1] - limo[1]) / dl))
+                E = None
+                for Q in cands:
+                    if self.furn_ok(P, Q, 0.35) and C.seg_rect_gap(P, Q, limo[:2], limo[2], (0.7, 0.6)) > 0.0:
+                        E = Q
                         break
-                self.walk(k=ev['k'], path=[list(E)], speed=0.8, hold=False, id=ev['id'])
-                ev['phase'] = 'leave'
+                if E is None:
+                    ev['hold_until'] = now + 1.0            # 비킬 길이 없음: 1 s 더 서 있다가 다시 고름
+                else:
+                    self.walk(k=ev['k'], path=[list(E)], speed=0.8, hold=False, id=ev['id'])
+                    ev['phase'] = 'leave'
             elif ev['shifts'] < 2 and self.speed > 0.03 and pp is not None:
                 # LIMO 가 돌아가려 함: 사람이 LIMO 진행선에서 옆으로 벗어나 있으면 (0.15 m 넘게) 가끔 그쪽으로 한 걸음 따라 막음
                 rel = C.compose(C.inv(tuple(limo)), (pp[0], pp[1], 0.0))
@@ -375,9 +432,11 @@ class Pedestrians:
     def summary_lines(self, ep):
         out = []
         for e in self.events:
-            out.append('PEOPLE ep=%d ev=%d kind=%s t=%.0fs dur=%.0fs hold=%s shifts=%d min_gap=%.2f collided=%s reaction=%s' % (
-                ep, e['id'], e['kind'], e['t0'] - self.t0, e.get('t1', time.time()) - e['t0'], ('%.0fs' % e['hold_s']) if e['kind'] == 'block' else '-',
-                e['shifts'], e['min_gap'], e['min_gap'] <= 0.0, '>'.join(e['react']) or 'none'))
+            am = e.get('at_min') or {}
+            mover = '-' if not am else ('robot' if am['limo_v'] > 0.02 or am['limo_w'] > 0.05 else ('person' if am['person_moving'] else 'none'))
+            out.append('PEOPLE ep=%d ev=%d kind=%s t=%.0fs dur=%.0fs hold=%s shifts=%d min_gap=%.2f collided=%s at_min=%s mover=%s reaction=%s' % (
+                ep, e['id'], e['kind'], e['t0'] - self.t0, e.get('t1', time.time()) - e['t0'], ('%.0fs' % e['hold_s']) if e['kind'] in ('block', 'between') else '-',
+                e['shifts'], e['min_gap'], e['min_gap'] <= 0.0, json.dumps(am, separators=(',', ':')) if am else '-', mover, '>'.join(e['react']) or 'none'))
         return out
 
 def frame_view(L):
@@ -410,7 +469,8 @@ class Ros:
         self.mk = self.n.create_publisher(MarkerArray, '/ts/sim/episode_markers', lat)
         self.truth, self.odom, self.status, self.events = None, None, {}, []
         self.scene_path = (0.0, [])
-        self.n.create_subscription(String, '/ts/sim/truth', lambda m: setattr(self, 'truth', json.loads(m.data)), 10)
+        self.truth_t = time.time()     # 마지막 /ts/sim/truth 받은 때 (시뮬이 죽었나 판단)
+        self.n.create_subscription(String, '/ts/sim/truth', self._on_truth, 10)
         self.n.create_subscription(String, '/ts/sim/event', lambda m: self.events.append(json.loads(m.data)), 20)
         self.n.create_subscription(String, '/ts/demo/status', self._on_status, 10)
         self.arm_t = 0.0
@@ -433,6 +493,10 @@ class Ros:
         self.clr = [self.n.create_client(ClearEntireCostmap, s) for s in
                     ('/global_costmap/clear_entirely_global_costmap', '/local_costmap/clear_entirely_local_costmap')]
         self.ClearEntireCostmap = ClearEntireCostmap
+
+    def _on_truth(self, m):
+        self.truth = json.loads(m.data)
+        self.truth_t = time.time()
 
     def _spin(self):
         while self.rclpy.ok():
@@ -806,14 +870,27 @@ def main():
         last_step = None
         ped = Pedestrians(R, L, rng, kind, t_start) if L['people'] else None
         rfh = open(rlog, errors='replace')
+        sim_dead = None
         while rn.poll() is None and not stop[0]:
             time.sleep(0.5)
+            if time.time() - R.truth_t > 10.0:
+                # 시뮬 (Webots·감독) 이 멈춤/죽음: 실행기 실패가 아님 (11/22 19:42: 이 PC 터미널 세션이 닫히며 Webots 가 같이 꺼져 '스캔이 안 옴' 으로
+                # f 실패로 셌다). 실행기를 멈추고 이 에피소드는 무효, 반복도 끝 (Webots 를 다시 켜야 함)
+                sim_dead = '시뮬 멈춤: /ts/sim/truth 가 %.0f s 동안 안 옴 (Webots 꺼짐?)' % (time.time() - R.truth_t)
+                log_line(a.log, 'EP %d %s -> 실행기 멈춤, 이 에피소드 무효, 반복 끝' % (ep, sim_dead))
+                os.killpg(rn.pid, signal.SIGINT)
+                try:
+                    rn.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(rn.pid, signal.SIGKILL)
+                stop[0] = True
+                break
             st = R.status or {}
             step = st.get('step')
             last_step = step
             lines = rfh.read().splitlines()
             if ped is not None:
-                ped.step(step in ('holder', 'table', 'home'), lines)
+                ped.step(step in ('holder', 'table', 'home'), lines, step)
             n_people = ped.n if ped else 0
             T = R.truth or {}
             on_tab = sum(1 for it in names if (T.get('items') or {}).get(it, {}).get('state') == 'table')
@@ -830,7 +907,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     os.killpg(rn.pid, signal.SIGKILL)
                 break
-        if stop[0] and rec is not None:
+        if stop[0] and rec is not None and not sim_dead:
             R.send(op='movie_stop', file=rec_tmp)          # 멈춤 요청: 녹화를 켠 채로 두지 않음 (다음 감독·다음 실행이 녹화를 못 켬)
             t0 = time.time()                               # 영상이 다 만들어질 때까지 기다린 뒤 끝냄 (그 사이 다른 명령이 오면 Webots 가 죽은 적 있음)
             while time.time() - t0 < 120 and not any(e.get('ev') == 'movie_ready' for e in R.events):
@@ -850,6 +927,10 @@ def main():
         for fr in freg:
             log_line(a.log, 'FALSEREG ep=%d type=%s %s' % (ep, kind, fr))
         ok = rn.returncode == 0 and len(on_tab) == len(names) and T.get('clear_min', 9.0) > 0.0   # 가구에 닿으면 성공 아님
+        if sim_dead is None and res['reason'] and '스캔이 안 옴' in res['reason'] and time.time() - R.truth_t > 5.0:
+            sim_dead = '시뮬 멈춤 (실행기 \'스캔이 안 옴\' 때 /ts/sim/truth 도 끊김)'
+        if sim_dead:
+            res['reason'] = sim_dead
         p_wait = sum(1 for e in R.events if e.get('ev') == 'person_wait')
         pev = (ped.events + ([ped.cur] if ped.cur else [])) if ped else []
         crossings = pev
@@ -867,21 +948,31 @@ def main():
             react.append('사람이 비켜 줌 %d' % p_wait)
         if pev:
             react.append('사건별 ' + ' | '.join('%s:%s' % (e['kind'], '>'.join(e['react']) or 'none') for e in pev))
-        tally.setdefault(kind, [0, 0])
-        tally[kind][0] += int(ok)
-        tally[kind][1] += 1
+        if not sim_dead:                    # 무효 에피소드는 누계에 안 셈
+            tally.setdefault(kind, [0, 0])
+            tally[kind][0] += int(ok)
+            tally[kind][1] += 1
         log_line(a.log, 'RESULT ep=%d type=%s ok=%s reason=%s time=%.0fs placed=%d/%d(%s) touched_furniture=%s clear_min=%.3f '
                         'people=%d person_blocked=%s reaction=%s person_min=%.2f false_reg=%d clutter=%d runner_exit=%s log=%s' % (
-                            ep, kind, 'OK' if ok else 'FAIL', json.dumps((res['reason'] or '-')[:160], ensure_ascii=False), dur, len(on_tab), len(names),
+                            ep, kind, 'INVALID' if sim_dead else ('OK' if ok else 'FAIL'), json.dumps((res['reason'] or '-')[:160], ensure_ascii=False), dur, len(on_tab), len(names),
                             ','.join(on_tab) or '-', T.get('clear_min', 9) <= 0.0, T.get('clear_min', 9.0), len(crossings),
                             'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), len(freg), len(L['clutter']), rn.returncode, new[-1] if new else rlog))
         log_line(a.log, 'TALLY ' + tally_text(tally))
-        if rec is not None:
+        if rec is not None and not sim_dead:
             R.send(op='movie_stop', file=rec_tmp)
             t0 = time.time()
             while time.time() - t0 < 120 and not any(e.get('ev') == 'movie_ready' and e.get('file') == rec_tmp for e in R.events):
                 time.sleep(0.5)
-            save_clip(a.log, kind, ep, ok, rec_tmp, tally, freg)
+            save_clip(a.log, kind, ep, ok, rec_tmp, tally, freg, pev, res['reason'])
+        if ok and not sim_dead and not glob.glob(os.path.join(CLIP_DIR, 'table_top_*.png')):
+            # 차린 식탁 위에서 내려다본 사진 (리드 11/23: 자리에서 보아 오른쪽부터 수저 -> 접시 -> 물컵). 녹화가 끝난 뒤에만
+            tx, ty = L['table'][0], L['table'][1]
+            R.send(op='view', eye=[tx, ty - 0.02, 1.25], target=[tx, ty, 0.0])
+            time.sleep(1.5)
+            shot = os.path.join(CLIP_DIR, 'table_top_ep%03d_%s.png' % (ep, kind))
+            R.send(op='shot', file=shot)
+            time.sleep(2.5)
+            log_line(a.log, 'SHOT ep=%d 식탁 위 사진 %s (식탁 %s)' % (ep, shot, L['table']))
         time.sleep(2.0)
     if loc[0] is not None and loc[0].poll() is None:
         os.killpg(loc[0].pid, signal.SIGINT)
@@ -926,32 +1017,56 @@ def false_regs(logdir, L):
 CLIP_DIR = os.path.expanduser('~/Videos/ts_sim_clips')
 CAPTION = {'a': 'Default layout: one full seat setting', 'b': 'Items on the far side: LIMO goes around the holder',
            'c': 'Holder outside its expected zone: wide search', 'd': 'Table in an unexpected place', 'e': 'People block the path: stop, wait, detour',
-           'f': 'Look-alike objects are rejected', 'g': 'Obstacle between holder and table: detour while carrying'}
+           'f': 'Look-alike objects are rejected', 'g': 'Obstacle between holder and table: detour while carrying',
+           'p': 'Person blocks the path: robot stops  waits  replans  no contact'}
 
 
-def save_clip(log, kind, ep, ok, tmp, tally, freg):
-    """성공 (식탁 위 4/4, 잘못 등록 0) 이고 그 종류 첫 성공이면 ~/Videos/ts_sim_clips/raw/ 에 남기고 3 배 빠른 자막판을 만든다. 아니면 지움.
-    몇 번째 시도였는지 (그 종류 에피소드 수) 를 clips.log 에 적는다 (골라 찍기 없음)."""
+def save_clip(log, kind, ep, ok, tmp, tally, freg, pev, reason):
+    """발표용 영상 (리드 11/23, 교수님 미팅 11/26): 종류마다 첫 성공 (식탁 위 4/4, 잘못 등록 0) 을 raw/ 에, 3 배 빠른 자막판을 edited/ 에.
+    그 종류에 아직 영상이 하나도 없으면 실패도 FAIL 로 남긴다 (성공이 나오면 OK 가 따로 생김). 사람이 막아서 (block·between) 실행기가 멈춘
+    성공 에피소드는 사람 막기 영상 (p) 으로도 남긴다. 파일 이름·자막에 몇 번째 시도·결과·사람 사건 수. 골라 찍기 없음 (시도는 모두 clips.log 에)."""
     os.makedirs(os.path.join(CLIP_DIR, 'raw'), exist_ok=True)
     os.makedirs(os.path.join(CLIP_DIR, 'edited'), exist_ok=True)
-    have = glob.glob(os.path.join(CLIP_DIR, 'raw', '%s_*.mp4' % kind))
-    if not ok or freg or have or not os.path.exists(tmp):
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    if not os.path.exists(tmp):
         return
-    raw = os.path.join(CLIP_DIR, 'raw', '%s_ep%03d.mp4' % (kind, ep))
-    os.replace(tmp, raw)
     tries = tally.get(kind, [0, 0])[1]
+    res = 'OK' if (ok and not freg) else 'FAIL'
+    stops = sum(1 for e in pev if 'stop' in e['react'])
+    blk = [e for e in pev if e['kind'] in ('block', 'between') and 'stop' in e['react']]
+    jobs = []
+    if res == 'OK' and not glob.glob(os.path.join(CLIP_DIR, 'raw', '%s_try*_OK_*.mp4' % kind)):
+        jobs.append(kind)
+    elif res == 'FAIL' and not glob.glob(os.path.join(CLIP_DIR, 'raw', '%s_try*.mp4' % kind)):
+        jobs.append(kind)
+    if res == 'OK' and blk and not glob.glob(os.path.join(CLIP_DIR, 'raw', 'p_try*_OK_*.mp4')):
+        jobs.append('p')
+    if not jobs:
+        os.remove(tmp)
+        return
     font = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
-    cap = '%s (Webots view  x3 speed  try %d)' % (CAPTION.get(kind, kind), tries)
-    ed = os.path.join(CLIP_DIR, 'edited', '%s_ep%03d_x3.mp4' % (kind, ep))
-    subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-y', '-i', raw, '-vf',
-                      "setpts=PTS/3,drawtext=fontfile=%s:text='%s':x=20:y=h-60:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.6" % (font, cap.replace("'", "").replace(':', ' -').replace(',', ' ')),
-                      '-r', '30', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', ed],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    with open(os.path.join(CLIP_DIR, 'clips.log'), 'a') as f:
-        f.write('%s type=%s ep=%d try=%d raw=%s edited=%s\n' % (time.strftime('%m-%d %H:%M:%S'), kind, ep, tries, raw, ed))
-    log_line(log, 'CLIP type=%s ep=%d try=%d raw=%s' % (kind, ep, tries, raw))
+    for j, kk in enumerate(jobs):
+        tries_k = tries if kk == kind else sum(v[1] for v in tally.values())
+        base = '%s_try%d_%s_ep%03d' % (kk, tries_k, res, ep) if kk == kind else 'p_try%d_%s_ep%03d_%s' % (tries_k, res, ep, kind)
+        raw = os.path.join(CLIP_DIR, 'raw', base + '.mp4')
+        if j == len(jobs) - 1:
+            os.replace(tmp, raw)
+        else:
+            import shutil
+            shutil.copyfile(tmp, raw)
+        cap1 = CAPTION.get(kk, kk) + ('' if kk == kind else '  [layout %s]' % kind)
+        cap2 = 'try %d  result %s  people events %d (robot stopped %d)  x3 speed' % (tries_k, res, len(pev), stops)
+        if res == 'FAIL':
+            cap2 += '  fail - %s' % (reason or '-')[:60]
+        clean = lambda t: t.replace("'", '').replace(':', ' -').replace(',', ' ').replace('%', ' pct').replace('\\', ' ')   # noqa: E731
+        ed = os.path.join(CLIP_DIR, 'edited', base + '_x3.mp4')
+        vf = ("setpts=PTS/3,drawtext=fontfile=%s:text='%s':x=20:y=h-100:fontsize=30:fontcolor=white:box=1:boxcolor=black@0.6,"
+              "drawtext=fontfile=%s:text='%s':x=20:y=h-55:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.6") % (font, clean(cap1), font, clean(cap2))
+        subprocess.Popen(['ffmpeg', '-loglevel', 'error', '-y', '-i', raw, '-vf', vf, '-r', '30', '-an', '-c:v', 'libx264', '-preset', 'veryfast',
+                          '-crf', '23', '-pix_fmt', 'yuv420p', ed], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        with open(os.path.join(CLIP_DIR, 'clips.log'), 'a') as f:
+            f.write('%s type=%s ep=%d try=%d result=%s people=%d stops=%d raw=%s edited=%s%s\n' % (
+                time.strftime('%m-%d %H:%M:%S'), kk, ep, tries_k, res, len(pev), stops, raw, ed, (' reason=%s' % reason) if res == 'FAIL' else ''))
+        log_line(log, 'CLIP type=%s ep=%d try=%d result=%s raw=%s' % (kk, ep, tries_k, res, raw))
 
 
 def backend_of(cfg_path):
