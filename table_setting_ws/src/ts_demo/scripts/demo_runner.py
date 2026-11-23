@@ -1878,6 +1878,27 @@ class Runner:
                     reach = min(reach, max(0.0, self._move_left) + float(c.get('stop_margin_m', 0.06)))
                 m = (pts[:, 0] > c['body_front_m'] - 0.02) & (pts[:, 0] < c['body_front_m'] + reach)
                 m &= np.abs(pts[:, 1]) < c['corridor_half_m']
+                ml = self._move_left
+                if getattr(self, '_turn_spot', False) and ml is not None and ml > 0.05 and self.side_wall is None and m.sum() < 2:
+                    # 지도 길 경유점으로 가는 중 (11/23 Webots g: 사람이 경유점 바로 너머에 서자, 앞 검사는 남은 거리 + 6 cm 만 봐서 사람 다리
+                    # 9 cm 앞까지 다가간 뒤 그 자리에서 돌아 몸이 다리에 닿음). 경유점은 돌 자리라 길 고르기가 회전 반지름 넘게 비운 곳만 고른다
+                    # (geo_drive r_rot). 가는 동안 그 돌 자리 둘레 (회전 반지름 + 여유) 에 새 점이 들어오면 (대개 사람) 지금 멈추고 다른 길을 고른다.
+                    # 등록 가구 윤곽 근처 점은 빼고 (그 가구는 길 고르기가 이미 넣음)
+                    rr = self.rot_clear() + float((self.c.get('geom') or {}).get('turn_spot_margin_m', 0.04))
+                    e_ = np.hypot(pts[:, 0] - ml, pts[:, 1]) < rr
+                    if e_.sum() >= 2:
+                        regs = self.geo_rects()
+                        if regs:
+                            ip_ = p_now
+                            Pw_ = np.array([compose(ip_, (q[0], q[1], 0.0))[:2] for q in pts[e_]]).reshape(-1, 2)
+                            dfur = np.min(np.stack([rect_dist(Pw_, cc, yy, dm) for cc, yy, dm in regs]), axis=0)
+                            keep_ = np.where(e_)[0][dfur >= 0.12]
+                            e_ = np.zeros(len(pts), bool)
+                            e_[keep_] = True
+                    if e_.sum() >= 2:
+                        self.remember_block(pts[e_], p_now, now_t)
+                        q_ = pts[e_][np.argmin(np.hypot(pts[e_][:, 0] - ml, pts[e_][:, 1]))]
+                        return '돌 자리 (앞 %.2f m) 둘레 %.2f m 안에 점 %d 개 (%.2f, %+.2f)' % (ml, rr, int(e_.sum()), q_[0], q_[1])
                 # 몸 옆 (뒤 끝 ~ 앞 끝) 몸 반폭 + 최소 간격 안: 판 옆을 나란히 갈 때(side_wall)·옆에 둔 가구 안쪽 점 빼기와 상관없이 본다
                 # (11/19 저녁 가짜 세상: 그 규칙들로 옆 판 점이 모두 빠져 판 옆에서 앞으로 빠지다 몸이 판에 닿음)
                 side = (pts_all[:, 0] > -float(c['body_front_m'])) & (pts_all[:, 0] <= c['body_front_m'] - 0.02) & (np.abs(pts_all[:, 1]) < half_min)
@@ -4842,6 +4863,28 @@ class Runner:
                         goal = g2
                         break
             if path is None:
+                # 오래 다시 안 본 지도 칸 (geom.plan_age_s 넘게 빔 끝이 다시 안 찍힘: 지나간 사람 자국이 가구 뒤 등 빔이 안 지나가는 곳에
+                # 남은 것) 을 빼고 다시 고름 (11/23 Webots: 식탁 출발점 둘레 자국으로 '지도에서 길이 없음' -> 수저를 든 채 실행 중단).
+                # 등록 가구는 그대로, 가는 동안 장애물 정지·막힘 다른 길은 그대로 (지금 라이다로 봄)
+                age = float(G.get('plan_age_s', 30.0))
+                stale = self.grid.occupied() & (time.time() - self.grid.t_hit > age)
+                if stale.any():
+                    occ2 = occ & ~stale
+                    gl = goal
+                    path = plan_grid(occ2, self.grid.o, self.grid.res, p[:2], gl[:2], r_body, r_rot)
+                    if path is None and len(goal) > 2:
+                        for back in (0.1, 0.2, 0.3, 0.4):
+                            g2 = compose(goal, (-back, 0.0, 0.0))
+                            path = plan_grid(occ2, self.grid.o, self.grid.res, p[:2], g2[:2], r_body, r_rot)
+                            if path is not None:
+                                gl = g2
+                                break
+                    if path is not None:
+                        self.log('  %.0f s 넘게 다시 안 본 지도 칸 %d 개 (지나간 사람 자국 등) 를 빼니 길이 있음 -> 그 길로 (가며 라이다로 다시 봄)' % (
+                            age, int(stale.sum())))
+                        goal = gl
+                        self.grid.v[stale] = 0
+            if path is None:
                 dist = free_dist_cells(~occ) * self.grid.res
                 n = occ.shape[0]
                 cl = lambda q: float(dist[tuple(np.clip(np.floor((np.asarray(q[:2]) - self.grid.o) / self.grid.res).astype(int), 0, n - 1))])
@@ -4858,7 +4901,11 @@ class Runner:
             self.wait_s = float(G.get('blocked_short_s', 4.0))
             try:
                 for w in path[:-1]:
-                    self.drive_to((w[0], w[1], 0.0), final_yaw=False)
+                    self._turn_spot = True             # 경유점 = 돌 자리: 가는 동안 그 둘레에 새 점 (사람) 이 들어오면 멈춤 (_blocked)
+                    try:
+                        self.drive_to((w[0], w[1], 0.0), final_yaw=False)
+                    finally:
+                        self._turn_spot = False
                     self.geo_look(quiet=True)          # 경유점마다 가구로 자세를 고친다
                 self.drive_to(goal, near_to=near_to, final_yaw=final_yaw)
                 return
@@ -6397,8 +6444,19 @@ class Runner:
         for k in range(n):
             if k:
                 self.log('== %s 다시 주차 (%d/%d): 빠졌다가 같은 줄로 다시 들어감' % (name, k + 1, n))
+                rr_ = self.reg.get(self.reg_key_of(name)) or {}
                 try:
-                    self.back_out(name)
+                    d_b = float(rect_dist(np.array([self.pose()[:2]]), np.asarray(rr_['center'], float), rr_['yaw'], rr_['dims'])[0]) \
+                        if rr_.get('center') is not None else 0.0
+                except (Abort, KeyError):
+                    d_b = 0.0
+                try:
+                    if d_b > 0.45:
+                        # 판 옆까지 가지도 못하고 실패 (출발점으로 길이 없음 등, 11/23 Webots: 식기함 옆에서 식탁 '같은 줄로 -1.94 m 앞으로' 빠지려 함)
+                        # -> 빠질 판이 없음. 지금 자리에서 지도 길로 다시
+                        self.log('  판에서 %.2f m 떨어져 있음 (판 옆이 아님) -> 빠지기 없이 지금 자리에서 다시' % d_b)
+                    else:
+                        self.back_out(name)
                 except NoPath as e:
                     # 같은 줄로 빠지는 길이 옮겨지지 않는 물체에 막힘 (11/22 Webots f): 실행 전체를 멈추지 않고 지금 자리에서 지도 길로 출발점부터 다시
                     self.log('  같은 줄로 못 빠짐 (%s) -> 지금 자리에서 지도 길로 다시 주차' % e)
