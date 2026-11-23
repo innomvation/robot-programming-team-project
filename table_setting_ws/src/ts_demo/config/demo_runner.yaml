@@ -368,6 +368,8 @@ pick:                          # 식기함에서 집기 (리드 11/19 밤): 옆�
                                #   그 물체에 팔이 닿는 방향만, 그중 park_side 출발점이 가까운 쪽 (짧은 길). get 요청에 side (left|right) 를 실어 보냄.
                                #   실물 팔의 오른쪽 집기는 팔 담당이 할 일 (확인 필요: 오른쪽 자세를 배우기 전에는 실물에서 false 로)
   side_choice: shorter         # allow_right 일 때: shorter = 출발점이 가까운 쪽 | right = 되면 늘 오른쪽 (팔 오른쪽 시험용)
+  search_step_m: 0.08         # 11/23 실물: 보였지만 reach 가 없고 자리 힌트도 없으면 옆면을 따라 이 간격 자리로 옮겨 가며 다시 scan
+                               #   (팔 앞뒤 닿는 폭 ±5 cm 가정 -> 0.08 이면 빈틈 없음). 다 봐도 안 닿으면 판 먼 쪽 반이라 보고 다른 옆면
 place: {side: right, z_top: 0.162, at: tip}   # 보내는 것: {cmd: place, object, preset, side, x, y (주차 뒤 계산), z_top, at}
 #   11/18 실물 성공: place right x 0.078 ~ 0.16, y -0.27 ~ -0.32, z_top 0.162, at tip (간격 약 8~10 cm 일 때)
 arm_timeout_s: 150

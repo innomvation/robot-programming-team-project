@@ -1213,6 +1213,10 @@ class FakeIO:
             seen = {i: o for i, o in self.hobjs.items() if o['state'] == 'seen'}
             self.n_scan += 1
             reach = {i: self.reach_of(o['p']) for i, o in seen.items()}
+            if os.environ.get('FAKE_REACH_OMIT') == '1':
+                # 실물 11/23 15:08 흉내: 안 닿는 물체는 reach 에서 빠지고 ({"reach": {}}), /ts/arm/objects 목록에도 없음 (counts·seen 에만 있음)
+                reach = {i: r for i, r in reach.items() if r.get('ok')}
+                self.objs_omit = {i for i in seen if i not in reach}
             print('[fake] scan: %s' % {i: (r['ok'], r['along_x_m'], r['along_x_to_taught_m'], r['side_m']) for i, r in reach.items()})
             res = {'id': req['id'], 'cmd': 'scan', 'ok': True, 'seen': list(seen), 'reach': reach,
                    'counts': {k: sum(1 for o in seen.values() if o['kind'] == k) for k in set(o['kind'] for o in seen.values())}}
@@ -1260,7 +1264,7 @@ class FakeIO:
             Tw = dr.compose(self.odom, dr.inv(self.true))      # 참 세상 -> odom (팔 목록은 odom)
             self.objs_msg = (time.time(), {'objects': [{'id': i, 'kind': o['kind'], 'state': o['state'], 'where': o['where'],
                                                         'xyz': list(dr.compose(Tw, (float(o['p'][0]), float(o['p'][1]), 0.0))[:2]) + [0.17]}
-                                                       for i, o in self.hobjs.items()]})
+                                                       for i, o in self.hobjs.items() if i not in getattr(self, 'objs_omit', set())]})
             bz = float(os.environ.get('FAKE_ARM_BUSY_AFTER_SCAN', '0') or 0)
             if (req['cmd'] == 'scan' or os.environ.get('FAKE_ARM_BUSY_AFTER_ALL') == '1') and bz > 0:
                 # 실물 11/23 15:08: scan 결과를 낸 뒤에도 팔이 접는 동안 busy (실행기가 바로 주행하면 '팔이 움직이는 중' 으로 중단했음)
@@ -2033,10 +2037,21 @@ def navgoal(verbose=True, parts='ABC'):
             FAKE_SCENE='layout', FAKE_ARM_BUSY_AFTER_SCAN='3', FAKE_ARM_ALARM_AFTER_SCAN='1'))
         chk('E busy 중 경보 -> 기다리지 않고 중단 (팔 경보)', '팔 경보 alarm' in txt and '주행 안 함' in txt,
             [ln for ln in txt.splitlines() if '중단' in ln][:1])
+
+    # F 보였지만 reach 없음 (11/23 실물 15:08): 안 닿는 물체가 reach·목록에서 빠짐 -> '없음' 으로 포기하지 않고 옆면 따라 옮겨 찾아 집음
+    if 'F' in parts:
+        for tag, env_ in (('F_seen_noreach_end', {'FAKE_OBJ_OFF': 'plate:0.14'}), ('F_seen_noreach_other_end', {'FAKE_OBJ_OFF': 'plate:-0.17'}),
+                          ('F_seen_noreach_far_corner', {'FAKE_CUPS': 'plate:0.12:0.50'}),
+                          ('F_seen_noreach_far_side', {'FAKE_CUPS': 'plate:0.05:0.50'})):
+            rc, st, txt = run(tag, ['run', '--live', '--fake', '--items', 'plate'], dict(FAKE_SCENE='layout', FAKE_REACH_OMIT='1', **env_))
+            chk('%s: 보였지만 reach 없음을 알아봄' % tag, '보였지만 reach 가 없음' in txt,
+                [ln.strip() for ln in txt.splitlines() if 'reach 가 없음' in ln][:1])
+            chk('%s: 없음으로 포기 안 함, 성공' % tag, rc == 0 and '): 성공' in txt and 'no_object' not in txt,
+                [ln.strip() for ln in txt.splitlines() if '옆면 따라 s' in ln or '실패' in ln or '끝 (' in ln][:5])
     return res
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDE'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEF'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)

@@ -6950,11 +6950,40 @@ class Runner:
             if o.get('xyz') is not None:      # /ts/arm/objects 는 odom -> 기록 틀
                 o['w'] = list(compose(self.anchor, (float(o['xyz'][0]), float(o['xyz'][1]), 0.0))[:2])
             res.append(o)
+        # 11/23 15:08 실물: scan 결과 {"counts": {"plate": 1}, "seen": ["plate#1"], "reach": {}} 인데 /ts/arm/objects 목록에 그 물체가 없어
+        # '없음' -> 물건 실패. 팔이 본 물체 (seen·counts) 는 목록에 없어도 넣고, reach 를 실은 결과에서 그 물체 reach 가 비면 '보였지만 안 닿음'
+        # (reach_missing) 으로 본다 (자리 힌트 w 가 있으면 다른 옆면·간격 줄이기, 없으면 옆면을 따라 옮겨 가며 다시 scan: holder_pick 'search')
+        has_reach = isinstance(out.get('reach'), dict)
+        have = {o.get('id') for o in res}
+        by_id = {o.get('id'): o for o in objs}
+        for i in out.get('seen') or []:
+            if str(i).split('#')[0] != want or i in have or (self.fetch_id and i != self.fetch_id):
+                continue
+            o0 = by_id.get(i) or {}
+            if o0.get('where', 'holder') != 'holder':
+                continue
+            o = {'id': i, 'kind': want, 'state': 'seen', 'where': 'holder', 'reach': dict(reach.get(i) or o0.get('reach') or {})}
+            if o0.get('xyz') is not None:
+                o['w'] = list(compose(self.anchor, (float(o0['xyz'][0]), float(o0['xyz'][1]), 0.0))[:2])
+            res.append(o)
+            have.add(i)
+        n_want = int((out.get('counts') or {}).get(want, 0) or 0)
+        for j in range(max(0, n_want - len(res))):
+            if self.fetch_id:
+                break
+            res.append({'id': '%s#?%d' % (want, j + 1), 'kind': want, 'state': 'seen', 'where': 'holder', 'reach': {}, 'unlocated': True})
+        for o in res:
+            if has_reach and not o['reach']:
+                o['reach_missing'] = True
+        if any(o.get('reach_missing') for o in res):
+            self.log('  scan: %s 는 보였지만 reach 가 없음 -> 지금 자리에서 안 닿음으로 봄 (자리 힌트 %s)' % (
+                ', '.join(o['id'] for o in res if o.get('reach_missing')), '있음' if any(o.get('w') for o in res if o.get('reach_missing')) else '없음'))
         self.holder_known = known
         if ax:
             self.taught_x = float(np.median(ax))
         self.log('  scan (%s, s %+.2f m, 간격 %.1f cm): %s' % (self.side_label(), self.holder_s, 100 * self.side_gap(self.c['holder']), ', '.join(
-            '%s %s' % (o['id'], 'ok' if o['reach'].get('ok') else 'along %s / 가르친 자리 %s' % (o['reach'].get('along_x_m'), o['reach'].get('along_x_to_taught_m')))
+            '%s %s' % (o['id'], 'ok' if o['reach'].get('ok') else ('reach 없음 (안 닿음)' if o.get('reach_missing') else
+                                                                    'along %s / 가르친 자리 %s' % (o['reach'].get('along_x_m'), o['reach'].get('along_x_to_taught_m'))))
             for o in res) or '없음'))
         self.event('holder_scan', item=it, s=self.holder_s, gap=self.side_gap(self.c['holder']), objects=res)
         return res, ('ok' if res else 'no_object')
@@ -6999,9 +7028,12 @@ class Runner:
         mv = [o for o in c if R(o) and R(o).get('along_x_m') is not None and self.restop_of(o) is not None]
         if mv and 'move' not in done:
             return min(mv, key=lambda o: abs(self.restop_of(o))), 'move'
-        unk = [o for o in c if not R(o)]
+        unk = [o for o in c if not R(o) and not o.get('reach_missing')]
         if unk:
             return unk[0], 'unknown'
+        if 'search' not in done and any(o.get('reach_missing') and o.get('w') is None for o in c):
+            # 보였지만 안 닿음 + 자리 힌트 없음 (11/23 실물): 옆면을 따라 옮겨 가며 다시 scan
+            return next(o for o in c if o.get('reach_missing') and o.get('w') is None), 'search'
         S, k = self.hsides(), self.cur_side()
         hc = np.asarray(self.reg['holder']['center'], float) if S else None
         far = [o for o in c if R(o).get('along_x_m') is None]
@@ -7183,6 +7215,11 @@ class Runner:
             return False, code, []
         tol = float(P.get('reselect_m', 0.10))
         t2 = self.by_pos(objs, p, tol)
+        if t2 is None and tgt.get('hint'):
+            # 자리 힌트가 실제 자리가 아님 (보였지만 안 닿음 + 자리 모름, holder_pick 'search' 뒤 '판 먼 쪽 반' 가정): 같은 종류 중 닿는 것 먼저
+            R_ = lambda o: o.get('reach') or {}    # noqa: E731
+            t2 = next((o for o in objs if R_(o).get('ok')), None) or next((o for o in objs if not o.get('reach_missing')), None) \
+                or (objs[0] if objs else None)
         if t2 is None:
             self.log('  새 옆면 scan 에서 %.0f cm 안에 같은 종류 물체가 없음' % (100 * tol))
             return False, 'lost_target', []
@@ -7220,6 +7257,58 @@ class Runner:
             self.at_board = False
             r = self.go_station(b, tries=1)
         return (True, 'ok') if r is True else (False, 'restop_fail')
+
+    def holder_search_step(self, done):
+        """보였지만 안 닿는 물체 (자리 힌트 없음): 지금 옆면 위 아직 안 본 자리 s (pick.search_step_m 간격, s 한계 안) 중 가장 가까운 곳으로
+        옆면 따라 옮겨 선다. 돌려줌 (True, 'ok') 옮김 / (False, 이유) 못 옮김 / (None, '') 더 볼 자리 없음."""
+        P = self.c.get('pick') or {}
+        step = float(P.get('search_step_m', 0.08))
+        lim = self.s_lim()
+        tried = [float(x.split(':', 1)[1]) for x in done if str(x).startswith('s:')] + [self.holder_s]
+        done.add('s:%.3f' % self.holder_s)
+        n = int(lim / step + 1e-6)
+        cand = sorted({round(k * step, 3) for k in range(-n, n + 1)} | ({round(lim, 3), round(-lim, 3)} if lim > 0 else set()),
+                      key=lambda v: abs(v - self.holder_s))
+        cand = [v for v in cand if all(abs(v - t) > 0.5 * step for t in tried)
+                and abs(v - self.holder_s) <= float(P.get('max_restop_m', 0.40))]
+        if not cand:
+            return None, ''
+        dead = [float(x.split(':', 1)[1]) for x in done if str(x).startswith('sfail:')]
+        # 옮기다 실패한 자리 너머 (같은 방향 더 끝) 는 안 감: 앞으로 옮기기 (옆면 따라가기) 는 판 끝 가까이에서 라이다 옆면이 끝나 실패한다
+        cand = [v for v in cand if not any((v >= d > 0) or (v <= d < 0) for d in dead)]
+        if not cand:
+            return None, ''
+        s_t = cand[0]
+        done.add('s:%.3f' % s_t)
+        s0 = self.holder_s
+        self.log('  보였지만 안 닿음 (자리 힌트 없음) -> 옆면 따라 s %+.2f -> %+.2f m 로 옮겨 다시 scan' % (s0, s_t))
+        self.event('holder_search', s_from=s0, s_to=s_t)
+        ok, code = self.holder_restop(s_t - s0)
+        if ok:
+            return ok, code
+        # 그 자리로 못 옮김: 그 방향 끝은 접고, 반대 방향 남은 자리로 같은 옆면에 처음부터 다시 선다 (빠짐 -> 출발점 -> 옆면 따라가기)
+        done.add('sfail:%.3f' % s_t)
+        rest = [v for v in cand[1:] if not ((v >= s_t > 0) or (v <= s_t < 0))]
+        mid = round((s0 + s_t) / 2.0, 3)               # 그 방향 끝을 접기 전에 가운데 자리 (판 끝 가까운 물체: 팔 앞뒤 닿는 폭 안일 수 있음)
+        if abs(mid - s0) > 0.02 and all(abs(mid - t) > 0.02 for t in tried):
+            rest = [mid] + rest
+        if not rest:
+            self.holder_s = s0
+            return False, code
+        s_n = rest[0]
+        done.add('s:%.3f' % s_n)
+        self.log('  s %+.2f 로 못 옮김 (%s) -> 같은 옆면 s %+.2f 에 다시 섬' % (s_t, code, s_n))
+        b = self.c['holder']
+        try:
+            if self.at_board:
+                self.depart(b)
+                self.at_board = False
+        except Abort as e:
+            if '막힘' not in str(e):
+                raise
+            self.log('  빠지기 못 함 (%s) -> 길 찾기에 맡김' % e)
+        self.holder_s = s_n
+        return (True, 'ok') if self.go_station(b, tries=1) else (False, 'restop_fail')
 
     def holder_closer(self):
         """물체가 옆으로 멀 때 (along_x None): 옆면 간격 목표를 pick.close_gap_m 로 줄여 다시 붙는다.
@@ -7277,7 +7366,7 @@ class Runner:
         if code != 'ok':
             return False, code
         done = set()
-        for _ in range(8):
+        for _ in range(14):                            # 옆면 따라 찾기 (search) 몇 자리 + 옮겨 서기·간격 줄이기·다른 옆면
             tgt, how = self.pick_choice(objs, allow_other='other' not in done, done=done)
             if how in ('ok', 'unknown'):
                 self.log('  목표 물체 %s (%s, %s)' % (tgt['id'], how, self.side_label()))
@@ -7307,6 +7396,24 @@ class Runner:
                 return False, 'unreachable'
             if not can_move:
                 return False, 'unreachable_here'
+            if how == 'search':
+                ok, code = self.holder_search_step(done)
+                if not ok:                             # 옆면 위 자리를 다 봄 (None) 또는 옮겨 서기 실패 -> 다른 옆면 (판 먼 쪽 반을 자리 힌트로)
+                    if ok is False:
+                        self.log('  옆면 따라 옮기기 실패 (%s) -> 찾기를 접고 다른 옆면 후보로' % code)
+                    done.add('search')
+                    S, k = self.hsides(), self.cur_side()
+                    if S and k is not None:
+                        hc = np.asarray(self.reg['holder']['center'], float)
+                        nn = float(S[k]['n'])
+                        tgt['w'] = [float(hc[0] - 0.12 * math.cos(nn)), float(hc[1] - 0.12 * math.sin(nn))]
+                        tgt['hint'] = True
+                        self.log('  이 옆면을 따라 다 봐도 안 닿음 -> 판 먼 쪽 반에 있다고 보고 다른 옆면 후보로')
+                    continue
+                objs, code = self.holder_scan(it)
+                if code != 'ok':
+                    return False, code
+                continue
             done.add(how)
             if how == 'move':
                 ok, code = self.holder_restop(self.restop_of(tgt))
@@ -7326,7 +7433,8 @@ class Runner:
                     continue
             else:
                 ok, code, objs = self.holder_switch(tgt, it)
-                done.difference_update({'move', 'closer'})      # 새 옆면에서는 다시 옮겨 서기·간격 줄이기 가능
+                done.difference_update({'move', 'closer', 'search'})      # 새 옆면에서는 다시 옮겨 서기·간격 줄이기·옆면 따라 찾기 가능
+                done.difference_update({x for x in done if str(x).startswith(('s:', 'sfail:'))})
                 if not ok:
                     return False, code
                 continue
