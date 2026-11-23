@@ -5,7 +5,7 @@
 #   (rosbridge_library capabilities/publish.py·advertise.py = pub, subscribe.py = sub, rosbridge_websocket 의 glob 합치기).
 #  - 받기: 빈 값 = 검사 안 함 (RViz 중계가 /scan·/odometry/filtered·/tf·/tf_static·/robot_description·압축 영상·/plan 등을 받음)
 #  - 보내기: 우리 명령 토픽 + 표준 Nav2 입구 /goal_pose (목표, bt_navigator 가 받음)·/initialpose (위치 맞추기, ts_localizer 가 받음).
-#    /cmd_vel·/ts/arm/* 은 막힌다 (실행기는 rosbridge 가 아니라 ROS 로 직접 씀). /ts/nav/goal 은 예비 (실행기 goto 모드)
+#    /cmd_vel·/ts/arm/* 은 막힌다 (실행기는 rosbridge 가 아니라 ROS 로 직접 씀). /ts/nav/goal 은 실행기 목표 입구 (goto·serve, 11/23 이동은 모두 실행기 길 찾기)
 #  - topics_glob(옛 설정)은 비워 둔다: 값이 있으면 보내기·받기 목록 양쪽에 합쳐진다
 #  - 서비스·액션·파라미터: 아무것과도 안 맞는 이름 하나 = 모두 막음 (9093 과 같은 방식)
 /**:

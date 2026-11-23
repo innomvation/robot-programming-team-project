@@ -10,8 +10,9 @@ ts_apps 는 센서와 같은 통신 설정(ROS_DOMAIN_ID=TS_ROS_DOMAIN_ID, ROS_A
 FASTDDS_BUILTIN_TRANSPORTS=UDPv4, rmw_fastrtps_cpp)이라 /odometry/filtered·/scan 이 그대로 보인다.
 웹소켓은 TCP 라 DDS 발견 범위와 상관없이 휴대폰에서 붙을 수 있다.
 
-- 허용 목록은 rosbridge_app.yaml 하나가 기준 (보내기 /ts/order·/ts/demo/stop·/ts/demo/assign, 받기 상태·말·지도·자세·라이다·
-  RViz 마커·/plan·팔 물건 마커·/ts/localizer/map_to_odom). limo_jazzy.sh app-bridge-up 은 이 yaml 을 --params-file 로 직접 쓴다.
+- 허용 목록은 rosbridge_app.yaml 하나가 기준 (보내기 /ts/order·/ts/demo/stop·/ts/demo/assign·/ts/nav/goal·/ts/fetch 등, 받기 상태·말·지도·
+  자세·라이다·RViz 마커·/plan·팔 물건 마커·/ts/localizer/map_to_odom·/ts/nav/goal/status·/ts/fetch/status 등). limo_jazzy.sh app-bridge-up 은
+  이 yaml 을 --params-file 로 직접 쓴다.
 - rosbridge 는 비밀번호가 없다. 그래서 같은 와이파이에 있는 누구나 이 포트로 위 토픽은 보낼 수 있다.
   대신 바퀴·팔 토픽(/cmd_vel, /ts/arm/* 등)은 이 포트로는 절대 열리지 않는다.
 - Jazzy rosbridge 는 보내기(topics_pub_glob)·받기(topics_sub_glob)를 따로 막을 수 있다. 이때 옛 설정 topics_glob 을
