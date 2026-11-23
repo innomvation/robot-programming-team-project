@@ -12,6 +12,10 @@
   python3 demo_runner.py detect [--n 10]       # 지금 라이다로 식기함·식탁을 크기로 판별·주차 자리 계산 (읽기만)
   python3 demo_runner.py pose NAME             # 지금 odom 자세를 자리 NAME 으로 기록 (읽기만)
   python3 demo_runner.py run --fake            # 가짜 세상(라이다·바퀴·팔)으로 전체 흐름 시험 (ROS 없이)
+  python3 demo_runner.py goto                  # 목표 대기: /ts/nav/goal -> 실행기 길 찾기 (지역 지도 + A*), 상태 /ts/nav/goal/status
+  python3 demo_runner.py serve --live          # 앱 주문·배달 대기 (쉬는 중에는 /ts/nav/goal 도 받음)
+
+이동은 모두 실행기 길 찾기 (geo_drive: 지역 지도 5 cm 칸 + A*, nav.backend legacy, 리드 11/22·11/23). Nav2 (nav2_client) 는 비교한 대안으로 남겨 둠.
 
 기본은 DRY: 바퀴·팔·음성 명령을 보내지 않고 계획만 로그로 낸다. --live 일 때만 보낸다.
 ROS 연결: 센서·바퀴(limo_jazzy 컨테이너)·팔(open_manipulator·physical_ai_server)·음성·이 실행기(ts_apps 컨테이너)가 모두 Jazzy, 같은 도메인
@@ -46,7 +50,7 @@ import lidar_align as la            # noqa: E402
 import align_station as als         # noqa: E402
 sys.path.insert(0, HERE)
 import geom_detect as gd            # noqa: E402  라이다 윤곽 크기로 식기함·식탁 판별 (가르치기 없이)
-import nav2_client                  # noqa: E402  nav.backend: nav2 면 geo_drive 를 Nav2 로 (nav2/ 설정, docs/setup/limo_demo_nav2.md)
+import nav2_client                  # noqa: E402  (비교한 대안, 기본 안 씀) nav.backend: nav2 일 때만 geo_drive 를 Nav2 로. 11/22 리드: 모든 이동은 실행기 길 찾기 (legacy)
 
 try:
     import yaml
@@ -60,6 +64,10 @@ class Abort(Exception):
 
 class BgSeen(Abort):
     """찾는 중 이동하며 찾던 종류 후보를 봄 (멈추고 확인). 메시지에 '후보' 가 들어감 (예전 Nav2 경로와 같은 처리)."""
+
+
+class GoalPreempted(Abort):
+    """/ts/nav/goal 목표로 가는 중에 새 목표가 옴 (앞 목표 취소 -> 새 목표로). 목표 이동(goto·serve 쉬는 중)에서만 생긴다."""
 
 
 class NoPath(Abort):
@@ -1267,9 +1275,10 @@ class RosIO:
         self.lo.create_subscription(Image, cfg['depth_topic'], lambda m: self.d.__setitem__('depth', (time.time(), m)), qos_profile_sensor_data)
         self.lo.create_subscription(CameraInfo, cfg['depth_info_topic'], lambda m: self.d.__setitem__('K', list(m.k)), qos_profile_sensor_data)
         self.d['orders'] = []
-        self.d['goals'] = []                              # (예비) 목표 대기 모드 goto: /ts/nav/goal PoseStamped. 기본은 표준 /goal_pose (Nav2 bt_navigator)
+        self.d['goals'] = []                              # 목표 이동 (goto, serve 쉬는 중): /ts/nav/goal PoseStamped (앱·RViz). 길 찾기는 실행기 (지역 지도 + A*)
         from geometry_msgs.msg import PoseStamped
         self.lo.create_subscription(PoseStamped, '/ts/nav/goal', self._on_goal, 10)
+        self.nav_status_pub = self.lo.create_publisher(String, '/ts/nav/goal/status', 10)   # 목표 상태 JSON (nav_goal_status)
         self.d['assigns'] = []
         self.d['fetch'] = []
         self.status_pubs = []
@@ -1431,8 +1440,11 @@ class RosIO:
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         self.d['goals'].append((time.time(), m.header.frame_id or 'map', float(m.pose.position.x), float(m.pose.position.y), yaw))
 
+    def nav_status(self, js):
+        self.nav_status_pub.publish(self.String(data=js))
+
     def next_goal(self):
-        """가장 최근 목표 하나 (앞 것은 버림) 또는 None."""
+        """가장 최근 목표 하나 (앞 것은 버림) 또는 None. (받은 시각, frame, x, y, yaw)"""
         if not self.d['goals']:
             return None
         g = self.d['goals'][-1]
@@ -1554,6 +1566,7 @@ class Runner:
         self.anchor = (0.0, 0.0, 0.0)          # 추정 자세 = anchor ∘ odom  (자리 기록과 같은 틀)
         self.t0 = time.time()
         self.stop = False
+        self.preempt = None                    # 목표 이동 (goal_prepare) 때만: 새 /ts/nav/goal 이 기다리면 True
         self.results = []
         self.flog = open(os.path.join(logdir, 'run.log'), 'a')
         self.fev = open(os.path.join(logdir, 'events.jsonl'), 'a')
@@ -1563,6 +1576,7 @@ class Runner:
         self.side_wall = None                  # (쪽 s, 거리 m): 판 옆을 따라 곧게 갈 때 그 판 면(이 거리 바깥 점)은 장애물에서 뺀다
         self.board_line = None                 # 옆 판 면 {'L': odom 틀 직선, 'end': 판 앞 끝 odom xy, 'band': 앞 검사에서 뺄 폭 또는 None} (_blocked)
         self.at_board = False                  # 판 옆까지 들어갔나 (다시 주차할 때 앞으로 빠져야 하나)
+        self.board_at = None                   # 그때 선 자리 이름 (at_board 일 때만 뜻: 다음 목표 이동이 그 자리로 depart)
         self.carrying = False                  # 쥔 물체가 있으면 라이다 carry_self_r 안 점은 무시 (safe_move.py 규칙)
         self.learned = {}                      # 가구 종류별로 잰 다리 간격·상판 크기 (geom learned_path, 크기로 찾기)
         self.learned_pose = {}                 # 직선 자리: 처음 맞춘 뒤의 실제 자세 (기록한 자세가 틀렸어도 다음 번엔 여기로).
@@ -1670,8 +1684,12 @@ class Runner:
         if self.stop or self.io.stop_requested():
             self.stop = True
             raise Abort('멈춤 요청 (/ts/demo/stop 또는 Ctrl-C)')
-        if time.time() - self.t0 > float(self.c['total_time_s']):
-            raise Abort('전체 시간 제한 %.0f s 넘음' % self.c['total_time_s'])
+        lim = getattr(self, 't_lim', None)                 # 목표 이동은 목표마다 따로 (nav.goal_time_s), 실행은 시작부터 total_time_s
+        t0_, lim_s = lim if lim is not None else (self.t0, float(self.c['total_time_s']))
+        if time.time() - t0_ > lim_s:
+            raise Abort('%s 시간 제한 %.0f s 넘음' % ('목표 이동' if lim is not None else '전체', lim_s))
+        if self.preempt is not None and self.preempt():
+            raise GoalPreempted('새 목표가 와서 앞 목표 취소')   # 목표 이동 중 새 /ts/nav/goal (앞 목표는 canceled)
 
     def arm_idle(self):
         a = self.io.arm_status()
@@ -5040,7 +5058,7 @@ class Runner:
             # 판 끝·모델 점에 걸린다 (11/19 재현 씨앗 77: 좌우 -5.7 cm 로 들어가다 막힘 -> 중단). 판 옆 아님 = 회전 허용.
             sp = self.line_fix(name, sp, near_m)
         self.side_wall = (-1.0 if g.get('side', 'right') == 'right' else 1.0, 0.11 + float(g.get('gap_m', 0.03)))
-        self.at_board = True
+        self.at_board, self.board_at = True, name
         try:
             # 자리 0.15 m 앞에서 멈춰 판 옆면의 먼 쪽 끝(앞 모서리)을 재고 그 기준으로 마지막을 간다 (odom 은 0.15 m 만)
             self.entry_guard = True
@@ -5394,7 +5412,7 @@ class Runner:
         gmin = float((self.c.get('geom') or {}).get('side_min_gap_m', 0.012))
         v_cmd = float(SF.get('v', 0.06))
         self.side_wall = (sw, want)
-        self.at_board = True
+        self.at_board, self.board_at = True, name
         last_src, t_log = None, 0.0
         stop_how = 'odom'
         # 옆면 추적 (11/22 밤): 라이다 장마다 잰 옆면을 그대로 쓰지 않고 odom 틀의 직선 하나로 따라간다. 새 장은 추적값(odom 으로 옮긴 예측)과
@@ -6403,7 +6421,7 @@ class Runner:
         lim['max_fwd_m'] = self.approach(b) + float(lim.pop('extra_fwd_m', 0.15))
         lim['max_offset_m'] = self.approach(b) + 0.3
         self.side_wall = (s, 0.11 + float(g['gap_m'])) if g else None
-        self.at_board = True
+        self.at_board, self.board_at = True, name
         try:
             r = self.align(name, 'in', lim)
         finally:
@@ -7556,14 +7574,24 @@ class Runner:
         self.event('summary', ok=ok, results=self.results, items=recs, total_s=round(time.time() - self.t0, 1))
         return ok
 
-    def goto_loop(self):
-        """(예비, 11/19 밤부터 기본은 표준 Nav2: RViz 2D Goal Pose -> /goal_pose, Nav2 Goal·패널 -> 액션, ts_localizer·ts_nav_bridge 가 늘 켜짐)
-        목표 대기 모드 (리드 11/19 저녁, RViz 에서 클릭해 보내기): 가구로 위치를 맞추고 (map->odom TF 는 ts_localizer 가 냄)
-        /ts/nav/goal (PoseStamped, frame map 또는 odom) 을 받으면 그리로 간다 (nav.backend nav2 = Nav2 NavigateToPose).
-        새 목표가 오면 앞 목표를 취소하고 바꾼다. /ts/demo/stop 이면 멈추고 다시 기다린다. 안전 규칙 그대로 (몸-가구 1.2 cm, 막힘 정지,
-        Nav2 진행 없음 30 s). Ctrl-C 로 끝."""
+    # ---- 목표 이동 (/ts/nav/goal -> /ts/nav/goal/status). goto 모드와 serve 쉬는 중이 같은 코드를 쓴다.
+    #      길 찾기는 다른 이동과 똑같이 실행기 geo_drive (지역 지도 5 cm 칸 + A*, nav.backend legacy, 리드 11/22·11/23). Nav2 는 안 씀
+    def goal_prepare(self, prev=None, unloc_identity=False):
+        """목표 이동 준비: 위치 (anchor) + 지역 지도 + 등록 가구 + 새 목표 끼어들기.
+        prev = 앞서 일한 Runner (serve): 위치 추정 노드가 없으면 그 anchor 를 이어받는다 (odom 이 이어지므로 같은 틀).
+        없으면 출발 자리 기록 (또는 위치 추정 노드 값) 으로 시작한다 (run 과 같음).
+        unloc_identity (goto): 가구로 위치를 못 맞추고 위치 추정 노드도 없으면 map = odom 으로 시작 (리드 11/19 저녁)."""
         c = self.c
-        if not self.set_anchor(c['start']):
+        # 막 켠 실행기: odom 과 위치 추정 노드 상태 (/ts/localizer/state 2 Hz) 가 아직 안 왔을 수 있다. 안 기다리면 출발 자리 가정·위치 추정
+        # 노드 값을 못 써서 map = odom 으로 시작 -> 실행기 틀이 ts_localizer 의 map 과 달라짐 (11/23 Webots). run 은 팔 상태를 기다리는 동안 옴
+        t_w = time.time()
+        while time.time() - t_w < float(c.get('loc_wait_s', 3.0)) and (
+                self.io.odom_pose() is None or (self.loc is not None and self.loc.fresh() is None)):
+            time.sleep(0.1)
+        if prev is not None and not (self.loc is not None and self.loc.fresh()):
+            self.anchor = tuple(prev.anchor)
+            self.log('앞 일의 위치를 이어받음: anchor (%.2f, %.2f, %+.0f°)' % (self.anchor[0], self.anchor[1], math.degrees(self.anchor[2])))
+        elif not self.set_anchor(c['start']):
             self.log('출발 자리 %s 기록이 없음 -> odom 그대로' % c['start'])
         o = self.io.odom_pose()
         c0 = compose(self.anchor, o)[:2] if o is not None else (0.0, 0.0)
@@ -7572,33 +7600,133 @@ class Runner:
             self.geo_load()
         if any(v.get('from_map') for v in self.reg.values()):
             self.start_localize()
-        if (not any(v.get('verified') for v in self.reg.values()) or not self.pose_known) and self.loc is not None and self.loc.fresh():
+        unloc = not any(v.get('verified') for v in self.reg.values()) or not self.pose_known
+        if unloc and self.loc is not None and self.loc.fresh():
             self.log('가구로 위치를 못 맞춤 -> 위치 추정 노드 값 그대로 (RViz 2D Pose Estimate 로 맞출 수 있음)')
-        elif not any(v.get('verified') for v in self.reg.values()) or not self.pose_known:
+        elif unloc and unloc_identity and prev is None:
             # 위치 맞추기가 안 됨 (보이는 가구 0 개 등): map = odom 으로 시작 (리드 11/19 저녁). 가구가 보이면 그때 고침
             self.anchor = (0.0, 0.0, 0.0)
             self.log('!! 위치 모름: 보이는 가구로 위치를 못 맞춤 -> map = odom (단위 변환) 으로 시작. 가구가 보이면 고침')
             self.event('goto_unlocalized')
-        self.log('== 목표 대기 (goto): /ts/nav/goal (PoseStamped, frame map|odom) 을 기다림. 멈춤 /ts/demo/stop, 끝 Ctrl-C. 이동: %s' % (
-            'Nav2' if self.nav2 is not None else '실행기 길 고르기 (nav.backend legacy)'))
-        pending = [None]
+        self._goal_next = None
+        # 앞 일 (배달·scan) 이 판 옆에 세워 두고 끝남: 첫 목표 전에 그 Runner 로 같은 줄 앞으로 빠진다 (판 옆 3 cm 에서는 길 찾기
+        # 출발 칸이 막혀 '지도에서 길이 없음', 제자리 회전은 판 모서리에 닿음). 주문 (home 단계) 은 이미 빠져 돌아와 있음
+        self._leave = prev if prev is not None and prev.at_board and getattr(prev, 'board_at', None) else None
 
-        def preempt():
+        def preempt():                                 # check_stop 이 부름: 새 목표가 오면 기억해 두고 True (가져갈 때까지 계속 True)
             g = self.io.next_goal() if hasattr(self.io, 'next_goal') else None
             if g is not None:
-                pending[0] = g
-                return True
-            return False
+                self._goal_next = g
+            return self._goal_next is not None
         self.preempt = preempt
+
+    def goal_leave_board(self):
+        """앞 Runner (판 옆에 선 채 끝난 배달·scan) 의 depart 로 판 옆을 벗어난다 (그 Runner 가 판·옆면·빠지는 거리를 안다).
+        멈춤·새 목표·목표 시간 제한은 이 목표 것을 그대로 쓴다."""
+        pv = self._leave
+        pv.stop, pv.t_lim, pv.preempt = False, self.t_lim, self.preempt
+        self.log('  앞 일이 %s 판 옆에서 끝남 -> 먼저 같은 줄로 빠짐' % pv.board_at)
+        try:
+            pv.depart(pv.board_at)
+            pv.at_board, self._leave = False, None       # 못 빠지면 (멈춤·새 목표) 다음 목표가 다시 빠지기부터
+        except Abort as e:
+            if isinstance(e, GoalPreempted) or '멈춤' in str(e) or '막힘' not in str(e):
+                raise
+            # 같은 줄 앞이 막힘 (배달이 식탁 주차 중 판에 막혀 끝나 판을 보고 섬 등): 빠지기를 접고 길 찾기에 맡긴다
+            # (geo_drive 가 먼저 돌 곳으로 앞·뒤 (지도에서 본 빈 칸) 로 옮긴 뒤 길을 고름). 판 옆 몸 검사·장애물 정지는 그대로
+            self.log('  같은 줄로 못 빠짐 (%s) -> 길 찾기가 돌 곳부터 찾음' % e)
+            pv.at_board, self._leave = False, None
+            self.halt()
+        except Blocked as e:
+            self.log('  같은 줄로 못 빠짐 (%s) -> 길 찾기가 돌 곳부터 찾음' % e)
+            pv.at_board, self._leave = False, None
+            self.halt()
+        finally:
+            pv.t_lim, pv.preempt = None, None
+            if pv.stop:
+                self.stop = True                       # 빠지는 중 멈춤 -> 이 목표도 멈춤으로 끝냄
+        self.anchor = tuple(pv.anchor)
+
+    def goal_in_runner(self, frame, x, y, yaw):
+        """받은 목표 -> 실행기 틀. frame 이 'odom' 으로 끝나면 (odom, /odom 등) odom 틀: 실행기 자세 = anchor ∘ odom 이므로 anchor ∘ goal.
+        그 밖 (map, 빈 문자열 등) 은 실행기 틀 (= 출발 자리 기록 틀 = 위치 추정 노드의 map, /ts/demo/scene 와 같은 틀)."""
+        goal = (float(x), float(y), float(yaw))
+        if str(frame or '').rstrip('/').endswith('odom'):
+            goal = compose(self.anchor, goal)
+        return goal
+
+    def goal_go(self, g):
+        """목표 하나로 간다 (가는 중 새 목표가 오면 앞 목표 canceled -> 새 목표로 이어서). 상태는 /ts/nav/goal/status
+        (going 으로 시작, done | failed | canceled 로 끝). /ts/demo/stop 이면 canceled 로 멈춘다. 돌려줌: 마지막 상태."""
+        state = None
+        while g is not None:
+            _, frame, x, y, yaw = g
+            frame = frame or 'map'
+            self._goal_next = None
+            self.stop = False
+            if hasattr(self.io, 'clear_stop'):
+                self.io.clear_stop()                       # 쉬는 동안 받은 멈춤은 이미 처리함 (이 목표는 지금 받은 것)
+            self.t_lim = (time.time(), float((self.c.get('nav') or {}).get('goal_time_s', 300.0)))
+            goal = self.goal_in_runner(frame, x, y, yaw)
+            self.log('== 새 목표 (%s): (%.2f, %.2f, %+.0f°) -> 실행기 틀 (%.2f, %.2f, %+.0f°)' % (
+                frame, x, y, math.degrees(yaw), goal[0], goal[1], math.degrees(goal[2])))
+            self.event('goto_goal', frame=frame, goal=[goal[0], goal[1], goal[2]])
+            nav_goal_status(self.io, 'going', frame, x, y, yaw)
+            nxt, why = None, ''
+            try:
+                if self._leave is not None:
+                    self.goal_leave_board()
+                self.geo_drive(goal, final_yaw=True)
+                state = 'done'
+                self.log('  목표 도착')
+            except Abort as e:
+                self.halt()
+                if isinstance(e, GoalPreempted) or '새 목표' in str(e):    # ('새 목표' 문장: nav2_client 대안 경로)
+                    state, why, nxt = 'canceled', '새 목표가 와서 취소', self._goal_next
+                    self.log('  새 목표가 와서 앞 목표 취소')
+                elif '멈춤' in str(e):
+                    state, why = 'canceled', '멈춤 (/ts/demo/stop)'
+                    if hasattr(self.io, 'clear_stop'):
+                        self.io.clear_stop()
+                    if not getattr(self, '_goto_quit', False):
+                        self.stop = False
+                    self.log('  멈춤 받음 -> 정지, 다시 목표를 기다림')
+                else:
+                    state, why = 'failed', str(e)
+                    self.log('  목표 못 감: %s' % e)
+            except Exception as e:  # noqa: BLE001  (막힘 Blocked·옆면 SideLost·판별 코드 오류: 멈추고 실패로 알림. 기다리는 고리는 살림)
+                self.halt()
+                state, why = 'failed', '이동 중 오류: %r' % e
+                self.log('  !! 이동 중 오류 (정지, 다음 목표 기다림): %r' % e)
+                self.event('goto_error', where='drive', err=repr(e))
+            finally:
+                self.t_lim = None
+            p = None
+            try:
+                p = self.pose()
+            except Abort:
+                pass
+            self.event('goto_done', ok=state == 'done', state=state, why=why, pose=list(p) if p else None)
+            nav_goal_status(self.io, state, frame, x, y, yaw, why)
+            g = nxt
+        return state
+
+    def goto_loop(self):
+        """목표 대기 모드 (리드 11/19 저녁, 11/23 부터 길 찾기는 실행기): 가구로 위치를 맞추고
+        /ts/nav/goal (PoseStamped, frame map 또는 odom) 을 받으면 실행기 길 찾기 (지역 지도 5 cm 칸 + A*, geo_drive) 로 그리로 간다.
+        상태는 /ts/nav/goal/status (nav_goal_status). 새 목표가 오면 앞 목표를 canceled 로 끝내고 바꾼다.
+        /ts/demo/stop 이면 멈추고 다시 기다린다. 안전 규칙 그대로 (몸-가구 여유, 장애물 정지, 막힘 다른 길). Ctrl-C 로 끝."""
+        self.goal_prepare(unloc_identity=True)
+        self.log('== 목표 대기 (goto): /ts/nav/goal (PoseStamped, frame map|odom) 을 기다림. 상태 /ts/nav/goal/status. '
+                 '멈춤 /ts/demo/stop, 끝 Ctrl-C. 이동: %s' % (
+                     'Nav2 (비교 대안, TS_NAV_BACKEND/nav.backend nav2)' if self.nav2 is not None else '실행기 길 찾기 (지역 지도 + A*)'))
         t_look = 0.0
-        while True:
-            if getattr(self, '_goto_quit', False):
-                return 0
-            g = pending[0] or (self.io.next_goal() if hasattr(self.io, 'next_goal') else None)
-            pending[0] = None
+        while not getattr(self, '_goto_quit', False):
+            g = self.io.next_goal() if hasattr(self.io, 'next_goal') else None
             if self.io.stop_requested():
                 self.halt()
                 self.io.clear_stop()
+                self.stop = False
                 self.log('멈춤 받음 -> 정지, 다시 목표를 기다림')
             if g is None:
                 if time.time() - t_look > 3.0:              # 기다리는 동안 보이는 가구로 위치 고치기 (map->odom 이 맞게)
@@ -7612,32 +7740,8 @@ class Runner:
                     t_look = time.time()
                 time.sleep(0.1)
                 continue
-            _, frame, x, y, yaw = g
-            goal = (x, y, yaw)
-            if frame.endswith('odom'):
-                goal = compose(self.anchor, goal)          # odom 틀 -> 실행기(map) 틀
-            self.log('== 새 목표 (%s): (%.2f, %.2f, %+.0f°) -> 실행기 틀 (%.2f, %.2f, %+.0f°)' % (
-                frame, x, y, math.degrees(yaw), goal[0], goal[1], math.degrees(goal[2])))
-            self.event('goto_goal', frame=frame, goal=[goal[0], goal[1], goal[2]])
-            try:
-                self.geo_drive(goal, final_yaw=True)
-                self.log('  목표 도착')
-                self.event('goto_done', ok=True)
-            except (ValueError, KeyError, IndexError, TypeError, ZeroDivisionError) as e:
-                self.halt()                                  # 이동 중 판별·등록 코드 오류: 멈추고 다음 목표를 기다림 (루프는 살림)
-                self.log('  !! 이동 중 오류 (정지, 다음 목표 기다림): %r' % e)
-                self.event('goto_error', where='drive', err=repr(e))
-            except Abort as e:
-                self.halt()
-                if '새 목표' in str(e):
-                    self.log('  새 목표가 와서 앞 목표 취소')
-                    continue
-                if '멈춤' in str(e):
-                    self.io.clear_stop()
-                    self.log('  멈춤 받음 -> 정지, 다시 목표를 기다림')
-                    continue
-                self.log('  목표 못 감: %s' % e)
-                self.event('goto_done', ok=False, why=str(e))
+            self.goal_go(g)
+        return 0
 
     def marker_items(self):
         """RViz 마커 내용 (odom 틀, 실행기 틀 -> odom 은 inv(anchor)). 가구 = 상판 CUBE (board_z 높이) + 다리 CYLINDER + TEXT,
@@ -8045,6 +8149,80 @@ def parse_order(text):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+class NavGoalBeacon:
+    """/ts/nav/goal/status 다시 보내기 (앱 요청 11/23): 목표가 going 인 동안 1 Hz, 끝 상태 (done·failed·canceled·busy) 는
+    그 뒤 after_s (10 s) 동안 1 Hz 더 보내고 멈춘다. 새 상태가 오면 바로 한 번 보내고 그 상태로 바꾼다. io 하나에 하나 (nav_goal_status 가 만듦).
+    다시 보낼 때 JSON 은 처음과 똑같다 (t = 그 상태가 된 시각) -> 앱은 같은 t 면 같은 사건으로 본다."""
+
+    def __init__(self, io, period_s=1.0, after_s=10.0):
+        self.io, self.period_s, self.after_s = io, float(period_s), float(after_s)
+        self.cur = None                # (js, state, 끝난 시각 또는 None)
+        self.lock = threading.Lock()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def send(self, js, state):
+        with self.lock:
+            self.cur = (js, state, None if state == 'going' else time.time())
+            self._next = time.time() + self.period_s
+        getattr(self.io, 'nav_status', lambda j: None)(js)
+
+    def _loop(self):
+        while True:
+            time.sleep(0.1)
+            with self.lock:
+                cur = self.cur
+                if cur is None or time.time() < self._next:
+                    continue
+                if cur[2] is not None and time.time() - cur[2] > self.after_s + 0.5 * self.period_s:   # 끝 + 1 s, 2 s, ..., 10 s 까지
+                    self.cur = None
+                    continue
+                self._next += self.period_s
+            getattr(self.io, 'nav_status', lambda j: None)(cur[0])
+
+
+_NAV_BEACONS = {}
+_NAV_BEACONS_LOCK = threading.Lock()
+
+
+def nav_goal_status(io, state, frame, x, y, yaw, why=''):
+    """/ts/nav/goal/status (std_msgs/String JSON): {"state", "goal": [x, y, yaw_deg] (받은 틀 그대로), "frame", "why", "t"}.
+    state = going (목표 시작) | done | failed | canceled (새 목표·멈춤) | busy (serve 가 일하는 중이라 안 받음). why 는 failed·canceled·busy 때.
+    지금 한 번 + NavGoalBeacon 이 going 동안 1 Hz, 끝 상태는 10 s 더 1 Hz."""
+    d = {'state': state, 'goal': [round(float(x), 3), round(float(y), 3), round(math.degrees(float(yaw)), 1)],
+         'frame': frame or 'map', 't': round(time.time(), 2)}
+    if why or state in ('failed', 'canceled', 'busy'):
+        d['why'] = str(why)
+    js = json.dumps(d, ensure_ascii=False)
+    if not hasattr(io, 'nav_status'):
+        return js
+    with _NAV_BEACONS_LOCK:
+        bc = _NAV_BEACONS.get(id(io))
+        if bc is None or bc.io is not io:
+            bc = _NAV_BEACONS[id(io)] = NavGoalBeacon(io)
+    bc.send(js, state)
+    return js
+
+
+class NavGoalDesk:
+    """serve 에서 /ts/nav/goal 을 일하는 동안 거절 (주문·배달·scan 중: 팔 일을 끊지 않는다). busy 인 동안 온 목표는
+    이 스레드가 바로 꺼내 /ts/nav/goal/status 로 state 'busy' 를 낸다 (일이 끝난 뒤 묵은 목표로 가지 않게). 쉬는 중 목표는 serve 고리가 받는다."""
+
+    def __init__(self, io, period_s=0.2):
+        self.io, self.period_s = io, float(period_s)
+        self.busy = ''                 # 일하는 이유 (빈 문자열 = 쉬는 중)
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while True:
+            time.sleep(self.period_s)
+            why = self.busy
+            if why:
+                g = self.io.next_goal() if hasattr(self.io, 'next_goal') else None
+                if g is not None:
+                    _, frame, x, y, yaw = g
+                    nav_goal_status(self.io, 'busy', frame, x, y, yaw, '%s 중이라 목표를 받지 않음 (끝난 뒤 다시 보내기)' % why)
+
+
 class FetchDesk:
     """앱 '물체 골라 배달' 입구 (/ts/fetch, BT 연결 전까지, serve 모드).
     받기 {"req", "cmd": "fetch"(기본)|"scan", "object": "paper_cup#1", "table": 1, "seat": 1(없을 수 있음)}.
@@ -8188,11 +8366,17 @@ def handle_fetch(cfg, lcfg, io, live, desk, msg, last):
 
 def cmd_serve(cfg, lcfg, io, live):
     """주문을 기다린다. 주문마다 새 실행 (로그 폴더 따로). 실행 중에 온 주문은 거절을 상태로 알린다 (Runner.status_loop).
-    지금 실행기는 1번 식탁 1명 자리만 차린다 (table1_seat1) -> 다른 주문은 거절하고 이유를 상태로."""
+    지금 실행기는 1번 식탁 1명 자리만 차린다 (table1_seat1) -> 다른 주문은 거절하고 이유를 상태로.
+    쉬는 중에는 /ts/nav/goal (앱 지도에서 찍은 목표) 도 받아 goto 와 같은 코드 (Runner.goal_go, 실행기 길 찾기) 로 간다. 상태 /ts/nav/goal/status.
+    주문·배달·scan 이 도는 동안 온 목표는 끊지 않고 'busy' 로 거절 (NavGoalDesk). 목표로 가는 동안 온 주문·배달은 줄을 서서 도착 뒤에 한다
+    (새 목표는 앞 목표를 바꾸고, /ts/demo/stop 은 멈춘다)."""
     stop = {'v': False}
+    gl = {'rn': None, 'prev': None}     # 목표 이동용 Runner (주문·배달 사이에 다시 씀), 마지막으로 일한 Runner (위치 이어받기)
 
     def on_sig(*_):
         stop['v'] = True
+        if gl['rn'] is not None:
+            gl['rn'].stop = True        # 목표로 가는 중이면 멈춤
         io.send(0.0, 0.0)
     signal.signal(signal.SIGINT, on_sig)
     signal.signal(signal.SIGTERM, on_sig)
@@ -8208,14 +8392,39 @@ def cmd_serve(cfg, lcfg, io, live):
     last = 0.0
     n_runs = 0
     desk = FetchDesk(io)                # 앱 '물체 골라 배달' (/ts/fetch -> /ts/fetch/status)
+    gdesk = NavGoalDesk(io)             # 일하는 동안 온 /ts/nav/goal 은 'busy'
     fetch_last = {}
     while not stop['v']:
         f = getattr(io, 'next_fetch', lambda: None)()
         if f:
-            handle_fetch(cfg, lcfg, io, live, desk, f, fetch_last)
+            gdesk.busy = '배달 요청'
+            try:
+                handle_fetch(cfg, lcfg, io, live, desk, f, fetch_last)
+            finally:
+                gdesk.busy = ''
+            if fetch_last.get('rn') is not None:
+                gl.update(rn=None, prev=fetch_last['rn'])
             n_runs += 1
             idle.update(state='idle', message='주문을 기다립니다 (지난 배달 요청 끝)', order='', step='', item='')
             continue
+        g = io.next_goal() if hasattr(io, 'next_goal') else None
+        if g is not None:
+            if not live:
+                nav_goal_status(io, 'failed', g[1], *g[2:], why='DRY (serve --live 아님): 바퀴를 움직이지 않음')
+                continue
+            if gl['rn'] is None:
+                logdir = os.path.join(os.path.expanduser(cfg['log_root']), datetime.now().strftime('%Y%m%d_%H%M%S') + '_goal')
+                os.makedirs(logdir, exist_ok=True)
+                gl['rn'] = Runner(cfg, lcfg, io, live, logdir)
+                gl['rn'].goal_prepare(prev=gl['prev'])
+            pub(message='앱 목표로 이동 중 (/ts/nav/goal, 상태 /ts/nav/goal/status)')
+            st_ = gl['rn'].goal_go(g)
+            gl['prev'] = gl['rn']
+            pub(message='주문을 기다립니다 (지난 목표 이동: %s)' % st_)
+            continue
+        if getattr(io, 'stop_requested', lambda: False)():
+            io.send(0.0, 0.0)           # 쉬는 중 멈춤: 바퀴 0 (다음 일은 새로 시작)
+            getattr(io, 'clear_stop', lambda: None)()
         a = getattr(io, 'next_assign', lambda rn=None: None)(None)
         if a:
             try:
@@ -8250,7 +8459,12 @@ def cmd_serve(cfg, lcfg, io, live):
         os.makedirs(logdir, exist_ok=True)
         rn = Runner(cfg, lcfg, io, live, logdir)
         rn.log('주문 "%s" -> %d번 테이블 %d명' % (o, tno, people))
-        ok = rn.run(['holder', 'pick', 'table', 'place', 'home'], cfg['start'], list(cfg['objects']), order=o, table_no=tno, people=people)
+        gdesk.busy = '주문 실행'
+        try:
+            ok = rn.run(['holder', 'pick', 'table', 'place', 'home'], cfg['start'], list(cfg['objects']), order=o, table_no=tno, people=people)
+        finally:
+            gdesk.busy = ''
+        gl.update(rn=None, prev=rn)
         getattr(io, 'report', lambda rn: None)(rn)
         n_runs += 1
         idle.update(state='idle', message='주문을 기다립니다 (지난 주문 "%s": %s)' % (o, rn.st.get('state')), result='ok' if ok else 'fail',
@@ -8275,12 +8489,14 @@ def main():
     te = sub.add_parser('teach-edge', help='지금 옆의 곧은 면(식탁 옆면)을 직선 자리로 기록 (읽기만)')
     te.add_argument('name')
     te.add_argument('--side', choices=['right', 'left'], default='right')
-    sv = sub.add_parser('serve', help='/ts/order ("N번 테이블 M명") 를 기다렸다가 그 주문으로 실행, /ts/demo/status 로 상태')
+    sv = sub.add_parser('serve', help='/ts/order ("N번 테이블 M명")·/ts/fetch 를 기다렸다가 실행, /ts/demo/status 로 상태. '
+                                      '쉬는 중에는 /ts/nav/goal 도 받음 (상태 /ts/nav/goal/status)')
     sv.add_argument('--live', action='store_true', help='바퀴·팔·음성 명령을 실제로 보냄 (없으면 DRY)')
     sv.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_ORDER 로 주문)')
     sub.add_parser('check')
-    gt = sub.add_parser('goto', help='(예비) 목표 대기: /ts/nav/goal (PoseStamped) 을 받으면 그리로 (Nav2). 기본은 표준 /goal_pose')
-    gt.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_GOALS="x,y,deg;..." 로 목표)')
+    gt = sub.add_parser('goto', help='목표 대기: /ts/nav/goal (PoseStamped, frame map|odom) 을 받으면 실행기 길 찾기 (지역 지도 + A*) 로 그리로, '
+                                     '상태 /ts/nav/goal/status')
+    gt.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_GOALS="x,y,deg[,frame[,초]];..." 로 목표)')
     mp = sub.add_parser('map', help='맵 만들기·보기 (읽기만): save = 지금 보이는 가구를 맵 파일로, show = 보기')
     mp.add_argument('what', choices=['save', 'show'])
     mp.add_argument('--fake', action='store_true')
@@ -8292,8 +8508,6 @@ def main():
     dt.add_argument('--fake', action='store_true', help='가짜 세상 스캔으로 (ROS 없음)')
     args = ap.parse_args()
     cfg, lcfg = load_cfgs(args)
-    if args.cmd == 'goto' and not getattr(args, 'fake', False):
-        cfg.setdefault('nav', {})['backend'] = 'nav2'       # 목표 대기는 Nav2 로 (리드 11/19)
     if args.cmd in ('run', 'detect', 'serve', 'refl', 'map', 'goto') and args.fake:
         import test_demo_fake
         io = test_demo_fake.FakeIO(cfg, lcfg)
@@ -8322,6 +8536,7 @@ def main():
 
             def on_sig_g(*_):
                 rn._goto_quit = True
+                rn.stop = True                 # 가는 중이면 멈춤 (check_stop)
                 io.send(0.0, 0.0)
             signal.signal(signal.SIGINT, on_sig_g)
             signal.signal(signal.SIGTERM, on_sig_g)

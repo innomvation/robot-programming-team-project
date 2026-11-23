@@ -10,7 +10,7 @@
 #   demo.sh dry  [--items ...]    DRY: 계획만 로그 (바퀴·팔·음성 안 보냄), 앞에서 돈다. 예: --items plate,cup
 #   demo.sh live [--steps ...]    실제 실행 (뒤에서 돈다). 예: demo.sh live --steps holder   (식기함 주차만)
 #   demo.sh serve [--live]        리모컨 앱 주문(/ts/order "1번 테이블 1명")을 기다렸다가 실행, 상태는 /ts/demo/status (뒤에서 돈다)
-#   demo.sh goto                  (예비) 목표 대기: /ts/nav/goal 을 받으면 Nav2 로. 기본은 표준 RViz 2D Goal Pose(/goal_pose) -> Nav2 (ts_localizer·ts_nav_bridge 늘 켜짐)
+#   demo.sh goto                  목표 대기: /ts/nav/goal (frame map|odom) 을 받으면 실행기 길 찾기 (지역 지도 + A*), 상태 /ts/nav/goal/status (serve 도 쉬는 중엔 받음)
 #   demo.sh stop                  /ts/demo/stop + Ctrl-C 신호 -> 바퀴 0, 팔 stop
 #   demo.sh log                   마지막 실행 출력 따라 보기
 set +u
@@ -40,7 +40,7 @@ case "$cmd" in
   goto)
     if [ -f $PID ] && kill -0 "$(cat $PID)" 2>/dev/null; then echo "이미 실행 중 (pid $(cat $PID))"; exit 1; fi
     setsid nohup $PY goto "$@" > $OUT 2>&1 &
-    echo $! > $PID; echo "목표 대기 pid $! (/ts/nav/goal PoseStamped frame map|odom -> Nav2, 로그 $OUT, 멈춤: $0 stop)" ;;
+    echo $! > $PID; echo "목표 대기 pid $! (/ts/nav/goal PoseStamped frame map|odom -> 실행기 길 찾기, 상태 /ts/nav/goal/status, 로그 $OUT, 멈춤: $0 stop)" ;;
   serve)
     if [ -f $PID ] && kill -0 "$(cat $PID)" 2>/dev/null; then echo "이미 실행 중 (pid $(cat $PID))"; exit 1; fi
     setsid nohup $PY serve "$@" > $OUT 2>&1 &
