@@ -3525,14 +3525,15 @@ class Runner:
                     self.leg_obs.append({'kind': cd['kind'], 'center': np.array(w[:2]), 'meas': list(cd['meas']), 'n': int(cd.get('n_legs', 3)),
                                          'bear': math.atan2(w[1] - p[1], w[0] - p[0]), 't': time.time()})
                     del self.leg_obs[:-400]
+            zone_on = not getattr(self, '_zone_off', False)   # 출발 자리 확인 중에는 끔 (구역은 출발 자리 기록 기준인데 그 기록을 확인하는 중)
             if amb and not f.get('merged'):
                 # 고정 배치 구역으로 가르기 (리드 11/22: 구역 안 60 cm 긴 변 하나 = 그 종류), 못 가르면 깊이 둘째 단서 (라이다와 같을 때만)
-                zp = self.zone_pick(ws, f)
+                zp = self.zone_pick(ws, f) if zone_on else None
                 if zp is None and f['how'] != 'end':
                     zp = self.depth_pick(ws, f)
                 if zp is not None:
                     ws, amb = zp, False
-            if not amb and self.prior_T is not None:
+            if not amb and self.prior_T is not None and zone_on:
                 # 구역 밖 같은 크기 윤곽은 새 등록에 안 씀 (식기함 outside: ignore). 이미 등록한 것 근처면 (자세 고치기) 그대로
                 ws = self.zone_filter(ws, float(G.get('max_fix_m', 0.5)))
             if amb:
@@ -4016,6 +4017,13 @@ class Runner:
         if not maps:
             return True
         self.log('== 출발 자리 확인: 움직이기 전에 보이는 가구로 위치를 맞춤 (맵 가구 %d 개, 출발 자리 기록은 믿지 않음)' % len(maps))
+        if len(maps) < 2:
+            # 11/23 리드 실물 20:46: 맵에 식기함 하나뿐 -> 위치를 맞추려면 가구 두 개가 필요해서 늘 '위치 모름' -> 출발 자리 기록을 믿음.
+            # LIMO 를 다른 곳에 놓으면 진짜 식기함이 '구역 밖' 으로 버려지고 4 분 헤맴. 맵에 식탁도 넣어야 함 (demo.sh 맵 저장)
+            self.log('!! 맵 가구가 %d 개뿐 -> 출발 위치를 가구로 확인할 수 없음. LIMO 가 출발 자리 기록 (%s) 에 정확히 있어야 함. '
+                     '맵에 식기함과 식탁을 둘 다 넣으면 어디서 출발해도 위치를 맞춤' % (len(maps), self.c['start']))
+            self.event('map_too_small', n=len(maps))
+            self.say('맵에 가구가 하나뿐이라 출발 위치를 확인할 수 없어요. 출발 자리에 놓았는지 확인해 주세요')
         for k in maps:
             self.reg.pop(k)                        # 애매한 윤곽 거르기가 맵 위치(틀릴 수 있음)를 기준으로 하지 않게
         obs, yaws = [], []
@@ -4023,6 +4031,9 @@ class Runner:
         T, pairs, why = None, [], '본 가구 없음'
         one_look = len(maps) < 2      # 맵 가구가 하나뿐이면 두 개 맞출 수가 없다 -> 제자리 360° 둘러보기 안 함 (찾기에서 한 번만 돔, 11/19 19:27 69 s)
         cl = []
+        # 11/23 리드 실물 20:46 (Webots SIM_START_ERR 로 재현): LIMO 를 기록과 다른 곳에 놓으면 구역 (출발 자리 기록 기준) 이 틀림 ->
+        # 이 확인 중에 진짜 식기함을 '구역 밖' 으로 버리고 식탁 61 cm 변을 '구역 안 식기함' 으로 오판. 확인하는 동안은 구역을 안 씀 (맵과 맞추기로 가름)
+        self._zone_off = True
         try:
             for k in range(8):
                 yaws.append(self.pose()[2])
@@ -4040,6 +4051,8 @@ class Runner:
         except Abort as e:
             if '막힘' not in str(e):
                 raise
+        finally:
+            self._zone_off = False
         pos = np.array(self.pose()[:2])
         if T is not None:
             self.anchor = compose(T, self.anchor)

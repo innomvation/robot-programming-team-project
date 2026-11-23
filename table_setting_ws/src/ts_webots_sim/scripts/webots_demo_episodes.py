@@ -731,7 +731,7 @@ def make_state(state):
     g['learned_path'] = os.path.join(state, 'furniture_geom.yaml')
     g['objects_path'] = os.path.join(state, 'objects.yaml')
     g['map_path'] = os.path.join(state, 'map.yaml')
-    g['use_map'] = False                 # 배치가 에피소드마다 바뀜 (정해진 맵 없음, 지난번 본 자리만 기억)
+    g['use_map'] = os.environ.get('SIM_MAP') in ('holder', 'both')   # 보통은 배치가 에피소드마다 바뀜 (정해진 맵 없음). SIM_MAP 이면 실물처럼 정해진 맵
     cfg.setdefault('nav', {})['backend'] = os.environ.get('SIM_NAV_BACKEND') or (cfg.get('nav') or {}).get('backend', 'legacy')   # 실물 설정 그대로 (지금 legacy)
     cfg.setdefault('localizer', {})['state_path'] = os.path.join(state, 'localizer_state.yaml')
     cfg['wrist_dir'] = os.path.join(state, 'wrist')
@@ -910,6 +910,13 @@ def main():
         if bench:
             L['people'] = (kind == 'e')            # 벤치마크: e 만 정해진 사람, 나머지는 사람 없음 (같은 씨앗 = 같은 배치·같은 사람)
         L['id'] = ep
+        # 11/23 리드 (실물 20:46): LIMO 를 기록한 출발 자리가 아닌 곳에 놓고 주문 -> 실행기는 기록 자리에 있다고 믿고 구역 밖 식기함을 버리며 4 분 헤맴.
+        # 시뮬은 에피소드마다 지금 자리를 출발 자리로 다시 적어 이 경우가 안 생김. SIM_START_ERR='dx,dy,도' = LIMO 를 원래 출발 자리 틀에서 이만큼
+        # 옮긴 곳에 놓음 (출발 자리 기록·구역·맵은 원래 자리 기준 그대로 = 실물과 같은 어긋남)
+        L['start_nominal'] = [float(v) for v in L.get('start', (0.0, 0.0, 0.0))]
+        if os.environ.get('SIM_START_ERR'):
+            e_ = [float(v) for v in os.environ['SIM_START_ERR'].split(',')]
+            L['start'] = [round(float(v), 4) for v in C.compose(tuple(L['start_nominal']), (e_[0], e_[1], math.radians(e_[2])))]
         R.events.clear()
         R.text(['Episode %d  [%s] %s' % (ep, kind, TYPE_EN[kind]), 'preparing layout', tally_en(tally)])
         if not driver_alive():
@@ -956,6 +963,21 @@ def main():
                        open(os.path.join(state, 'poses.yaml'), 'w'))
         R.set_start(o)
         cfg_path, nav_dir = make_state(state)     # 에피소드마다 실물 설정을 다시 읽음 (실행기 설정을 고치면 다음 에피소드부터)
+        if os.environ.get('SIM_MAP') in ('holder', 'both'):
+            # 정해진 맵 (실물 ~/.config/ts_demo/map.yaml 과 같은 꼴): 원래 출발 자리 틀의 식기함 (+ 식탁) 참 위치. 실물 11/23 맵은 식기함 하나뿐
+            S0 = tuple(L['start_nominal'])
+            fur = []
+            for kd in (('holder', 'table') if os.environ['SIM_MAP'] == 'both' else ('holder',)):
+                q = C.compose(C.inv(S0), tuple(L[kd]))
+                f_ = {'kind': kd, 'id': kd, 'x': round(q[0], 4), 'y': round(q[1], 4), 'yaw': round(q[2], 4),
+                      'w': 0.6 if kd == 'holder' else 0.65, 'h': 0.4 if kd == 'holder' else 0.61}
+                if kd == 'table':
+                    f_['number'] = 1
+                fur.append(f_)
+            yaml.safe_dump({'furniture': fur}, open(os.path.join(state, 'map.yaml'), 'w'))
+        if L['start'] != L['start_nominal'] or os.environ.get('SIM_MAP'):
+            log_line(a.log, 'EP %d 출발 어긋남: LIMO 실제 출발 %s, 기록·구역·맵 기준 %s, 맵 %s' % (
+                ep, L['start'], L['start_nominal'], os.environ.get('SIM_MAP') or '없음'))
         start_localizer(ep)
         time.sleep(3.0)                     # 위치 추정 노드가 새 map->odom 을 낸 뒤 지움 (전역 costmap 은 map 틀)
         if backend_of(cfg_path) == 'nav2':
