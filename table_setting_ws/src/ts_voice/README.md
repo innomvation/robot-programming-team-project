@@ -1,5 +1,16 @@
 # ts_voice — BT 음성 안내
 
+## 바로 실행 (11/23)
+
+패키지와 WAV를 복사하고 빌드한 환경에서는 아래 명령으로 음성 노드만 시작한다. 파일 누락·지원 USB 출력 누락·기존 `say_node` 실행 여부를 확인하며, 기존 프로세스는 종료하지 않는다. BT가 실행되는 터미널과 `ROS_DOMAIN_ID`를 같게 지정한다.
+
+```bash
+cd ~/table_setting_ws/src/ts_voice
+bash scripts/run_voice.sh limo
+```
+
+노트북에서 시험할 때는 `TS_VOICE_DIR=~/ts_voice_wav bash scripts/run_voice.sh pc`를 사용한다. 노트북 소리는 PulseAudio 기본 출력으로 나간다. 실행 후 별도 터미널에서 `/ts/say`에 문장을 보내면 된다. 실행기 자체는 BT나 로봇 움직임을 시작하지 않는다. LIMO의 `apt`·`dpkg`와 `wego_ws`를 변경하지 않는다.
+
 BT의 `/ts/say` (`std_msgs/msg/String`) 문장을 LIMO에서 읽는다. 고정 문장은 데스크탑에서 Supertonic 3 한국어 WAV로 만들고 LIMO에서 바로 재생한다. 목록에 없는 도움 요청은 LIMO의 eSpeak NG로 합성한다. `wego_ws`는 수정하지 않는다.
 
 ## 1. 데스크탑에서 음성 파일 만들기
