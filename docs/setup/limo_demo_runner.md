@@ -6,6 +6,34 @@
 근본 해결(지역 지도 길 고르기, 움직이며 자세 고치기, 애매한 윤곽 다시 보기, 검은 면 반사 모델) 뒤 **1명 전체 성공 9/24, 가구에 닿음 0** (목표 22/24 에는 못 미침, 아래 표).
 실물은 **아직 한 번도 움직이지 않았다** (실물 조작은 팔 세션 담당). 11/18 밤에는 LIMO 가 꺼져 있어(Tailscale offline) 새 판은 배포·`check` 를 못 했다.
 
+## 목표 이동 입구 `/ts/nav/goal` (11/23, 앱·RViz 공용)
+
+**결론**: 앱(또는 RViz)이 `/ts/nav/goal` 로 목표를 보내면 실행기가 **자기 길 찾기**(지역 지도 5 cm 칸 + A*, `geo_drive`, `nav.backend: legacy`)로 간다.
+`demo.sh goto` 와 `demo.sh serve --live`(쉬는 중) 둘 다 받는다. 11/22·11/23 리드 결정으로 Nav2 는 어떤 이동에도 쓰지 않는다 (`nav2_client.py` 는 비교한 대안으로 코드만 남김).
+
+| 토픽 | 형식 | 방향 |
+|---|---|---|
+| `/ts/nav/goal` | `geometry_msgs/PoseStamped` | 앱 → 실행기 |
+| `/ts/nav/goal/status` | `std_msgs/String` (JSON) | 실행기 → 앱 |
+| `/initialpose` (위치 맞추기) | `geometry_msgs/PoseWithCovarianceStamped` | 앱·RViz → `ts_localizer` |
+
+- **틀**: `frame_id` 가 `odom` 으로 끝나면(`odom`, `/odom`) odom 틀. 받는 순간의 `anchor`(= map->odom)로 실행기 틀로 바꾼다 (`anchor ∘ goal`).
+  그 밖(`map`, 빈 문자열)은 실행기 틀 = 출발 자리 기록 틀 = `ts_localizer` 의 `map` (`/ts/localizer/map_to_odom`, `/ts/demo/scene` 과 같은 틀).
+- **상태 JSON**: `{"state": "going|done|failed|canceled|busy", "goal": [x, y, yaw_deg], "frame": "odom", "why": "...", "t": 1795412374.6}`.
+  `goal`·`frame` 은 받은 그대로, `why` 는 failed·canceled·busy 때만, `t` 는 그 상태가 된 시각. 목표를 시작하면 `going`, 끝나면 `done|failed|canceled`.
+  `going` 인 동안 1 Hz, 끝 상태는 그 뒤 10 s 동안 1 Hz 더 (같은 JSON, 같은 `t`).
+- **새 목표**: 가는 중 새 목표가 오면 앞 목표는 `canceled` (why "새 목표가 와서 취소") 뒤 새 목표 `going`. **`/ts/demo/stop`**: 멈추고 `canceled` (why "멈춤").
+- **busy 규칙 (serve)**: 주문·배달·scan 이 도는 동안 온 목표는 끊지 않고 바로 `busy` 로 거절한다 (팔 일을 끊지 않음, 끝난 뒤 묵은 목표로 가지도 않음).
+  목표로 가는 동안 온 주문·배달은 줄을 섰다가 도착 뒤에 한다. `serve` 가 DRY(`--live` 없음)면 목표는 `failed` (바퀴를 안 움직임).
+- serve 에서 배달·scan 이 판 옆에 세워 두고 끝났으면 첫 목표 전에 그 자리에서 같은 줄로 먼저 빠진다 (판 옆 3 cm 에서는 길 찾기 출발 칸이 막힘).
+- **위치 맞추기**: `/initialpose` 는 `ts_localizer` 가 받는다 (frame `map` 또는 `odom`, 다른 틀은 무시). map->odom 을 바로 바꾸고, 실행기는
+  `/ts/localizer/state` (source `initialpose`) 로 `anchor` 를 따라간다. 실행기 틀 = 이 `map`. 앱 9093 허용 목록에 `/ts/nav/goal`·`/initialpose`(보내기),
+  `/ts/nav/goal/status`(받기)를 넣었다 (`feature/limo-jazzy-port` 의 `limo_jazzy/apps/rosbridge_app.yaml`). Nav2 입구 `/goal_pose` 는 뺐고, `boot` 는 Nav2 를 기본으로 안 켠다 (`BOOT_NAV2=1` 일 때만).
+- 받은 시각은 실행기가 받은 순간으로 잡는다 (`header.stamp` 은 보지 않음, 앱의 stamp 0 도 그대로 받음). `/initialpose` 공분산도 보지 않는다 (앱 0.25·0.25·0.07 그대로 받음).
+- Webots (도메인 77, 11/23): map 목표 도착 (0.695, -0.277, +0.2°) / 목표 (0.70, -0.30, 0°), odom 목표 odom (0.171, 0.312, +91.7°) / (0.20, 0.30, 90°),
+  가는 중 새 목표 -> 앞 목표 canceled, 새 목표 도착 (0.293, -0.382, -178.8°), 멈춤 -> canceled, going 1 Hz (9 s 동안 9 번), `/initialpose` (map) -> ts_localizer 받음 -> 실행기 anchor 따라감.
+- 목표 하나 시간 제한 `nav.goal_time_s` (300 s). 시험: `TS_NAV_DIR=... python3 test_demo_fake.py navgoal` (가짜 세상, goto·serve·busy·odom 틀·상태 다시 보내기).
+
 ## LIMO 스스로 재기: 실행기가 가정한 값 실측 (`scripts/limo_self_measure.py`, 11/22)
 
 **결론**: 실행기가 "가정, 확인 필요"로 둔 값(정지 지연 `stop.latency_s` 0.2, 감속 `stop.brake_mps2` 0.6, odom 오차 3 %, 가장 느린 속도 등)을
