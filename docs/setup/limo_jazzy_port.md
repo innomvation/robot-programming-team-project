@@ -265,6 +265,7 @@ LIMO 안 통신은 같은 컴퓨터 안이므로 외부 인터페이스가 필�
 3. 실행기·Nav2 끄기: `bash ~/limo_jazzy/docker/limo_jazzy.sh demo stop` (돌고 있으면).
 4. 팔 먼저: `bash ~/ts_sim/scripts/limo_boot.sh restart-arm` (팔을 내려놓기 자세로 천천히 보낸 뒤 끄고 다시 켬. 이때 XML 을 두 팔 컨테이너 /tmp 에 복사하고 드라이버·데몬·rb9092·손목 노드를 루프백으로 켠다. 팔을 받치고 지켜볼 것).
 5. 센서·앱 컨테이너: `limo_jazzy.sh down` (센서·9091) 후 `limo_jazzy.sh boot` (또는 센서 `up`, 앱 `app-bridge-up`). 새 환경 변수는 `docker exec` 마다 새로 들어가므로 컨테이너를 지울 필요는 없다. `ros-env` 에서 "XML 있음" 이 안 나오면 (옛 컨테이너) `apps-remove`·`remove` 뒤 `create`.
+   **주의 (11/23 실물):** `boot` 는 이미 켜진 ts_apps 프로세스(위치 추정·nav_bridge·음성·9093)를 "이미 켜져 있음" 으로 건너뛰어 옛 환경 그대로 남긴다. 그래서 `loc-down`→`loc-up`, `voice-down`→`voice-up`, `app-bridge-down`→`app-bridge-up` 을 따로 돌린 뒤, 각 프로세스 환경에 `FASTRTPS_DEFAULT_PROFILES_FILE` 이 있는지 확인한다. CLI 용 `ros2 daemon` 도 옛 설정이면 `ros2 daemon stop` 후 다시 쓴다.
 6. 실행기: `bash ~/limo_jazzy/docker/limo_jazzy.sh demo serve --live`.
 7. 확인: `limo_jazzy.sh ros-env` (팔 드라이버의 `FASTRTPS_DEFAULT_PROFILES_FILE` 가 보이는지), `ss -ulnp | grep -E ':(2[0-9]{4}|[0-9]{5})'` 로 DDS 소켓이 127.0.0.1 뿐인지, 폰/데스크탑에서 9091·9092·9093 이 붙는지, 실행기가 odom·팔 상태를 받는지.
 8. 와이파이 시험: 와이파이를 바꾸거나 껐다 켜도 `/odometry/filtered`, `/ts/arm/status` 가 계속 오는지 (바퀴·팔은 안 움직이는 상태로).
