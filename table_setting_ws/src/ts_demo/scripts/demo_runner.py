@@ -5523,7 +5523,7 @@ class Runner:
         old = self.c['yaw_tol_deg']
         self.c['yaw_tol_deg'] = 1.0
         try:
-            self._guarded(self.rotate_to, sp[2], sp)
+            self._start_rotate(sp)
             # 출발점에서 그 가구가 윤곽으로도 옆면으로도 안 보이면 (자세가 크게 틀림) 판 뒤 모서리를 비스듬히 보는 자리로 가서 다시 본다
             if self.live and (self.side_relocal(name, '출발점') or self.side_look(name, force=True)):
                 # 출발점에서 다시 본 가구로 자세를 고쳤거나 (odom 이 틀림) 등록 위치를 고쳤다 (가구 둘의 등록이 서로 틀어져 있었음 = '옮겨짐'):
@@ -5554,10 +5554,10 @@ class Runner:
                         break
                     self.log('  고친 자세로 출발점과 앞뒤 %+.1f cm, 옆 %+.1f cm -> 출발점으로 다시 (%d)' % (100 * e0[0], 100 * e0[1], k_r + 1))
                     self.geo_drive(start, near_to=sp)
-                    self._guarded(self.rotate_to, sp[2], sp)
+                    self._start_rotate(sp)
                     if not self.side_relocal(name, '다시 간 출발점'):
                         break
-                self._guarded(self.rotate_to, sp[2], sp)
+                self._start_rotate(sp)
         except NoPath as e:
             return self._fail_park(name, str(e), t)
         finally:
@@ -5566,6 +5566,15 @@ class Runner:
             self.results.append({'stage': 'park_' + name, 'ok': None, 'dry': True})
             return True
         return self._side_follow(name, t)
+
+    def _start_rotate(self, sp):
+        """옆면 따라가기 출발점에서 줄 방향으로 제자리 회전 (11/23 리드: 들어가면서 맞추기). 지도 길 도착 (drive_to final_yaw) 이 이미 대략 맞추므로
+        side_follow.start_rotate_deg 넘게 틀릴 때만 1° 까지 돌린다. 그 아래는 따라가기 (추적 시작 init_deg 10° 안) 가 들어가며 고친다."""
+        e_ = math.degrees(la.wrap(sp[2] - self.pose()[2]))
+        lim = float((self.c.get('side_follow') or {}).get('start_rotate_deg', 10.0))
+        if abs(e_) <= lim:
+            return
+        self._guarded(self.rotate_to, sp[2], sp)
 
     def side_relocal(self, name, where):
         """옆면 따라가기 전에 그 가구를 여러 장 보고 (geo_look) LIMO 자세를 가구 기준으로 고친다 (11/22 밤). 보였으면 True.
@@ -5731,6 +5740,7 @@ class Runner:
         gm_, gdeg_ = float(SF.get('gate_m', 0.03)), math.radians(float(SF.get('gate_deg', 4.0)))
         im_, ideg_ = float(SF.get('init_m', 0.10)), math.radians(float(SF.get('init_deg', 10.0)))
         trk, cand, n_rej, t_trk0 = None, [], 0, time.time()
+        self._sf_w = (0.0, time.time())
         rej = []                                        # 추적과 달라 버린 라이다 장 (odom 틀): 서로 맞으면 추적을 다시 맞춤
         try:
             t1 = time.time()
@@ -5859,6 +5869,12 @@ class Runner:
                     th_ref = min(th_ref, 0.0)                          # 더 가까워지지 않게: 판 쪽으로 꺾는 수정 멈춤 (나란히나 판에서 멀어지는 쪽만)
                 v_now = max(0.03, abs(getattr(self, '_v_out', (v, 0.0))[0]))   # 지금 실제로 보낸 속도 (가속 한계 뒤) 로 굽음 -> 각속도
                 w = max(-w_max, min(w_max, sw * v_now * la.wrap(th_ref - th_w) / L_h))
+                # 11/23 리드 (18:54 Webots: 들어가며 면 각도 +2.0 -> +7.9 -> +0.9° 로 출렁): 각속도 변화를 w_rate (rad/s^2) 로 제한해 꺾임을 부드럽게
+                now_ = time.time()
+                w_prev, t_prev = getattr(self, '_sf_w', (0.0, now_ - 0.05))
+                dw_ = float(SF.get('w_rate', 2.0)) * max(0.02, min(0.2, now_ - t_prev))
+                w = max(w_prev - dw_, min(w_prev + dw_, w))
+                self._sf_w = (w, now_)
                 self.send(v, w)
                 self.motion_track()
                 if time.time() - t1 > float(self.c['step_time_s']):
@@ -5979,11 +5995,38 @@ class Runner:
         e = compose(inv(sp), self.pose())
         PK = self.c['park_ok']
         gmin_, gmax_ = [float(x) for x in PK.get('gap_range_m', [0.005, 0.08])]
+        yaw_fix, yaw_acc, yaw_fail = float(PK['yaw_deg']), float(PK.get('accept_yaw_deg', 6.0)), float(PK.get('fail_yaw_deg', 10.0))
+        cgap_ = float((self.c.get('park') or {}).get('contact_gap_m', 0.003))
+        if gmin_ <= gap_f <= gmax_ and yaw_fix < abs(math.degrees(phi_f)) <= yaw_fail:
+            # 11/23 리드: 간격이 맞고 닿을 위험이 없으면 몇 ° 비스듬함으로 빠졌다 다시 하지 않는다 (18:54 Webots: '면과 5.2°' 로 빠졌다 다시 -> 몇 분).
+            # 그 자리에서 잰 각만큼 한 번 돌리고 (회전 쓸기 검사 그대로, 막히면 안 돌림) 남은 각이 accept_yaw_deg 안이면 받아들인다.
+            # 잰 각은 아래 자세 (set_anchor_pose) 에 들어가 팔 요청의 LIMO 틀 좌표·방향에 반영됨
+            p0_ = self.pose()[2]
+            self.side_wall = (sw, want)
+            old_tol = self.c['yaw_tol_deg']
+            self.c['yaw_tol_deg'] = 1.0
+            try:
+                self._guarded(self.rotate_to, la.wrap(p0_ + phi_f), sp)
+            except Abort as e2:
+                self.log('  끝 각도 고치기 회전 못 함: %s' % e2)
+            finally:
+                self.c['yaw_tol_deg'] = old_tol
+                self.side_wall = None
+            turned = la.wrap(self.pose()[2] - p0_)
+            self.log('  끝 확인 면 각도 %+.1f° (%.0f° 넘음, %.0f° 안) -> 그 자리에서 %+.1f° 돌림, 남은 각 %+.1f°' % (
+                math.degrees(phi_f), yaw_fix, yaw_fail, math.degrees(turned), math.degrees(la.wrap(phi_f - turned))))
+            phi_f = la.wrap(phi_f - turned)
         bad = []
         if not (gmin_ <= gap_f <= gmax_):
             bad.append('간격 %.1f cm' % (100 * gap_f))
-        if abs(math.degrees(phi_f)) > float(PK['yaw_deg']):
+        gap_corner_f = gap_f - float(self.c['body_front_m']) * abs(math.tan(phi_f))
+        if abs(math.degrees(phi_f)) > yaw_acc:
             bad.append('면과 %.1f°' % math.degrees(phi_f))
+        elif gap_corner_f <= cgap_:
+            bad.append('몸 모서리 간격 %.1f cm (닿음)' % (100 * gap_corner_f))
+        elif abs(math.degrees(phi_f)) > yaw_fix:
+            self.log('  면 각도 %+.1f° 는 %.0f° 넘지만 %.0f° 안, 모서리 간격 %.1f cm -> 받아들임 (자세에 각도 반영)' % (
+                math.degrees(phi_f), yaw_fix, yaw_acc, 100 * gap_corner_f))
         self.log('  옆면 따라가기 끝: 간격 %.1f cm, 면 각도 %+.1f°, 앞뒤 (등록+odom) %+.1f cm, 멈춘 기준 %s (%s)' % (
             100 * gap_f, math.degrees(phi_f), 100 * e[0], stop_how, ms_[0]['src']))
         self.note_exit_geo(name)
