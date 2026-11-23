@@ -1077,6 +1077,8 @@ class FakeIO:
         self.cmd, self.cmd_t = (v, w), time.time()
 
     def arm_status(self):
+        if time.time() < getattr(self, 'busy_until', 0.0):
+            return dict(self.arm, busy=True)
         return self.arm
 
     def vision(self):
@@ -1259,6 +1261,13 @@ class FakeIO:
             self.objs_msg = (time.time(), {'objects': [{'id': i, 'kind': o['kind'], 'state': o['state'], 'where': o['where'],
                                                         'xyz': list(dr.compose(Tw, (float(o['p'][0]), float(o['p'][1]), 0.0))[:2]) + [0.17]}
                                                        for i, o in self.hobjs.items()]})
+            bz = float(os.environ.get('FAKE_ARM_BUSY_AFTER_SCAN', '0') or 0)
+            if (req['cmd'] == 'scan' or os.environ.get('FAKE_ARM_BUSY_AFTER_ALL') == '1') and bz > 0:
+                # 실물 11/23 15:08: scan 결과를 낸 뒤에도 팔이 접는 동안 busy (실행기가 바로 주행하면 '팔이 움직이는 중' 으로 중단했음)
+                self.busy_until = time.time() + bz
+                print('[fake] scan 결과 뒤 팔이 %.1f s 더 busy (접는 중)' % bz)
+                if os.environ.get('FAKE_ARM_ALARM_AFTER_SCAN') == '1':
+                    self.arm = dict(self.arm, alarm={'state': 'alarm', 'reasons': ['temp_stop dxl12 56C']})
             self.vis = res
         threading.Thread(target=done, daemon=True).start()
 
@@ -2003,10 +2012,31 @@ def navgoal(verbose=True, parts='ABC'):
                 (seq(st), ends[0].get('why') if ends else None))
             if want_state == 'failed' and ends:
                 chk('%s: 바퀴를 안 움직임 (going -> failed 사이 odom 그대로)' % tag, near(ends[0]['odom'], st[0]['odom'], 0.01, 1.0), (st[0]['odom'], ends[0]['odom']))
+
+    # E 팔이 일 끝난 뒤에도 잠깐 busy (11/23 실물 15:08): scan 결과 뒤 3 s busy -> 실행이 기다렸다가 이어 감 (중단 안 함)
+    if 'E' in parts:
+        rc, st, txt = run('E_busy_after_scan', ['run', '--live', '--fake', '--items', 'plate'], dict(FAKE_SCENE='layout', FAKE_ARM_BUSY_AFTER_SCAN='3'))
+        chk('E scan 뒤 busy 3 s: rc 0, 중단 없음', rc == 0 and 'Traceback' not in txt and '주행 안 함' not in txt and '중단' not in txt,
+            [ln for ln in txt.splitlines() if '중단' in ln or '주행 안 함' in ln][:2])
+        chk('E 팔 busy 를 기다림 (로그)', '끝날 때까지 기다림' in txt and '팔 일 끝남' in txt,
+            [ln.strip() for ln in txt.splitlines() if '팔 일 끝남' in ln][:2])
+        chk('E 실행 성공', '): 성공' in txt, [ln for ln in txt.splitlines() if '끝 (' in ln][-1:])
+        rc, st, txt = run('E_busy_after_all', ['run', '--live', '--fake', '--items', 'plate,cup'], dict(
+            FAKE_SCENE='layout', FAKE_ARM_BUSY_AFTER_SCAN='3', FAKE_ARM_BUSY_AFTER_ALL='1'))
+        chk('E scan·집기·놓기 뒤 모두 busy 3 s: 성공, 중단 없음', rc == 0 and '): 성공' in txt and '중단' not in txt,
+            [ln.strip() for ln in txt.splitlines() if '팔 일 끝남' in ln or '중단' in ln][:6])
+        rc, st, txt = run('E_busy_drive', ['run', '--live', '--fake', '--items', 'plate'], dict(
+            FAKE_SCENE='layout', FAKE_OVERLAP='0', FAKE_ARM_BUSY_AFTER_SCAN='3', FAKE_ARM_BUSY_AFTER_ALL='1'))
+        chk('E 겹치기 끔: 집기 뒤 busy -> 주행 전 기다렸다가 이어 감, 성공', rc == 0 and '): 성공' in txt and '주행 전: 팔이 움직이는 중' in txt
+            and '중단' not in txt, [ln.strip() for ln in txt.splitlines() if '주행 전' in ln or '중단' in ln][:3])
+        rc, st, txt = run('E_alarm_while_busy', ['run', '--live', '--fake', '--items', 'plate'], dict(
+            FAKE_SCENE='layout', FAKE_ARM_BUSY_AFTER_SCAN='3', FAKE_ARM_ALARM_AFTER_SCAN='1'))
+        chk('E busy 중 경보 -> 기다리지 않고 중단 (팔 경보)', '팔 경보 alarm' in txt and '주행 안 함' in txt,
+            [ln for ln in txt.splitlines() if '중단' in ln][:1])
     return res
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCD'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDE'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)

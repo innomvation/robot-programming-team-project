@@ -375,6 +375,7 @@ arm:                           # 11/23 리드: 목표 (/ts/nav/goal) 시작·실
   #   /ts/arm/status 가 옴 + busy 아님 + enabled + locked 아님 + alarm.state 가 멈춤 상태 아님 (ok·warn 통과, unknown 은 통과하되 로그)
   #   + 관절값 q (5 개, rad) 가 아래 자세 중 하나의 허용 안. 일 하는 중 (실행기가 시킨 팔 자세로 가는 주행) 에는 안 봄
   drive_check: true
+  idle_wait_s: 20              # 11/23 실물 15:08: 팔이 결과를 낸 뒤에도 접는 동안 busy -> 주행·다음 팔 요청 전에 이만큼 기다림 (경보·잠김·꺼짐이면 바로 중단)
   drive_safe_poses:            # 이름: {label (상태 why 에 나옴), q [j1..j5], tol [j1..j5]}
     fold:                      # 접기 = 들고 다니는 자세. 출처: LIMO ~/ts_sim/config/arm_daemon.yaml fold_q, 11/18 리드 규칙 (물건은 팔을 든 채 나름)
       label: 접기

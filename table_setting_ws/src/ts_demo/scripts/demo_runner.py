@@ -1702,6 +1702,39 @@ class Runner:
             return False, '손목 노드가 일하는 중'
         return True, ''
 
+    def arm_wait_idle(self, why, what='주행'):
+        """팔이 일하는 중 (busy·손목 노드 working) 이면 arm.idle_wait_s 까지 기다린다 (11/23 실물: scan 결과 직후 팔이 아직 접는 중 (busy) 이라
+        '주행 안 함: 팔이 움직이는 중' 으로 실행 전체가 중단). 바퀴는 0. 경보 (alarm.state 멈춤 상태)·잠김·꺼짐·상태 안 옴이면 바로 (False, why).
+        돌려줌 (ok, why): 일이 끝나 준비됨이면 (True, '')."""
+        lim = float((self.c.get('arm') or {}).get('idle_wait_s', 20.0))
+        t0, said = time.time(), False
+        while True:
+            a = self.io.arm_status()
+            if a is None:
+                return False, why if why else '팔 상태(/ts/arm/status)가 안 옴'
+            al = a.get('alarm') or {}
+            st = al.get('state') if isinstance(al, dict) else None
+            if st is not None and st not in ('ok', 'warn', 'unknown'):
+                return False, '팔 경보 %s (%s)' % (st, ', '.join(map(str, al.get('reasons') or [])) or '이유 없음')
+            if a.get('locked'):
+                return False, '팔이 잠김 (%s)' % (', '.join(map(str, a.get('lock_reasons') or [])) or 'locked')
+            if a.get('enabled') is False:
+                return False, '팔이 꺼져 있음 (enabled false)'
+            ok, why = self.arm_idle()
+            if ok:
+                if said:
+                    self.log('  팔 일 끝남 (%.1f s 기다림) -> %s' % (time.time() - t0, what))
+                return True, ''
+            if time.time() - t0 > lim:
+                return False, '%s (%.0f s 기다려도)' % (why, lim)
+            if not said:
+                self.log('  %s 전: %s -> 끝날 때까지 기다림 (최대 %.0f s)' % (what, why, lim))
+                said = True
+            if self.live:
+                self.io.send(0.0, 0.0)
+            self.check_stop()
+            time.sleep(0.1)
+
     def arm_drive_check(self):
         """주행을 시작해도 되는 팔인가 (11/23 리드): 목표 (/ts/nav/goal) 시작·실행 (run) 시작 때만 부른다.
         arm_idle (상태 옴·busy 아님) + enabled + locked 아님 + alarm.state 멈춤 상태 아님 + 관절값이 arm.drive_safe_poses 중 하나의 허용 안.
@@ -1710,6 +1743,8 @@ class Runner:
         if not A.get('drive_check', True):
             return True, ''
         ok, why = self.arm_idle()
+        if not ok and self.io.arm_status() is not None:
+            ok, why = self.arm_wait_idle(why, '주행')    # 막 끝난 팔 일 (접기 등) 은 기다림
         if not ok:
             return False, why
         a = self.io.arm_status() or {}
@@ -2232,6 +2267,14 @@ class Runner:
         ok, why = self.arm_idle()
         if not ok and self.pending_arm:
             ok = True                          # 팔이 clear 를 알림 (가구에서 빠짐): 결과 정리 중이라 busy 여도 주행 가능 (팔 9-19)
+        if not ok and self.live and self.io.arm_status() is not None:
+            # 팔이 아직 일하는 중 (11/23 실물: scan 결과 뒤 접는 중 busy): 바퀴 0 으로 arm.idle_wait_s 까지 기다린 뒤 이어 감.
+            # 경보·잠김·꺼짐이나 시간을 넘기면 예전처럼 중단
+            ok, why = self.arm_wait_idle(why, '주행')
+            if ok:                             # 기다리는 동안 섰음: 이번 주기는 0 (다음 주기부터 출발 가속 제한을 0 에서 다시)
+                self._v_out = (0.0, time.time())
+                self.io.send(0.0, 0.0)
+                return
         if not ok and self.live:
             self.io.send(0.0, 0.0)
             raise Abort('주행 안 함: ' + why)
@@ -6602,6 +6645,8 @@ class Runner:
         req = dict(req, id=rid)
         t = time.time()
         ok, why = self.arm_idle()
+        if not ok and self.live and self.io.arm_status() is not None:
+            ok, why = self.arm_wait_idle(why, '팔 %s 요청' % stage)   # 앞 팔 일 (접기 등) 이 아직 끝나지 않음 -> 기다렸다가 보냄
         self.log('== 팔 %s: %s' % (stage, json.dumps(req, ensure_ascii=False)))
         if not self.live:
             self.log('  [DRY] /ts/arm/vision_req 안 보냄 (팔 상태: %s)' % ('준비됨' if ok else why))
