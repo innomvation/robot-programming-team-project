@@ -1616,10 +1616,11 @@ class Vision(Node):
 
     def approach(self, req):
         """표준 접근 자세로 가서 멈춘다 (11/22 정후: 603c4b7 을 approach_pose 정의로 맞춤, 계산은 approach_plan.py).
-        {"cmd": "approach", "object_id": "paper_cup#1", "board_z": 선택(깊이, base_link m), "hold_s": 10, "dry": false,
-         "only_target": true, "speed": 0.5, "open_g": 0.55,
+        {"cmd": "approach", "object_id": "paper_cup#1", "board_z": 선택(깊이, base_link m), "hold_s": 3, "dry": false,
+         "only_target": true, "speed": 0.5, "open_g": 0.60 (11/23: 0.55 는 쥠 점검에 걸려 0.60, 이미 더 열려 있으면 그 값 유지),
          선택(표준과 다르게 할 때만, 경고가 남음): "h0": 0.09, "pitch": 1.0, "yaw": null, "grasp_z": null, "grasp_offset_rt": [앞, 왼] m}
-        ① 물체 자리: scan 목록의 그 물체를 전체 보기 사진에서 다시 찾는다 (locate_seen: 6 cm 안, 옆 물체 8 cm 거부). dry 는 저장된 자리.
+        ① 물체 자리: 기본은 scan 목록에 저장된 자리 그대로 (11/23 정후: 다시 찍지 않고 접은 자세에서 접근 자세까지 한 번에 감).
+           "relocate": true 면 예전처럼 전체 보기 사진에서 다시 찾는다 (locate_seen: 6 cm 안, 옆 물체 8 cm 거부). dry 는 항상 저장된 자리.
         ② 쥘 자리: 물체 가운데 (+ 물체별 오프셋) 손끝 x, y, 쥐는 높이 z (컵 = 판 + 컵 높이 − 1.8 cm, 납작한 것 = 판 + 1~2 cm)
         ③ 표준 접근 자세: 쥘 자리 바로 위 h0 0.09 m, 숙임 1.0 rad, q5 0, elbow-up (approach_pose.approach_q = 시범 자르기와 같은 정의).
            안 닿으면 숙임을 바꾸지 않고 need_move (옆면 따라 앞뒤 이동량) 를 돌려준다. 가르친 쥐기 자세를 쓰지 않으므로 접시·수저도 된다.
@@ -1638,8 +1639,13 @@ class Vision(Node):
         if 'why' in target:
             return dict(target, ok=False)
         obj, dry = target['obj'], bool(req.get('dry'))
-        open_g, sp = float(req.get('open_g', 0.55)), float(req.get('speed', 0.5))
-        hold_s = max(0.0, min(10.0, float(req.get('hold_s', 10.0))))
+        open_g, sp = float(req.get('open_g', 0.60)), float(req.get('speed', 0.5))   # 11/23: 0.55 → 0.60 (쥠 점검 0.2<g<0.55 에 걸리지 않게 완전히 연다)
+        # 11/23 정후: 그리퍼가 이미 open_g 보다 열려 있으면 그 값을 그대로 둔다. 데몬은 목표가 현재보다 0.02 넘게 작으면 '닫는 중' 으로 보고
+        # (arm_traj.plan: closing = g < g_cur - 0.02) 쥠 상태(maybe_holding)로 기록해 접지 않는다 (0.595 → 0.55 = 닫기, 가짜 팔로 재현). 열려 있는데 닫지 않는다.
+        g_cur = (self.arm or {}).get('g')
+        if g_cur is not None and float(g_cur) > open_g:
+            open_g = round(float(g_cur), 4)
+        hold_s = max(0.0, min(10.0, float(req.get('hold_s', 3.0))))     # 11/23: 기다릴 이유가 없어 10 → 3 s (뻗은 채 오래 두면 ID12 과부하)
         off = req.get('grasp_offset_rt')
         kw = {'h0': float(req.get('h0', AP.H0)), 'pitch': float(req.get('pitch', AP.PITCH0)),
               'yaw': None if req.get('yaw') is None else float(req['yaw']),
@@ -1647,6 +1653,8 @@ class Vision(Node):
               'offset_rt': None if off is None else (float(off[0]), float(off[1]))}
         bz, bz_src, bz_warn = self.board_z(req)
         warnings = [bz_warn] if bz_warn else []
+        relocate = bool(req.get('relocate', False))      # 11/23: 기본은 scan 목록의 저장된 자리를 그대로 씀 (다시 찍어 찾으려면 relocate=true)
+        merged_go = None
         if 'h' in req:
             warnings.append('h 는 더 안 씀 (11/22: 판 위 h 대신 쥐는 높이 위 h0 = %.2f m)' % kw['h0'])
         ov = json.load(open(os.path.join(TEACH_DIR, 'overview_ref.json')))
@@ -1671,18 +1679,35 @@ class Vision(Node):
             g_now = (self.arm or {}).get('g')
             if g_now is not None and 0.2 < float(g_now) < 0.55:
                 return {'ok': False, 'why': '그리퍼 %.2f: 무언가 쥐고 있음 → 먼저 놓기' % float(g_now)}
-            if max(abs(x - y) for x, y in zip(self.arm['q'], ovq)) > 0.08:
-                go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ov['q'], list(self.arm['q']), speed=sp)
-                self.traj_pub.publish(String(data=json.dumps(go)))
-                ovq = go['waypoints'][-1]['q']
-                self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
-            w, info = self.locate_seen(target, obj, rid, 0)
-            if w is None:
-                return {'ok': False, 'why': info.get('why'), 'locate': info}
-            seen_xy = [float(w[0]), float(w[1])]
-            p = APL.plan(obj, seen_xy, bz, q_from=list(self.arm['q']), **kw)
-            if not p['ok']:
-                return dict({'ok': False, 'why': p['why'], 'locate': info}, **({'need_move': p['need_move']} if 'need_move' in p else {}))
+            # 11/23 정후: 접근 전 점검 — 직전에 접기가 실패했거나 (쥔 채라 접지 않음 등) 팔이 접힌 자세도 전체 보기 자세도 아니면 뻗지 않는다.
+            # 접기 실패를 넘기고 접근해 ID12 과부하가 났던 일 (11/23 18:38) 을 막는다.
+            lr = (self.arm or {}).get('last_result') or {}
+            lf = lr.get('fold')
+            if isinstance(lf, dict) and lf.get('done') is False and not lf.get('chained'):
+                return {'ok': False, 'why': '직전 접기 실패 (%s) → 팔이 뻗은 채일 수 있어 접근 안 함 (먼저 접기, 데몬 재시작)' % (lf.get('why') or '이유 없음')}
+            fq = vr._cfg()[1]
+            qn = list((self.arm or {}).get('q') or [])
+            if qn and max(abs(a - b) for a, b in zip(qn, fq)) > 0.25 and max(abs(a - b) for a, b in zip(qn, ovq)) > 0.12:
+                return {'ok': False, 'why': '팔이 접힌 자세도 전체 보기 자세도 아님 → 먼저 접기 (지금 q %s)' % [round(float(v), 2) for v in qn]}
+            if not relocate:
+                # 11/23 정후: scan 직후라 사진을 다시 찍어 찾을 필요가 없다. 저장된 자리로 바로 계산하고, 팔은 전체 보기에서 멈추지 않고
+                # 접은 자세 → 전체 보기 → 대기점 → 접근 자세를 궤적 하나로 한 번에 간다 (아래 tr 에서 이어 붙임).
+                seen_xy, info, p = list(target['xy']), {'how': 'stored'}, p0
+                if max(abs(x - y) for x, y in zip(self.arm['q'], ovq)) > 0.08:
+                    merged_go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ov['q'], list(self.arm['q']), speed=sp)
+            else:
+                if max(abs(x - y) for x, y in zip(self.arm['q'], ovq)) > 0.08:
+                    go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ov['q'], list(self.arm['q']), speed=sp)
+                    self.traj_pub.publish(String(data=json.dumps(go)))
+                    ovq = go['waypoints'][-1]['q']
+                    self.arm_wait(lambda s_: s_.get('ros_run_id') == go['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기 자세 도착', rid=go['id'])
+                w, info = self.locate_seen(target, obj, rid, 0)
+                if w is None:
+                    return {'ok': False, 'why': info.get('why'), 'locate': info}
+                seen_xy = [float(w[0]), float(w[1])]
+                p = APL.plan(obj, seen_xy, bz, q_from=list(self.arm['q']), **kw)
+                if not p['ok']:
+                    return dict({'ok': False, 'why': p['why'], 'locate': info}, **({'need_move': p['need_move']} if 'need_move' in p else {}))
         warnings += p['warnings']
         sq, pre = p['start_q'], p['pre_q']
         others = self.others_in_view(sq, tid, bz)
@@ -1707,8 +1732,23 @@ class Vision(Node):
         if dry:
             return {'ok': True, 'dry': True, 'start_q': sq, 'pre_q': pre, 'meta': meta, 'warnings': warnings}
         tr = vr.approach_go('%s_s' % rid, ovq, sq, pre_q=pre, open_g=open_g, hold_s=hold_s, speed=sp, obj=obj)
+        if merged_go is not None:        # 접은 자세 → 전체 보기까지의 길을 앞에 붙여 팔이 한 번에 움직이게 (사진을 다시 찍지 않는 대신)
+            tr['waypoints'] = merged_go['waypoints'] + tr['waypoints']
+            tr['timeout_s'] = max(float(tr.get('timeout_s', 90)), float(merged_go.get('timeout_s', 90))) + 60
         self.send_chained(tr)
         self.arm_wait(lambda s_: s_.get('ros_run_id') == tr['id'] and max(abs(x - y) for x, y in zip(s_['q'], sq)) < 0.12, 60, '접근 자세 도착', rid=tr['id'])
+        # 11/23 정후: '도착' 판정은 목표의 0.12 rad 안이라 아직 움직이는 중일 수 있다 (실물: 컵 접근에서 손끝이 목표보다 2.5~2.9 cm 낮게 기록됨).
+        # 팔이 멈출 때까지 (0.2 s 사이 관절 변화가 0.004 rad 아래) 기다린 뒤 사진을 찍고 도착 자세를 기록한다. hold 안에서만 기다림.
+        t_settle = time.time() + max(0.4, min(1.8, hold_s - 0.8))
+        prev_q, settled = list(self.arm['q']), False
+        while time.time() < t_settle:
+            time.sleep(0.2)
+            cur_q = list(self.arm['q'])
+            if max(abs(a - b) for a, b in zip(cur_q, prev_q)) < 0.004:
+                settled = True
+                break
+            prev_q = cur_q
+        meta['settled'] = settled
         meta['q_arrived'] = [round(float(v), 4) for v in self.arm['q']]
         meta['g_arrived'] = self.arm.get('g')
         meta['tip_arrived_xyz'] = [round(v, 4) for v in omx_ik.fk(meta['q_arrived'][:5])]

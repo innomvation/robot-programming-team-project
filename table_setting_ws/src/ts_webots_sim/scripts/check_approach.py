@@ -13,7 +13,7 @@ T = json.load(open(os.path.join(HERE, '..', 'config', 'visual_teach', 'cup_2_tau
 T['grasp_ref'] = {'q': T['grasp']}
 json.dump(T, open(S + '/teach/cup_1_taught.json', 'w'))
 json.dump({'q': T['pre']}, open(S + '/teach/overview_ref.json', 'w'))
-FOLD = '0.0,-0.798,0.983,0.939,0.0,-0.1'
+FOLD = '0.0,-0.798,0.983,0.939,0.0,' + os.environ.get('CHECK_G0', '-0.1')   # CHECK_G0=0.595: 그리퍼가 거의 다 열린 채 시작 (11/23 실물: 0.55 로 '닫는' 것으로 판정돼 접기 거부)
 env = dict(os.environ, ROS_DOMAIN_ID='86', ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST', ROBOT_MODE='real', RIO_ARM_TOPIC='/leader/joint_trajectory',
            RIO_GRIPPER='arm_joint', REAL_CONFIRMED='1', PYTHONUNBUFFERED='1', ARMD_LISTEN='tcp:127.0.0.1:47881', FAKE_OBJECT='',
            FAKE_INIT=FOLD)
@@ -118,6 +118,15 @@ try:
     time.sleep(1.0)
     r = v.approach({'id': 'ap_x', 'object_id': 'nope#9'})
     check('④ 모르는 id 거부', not r.get('ok'), r.get('why', ''))
+    # 11/23: 접근 전 점검 — 직전 접기가 실패했으면 (쥔 채라 접지 않음) 팔을 뻗지 않고 거부해야 함 (상태만 바꿔 시험, 팔은 안 움직임)
+    saved = v.arm
+    v.arm = dict(saved, last_result={'id': 'x', 'fold': {'done': False, 'why': '쥔 채라 접지 않고 그 자리 유지'}})
+    r = v.approach({'id': 'ap_guard', 'object_id': 'paper_cup#1'})
+    check('④b 직전 접기 실패면 접근 거부', not r.get('ok') and '직전 접기 실패' in (r.get('why') or ''), r.get('why', ''))
+    v.arm = dict(saved, q=[1.5, 0.3, 0.0, 0.8, 0.0], last_result=None)
+    r = v.approach({'id': 'ap_guard2', 'object_id': 'paper_cup#1'})
+    check('④c 접힌·전체 보기 자세가 아니면 접근 거부', not r.get('ok') and '접힌 자세도 전체 보기' in (r.get('why') or ''), r.get('why', ''))
+    v.arm = saved
 
     # 지금 자세가 전체 보기면 grip_check 는 접은 자세가 아니라 거부해야 함
     if max(abs(a - b) for a, b in zip(v.arm['q'], fold)) > 0.15:
