@@ -35,10 +35,16 @@ def furniture(def_, name, spec, pose, top_rgb, skirt_rgb):
     shapes.append('Pose { translation 0 0 %.4f children [ Shape { appearance %s geometry Box { size %.3f %.3f %.3f } } ] }' % (
         (z0 + bz) / 2, app(skirt_rgb), sx, sy, bz - z0))
     bounds.append('Pose { translation 0 0 %.4f children [ Box { size %.3f %.3f %.3f } ] }' % ((z0 + tz) / 2, tx, ty, tz - z0))
-    for x, y in ((lx, ly), (-lx, ly), (-lx, -ly), (lx, -ly)):
-        shapes.append('Pose { translation %.4f %.4f %.4f children [ Shape { appearance %s geometry Cylinder { radius %.3f height %.3f } } ] }' % (
-            x, y, C.LEG_H / 2, app((0.95, 0.95, 0.92)), C.LEG_R, C.LEG_H))
-        bounds.append('Pose { translation %.4f %.4f %.4f children [ Cylinder { radius %.3f height %.3f } ] }' % (x, y, C.LEG_H / 2, C.LEG_R, C.LEG_H))
+    for i, (x, y) in enumerate(((lx, ly), (-lx, ly), (-lx, -ly), (lx, -ly))):
+        # 엎은 종이컵 (아래 넓고 위 좁음): 원뿔대를 원기둥 3 단으로. 색은 감독이 에피소드마다 바꿈 (DEF <가구>_LEG<i>)
+        col = C.LEG_COLORS[i % len(C.LEG_COLORS)]
+        mat = 'DEF %s_LEG%d PBRAppearance { baseColor %.3f %.3f %.3f roughness 0.8 metalness 0 }' % (def_, i, col[0], col[1], col[2])
+        for j in range(3):
+            r = C.LEG_R + (C.LEG_R_TOP - C.LEG_R) * (j + 0.5) / 3
+            shapes.append('Pose { translation %.4f %.4f %.4f children [ Shape { appearance %s geometry Cylinder { radius %.4f height %.4f } } ] }' % (
+                x, y, C.LEG_H * (j + 0.5) / 3, mat if j == 0 else 'USE %s_LEG%d' % (def_, i), r, C.LEG_H / 3))
+        bounds.append('Pose { translation %.4f %.4f %.4f children [ Cylinder { radius %.3f height %.3f } ] }' % (
+            x, y, C.LEG_H / 2, (C.LEG_R + C.LEG_R_TOP) / 2, C.LEG_H))
     return '''DEF %s Solid {
   translation %.3f %.3f 0
   rotation 0 0 1 %.4f
@@ -56,7 +62,7 @@ def furniture(def_, name, spec, pose, top_rgb, skirt_rgb):
 def item(name, xy, z):
     w = app((0.97, 0.97, 0.97), 0.5)
     if name == 'plate':
-        g = 'Pose { children [ Shape { appearance %s geometry Cylinder { radius 0.075 height 0.012 } } ] }' % w
+        g = 'Pose { children [ Shape { appearance %s geometry Cylinder { radius 0.070 height 0.012 } } ] }' % w
     elif name == 'cup':
         g = ('Pose { translation 0 0 -0.023 children [ Shape { appearance %s geometry Cylinder { radius 0.031 height 0.046 } } ] }\n'
              '    Pose { translation 0 0 0.023 children [ Shape { appearance %s geometry Cylinder { radius 0.035 height 0.046 } } ] }') % (w, w)
@@ -199,8 +205,9 @@ def main():
   armMount 0 0 0.06
   armSlot [ OmxFArm { } ]
 }''' % C.LIMO_Z)
-    s.append(furniture('HOLDER', 'holder', C.HOLDER, holder, (0.12, 0.12, 0.13), (0.18, 0.18, 0.2)))
-    s.append(furniture('TABLE', 'table', C.TABLE, table, (0.45, 0.30, 0.18), (0.30, 0.20, 0.12)))
+    # 실물은 둘 다 검은 우드락 (사진 ~/ts_furniture_data/real/20261123/h040·tbl_now). 영상에서 가르기 쉽게 식탁 윗면만 조금 밝은 검정
+    s.append(furniture('HOLDER', 'holder', C.HOLDER, holder, (0.07, 0.07, 0.08), (0.07, 0.07, 0.08)))
+    s.append(furniture('TABLE', 'table', C.TABLE, table, (0.16, 0.16, 0.17), (0.07, 0.07, 0.08)))
     for k, it in enumerate(C.ORDER):
         x, y, _ = C.compose(holder, (-0.2 + 0.13 * k, 0.0, 0.0))
         s.append(item(it, (x, y), C.HOLDER['top_z'] + C.ITEMS[it]['half_h']))
