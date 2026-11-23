@@ -78,6 +78,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
             onAssignAll: (Map<Int, String>) -> Unit = {}, onAuto: () -> Unit = {},
             marks: List<Mark> = emptyList(), plan: List<Pose2> = emptyList(),
             goal: Pose2? = null, hasMapTf: Boolean = true,
+            goalEnabled: Boolean = false,   // Nav2 를 안 쓰기로 함 (리드 11/22): 실행기 목표 입구가 정해질 때까지 숨김
             onGoal: (Pose2) -> Unit = {}, onInitialPose: (Pose2) -> Unit = {}, onCancelGoal: () -> Unit = {}) {
     val cs = MaterialTheme.colorScheme
     val view = remember { View() }                       // 마지막으로 그린 화면 ↔ 세계 변환 (누른 곳 찾기용)
@@ -124,7 +125,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
             OutlinedButton(onClick = onAuto, enabled = canAssign, modifier = Modifier.weight(1f)) { Text("자동 번호", fontSize = 14.sp) }
             OutlinedButton(onClick = { pickAll = true }, enabled = canAssign, modifier = Modifier.weight(1f)) { Text("한꺼번에 지정", fontSize = 14.sp) }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (goalEnabled) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !initMode, onClick = { initMode = false }, label = { Text("목표 보내기") })
             FilterChip(selected = initMode, onClick = { initMode = true }, label = { Text("위치 맞추기") })
             Spacer(Modifier.weight(1f))
@@ -132,7 +133,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
                 Text("목표 취소", fontSize = 14.sp)
             }
         }
-        Text(if (initMode) "지도를 길게 눌러 LIMO 가 있는 자리를 고르고, 끌어서 LIMO 가 보는 방향을 정하세요"
+        if (goalEnabled) Text(if (initMode) "지도를 길게 눌러 LIMO 가 있는 자리를 고르고, 끌어서 LIMO 가 보는 방향을 정하세요"
             else "지도를 길게 눌러 갈 자리를 고르고, 끌어서 도착 방향을 정하세요", fontSize = 12.sp, color = cs.onSurfaceVariant)
         Box(Modifier.fillMaxWidth().aspectRatio(1.1f).clip(MaterialTheme.shapes.medium).background(cs.surfaceVariant.copy(alpha = 0.5f))) {
             Canvas(Modifier.fillMaxWidth().aspectRatio(1.1f).pointerInput(tables) {
@@ -140,8 +141,8 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
                     val (wx, wy) = view.toWorld(off)
                     tables.firstOrNull { it.contains(wx, wy) }?.let { picking = it }
                 }
-            }.pointerInput(Unit) {
-                detectDragGesturesAfterLongPress(
+            }.pointerInput(goalEnabled) {
+                if (goalEnabled) detectDragGesturesAfterLongPress(
                     onDragStart = { off -> drag = view.toWorld(off) to null },
                     onDrag = { ch, _ -> ch.consume(); drag = drag?.let { it.first to view.toWorld(ch.position) } },
                     onDragEnd = { pending = dragPose(); drag = null },
