@@ -235,7 +235,43 @@ source /opt/ros/humble/setup.bash && source ~/wego_ws/install/setup.bash && ros2
 - 이미지에 `espeak-ng` 가 들어가서 **목록 밖 문장(도움 요청)도 읽는다** (호스트에는 apt 금지라 없었음).
 - LIMO 에서 확인할 것: `limo_jazzy.sh apps-status` 에 카드 두 개가 보이는지, `voice-up` 시작 로그의 `출력 장치: plughw:N,0, plughw:M,0`, PulseAudio/PipeWire 가 카드를 잡고 있지 않은지 (`capture_host_reference.sh` 가 모음). 호스트 say_node 를 끄지 않고 켜면 같은 카드를 둘이 열려다 "장치 사용 중" 이 날 수 있다.
 
-### 9-5. 통신 설정 (11/23 확정: 루프백 UDP 전용, 더는 임시 아님)
+### 9-5. 통신 설정 (11/23 밤 최종: Jazzy 표준 LOCALHOST + 모든 컨테이너 `--ipc host`·root)
+**결론.** LIMO 안 ROS 컨테이너 4개(`limo_jazzy`, `ts_apps`, `open_manipulator`, `physical_ai_server`)를 모두 `--network host --ipc host`, 같은 사용자(root)로 두고
+`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` 를 쓴다 (`NET_SCOPE=local`, 기본). 공유 메모리 + 루프백이라 와이파이·IP 와 무관하고, 중계 프로그램(Discovery Server)이 없다.
+아래 "루프백 UDP XML" 방식(`NET_SCOPE=lo`)과 옛 `SUBNET` 은 비상용으로만 남긴다.
+
+**원인.**
+- 11/19 "LOCALHOST 면 컨테이너끼리 0 개"는 LOCALHOST 탓이 아니었다. rmw_fastrtps 의 LOCALHOST 는 공유 메모리를 쓰는데, 컨테이너의 `/dev/shm` 이 서로 다르거나(ipc private) 사용자가 다르면 통하지 않는다.
+- 루프백 XML 방식은 `lo` 에 멀티캐스트가 없어 initialPeers 유니캐스트로만 서로 찾는다. 실물에서는 일부 짝만 찾았고, 와이파이를 바꾼 뒤 팔 → ts_apps 방향이 끊겼다 (11/23 17:1x).
+- robotis 이미지의 `setup.bash` 는 `ROS_AUTOMATIC_DISCOVERY_RANGE` 가 비어 있으면 `SUBNET` 을 넣는다. 그래서 `arm_daemon.sh`(setup 을 먼저 source)는 드라이버 값을 복사하지 못하고 SUBNET 으로 켜졌다. `limo_boot.sh` 가 데몬에도 범위를 직접 준다.
+
+**데스크탑 재현 (컨테이너 둘, `osrf/ros:jazzy-desktop`, 도메인 79, LOCALHOST, `ros2 topic pub` → `echo` 15 s 받은 수).**
+
+| 조건 | 받은 수 |
+|---|---|
+| `--ipc host`, root / root | 61 |
+| `--ipc host`, uid 1000 / 1000 | 61 |
+| `--ipc host`, root / 1000 | 0 |
+| ipc 따로(기본), root / root | 0 |
+| `--ipc host`, root / 1000, `umask 000` | 0 |
+| `--ipc host`, root / root, `FASTDDS_BUILTIN_TRANSPORTS=UDPv4` 강제 | 61 |
+| ipc 따로, root / 1000, UDPv4 강제 | 0 |
+| `--ipc host`, 발행 LOCALHOST / 구독 SUBNET | 61 |
+
+**실물 시험 (11/23 17:49, 실행기 대기).** ts_apps 안 기록기(`~/ts_demo/logs/wifi_off2_174307.log`, 1초마다 받은 수 + `wlP1p1s0` 상태)에서
+와이파이 `down` 28 초 (끝에는 IP 도 사라짐) 동안 팔 상태 5 Hz, `/odometry/filtered` 30 Hz, `/scan` 10 Hz 가 한 초도 빠지지 않았다 (900 초 중 부족 1 초 = 기록기 시작).
+
+**배포 순서 (리드 입회, 실행기 정지).**
+1. `bash ~/ts_sim/scripts/arm_safe_stop.sh --kill` (팔 내려놓고 팔 쪽 끔)
+2. `bash ~/ts_sim/scripts/recreate_ipc_host.sh --apply` (physical_ai_server 를 commit 백업 뒤 `--ipc host` 로 다시 만듦, 안의 파일 유지)
+3. `limo_jazzy.sh down; remove; apps-remove; create; apps-create` (두 컨테이너 `--ipc host`, ts_apps 는 root)
+4. `bash ~/ts_sim/scripts/limo_boot.sh` → `limo_jazzy.sh demo serve --live`
+5. 확인: `limo_jazzy.sh demo check` 에서 자세·스캔·팔 상태 받음. 이미 켜져 있는 프로세스는 옛 설정을 유지하므로, 설정을 바꾼 뒤에는 `loc`·`voice`·`app-bridge` 도 down → up.
+
+**남는 것.** ts_apps 가 root 라 새로 생기는 로그·기록 파일 주인이 root 다 (wego 는 읽기 가능). 옛 방식은 `APPS_USER=1000:1000` (그러면 공유 메모리가 안 통함).
+노트북 RViz 는 DDS 직접 연결이 안 되므로 `~/limo_viz/start.sh relay` (9091 rosbridge) 로 본다.
+
+#### (이전 판, 비상용) 루프백 UDP XML (`NET_SCOPE=lo`)
 | 무엇 | 값 | 이유 |
 |---|---|---|
 | `ROS_DOMAIN_ID` | 53 (`TS_ROS_DOMAIN_ID`) | 팀 전용, 다른 팀 LIMO 와 안 섞임 (12절) |

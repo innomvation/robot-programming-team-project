@@ -35,7 +35,12 @@
 #   BOOT_NAV2        1 이면 boot 가 Nav2 도 켬 (기본 0: 11/22·11/23 리드 결정, 이동은 모두 실행기 길 찾기. Nav2 는 비교한 대안이라 nav2-up 으로만)
 #   BOOT_UP_ARGS     boot 가 센서 launch 에 주는 인자 (기본 'arm_tf:=true': base_link->world 로 팔 TF 를 한 나무로. 팔 높이 0.06 m 확인 필요)
 #   RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp
-#   NET_SCOPE       lo(기본, 11/23 근본 해결) | subnet(옛 방식, 비상용)
+#   NET_SCOPE       local(기본, 11/23 밤 근본 해결) | lo | subnet (lo·subnet 은 비상용)
+#                   local  = Jazzy 표준 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST (공유 메모리 + 루프백). 모든 ROS 컨테이너가
+#                            --ipc host(같은 /dev/shm) + 같은 사용자(root) 여야 한다. 와이파이·IP 와 무관, 중계 프로그램 없음.
+#                            11/23 데스크탑 재현 (컨테이너 둘, 도메인 79): ipc host+root/root 61 개, ipc host+uid1000/1000 61 개,
+#                            ipc host+root/1000 0 개, ipc 따로+root/root 0 개, umask 000 도 0 개 -> 11/19 "LOCALHOST 0 개" 는 ipc·사용자 때문
+#                            팔 컨테이너(open_manipulator)는 ipc host·root 라 그대로, physical_ai_server 는 ipc host 로 다시 만든다 (문서 9-5)
 #                   lo     = Fast DDS XML(fastdds_localhost_udp.xml): 루프백(127.0.0.1) UDP 만 (공유 메모리 끔). LIMO 안 컨테이너끼리 통신이
 #                            와이파이·Tailscale 인터페이스와 무관해진다 (와이파이를 바꾸거나 끊겨도 odom·팔 상태가 안 끊김). 팔 쪽도 같은 XML (limo_boot.sh)
 #                   subnet = SUBNET + UDPv4: 와이파이 인터페이스에 붙어서 와이파이가 바뀌면 컨테이너끼리 DDS 가 깨졌다 (11/23 실물)
@@ -64,10 +69,10 @@ DEV_MODE=${DEV_MODE:-devices}
 # 호스트 셸의 ROS_DOMAIN_ID 는 일부러 안 읽는다 (~/.bashrc 등에 남은 값이 섞이지 않게). 팔 쪽과 같은 날 같이 바꾼다 (문서 12절)
 DOMAIN=${TS_ROS_DOMAIN_ID:-0}
 RMW=${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}
-RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}
-FDDS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}
+NET_SCOPE=${NET_SCOPE:-local}
+if [ "$NET_SCOPE" = local ]; then RANGE=LOCALHOST; FDDS=""          # 공유 메모리를 써야 하므로 전송을 UDPv4 로 묶지 않음
+else RANGE=${ROS_AUTOMATIC_DISCOVERY_RANGE:-SUBNET}; FDDS=${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}; fi
 PEERS=${TS_STATIC_PEERS:-}       # 데스크탑 Tailscale IP (ROS_STATIC_PEERS, Jazzy 공식 'Improved Dynamic Discovery')
-NET_SCOPE=${NET_SCOPE:-lo}       # 위 설명. 기본은 루프백만
 if [ "${TS_DESKTOP_DDS:-0}" = 1 ]; then NET_SCOPE=subnet   # 데스크탑 DDS 직접 연결은 루프백 XML 과 같이 못 쓴다 (127.0.0.1 만 열려 있어서)
 elif [ -n "$PEERS" ]; then echo "경고: TS_STATIC_PEERS 는 TS_DESKTOP_DDS=1 일 때만 쓴다 (기본은 루프백 전용, 데스크탑은 rosbridge) -> 무시" >&2; PEERS=""
 fi
@@ -89,8 +94,8 @@ SRC='source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install/setu
 ASRC='source /opt/ros/jazzy/setup.bash'
 say() { echo "$(date '+%T') $*"; }
 # 모든 docker exec 에 같은 통신 설정을 넣는다 (컨테이너를 만들 때 값과 달라도 이 값이 이김)
-ROSENV=(-e ROS_DOMAIN_ID="$DOMAIN" -e RMW_IMPLEMENTATION="$RMW" -e ROS_AUTOMATIC_DISCOVERY_RANGE="$RANGE"
-        -e FASTDDS_BUILTIN_TRANSPORTS="$FDDS")
+ROSENV=(-e ROS_DOMAIN_ID="$DOMAIN" -e RMW_IMPLEMENTATION="$RMW" -e ROS_AUTOMATIC_DISCOVERY_RANGE="$RANGE")
+[ -n "$FDDS" ] && ROSENV+=(-e FASTDDS_BUILTIN_TRANSPORTS="$FDDS")
 # 빈 값으로 넣으면 Fast DDS 가 "XMLPARSER Error realpath failed" 를 찍는다 -> lo 일 때만 넣는다
 [ -n "$XMLV" ] && ROSENV+=(-e FASTRTPS_DEFAULT_PROFILES_FILE="$XMLV")
 [ -n "$PEERS" ] && ROSENV+=(-e ROS_STATIC_PEERS="$PEERS")
@@ -100,7 +105,7 @@ XMLMNT=(-v "$DDS_XML_HOST:/etc/limo_jazzy/fastdds_localhost_udp.xml:ro")
 in_apps() {
   if [ "${LOCAL:-0}" = 1 ]; then
     env ROS_DOMAIN_ID="$DOMAIN" RMW_IMPLEMENTATION="$RMW" ROS_AUTOMATIC_DISCOVERY_RANGE="$RANGE" \
-        FASTDDS_BUILTIN_TRANSPORTS="$FDDS" ${XMLV:+FASTRTPS_DEFAULT_PROFILES_FILE="$XMLV"} ${PEERS:+ROS_STATIC_PEERS="$PEERS"} TS_APPS_DIR="$HERE/../apps" PYTHONPATH="$TS_VOICE_SRC:${PYTHONPATH:-}" bash -c "unset ROS_LOCALHOST_ONLY; $1"
+        ${FDDS:+FASTDDS_BUILTIN_TRANSPORTS="$FDDS"} ${XMLV:+FASTRTPS_DEFAULT_PROFILES_FILE="$XMLV"} ${PEERS:+ROS_STATIC_PEERS="$PEERS"} TS_APPS_DIR="$HERE/../apps" PYTHONPATH="$TS_VOICE_SRC:${PYTHONPATH:-}" bash -c "unset ROS_LOCALHOST_ONLY; $1"
   else
     docker start "$APPS" >/dev/null || { say "$APPS 컨테이너 없음 -> apps-create"; return 2; }
     docker exec -i "${ROSENV[@]}" -e TS_APPS_DIR=/opt/ts_apps "$APPS" bash -c "unset ROS_LOCALHOST_ONLY; $1"
@@ -214,7 +219,7 @@ case "${1:-status}" in
             --device "$(readlink -f "$LIMO_LIDAR_DEV"):/dev/ydlidar"
             -v /dev/bus/usb:/dev/bus/usb --device-cgroup-rule 'c 189:* rmw' -v /run/udev:/run/udev:ro)
     fi
-    [ "${IPC_HOST:-0}" = 1 ] && devs+=(--ipc host)
+    devs+=(--ipc host)   # NET_SCOPE=local: 팔·앱 컨테이너와 같은 /dev/shm (공유 메모리 DDS)
     # --init: PID 1 이 좀비를 거둬서 kill -0 이 끝난 launch 를 살아 있다고 보지 않게 (sleep infinity 는 안 거둠, 11-19 실물)
     docker run -d --init --name "$NAME" --restart no --network host "${ROSENV[@]}" "${XMLMNT[@]}" \
       -e LIMO_BASE_PORT="${LIMO_BASE_DEV#/dev/}" -v /etc/localtime:/etc/localtime:ro \
@@ -282,11 +287,12 @@ case "${1:-status}" in
       # systempaths=unconfined 로 보이게 한다 -> ts_voice 가 번호 대신 이름으로 스피커 두 대를 찾는다 (문서 9-4, 대안 포함)
       snd=(--device /dev/snd --group-add "$(getent group audio | cut -d: -f3)" --security-opt systempaths=unconfined)
     else say "/dev/snd 없음 (소리 없이 만듦)"; fi
-    # 호스트 사용자 번호로 돈다 -> 로그·자리 기록 파일 주인이 wego (root 파일이 안 생김). 경로도 호스트와 같게 ($HOME/...)
-    docker run -d --init --name "$APPS" --restart no --network host "${ROSENV[@]}" "${XMLMNT[@]}" \
-      --user "$(id -u):$(id -g)" -e HOME="$HOME" -e ROS_LOG_DIR=/tmp/ros_log -e TS_NAV_DIR="$HOME/ts_demo/nav" \
+    # root 로 돈다 (11/23 밤): 공유 메모리 DDS 는 사용자가 같아야 통한다 (팔 컨테이너가 root). 경로는 호스트와 같게 ($HOME/...)
+    # 그래서 새로 생기는 로그·기록 파일 주인은 root 가 된다 (wego 는 읽기 가능). 옛 방식은 APPS_USER="$(id -u):$(id -g)"
+    docker run -d --init --name "$APPS" --restart no --network host --ipc host "${ROSENV[@]}" "${XMLMNT[@]}" \
+      --user "${APPS_USER:-0:0}" -e HOME="$HOME" -e ROS_LOG_DIR=/tmp/ros_log -e TS_NAV_DIR="$HOME/ts_demo/nav" \
       -e PYTHONPATH=/opt/ts_voice_src/ts_voice_pkg -v /etc/localtime:/etc/localtime:ro \
-      "${mnt[@]}" "${snd[@]}" "$IMAGE" sleep infinity && say "$APPS 만듦 (uid $(id -u), domain $DOMAIN, NET_SCOPE $NET_SCOPE)" ;;
+      "${mnt[@]}" "${snd[@]}" "$IMAGE" sleep infinity && say "$APPS 만듦 (user ${APPS_USER:-0:0}, domain $DOMAIN, NET_SCOPE $NET_SCOPE)" ;;
   apps-remove)
     bash "$SELF" app-bridge-down >/dev/null 2>&1; bash "$SELF" voice-down >/dev/null 2>&1; bash "$SELF" demo stop >/dev/null 2>&1; docker rm -f "$APPS" && say "$APPS 지움" ;;
   apps-status)
