@@ -834,7 +834,7 @@ class FakeIO:
                 kd, self.true[0], self.true[1], math.degrees(self.true[2]), self.W['start'][0], self.W['start'][1], math.degrees(self.W['start'][2])))
         self.cmd, self.cmd_t = (0.0, 0.0), 0.0
         # 팔 상태 (실물 데몬 /ts/arm/status 와 같은 필드). 처음 = 접은 자세 (arm.drive_safe_poses fold). FAKE_ARM='{json}' 으로 덮어씀 (팔 확인 시험)
-        self.vis, self.arm = None, dict({'busy': False, 'enabled': True, 'locked': False, 'lock_reasons': [], 'alarm': {'state': 'unknown'},
+        self.vis, self.arm = None, dict({'busy': False, 'enabled': True, 'locked': False, 'lock_reasons': [], 'alarm': {'state': 'unknown'}, 'g': 0.0184, 'grip_goal': None,
                                          'q': [0.0, -0.798, 0.983, 0.939, 0.0]}, **json.loads(os.environ.get('FAKE_ARM') or '{}'))
         self.fail = {tuple(x.split(':')) for x in os.environ.get('FAKE_FAIL', '').split(',') if ':' in x}
         self.holding = None
@@ -2071,6 +2071,10 @@ def navgoal(verbose=True, parts='ABC'):
         rc, st, txt = run('G_goto_bigj1b', ['goto', '--fake'], {'FAKE_ARM': json.dumps({'q': [3.0, -1.20, 0.6, 1.0, 0.0]}), goal: '0.5,0.3,90,map,0'})
         chk('G j1 3.0 rad -> 시간 7.5 s', '[fake] arm_traj t=7.5' in txt, [ln for ln in txt.splitlines() if 'arm_traj' in ln][:1])
         for tag, arm, env_x, key in (('G_holding', dict(bad, holding=True), {}, '쥐고 있음'),
+                                     ('G_grip_goal', dict(bad, grip_goal=0.002), {}, '쥐고 있음'),
+                                     ('G_g_closed', dict(bad, g=0.04), {}, '쥐고 있음'),
+                                     ('G_g_missing', dict(bad, g=None), {}, '쥐고 있음'),
+                                     ('G_last_held', dict(bad, last_result={'held': True}), {}, '쥐고 있음'),
                                      ('G_alarm', dict(bad, alarm={'state': 'alarm', 'reasons': ['temp_stop dxl12 56C']}), {}, '팔 경보'),
                                      ('G_locked', dict(bad, locked=True), {}, '팔이 잠김'),
                                      ('G_noq_ok_noop', dict(bad, q=None), {}, '관절값'),
@@ -2147,6 +2151,27 @@ def navgoal(verbose=True, parts='ABC'):
                                    robot=(0.0, 0.0, 0.0), sides={}, check=False)]
         r.geo_look(n=1)
         chk('H 다시 등록하려고 지웠다가 후보가 버려지면 예전 등록 되돌림 (등록이 비지 않음)', 'holder' in reg and abs(reg['holder']['center'][1] - 4.25) < 1e-6, [x for x in logs][-2:])
+
+        # (d) 위치 모름 (맵과 가구 짝 2 개 미만) 이어도 고정 배치 구역을 씀 (11/23 실물 16:06): 구역 안 후보는 받고, 구역 밖 비슷한 물체는 위치와 함께 버림
+        r = dr.Runner.__new__(dr.Runner)
+        logs = []
+        evs = []
+        r.__dict__.update(c=C_, prior_T=(1.0, 2.0, math.radians(90)), pose_known=False, reg={}, log=logs.append, event=lambda *a, **k: evs.append((a, k)),
+                          _zone_rej=set(), prior_relax=set(), prior_tried=set())
+        P = lambda x, y: dr.compose(r.prior_T, (x, y, 0.0))[:2]                         # noqa: E731  출발 자세 틀 -> 세상
+        chk('H 위치 모름 + 출발 자세 있음 -> 구역 판정을 함 (예전: 구역 무시)', r.prior_kind('holder') is not None and r.in_zone('holder', P(1.0, 0.7)) is True)
+        chk('H 위치 모름: 구역 밖 (구역 y 1.7 보다 1.7 m 더 앞 5.9 m 쪽) 은 밖', r.in_zone('holder', P(1.0, 3.4)) is False)
+        zin = {'kind': 'holder', 'center': np.array(P(1.0, 0.7)), 'yaw': 0.0}
+        zout = {'kind': 'holder', 'center': np.array(P(1.0, 3.4)), 'yaw': 0.0}
+        kept = dr.Runner.zone_filter(r, [zin, zout], 0.5)
+        chk('H 구역 안 식기함 후보는 받고 구역 밖 비슷한 물체는 버림', len(kept) == 1 and kept[0] is zin, len(kept))
+        chk('H 버린 후보는 위치와 함께 로그·이벤트', any('구역 밖 -> 버림' in x and '(%.2f, %.2f)' % tuple(zout['center']) in x for x in logs) and any(a[0] == 'zone_reject' for a, k in evs), logs[-1:])
+        r.reg = {'holder': {'kind': 'holder', 'center': list(P(1.0, 0.7)), 'yaw': 0.0, 'dims': [0.6, 0.4], 'verified': True}}
+        chk('H 위치 모름 + 확인한 식기함이 구역 안 -> 지도 저장 허용 (고정 배치 틀)', dr.Runner.zone_trusted(r) is True)
+        r.reg['holder']['center'] = list(P(1.0, 3.4))
+        chk('H 확인한 식기함이 구역 밖이면 저장 안 함', not dr.Runner.zone_trusted(r))
+        r.prior_relax = set()
+        chk('H 구역 밖 허용은 기본 꺼짐 (allow_outside_last_resort 없음/false)', not (C_.get('prior') or {}).get('allow_outside_last_resort', False) and r.outside_ok('holder', P(1.0, 3.4)) is False)
 
         # (c) 일 하나가 죽어도 serve 는 계속: 첫 주문의 Runner.run 이 TypeError, 둘째 주문은 정상
         import tempfile as _tf

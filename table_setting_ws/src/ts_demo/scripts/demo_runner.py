@@ -1594,6 +1594,8 @@ class Runner:
         self.bg_tried = []                     # [(시각, 세상 xy)] 이미 멈춰 확인한 이동 중 후보 (같은 후보로 또 멈추지 않게)
         self.prior_T = None                    # 고정 배치 틀 = 출발 자세 (run 시작 때, prior 설정)
         self.prior_mem = {}                    # 등록 이름별 마지막으로 정확히 본 가운데 (다음 번에는 곧게 그리로)
+        self._zone_rej = set()
+        self.prior_tried = set()               # 구역 안 찾기를 이미 한 종류 (실패 뒤 넓게 찾기에서 되풀이 안 함)
         self.prior_relax = set()               # 구역 안을 다 찾고도 못 찾은 종류: 구역 밖도 받음 (마지막 수단)
         self.find_t = {}                       # 종류별 찾기 시작 -> 등록까지 걸린 시간 (로그·시험용)
         self.block_mem = []                    # 막았던 점 (시각, 세상 틀 점들) - 한 장 빈다고 바로 다시 가지 않게
@@ -1799,13 +1801,36 @@ class Runner:
             return False, '%s -> 주행 자세로 접지 못함: %s' % (why, why_f)
         return False, why
 
+    def arm_holding(self, a):
+        """쥐고 있다고 볼 근거 (문자열) 또는 ''. 실물 /ts/arm/status 에는 holding 필드가 없다 (11/23 15:00: ok code alive mode dry busy locked lock_reasons enabled q g
+        grip_goal alarm chain_* last_result ros_*). 그래서: 실행기가 쥔 채 (self.carrying) / grip_goal 이 열림이 아님 / last_result 가 held / g 가 열림 근처가 아님.
+        g 가 없으면 확인할 수 없어 쥔 것으로 본다 (접지 않음)."""
+        A = self.c.get('arm') or {}
+        op, tol = float(A.get('grip_open', 0.0184)), float(A.get('grip_open_tol', 0.01))
+        if getattr(self, 'carrying', False):
+            return '실행기가 쥔 채 나르는 중'
+        gg = a.get('grip_goal')
+        if isinstance(gg, (int, float)) and abs(float(gg) - op) > tol:
+            return 'grip_goal %.4f 가 열림 아님' % float(gg)
+        lr = a.get('last_result') if isinstance(a.get('last_result'), dict) else {}
+        if lr.get('held') is True or lr.get('holding_object'):
+            return 'last_result 가 held'
+        if any(a.get(k) for k in ('holding', 'held', 'holding_object', 'grasped')):
+            return 'status 가 holding'
+        g = a.get('g')
+        if not isinstance(g, (int, float)):
+            return '그리퍼 위치 g 가 안 옴 (열림을 확인 못 함)'
+        if abs(float(g) - op) > tol:
+            return 'g %.4f 가 열림 (%.4f) 근처가 아님' % (float(g), op)
+        return ''
+
     def arm_fold_to_rest(self, a):
         """주행 시작 때 팔이 주행 자세가 아니면 (11/23 리드) 내려놓기 자세 (arm.auto_rest_q) 로 천천히 접는다. 쥐고 있음·busy·꺼짐·잠김·경보·q 없음이면 안 함.
         시간 = max(arm.auto_rest_min_t, |Δj1| / 0.4 rad/s). 기존 /ts/arm/traj (waypoints) 그대로. 도착 + busy 아님까지 기다림. 돌려줌 (ok, why)."""
         A = self.c.get('arm') or {}
-        lr = a.get('last_result') if isinstance(a.get('last_result'), dict) else {}
-        if any(a.get(k) for k in ('holding', 'held', 'holding_object', 'grasped')) or lr.get('held') is True or lr.get('holding_object'):
-            return False, '물체를 쥐고 있음'
+        hold = self.arm_holding(a)
+        if hold:
+            return False, '물체를 쥐고 있음 (%s)' % hold
         q = a.get('q')
         if a.get('busy') or not q or len(q) < 5:
             return False, '팔이 움직이는 중이거나 q 없음'
@@ -3228,8 +3253,8 @@ class Runner:
     def geo_save(self, force=False):
         if not self.live and not force:
             return
-        if not self.pose_known:
-            return                             # 위치 모름: 지금 틀이 맵(출발 자리) 틀과 달라 저장하면 맵이 망가짐
+        if not self.pose_known and not self.zone_trusted():
+            return                             # 위치 모름: 지금 틀이 맵(출발 자리) 틀과 달라 저장하면 맵이 망가짐 (단, 확인한 가구가 다 자기 구역 안이면 고정 배치 틀이라 저장)
         if (self.c.get('geom') or {}).get('use_map', True) and any(v.get('verified') for v in self.reg.values()):
             self.map_save()                    # 맵 갱신 (옮겨짐·합쳐짐·새로 찾음)
         save_yaml(self.c['geom'].get('objects_path', '~/.config/ts_demo/objects.yaml'),
@@ -3373,9 +3398,7 @@ class Runner:
                     ws, amb = zp, False
             if not amb and self.prior_T is not None:
                 # 구역 밖 같은 크기 윤곽은 새 등록에 안 씀 (식기함 outside: ignore). 이미 등록한 것 근처면 (자세 고치기) 그대로
-                mf = float(G.get('max_fix_m', 0.5))
-                ws = [w for w in ws if self.outside_ok(w['kind'], w['center'])
-                      or (self.reg_near(w['kind'], w['center']) or (None, 9.0))[1] <= mf]
+                ws = self.zone_filter(ws, float(G.get('max_fix_m', 0.5)))
             if amb:
                 # 애매한 특징: 종류마다 등록 위치에 가장 가까운 가정 하나만 (방향 차 10° 안). 한 끝 후보('end')는 등록된 종류만
                 keep = []
@@ -3928,6 +3951,8 @@ class Runner:
         def tf(c):
             return [T[0] + ct * c[0] - st_ * c[1], T[1] + st_ * c[0] + ct * c[1]]
         self.anchor = compose(T, self.anchor)
+        if self.prior_T is not None:               # 고정 배치 틀 (출발 자세) 도 같이 맵 틀로
+            self.prior_T = tuple(compose(T, self.prior_T))
         new = {}
         matched = {cl[n_]['key']: k for n_, k in pairs}
         for k, v in self.reg.items():
@@ -4290,8 +4315,8 @@ class Runner:
     def prior_kind(self, kind):
         """그 종류의 고정 배치 설정 (prior.enabled 이고 출발 자세를 알 때만) 또는 None."""
         pr = self.c.get('prior') or {}
-        if not pr.get('enabled') or self.prior_T is None or not self.pose_known:
-            return None
+        if not pr.get('enabled') or self.prior_T is None:
+            return None            # 11/23: 위치 모름 (맵과 가구 짝 2 개 미만) 이어도 구역은 씀: 출발 자세 = 고정 배치 틀 (LIMO 를 놓은 자리)
         return pr.get(kind) or None
 
     def in_zone(self, kind, q, pad=None):
@@ -4327,6 +4352,29 @@ class Runner:
         if r is None or r:
             return True
         return kind in self.prior_relax or (self.prior_kind(kind) or {}).get('outside', 'ignore') != 'ignore'
+
+    def zone_filter(self, ws, mf):
+        """후보 (세상 좌표) 중 그 종류 구역 밖인 것은 버린다 (이미 등록한 것 mf 안이면 자세 고치기라 그대로). 버린 것은 위치와 함께 로그·이벤트 (11/23 실물:
+        구역 1.7 m 밖 선반을 식기함으로 등록). 구역 밖 허용은 prior_relax (prior.allow_outside_last_resort 가 true 일 때만 생김)."""
+        out = []
+        for w in ws:
+            if self.outside_ok(w['kind'], w['center']) or (self.reg_near(w['kind'], w['center']) or (None, 9.0))[1] <= mf:
+                out.append(w)
+                continue
+            key_ = (w['kind'], round(float(w['center'][0]), 1), round(float(w['center'][1]), 1))
+            if key_ not in self._zone_rej:
+                self._zone_rej.add(key_)
+                self.log('  %s 후보 (%.2f, %.2f) 가 구역 밖 -> 버림 (구역: 출발 자세 기준 x %s y %s)' % (
+                    gd.NAME[w['kind']], w['center'][0], w['center'][1], (self.prior_kind(w['kind']) or {}).get('zone_x'), (self.prior_kind(w['kind']) or {}).get('zone_y')))
+                self.event('zone_reject', furn=w['kind'], center=[float(w['center'][0]), float(w['center'][1])])
+        return out
+
+    def zone_trusted(self):
+        """위치 모름이어도 지도를 저장해도 되나: 고정 배치를 켰고 출발 자세를 알고, 확인한 (verified) 식기함·식탁이 모두 자기 구역 안."""
+        if self.prior_T is None or not (self.c.get('prior') or {}).get('enabled'):
+            return False
+        v = [(k, e) for k, e in self.reg.items() if e.get('verified') and e.get('kind') in ('holder', 'table')]
+        return bool(v) and all(self.in_zone(e['kind'], e['center']) for _, e in v)
 
     def zone_pick(self, ws, f):
         """애매한 특징 (식기함 긴 변 60 ≈ 식탁 61) 의 후보 ws (세상 좌표) 를 구역으로 가른다 (리드 11/22): 한 종류 후보만 그 종류 구역 안이고
@@ -4570,7 +4618,7 @@ class Runner:
     def geo_search(self, kind, key=None):
         key = key or kind
         t_find = time.time()
-        if self.prior_kind(kind) is not None and key in ('holder', 'table') and kind not in self.prior_relax:
+        if self.prior_kind(kind) is not None and key in ('holder', 'table') and kind not in self.prior_relax and kind not in self.prior_tried:
             # 고정 배치 (리드 11/22): 1) 그 자리로 곧게 가며 찾기 2) 없으면 그 종류 구역 안에서만 3) 그래도 없으면 마지막 수단으로 예전 찾기 (구역 밖도)
             self.search_kind = kind
             try:
@@ -4583,9 +4631,14 @@ class Runner:
                 self.log('  %s 찾음 (고정 배치, %.1f s)' % (gd.NAME[kind], time.time() - t_find))
                 self.event('geo_search', obj=key, ok=True, s=self.find_t[key], how='prior')
                 return True
-            self.log('!! %s 를 구역 안에서 못 찾음 -> 마지막 수단: 예전 찾기 (구역 밖 윤곽도 받음, 빈 쪽으로 이동)' % gd.NAME[kind])
-            self.event('prior_relax', obj=key)
-            self.prior_relax.add(kind)
+            self.prior_tried.add(kind)
+            if (self.c.get('prior') or {}).get('allow_outside_last_resort', False):
+                self.log('!! %s 를 구역 안에서 못 찾음 -> 마지막 수단: 예전 찾기 (구역 밖 윤곽도 받음, 빈 쪽으로 이동)' % gd.NAME[kind])
+                self.event('prior_relax', obj=key)
+                self.prior_relax.add(kind)
+            else:
+                self.log('!! %s 를 구역 안에서 못 찾음 -> 마지막 수단: 넓게 찾기 (구역 밖 윤곽은 계속 버림, prior.allow_outside_last_resort 꺼짐)' % gd.NAME[kind])
+                self.event('prior_wide_in_zone_only', obj=key)
         found = lambda: kind in self.geo_look() and (self.reg.get(key) or {}).get('verified')
         G = self.c['geom']
         sc = G.get('search') or {}
