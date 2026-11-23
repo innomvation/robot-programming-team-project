@@ -2,9 +2,13 @@
 # LIMO 가 켜질 때 팔 쪽을 스스로 켠다 (사람이나 Claude 가 접속해서 켜 주지 않아도 되게, 11/18 리드 요청).
 # 켜는 순서: zenoh 라우터 → 팔 드라이버(follower_ai) → 팔 데몬 → 팔용 rosbridge 9092 → 손목 카메라 노드(YOLO)
 #   → (팔이 실패해도) 센서·앱 컨테이너 `~/limo_jazzy/docker/limo_jazzy.sh boot` (Jazzy 이전, 메인 세션 docs/setup/limo_jazzy_port.md 9-6. 실행기는 자동으로 안 켬).
-# 발견 범위: 팔 쪽 ROS 노드는 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST (이 컴퓨터 안의 노드만 찾음) → 같은 와이파이의 다른 ROS(도메인 0)가
-#   /ts/arm/* 를 못 본다. 같은 컴퓨터 안의 센서·앱 컨테이너와는 계속 통한다 (메인 세션 데스크탑 시험). 바깥 길은 rosbridge 9092 (TCP) 만.
-#   바꾸려면 TS_DISCOVERY=SUBNET bash limo_boot.sh
+# 통신 (11/23 근본 해결): 팔 쪽 ROS 노드도 센서·앱 컨테이너와 같은 루프백(127.0.0.1) UDP 전용 Fast DDS 설정을 쓴다
+#   (FASTRTPS_DEFAULT_PROFILES_FILE=메인 저장소 limo_jazzy/docker/fastdds_localhost_udp.xml, 와 FASTDDS_BUILTIN_TRANSPORTS=UDPv4).
+#   → LIMO 안 컨테이너끼리 통신이 와이파이·Tailscale 인터페이스와 무관해진다 (와이파이를 바꾸거나 끊겨도 odom·팔 상태가 안 끊김).
+#   범위는 SUBNET 로 둔다: XML 이 인터페이스를 127.0.0.1 로 묶으므로 와이파이와 무관하고, LOCALHOST 로 두면 rmw_fastrtps 가 공유 메모리를 켜서
+#   컨테이너끼리 데이터가 0 개다 (11/19 실물, 11/23 데스크탑 컨테이너 둘로 재현). 바깥 길은 rosbridge 9092 (TCP) 만.
+#   XML 은 LIMO 호스트 ~/limo_jazzy/docker/ 에서 두 컨테이너 /tmp 로 복사해 쓴다 (컨테이너를 다시 만들 필요 없음). 파일이 없으면 옛 방식으로 켠다.
+#   옛 방식 (LOCALHOST 범위, 와이파이 의존 + 컨테이너끼리 안 통할 수 있음) 으로 돌아가려면:  TS_NET_SCOPE=subnet bash limo_boot.sh  (범위는 TS_DISCOVERY)
 # 이미 켜져 있는 것은 건너뛴다 → 손으로 다시 돌려도 된다:  bash ~/ts_sim/scripts/limo_boot.sh
 # 팔 쪽만 (센서·앱 컨테이너 limo_jazzy.sh boot 는 건너뜀, 메인이 Nav2 등을 쓰는 중일 때):  bash ~/ts_sim/scripts/limo_boot.sh arm
 # 팔 쪽 다시 켜기 (설정 바꾼 뒤):  bash ~/ts_sim/scripts/limo_boot.sh restart-arm
@@ -21,7 +25,16 @@ say() { echo "$(date '+%F %T') $*"; }
 # 팀 전용 도메인 53 (11/19 메인·팀장 결정): 같은 와이파이의 다른 팀 LIMO(도메인 0)와 /cmd_vel 등이 섞이지 않게.
 #   센서·앱 컨테이너는 ~/limo_jazzy/limo_jazzy.env 의 TS_ROS_DOMAIN_ID 를 쓴다 → 같은 값이어야 서로 보인다.
 TSDOM=${TS_ROS_DOMAIN_ID:-53}
-DISC="-e ROS_AUTOMATIC_DISCOVERY_RANGE=${TS_DISCOVERY:-LOCALHOST} -e ROS_DOMAIN_ID=$TSDOM"
+XML_SRC=${TS_DDS_XML:-$HOME/limo_jazzy/docker/fastdds_localhost_udp.xml}
+XML_DST=/tmp/fastdds_localhost_udp.xml
+if [ "${TS_NET_SCOPE:-lo}" = lo ] && [ -f "$XML_SRC" ]; then
+  USE_XML=1
+  DISC="-e ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET -e FASTDDS_BUILTIN_TRANSPORTS=UDPv4 -e FASTRTPS_DEFAULT_PROFILES_FILE=$XML_DST -e ROS_DOMAIN_ID=$TSDOM"
+else
+  USE_XML=0
+  [ "${TS_NET_SCOPE:-lo}" = lo ] && echo "$(date '+%F %T') 경고: $XML_SRC 없음 -> 루프백 설정 없이 옛 방식(와이파이 의존)으로 켬"
+  DISC="-e ROS_AUTOMATIC_DISCOVERY_RANGE=${TS_DISCOVERY:-LOCALHOST} -e ROS_DOMAIN_ID=$TSDOM"
+fi
 
 case "${1:-up}" in
   install)
@@ -43,6 +56,9 @@ for _ in $(seq 60); do
   sleep 2
 done
 docker exec open_manipulator true 2>/dev/null || { say "open_manipulator 컨테이너가 안 켜짐 → 팔은 그만둠"; return 1; }
+if [ "$USE_XML" = 1 ]; then
+  for c in open_manipulator physical_ai_server; do docker cp "$XML_SRC" "$c:$XML_DST" >/dev/null 2>&1 && say "$c: 루프백 DDS 설정 복사" || say "경고: $c 에 DDS 설정 복사 실패"; done
+fi
 
 # 재부팅 뒤에는 컨테이너 /tmp 의 PID 파일이 옛 번호를 가리킨다 (다른 프로세스가 그 번호를 쓰면 '이미 켜져 있음' 으로 착각) → 프로세스가 없으면 비운다
 # [a] 꼴: bash -c 자기 명령줄에 이름이 들어 있어 pgrep 이 자기를 찾는 것을 막음 (11/19 검토 #5)
