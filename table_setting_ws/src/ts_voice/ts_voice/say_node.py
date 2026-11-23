@@ -11,7 +11,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from ts_voice.audio import find_card_device
-from ts_voice.catalog import DEFAULT_SPEECH, normalize, priority
+from ts_voice.catalog import DEFAULT_SPEECH, normalize, priority, progress_phrases, compose_keys, missing_phrases, read_bt_speech
 from ts_voice.queueing import SpeechQueue
 
 
@@ -25,6 +25,7 @@ class SayNode(Node):
         self.declare_parameter('dynamic_voice', 'ko')
         self.declare_parameter('dynamic_speed', 145)
         self.declare_parameter('person_near', DEFAULT_SPEECH['person_near'])
+        self.declare_parameter('bt_config', '')
         self._voice_dir = Path(str(self.get_parameter('voice_dir').value)).expanduser()
         fallback = str(self.get_parameter('alsa_device').value)
         names = [n.strip() for n in str(self.get_parameter('alsa_card_name').value).split(',') if n.strip()]
@@ -52,6 +53,11 @@ class SayNode(Node):
         if not self._fallback.is_file() or any(
                 not (self._voice_dir / name).is_file() for name in self._phrases.values()):
             raise FileNotFoundError('음성 목록에 적힌 WAV 파일이 없습니다')
+        bt_config = str(self.get_parameter('bt_config').value)
+        speech = read_bt_speech(bt_config) if bt_config else None
+        missing = missing_phrases(speech, self._phrases)
+        if missing:
+            self.get_logger().warning(f'사전 생성되지 않은 안내 {len(missing)}개: {missing}')
         self._dynamic_available = shutil.which('espeak-ng') is not None
         if not self._dynamic_available:
             self.get_logger().warning('espeak-ng가 없습니다: 목록 밖 도움 요청은 기본 안내로 대체됩니다')
@@ -77,7 +83,7 @@ class SayNode(Node):
         phrase = message.data.strip()
         if not phrase:
             return
-        rank = priority(phrase, self._person_near)
+        rank = 3 if normalize(phrase) in {normalize(p) for p in progress_phrases()} else priority(phrase, self._person_near)
         if not self._messages.put(phrase, rank):
             self.get_logger().warning('일반 안내 대기열이 가득 차 문장을 버렸습니다')
 
@@ -109,6 +115,9 @@ class SayNode(Node):
             try:
                 if name is not None:
                     self._play(self._voice_dir / name)
+                elif (parts := compose_keys(phrase, self._phrases)):
+                    for part in parts:
+                        self._play(self._voice_dir / self._phrases[part])
                 elif self._dynamic_available:
                     self.get_logger().warning(f'목록 밖 문장을 동적 합성합니다: {phrase}')
                     wav = subprocess.run(

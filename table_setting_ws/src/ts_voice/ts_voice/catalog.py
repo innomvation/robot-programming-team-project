@@ -13,6 +13,52 @@ ITEMS = {'plate': '접시', 'cup': '컵', 'spoon': '숟가락', 'chopsticks': '�
 FALLBACK = '안내 내용을 확인해 주세요.'
 
 
+def progress_phrases():
+    result = {'다시 집어 보겠습니다.', '제자리로 돌아갑니다.'}
+    for name in ITEMS.values():
+        obj = name + ('을' if (ord(name[-1]) - 0xAC00) % 28 else '를')
+        result.update((f'{obj} 가지러 갑니다.', f'{obj} 집었습니다.', f'{obj} 놓았습니다.'))
+    for table in range(1, 4):
+        for seat in range(1, 3):
+            result.add(f'{table}번 테이블 {seat}번 자리로 갑니다.')
+    return result
+
+
+def fragments():
+    """BT의 여러 자리·물건 도움 요청을 순서 그대로 읽기 위한 조각."""
+    result = {'에', '로', '에 없어', '없어', '없습니다.', '식기함에', '식기함에 채워 주세요.',
+              '놓지 못했습니다.', '직접 놓아 주세요.', '가는 길이 막혀', '길을 막은 물건을 치우고',
+              '시간이 모자라', '놓지 않았습니다.', '작업을 멈췄습니다.', '로봇 팔과 물건을 확인해 주세요.'}
+    for table in range(1, 4):
+        result.add(f'{table}번 테이블')
+    for seat in range(1, 3):
+        result.add(f'{seat}번 자리')
+    for name in ITEMS.values():
+        result.add(name)
+        result.add(name + ('을' if (ord(name[-1]) - 0xAC00) % 28 else '를'))
+        result.add(name + ('이' if (ord(name[-1]) - 0xAC00) % 28 else '가'))
+        result.add(name + ('은' if (ord(name[-1]) - 0xAC00) % 28 else '는'))
+    return result
+
+
+def compose_keys(text, available):
+    """문장 전체를 조각으로 덮을 때만 반환한다. 일부 정보만 읽는 것은 금지한다."""
+    target = normalize(text)
+    keys = sorted((k for k in available if k), key=len, reverse=True)
+    paths = {len(target): []}
+    for pos in range(len(target) - 1, -1, -1):
+        for key in keys:
+            end = pos + len(key)
+            if target.startswith(key, pos) and end in paths:
+                paths[pos] = [key] + paths[end]
+                break
+    return paths.get(0)
+
+
+def missing_phrases(speech, available):
+    return [text for text in phrases(speech) if normalize(text) not in available]
+
+
 def normalize(text):
     """공백·문장부호 차이만 무시한다. 의미가 다른 문장은 합치지 않는다."""
     text = unicodedata.normalize('NFKC', text)
@@ -34,7 +80,7 @@ def phrases(speech=None):
     여러 자리 묶음·중단 이유처럼 가변인 문장은 LIMO의 동적 합성으로 처리한다.
     """
     speech = {**DEFAULT_SPEECH, **(speech or {})}
-    result = {FALLBACK}
+    result = {FALLBACK} | progress_phrases() | fragments()
     for table in range(1, 4):
         for people in range(1, 3):
             for key in ('order_ok', 'start', 'done'):

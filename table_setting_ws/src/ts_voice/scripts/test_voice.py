@@ -2,16 +2,41 @@
 """ROS·스피커 없이 문장 목록과 재생 순서를 다시 확인한다."""
 
 import sys
+import json
+import os
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ts_voice.audio import find_card_device  # noqa: E402
-from ts_voice.catalog import DEFAULT_SPEECH, normalize, phrases, priority  # noqa: E402
+from ts_voice.catalog import DEFAULT_SPEECH, normalize, phrases, priority, compose_keys, fragments, read_bt_speech, missing_phrases  # noqa: E402
 from ts_voice.queueing import SpeechQueue  # noqa: E402
 
 
 class VoiceTest(unittest.TestCase):
+    def test_compound_help_keeps_every_location_and_item(self):
+        available = {normalize(text) for text in fragments()}
+        for text in (
+            '식기함에 컵이 없어 1번 테이블 1번 자리, 1번 테이블 2번 자리에 컵을 놓지 못했습니다. 컵을 직접 놓아 주세요.',
+            '1번 테이블 2번 자리로 가는 길이 막혀 접시, 컵을 놓지 못했습니다. 길을 막은 물건을 치우고 직접 놓아 주세요.',
+            '시간이 모자라 1번 테이블 1번 자리 컵, 2번 테이블 2번 자리 접시는 놓지 않았습니다. 직접 놓아 주세요.',
+        ):
+            # '가는'은 BT 길 막힘 문장에 포함된다.
+            parts = compose_keys(text, available)
+            self.assertIsNotNone(parts, text)
+            self.assertEqual(''.join(parts), normalize(text))
+        self.assertIsNone(compose_keys('원인 미상의 고장 코드 999', available))
+
+    def test_manifest_matches_bt_config(self):
+        config = os.environ.get('TS_VOICE_BT_CONFIG')
+        manifest = os.environ.get('TS_VOICE_MANIFEST')
+        speech = read_bt_speech(config) if config else DEFAULT_SPEECH
+        available = (json.loads(Path(manifest).read_text())['phrases'] if manifest
+                     else {normalize(p): 'fixture.wav' for p in phrases(speech)})
+        self.assertEqual(missing_phrases(speech, available), [])
+        changed = dict(speech, start='{table}번 테이블을 지금부터 세팅합니다.')
+        self.assertTrue(missing_phrases(changed, available))
+
     def test_bt_phrases_and_normalization(self):
         catalog = phrases()
         self.assertIn('1번 테이블 2명 세팅 주문을 확인했습니다.', catalog)
