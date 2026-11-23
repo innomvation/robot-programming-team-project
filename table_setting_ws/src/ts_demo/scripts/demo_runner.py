@@ -1783,8 +1783,51 @@ class Runner:
         if best is None:
             return True, ''
         bad = [i for i in range(5) if best[1][i] > 1.0]
-        return False, '팔 자세가 주행 자세가 아님 (%s, 허용 자세: %s)' % (
-            ', '.join('j%d %+.2f' % (i + 1, float(q[i])) for i in bad), labels)
+        why = '팔 자세가 주행 자세가 아님 (%s, 허용 자세: %s)' % (', '.join('j%d %+.2f' % (i + 1, float(q[i])) for i in bad), labels)
+        if A.get('fold_on_start', False) and getattr(self, 'live', False) and not getattr(self, '_folding', False):
+            ok_f, why_f = self.arm_fold_to_rest(a)
+            if ok_f:
+                self._folding = True
+                try:
+                    return self.arm_drive_check()          # 도착한 뒤 다시 확인
+                finally:
+                    self._folding = False
+            return False, '%s -> 주행 자세로 접지 못함: %s' % (why, why_f)
+        return False, why
+
+    def arm_fold_to_rest(self, a):
+        """주행 시작 때 팔이 주행 자세가 아니면 (11/23 리드) 내려놓기 자세 (arm.auto_rest_q) 로 천천히 접는다. 쥐고 있음·busy·꺼짐·잠김·경보·q 없음이면 안 함.
+        시간 = max(arm.auto_rest_min_t, |Δj1| / 0.4 rad/s). 기존 /ts/arm/traj (waypoints) 그대로. 도착 + busy 아님까지 기다림. 돌려줌 (ok, why)."""
+        A = self.c.get('arm') or {}
+        lr = a.get('last_result') if isinstance(a.get('last_result'), dict) else {}
+        if any(a.get(k) for k in ('holding', 'held', 'holding_object', 'grasped')) or lr.get('held') is True or lr.get('holding_object'):
+            return False, '물체를 쥐고 있음'
+        q = a.get('q')
+        if a.get('busy') or not q or len(q) < 5:
+            return False, '팔이 움직이는 중이거나 q 없음'
+        rq = [float(x) for x in (A.get('auto_rest_q') or [0.0, -1.64, 1.66, 1.15, 0.0])]
+        dur = max(float(A.get('auto_rest_min_t', 6.0)), abs(rq[0] - float(q[0])) / 0.4)
+        self.say('fold_start')
+        self.log('팔을 주행 자세로 접음: j1 %+.2f -> %+.2f, %.1f s' % (float(q[0]), rq[0], dur))
+        rid = 'fold_start_%s' % datetime.now().strftime('%H%M%S')
+        self.io.arm_traj({'id': rid, 'waypoints': [{'q': rq, 't': round(dur, 2)}], 'end': 'hold', 'hold_s': 1.0, 'speed_scale': 1.0})
+        t0, why = time.time(), '시간 초과 (%.0f s 안에 자세에 못 감)' % (dur + 8.0)
+        ok = False
+        while time.time() - t0 < dur + 8.0:
+            self.check_stop()
+            b = self.io.arm_status() or {}
+            qq = b.get('q')
+            if qq and len(qq) >= 5 and max(abs(float(qq[i]) - rq[i]) for i in range(5)) < 0.08 and not b.get('busy'):
+                ok, why = True, ''
+                break
+            if b.get('locked') or (b.get('alarm') or {}).get('state') not in (None, 'ok', 'warn', 'unknown'):
+                why = '접는 중 팔 잠김·경보'
+                break
+            time.sleep(0.1)
+        if not ok:
+            self.io.arm_stop()
+        self.event('fold_on_start', ok=ok, q_before=[round(float(x), 3) for x in q[:5]], why=why, dur_s=round(dur, 1))
+        return ok, why
 
     def blocked(self, v, w):
         why = self._blocked(v, w)

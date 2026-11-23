@@ -380,6 +380,9 @@ arm:                           # 11/23 리드: 목표 (/ts/nav/goal) 시작·실
   #   + 관절값 q (5 개, rad) 가 아래 자세 중 하나의 허용 안. 일 하는 중 (실행기가 시킨 팔 자세로 가는 주행) 에는 안 봄
   drive_check: true
   idle_wait_s: 20              # 11/23 실물 15:08: 팔이 결과를 낸 뒤에도 접는 동안 busy -> 주행·다음 팔 요청 전에 이만큼 기다림 (경보·잠김·꺼짐이면 바로 중단)
+  fold_on_start: true          # 11/23 리드: 주행 시작 (주문·/ts/nav/goal) 때 팔이 주행 자세가 아니면 (쥐고 있음·경보·잠김·꺼짐·q 없음 아니면) 내려놓기 자세로 접고 출발
+  auto_rest_q: [0.0, -1.64, 1.66, 1.15, 0.0]   # = arm_safe_stop.sh REST_Q
+  auto_rest_min_t: 6.0         # 접는 시간 최소 (실제 = max(이 값, |Δj1| / 0.4 rad/s))
   drive_safe_poses:            # 이름: {label (상태 why 에 나옴), q [j1..j5], tol [j1..j5]}
     fold:                      # 접기 = 들고 다니는 자세. 출처: LIMO ~/ts_sim/config/arm_daemon.yaml fold_q, 11/18 리드 규칙 (물건은 팔을 든 채 나름)
       label: 접기
@@ -405,6 +408,7 @@ total_time_s: 1800             # 1명 4개 (가짜 세상 약 16~17분: 팔 동�
 step_time_s: 45                # 주행 한 동작(회전·직진·옆면 따라가기) 제한. 11/22 리드: 막히면 ~30 s 안에 다른 보는 자리로 (120 -> 45)
 
 say:                           # ~/.local/share/ts_voice/manifest.json 에 있는 문장만 (없는 문장은 기본음)
+  fold_start: 팔을 주행 자세로 접고 출발합니다
   start: 1번 테이블 세팅을 시작합니다
   done: 1번 테이블 세팅을 완료했습니다
   done_partial: 안내 내용을 확인해 주세요

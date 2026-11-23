@@ -1068,6 +1068,10 @@ class FakeIO:
         return np.repeat(g[:, :, None], 3, axis=2)
 
     def arm_traj(self, req):
+        if os.environ.get('FAKE_ARM_NOMOVE'):          # 팔이 명령을 받고도 안 움직임 (접기 시간 초과 시험)
+            print('[fake] arm_traj 받음, 안 움직임 (FAKE_ARM_NOMOVE) t=%s' % req['waypoints'][-1]['t'], flush=True)
+            return
+        print('[fake] arm_traj t=%s q=%s' % (req['waypoints'][-1]['t'], req['waypoints'][-1]['q']), flush=True)
         self.arm = dict(self.arm, busy=False, ros_run_id=req['id'], q=req['waypoints'][-1]['q'])
 
     def depth_legs(self, lcfg):
@@ -1908,14 +1912,14 @@ def navgoal(verbose=True, parts='ABC'):
     cfgp = os.path.join(here, '..', 'config', 'demo_runner.yaml')
     tmp = tempfile.mkdtemp(prefix='ts_navgoal_')
 
-    def run(tag, cmd, env, tmo=900):
+    def run(tag, cmd, env, tmo=900, cfgx=None):
         out_js = os.path.join(tmp, tag + '.json')
         e = dict(os.environ, FAKE_SPEED=os.environ.get('FAKE_SPEED', '8'), FAKE_NAV_OUT=out_js, **env)
         e.pop('TS_NAV_BACKEND', None)
         lg = os.path.join(tmp, tag + '.log')
         t0 = _rt.time()
         with open(lg, 'w') as f_:
-            rc = subprocess.call([sys.executable, '-u', os.path.join(here, 'demo_runner.py'), '--config', cfgp] + cmd, env=e,
+            rc = subprocess.call([sys.executable, '-u', os.path.join(here, 'demo_runner.py'), '--config', cfgx or cfgp] + cmd, env=e,
                                  stdout=f_, stderr=subprocess.STDOUT, timeout=tmo)
         st = json.load(open(out_js)) if os.path.exists(out_js) else []
         txt = open(lg).read()
@@ -2009,7 +2013,11 @@ def navgoal(verbose=True, parts='ABC'):
         for tag, arm, want_state, key in (('D_goto_badpose', {'q': [0.0, -1.20, 0.6, 1.0, 0.0]}, 'failed', '주행 자세가 아님'),
                                           ('D_goto_alarm', {'alarm': {'state': 'alarm', 'reasons': ['hw_error dxl13 0x20']}}, 'failed', '팔 경보'),
                                           ('D_goto_ok', {}, 'done', '')):
-            rc, st, txt = run(tag, ['goto', '--fake'], dict(FAKE_ARM=json.dumps(arm), FAKE_GOALS='0.5,0.3,90,map,0'))
+            off_ = os.path.join(tmp, 'd_off.yaml')                  # 접기 끔: 예전 규칙 (나쁜 자세는 그대로 실패) 확인. 접기는 G
+            C2_ = json.loads(json.dumps(C_))
+            C2_['arm']['fold_on_start'] = False
+            yaml.safe_dump(C2_, open(off_, 'w'), allow_unicode=True)
+            rc, st, txt = run(tag, ['goto', '--fake'], dict(FAKE_ARM=json.dumps(arm), FAKE_GOALS='0.5,0.3,90,map,0'), cfgx=off_)
             ends = [x for x in st if x['state'] != 'going']
             chk('%s: rc 0, 상태 %s%s' % (tag, want_state, (' (why: %s)' % key) if key else ''),
                 rc == 0 and 'Traceback' not in txt and ends and ends[0]['state'] == want_state and key in ends[0].get('why', ''),
@@ -2048,10 +2056,49 @@ def navgoal(verbose=True, parts='ABC'):
                 [ln.strip() for ln in txt.splitlines() if 'reach 가 없음' in ln][:1])
             chk('%s: 없음으로 포기 안 함, 성공' % tag, rc == 0 and '): 성공' in txt and 'no_object' not in txt,
                 [ln.strip() for ln in txt.splitlines() if '옆면 따라 s' in ln or '실패' in ln or '끝 (' in ln][:5])
+    # G 주행 시작 때 팔 접기 (11/23 리드): 주행 자세가 아니면 (다른 이상 없을 때만) 내려놓기로 접고 출발
+    if 'G' in parts:
+        import yaml
+        bad = {'q': [0.5, -1.20, 0.6, 1.0, 0.0]}
+        goal = 'FAKE_GOALS'
+        rc, st, txt = run('G_goto_fold', ['goto', '--fake'], {'FAKE_ARM': json.dumps(bad), goal: '0.5,0.3,90,map,0'})
+        ends = [x for x in st if x['state'] != 'going']
+        chk('G 나쁜 자세 -> 접고 목표 도착 (done)', rc == 0 and ends and ends[0]['state'] == 'done' and 'Traceback' not in txt, (seq(st), ends[0].get('why') if ends else None))
+        chk('G 접기: 말함 + 천천히 (j1 0.5 -> 6 s 이상) + 도착 뒤 이어감', '팔을 주행 자세로 접고 출발합니다' in txt and '[fake] arm_traj t=6.0 q=[0.0, -1.64' in txt,
+            [ln for ln in txt.splitlines() if 'arm_traj' in ln][:1])
+        rc, st, txt = run('G_goto_bigj1', ['goto', '--fake'], {'FAKE_ARM': json.dumps({'q': [1.2, -1.20, 0.6, 1.0, 0.0]}), goal: '0.5,0.3,90,map,0'})
+        chk('G j1 1.2 rad -> 시간 = 1.2/0.4 = 3 s 아니라 최소 6 s (더 큰 값)', '[fake] arm_traj t=6.0' in txt, [ln for ln in txt.splitlines() if 'arm_traj' in ln][:1])
+        rc, st, txt = run('G_goto_bigj1b', ['goto', '--fake'], {'FAKE_ARM': json.dumps({'q': [3.0, -1.20, 0.6, 1.0, 0.0]}), goal: '0.5,0.3,90,map,0'})
+        chk('G j1 3.0 rad -> 시간 7.5 s', '[fake] arm_traj t=7.5' in txt, [ln for ln in txt.splitlines() if 'arm_traj' in ln][:1])
+        for tag, arm, env_x, key in (('G_holding', dict(bad, holding=True), {}, '쥐고 있음'),
+                                     ('G_alarm', dict(bad, alarm={'state': 'alarm', 'reasons': ['temp_stop dxl12 56C']}), {}, '팔 경보'),
+                                     ('G_locked', dict(bad, locked=True), {}, '팔이 잠김'),
+                                     ('G_noq_ok_noop', dict(bad, q=None), {}, '관절값'),
+                                     ('G_timeout', bad, {'FAKE_ARM_NOMOVE': '1'}, '접지 못함')):
+            rc, st, txt = run(tag, ['goto', '--fake'], dict({'FAKE_ARM': json.dumps(arm), goal: '0.5,0.3,90,map,0'}, **env_x))
+            ends = [x for x in st if x['state'] != 'going']
+            chk('%s -> 목표 failed (%s), 바퀴 안 움직임' % (tag, key), rc == 0 and ends and ends[0]['state'] == 'failed' and key in ends[0].get('why', '')
+                and near(ends[0]['odom'], st[0]['odom'], 0.01, 1.0), ends[0].get('why') if ends else seq(st))
+            if tag != 'G_timeout' and tag != 'G_noq_ok_noop':
+                chk('%s -> 접기 명령 안 보냄' % tag, 'arm_traj' not in txt)
+        C_ = yaml.safe_load(open(cfgp))
+        C_['arm']['fold_on_start'] = False
+        off = os.path.join(tmp, 'off.yaml')
+        yaml.safe_dump(C_, open(off, 'w'), allow_unicode=True)
+        rc, st, txt = run('G_off', ['goto', '--fake'], {'FAKE_ARM': json.dumps(bad), goal: '0.5,0.3,90,map,0'}, cfgx=off)
+        ends = [x for x in st if x['state'] != 'going']
+        chk('G fold_on_start false -> 예전처럼 failed (주행 자세가 아님), 접기 안 함', ends and ends[0]['state'] == 'failed' and '주행 자세가 아님' in ends[0]['why']
+            and 'arm_traj' not in txt, ends[0].get('why') if ends else seq(st))
+        rc, st, txt = run('G_run_fold', ['run', '--live', '--fake', '--items', 'plate'], dict(FAKE_SCENE='layout', FAKE_ARM=json.dumps(bad)))
+        chk('G 실행 (주문) 시작: 접고 이어서 성공', rc == 0 and '팔을 주행 자세로 접음' in txt and '주행 안 함' not in txt and '): 성공' in txt,
+            [ln for ln in txt.splitlines() if '주행 안 함' in ln or '끝 (' in ln][-1:])
+        rc, st, txt = run('G_run_holding', ['run', '--live', '--fake', '--items', 'plate'], dict(FAKE_SCENE='layout', FAKE_ARM=json.dumps(dict(bad, holding=True))))
+        chk('G 실행 시작: 쥐고 있음 -> 중단 (주행 안 함)', '주행 안 함' in txt and '쥐고 있음' in txt and 'arm_traj' not in txt,
+            [ln for ln in txt.splitlines() if '주행 안 함' in ln][:1])
     return res
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEF'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFG'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)
