@@ -818,7 +818,9 @@ class FakeIO:
         dr.save_yaml(cfg['poses_path'], {'poses': {'home': [round(float(x), 4) for x in self.W['start']]}})   # 출발 자리만 기록
         dr.save_yaml(lcfg['stations_path'], {'stations': {}})                                               # 가르친 자리 없음
         self.true = self.W.get('true_start') or self.W['start']
-        self.odom = dr.compose(self.W['start'], (0.05, -0.03, math.radians(3.0)))   # 출발 때 이미 틀린 odom
+        # 출발 때 이미 틀린 odom. FAKE_ODOM0='x,y,deg' 로 odom 원점을 크게 바꿈 (odom 틀 목표 시험: 실물 odom 원점은 LIMO 를 켠 자리)
+        o0 = [float(v) for v in os.environ.get('FAKE_ODOM0', '0.05,-0.03,3').split(',')]
+        self.odom = dr.compose(self.W['start'], (o0[0], o0[1], math.radians(o0[2])))
         # 고정 배치 (prior): 실행기 설정의 틀을 따르는 장면 (layout, live1119 식기함) 에서만 켬. 무작위 배치는 그 틀이 아님. FAKE_PRIOR=0/1 로 바꿈
         fp = os.environ.get('FAKE_PRIOR', '')
         on = (fp == '1') if fp else os.environ.get('FAKE_SCENE') in ('layout', 'live1119')
@@ -847,6 +849,7 @@ class FakeIO:
         self.num_map = {1: 'table', 2: 'table2'}      # 실행기 식탁 번호 -> 참 식탁 (FAKE_ASSIGN=swap 이면 바뀜)
         self.orders_sent = set()
         self.statuses = []
+        self.nav_statuses = []                 # /ts/nav/goal/status (nav_status)
         # 식기함 위 물건이 판 가운데에서 면을 따라 어긋난 양 (FAKE_OBJ_OFF=plate:0.08,cup:-0.1 또는 rand = 물건마다 ±6~12 cm, 기본 없음)
         oo = os.environ.get('FAKE_OBJ_OFF', '')
         self.obj_off = {}
@@ -1267,23 +1270,67 @@ class FakeIO:
         print('[fake] say: %s' % text)
 
     def stop_requested(self):
-        return False
+        """FAKE_STOP='초,초' : 시작 뒤 그 초(가짜)에 /ts/demo/stop (clear_stop 까지 True)."""
+        now = time.time() - self.t_start
+        for k, x in enumerate(x for x in os.environ.get('FAKE_STOP', '').split(',') if x.strip()):
+            if ('stop', k) not in self.orders_sent and now >= float(x):
+                self.orders_sent.add(('stop', k))
+                self._stop_flag = True
+                print('[fake] /ts/demo/stop (%.1f s)' % now, flush=True)
+        return bool(getattr(self, '_stop_flag', False))
 
     # 주문·상태 (serve --fake): FAKE_ORDER 는 2 s 뒤에, FAKE_ORDER2 는 실행 중 40 s 뒤에 (거절 확인)
+    def fake_goals(self):
+        """FAKE_GOALS='x,y,deg[,frame[,초]];...' -> [(초, frame, x, y, yaw)]. frame 기본 map (출발 자리 틀), 초 기본 20 s(가짜) 마다 하나.
+        frame odom 의 x, y, deg 는 가짜 odom 틀 그대로 (/ts/nav/goal frame_id 'odom' 처럼)."""
+        out = []
+        for k, g in enumerate(g for g in os.environ.get('FAKE_GOALS', '').split(';') if g.strip()):
+            f = [v.strip() for v in g.split(',')]
+            at = float(f[4]) if len(f) > 4 and f[4] else 20.0 * k
+            out.append((at, f[3] if len(f) > 3 and f[3] else 'map', float(f[0]), float(f[1]), math.radians(float(f[2]))))
+        return out
+
     def next_goal(self):
-        """FAKE_GOALS='x,y,deg;x,y,deg' : 목표 대기 모드 시험용, 20 s(가짜) 마다 하나씩 (출발 자리 틀 = map)."""
-        gs = [g for g in os.environ.get('FAKE_GOALS', '').split(';') if g.strip()]
-        k = int((time.time() - self.t_start) // 20.0)
+        """FAKE_GOALS 목표를 그 시각에 하나씩 (/ts/nav/goal). goto 는 다 보내고 (마지막 + 80 s) 뒤 끝냄."""
+        gs = self.fake_goals()
+        now = time.time() - self.t_start
         sent = getattr(self, '_goals_sent', 0)
-        if sent < len(gs) and k >= sent:
+        if sent < len(gs) and now >= gs[sent][0]:
             self._goals_sent = sent + 1
-            x, y, d = [float(v) for v in gs[sent].split(',')]
-            return (time.time(), 'map', x, y, math.radians(d))
-        if sent >= len(gs) and gs and time.time() - self.t_start > 20.0 * (len(gs) + 4):
+            at, frame, x, y, yaw = gs[sent]
+            print('[fake] /ts/nav/goal %s (%.2f, %.2f, %+.0f°) (%.1f s)' % (frame, x, y, math.degrees(yaw), now), flush=True)
+            return (time.time(), frame, x, y, yaw)
+        if sent >= len(gs) and gs and now > gs[-1][0] + 80.0:
             r = getattr(self, 'runner', None)
             if r is not None:
                 r._goto_quit = True
         return None
+
+    def nav_status(self, js):
+        """/ts/nav/goal/status (실물 RosIO 와 같은 JSON). 시험이 nav_statuses 로 확인."""
+        d = json.loads(js)
+        key = (d['state'], d['t'])
+        if self.nav_statuses and (self.nav_statuses[-1]['state'], self.nav_statuses[-1]['t']) == key:
+            self.nav_statuses[-1]['n'] += 1            # 1 Hz 다시 보내기 (같은 JSON): 몇 번인지만 셈
+            self.nav_statuses[-1]['t_last'] = round(time.time(), 2)
+            if out_ := os.environ.get('FAKE_NAV_OUT'):
+                with open(out_, 'w') as f_:
+                    json.dump(self.nav_statuses, f_, ensure_ascii=False)
+            return
+        d['n'], d['t_last'] = 1, d['t']
+        d['true'] = [round(float(v), 3) for v in self.true[:2]] + [round(math.degrees(self.true[2]), 1)]
+        d['odom'] = [round(float(v), 3) for v in self.odom[:2]] + [round(math.degrees(self.odom[2]), 1)]
+        r = getattr(self, 'runner', None)
+        if r is not None:                          # 실행기 틀 자세 (map 목표 도착 확인용, 실물 JSON 에는 없음)
+            q = dr.compose(r.anchor, self.odom)
+            d['pose'] = [round(float(q[0]), 3), round(float(q[1]), 3), round(math.degrees(q[2]), 1)]
+            d['nav2'] = r.nav2 is not None
+        self.nav_statuses.append(d)
+        print('[fake] /ts/nav/goal/status %s  (odom %s, 참 %s)' % (js, d['odom'], d['true']), flush=True)
+        out = os.environ.get('FAKE_NAV_OUT')
+        if out:
+            with open(out, 'w') as f_:
+                json.dump(self.nav_statuses, f_, ensure_ascii=False)
 
     def next_order(self):
         now = time.time() - self.t_start
@@ -1315,6 +1362,13 @@ class FakeIO:
         return json.dumps(a)
 
     def serve_done(self, n_runs):
+        gs = self.fake_goals()
+        if gs:                                     # 목표 시험: 다 보내고 끝 상태가 목표 수만큼 + (주문·배달이 있으면 그것도 끝)
+            fin = [d for d in self.nav_statuses if d['state'] != 'going']
+            if getattr(self, '_goals_sent', 0) < len(gs) or len(fin) < len(gs):
+                return False
+            if not (os.environ.get('FAKE_FETCH') or os.environ.get('FAKE_ORDER')):
+                return True
         if os.environ.get('FAKE_FETCH'):
             n = len([x for x in os.environ['FAKE_FETCH'].split(';') if '|' in x])
             return len([k for k in self.orders_sent if isinstance(k, tuple)]) >= n and n_runs >= int(os.environ.get('FAKE_SERVE_RUNS', '1'))
@@ -1327,7 +1381,7 @@ class FakeIO:
             self._last_step = json.loads(js).get('step')
 
     def clear_stop(self):
-        pass
+        self._stop_flag = False
 
     def scene(self, js):
         self.last_scene = js
@@ -1803,5 +1857,111 @@ def zone_unit(verbose=True):
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] in ('depthcue', 'zone'):
     R = depthcue_scenes() if sys.argv[1] == 'depthcue' else zone_unit()
+    print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
+    sys.exit(0 if all(x[1] for x in R) else 1)
+
+
+def navgoal(verbose=True, parts='ABC'):
+    """/ts/nav/goal 입구 시험 (리드 11/23: 이동은 모두 실행기 길 찾기). 단위 (틀 바꾸기·상태 JSON) + 가짜 세상 실행 셋:
+    A goto (legacy): map 목표, odom 목표, 가는 중 새 목표 (앞 목표 canceled), 멈춤 (canceled)
+    B serve 쉬는 중: map 목표 + odom 목표 (odom 원점을 크게 틀어 anchor 가 단위가 아님) -> odom 으로 도착 확인
+    C serve 일하는 중: odom 목표 (쉬는 중) -> 배달 (/ts/fetch) 중 목표 -> busy -> 배달 끝난 뒤 목표 (앞 일 위치 이어받기)."""
+    import subprocess
+    from types import SimpleNamespace
+    res = []
+
+    def chk(name, ok, info=''):
+        res.append((name, bool(ok)))
+        ok = bool(ok)
+        if verbose:
+            print('%-62s %s  %s' % (name, '통과' if ok else '실패', info), flush=True)
+    near = lambda a, b, m=0.05, deg=4.0: (math.hypot(a[0] - b[0], a[1] - b[1]) <= m and   # noqa: E731
+                                          abs((a[2] - b[2] + 180.0) % 360.0 - 180.0) <= deg)
+    # 단위
+    rn = SimpleNamespace(anchor=(1.0, 2.0, math.radians(90)))
+    gi = lambda f, x, y, d: dr.Runner.goal_in_runner(rn, f, x, y, math.radians(d))   # noqa: E731
+    g = gi('odom', 1.0, 0.0, 0.0)
+    chk('odom 틀 -> 실행기 틀 = anchor ∘ goal', near((g[0], g[1], math.degrees(g[2])), (1.0, 3.0, 90.0), 1e-6, 1e-6), g)
+    chk("'/odom' 도 odom 틀", near(gi('/odom', 1.0, 0.0, 0.0), g, 1e-6, 1e-6))
+    chk("map·빈 frame 은 실행기 틀 그대로", gi('map', 0.3, -0.2, 10)[:2] == (0.3, -0.2) and gi('', 0.3, -0.2, 10)[:2] == (0.3, -0.2))
+    out = []
+    js = dr.nav_goal_status(SimpleNamespace(nav_status=out.append), 'busy', 'odom', 1.0, -0.5, math.radians(45), '주문 실행 중')
+    d = json.loads(js)
+    chk('상태 JSON 필드 (state goal frame why t)', set(d) == {'state', 'goal', 'frame', 'why', 't'} and d['goal'] == [1.0, -0.5, 45.0] and out == [js], js)
+    chk('going 에는 why 없음', 'why' not in json.loads(dr.nav_goal_status(SimpleNamespace(), 'going', 'map', 0, 0, 0)))
+    here = os.path.dirname(os.path.abspath(__file__))
+    cfgp = os.path.join(here, '..', 'config', 'demo_runner.yaml')
+    tmp = tempfile.mkdtemp(prefix='ts_navgoal_')
+
+    def run(tag, cmd, env, tmo=900):
+        out_js = os.path.join(tmp, tag + '.json')
+        e = dict(os.environ, FAKE_SPEED=os.environ.get('FAKE_SPEED', '8'), FAKE_NAV_OUT=out_js, **env)
+        e.pop('TS_NAV_BACKEND', None)
+        lg = os.path.join(tmp, tag + '.log')
+        t0 = _rt.time()
+        with open(lg, 'w') as f_:
+            rc = subprocess.call([sys.executable, '-u', os.path.join(here, 'demo_runner.py'), '--config', cfgp] + cmd, env=e,
+                                 stdout=f_, stderr=subprocess.STDOUT, timeout=tmo)
+        st = json.load(open(out_js)) if os.path.exists(out_js) else []
+        txt = open(lg).read()
+        if verbose:
+            print('  [%s] rc %d, %.0f s, 상태 %d 개, 로그 %s' % (tag, rc, _rt.time() - t0, len(st), lg), flush=True)
+        return rc, st, txt
+    seq = lambda st: [(x['state'], x['frame']) for x in st]   # noqa: E731
+
+    # A goto
+    if 'A' in parts:
+        rc, st, txt = run('A_goto', ['goto', '--fake'], dict(
+            FAKE_STOP='83', FAKE_GOALS='0.5,0.3,90,map,0;1.0,-0.2,0,odom,30;0.0,0.6,180,map,50;0.3,-0.3,-90,map,54;1.0,0.5,0,map,80'))
+        chk('A goto 끝 rc 0, Traceback 없음', rc == 0 and 'Traceback' not in txt)
+        chk('A goto 는 실행기 길 찾기 (Nav2 아님)', '이동: 실행기 길 찾기' in txt and st and not any(x.get('nav2') for x in st))
+        want = [('going', 'map'), ('done', 'map'), ('going', 'odom'), ('done', 'odom'), ('going', 'map'), ('canceled', 'map'),
+                ('going', 'map'), ('done', 'map'), ('going', 'map'), ('canceled', 'map')]
+        chk('A 상태 순서 (도착, odom 도착, 새 목표 취소, 멈춤 취소)', seq(st) == want, seq(st))
+        if seq(st) == want:
+            chk('A map 목표 도착 자세 (5 cm, 4°)', near(st[1]['pose'], st[1]['goal']) and near(st[7]['pose'], st[7]['goal']), (st[1]['pose'], st[7]['pose']))
+            chk('A odom 목표: odom 으로 도착 (5 cm, 4°)', near(st[3]['odom'], st[3]['goal']), st[3]['odom'])
+            chk('A canceled why (새 목표 / 멈춤)', '새 목표' in st[5]['why'] and '멈춤' in st[9]['why'])
+            g0, d0 = st[0], st[1]
+            dur = d0['t'] - g0['t']
+            chk('A going 동안 1 Hz 다시 보냄 (%.1f s 동안 %d 번)' % (dur, g0['n']), abs(g0['n'] - (1 + int(dur))) <= 1)
+            chk('A 끝 상태 done 은 10 s 더 1 Hz (처음 + 10 번 = %d 번, %.1f s 까지)' % (d0['n'], d0['t_last'] - d0['t']),
+                d0['n'] == 11 and 9.5 <= d0['t_last'] - d0['t'] <= 10.6)
+
+    # B serve 쉬는 중 (odom 원점 0.8, -0.5, 40°)
+    if 'B' in parts:
+        rc, st, txt = run('B_serve_idle', ['serve', '--live', '--fake'], dict(
+            FAKE_ODOM0='0.8,-0.5,40', FAKE_GOALS='0.5,0.3,90,map,3;1.0,-0.2,0,odom,25'))
+        chk('B serve 끝 rc 0, Traceback 없음', rc == 0 and 'Traceback' not in txt)
+        want = [('going', 'map'), ('done', 'map'), ('going', 'odom'), ('done', 'odom')]
+        chk('B 쉬는 중 목표 둘 다 받아 도착', seq(st) == want, seq(st))
+        if seq(st) == want:
+            chk('B map 목표 도착 (실행기 틀)', near(st[1]['pose'], st[1]['goal']), st[1]['pose'])
+            chk('B odom 목표 도착 (odom 틀, anchor 40° 돌아감)', near(st[3]['odom'], st[3]['goal']), st[3]['odom'])
+            chk('B odom 목표는 실행기 틀로는 다른 숫자 (틀 바꾸기가 실제로 일함)', not near(st[3]['pose'], st[3]['goal'], 0.3, 20.0), st[3]['pose'])
+
+    # C serve 일하는 중 busy
+    if 'C' in parts:
+        rc, st, txt = run('C_serve_busy', ['serve', '--live', '--fake'], dict(
+            FAKE_SCENE='live1119', FAKE_CUPS='0.0:0.48', FAKE_GOALS='0.2,0.0,0,odom,3;0.5,0.5,0,map,60;1.3,0.6,0,map,300',
+            FAKE_FETCH='25|{"req":"d","object":"paper_cup#1","table":1}'))
+        chk('C serve 끝 rc 0, Traceback 없음', rc == 0 and 'Traceback' not in txt)
+        want = [('going', 'odom'), ('done', 'odom'), ('busy', 'map'), ('going', 'map'), ('done', 'map')]
+        chk('C 쉬는 중 odom 도착 -> 배달 중 busy -> 배달 뒤 목표 도착', seq(st) == want, seq(st))
+        if seq(st) == want:
+            chk('C busy why (배달 요청 중)', '배달 요청' in st[2]['why'], st[2]['why'])
+            chk('C busy 목표로는 안 감 (배달 일 계속, 배달 끝난 뒤 다음 목표 going)', st[3]['goal'] == [1.3, 0.6, 0.0])
+            chk('C 배달 뒤 목표 도착 (앞 일 위치 이어받음)', near(st[4]['pose'], st[4]['goal']) and '앞 일의 위치를 이어받음' in txt, st[4]['pose'])
+            chk('C 식탁 옆에서 끝난 배달 -> 목표 전에 같은 줄로 먼저 빠짐', '판 옆에서 끝남 -> 먼저 같은 줄로 빠짐' in txt)
+            fs = [json.loads(ln.split('/ts/fetch/status ', 1)[1]) for ln in txt.splitlines() if ln.startswith('[fake] /ts/fetch/status ')]
+            stages = [x.get('stage') for x in fs]
+            chk('C 배달은 busy 뒤에도 이어서 pick 까지, 끝 상태 냄 (끊지 않음)',
+                'pick' in stages and fs and fs[-1]['state'] in ('done', 'failed'), '%s, 끝 %s %s' % (
+                    sorted(set(stages) - {''}), fs[-1]['state'] if fs else None, fs[-1].get('reason') if fs else ''))
+    return res
+
+
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABC'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)
