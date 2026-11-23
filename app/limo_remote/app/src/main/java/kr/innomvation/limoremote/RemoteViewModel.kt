@@ -71,7 +71,6 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         bridge.advertise(Topics.ORDER, Topics.STRING)
         bridge.advertise(Topics.STOP, Topics.EMPTY)
         bridge.advertise(Topics.ASSIGN, Topics.STRING)
-        bridge.advertise(Topics.GOAL_POSE, Topics.POSE_STAMPED)
         bridge.advertise(Topics.NAV_GOAL, Topics.POSE_STAMPED)
         bridge.advertise(Topics.FETCH, Topics.STRING)
         bridge.advertise(Topics.INITIAL_POSE, Topics.POSE_COV_STAMPED)
