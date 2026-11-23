@@ -1068,6 +1068,7 @@ class FakeIO:
         return np.repeat(g[:, :, None], 3, axis=2)
 
     def arm_traj(self, req):
+        print('[fake] /ts/arm/traj', flush=True)
         if os.environ.get('FAKE_ARM_NOMOVE'):          # 팔이 명령을 받고도 안 움직임 (접기 시간 초과 시험)
             print('[fake] arm_traj 받음, 안 움직임 (FAKE_ARM_NOMOVE) t=%s' % req['waypoints'][-1]['t'], flush=True)
             return
@@ -1152,6 +1153,7 @@ class FakeIO:
             print('[fake] /ts/fetch/status %s' % js, flush=True)
 
     def arm_req(self, req):
+        print('[fake] /ts/arm/vision_req %s' % req.get('cmd'), flush=True)
         if req['cmd'] == 'scan' or (req['cmd'] == 'get' and req.get('object_id')):
             return self.arm_req_v2(req)
         if req['cmd'] == 'get':                  # 공통 집기 입구 = 가짜 세상에서는 pick 과 같게
@@ -2260,6 +2262,19 @@ def navgoal(verbose=True, parts='ABC'):
         rn_.reg = {}
         f_ = dr.Runner.furniture_side_fields(rn_, C_['holder'])
         chk('J 등록 위치를 모르면 side 만 (bearing 없음)', f_ == {'side': 'right'}, f_)
+    # L 11/23 리드 '팔 끔' (--no-arm / arm.off): 주문 끝까지·중단 때도 /ts/arm/* 명령 0 개, 주차는 그대로
+    if 'L' in parts:
+        rc, st, txt = run('L_noarm', ['run', '--live', '--fake', '--no-arm', '--items', 'plate,cup'], dict(FAKE_SCENE='layout'), tmo=1500)
+        n_arm = txt.count('[fake] /ts/arm/') + txt.count('== 팔 ')
+        parks = [ln.split("'name': '")[1].split("'")[0] for ln in txt.splitlines() if ln.startswith('[fake] 주차 {')]
+        stat = [json.loads(ln.split('/ts/demo/status ', 1)[1]) for ln in txt.splitlines() if ln.startswith('[fake] /ts/demo/status ')]
+        chk('L 팔 끔: 주문 끝 성공, /ts/arm/* 명령 0 개', rc == 0 and '): 성공' in txt and n_arm == 0, (rc, n_arm))
+        chk('L 팔 끔: 주차는 식기함·식탁 물건마다', parks == ['holder', 'table1_seat1@plate', 'holder', 'table1_seat1@cup'], parks)
+        chk('L 팔 끔: scan 건너뜀 로그 2 번, 결과 done (arm off)', txt.count('[팔 끔] scan 건너뜀') == 2 and bool(stat)
+            and stat[-1].get('result') == 'done (arm off)', stat[-1:] and stat[-1].get('result'))
+        rc, st, txt = run('L_noarm_abort', ['run', '--live', '--fake', '--no-arm', '--items', 'plate'], dict(FAKE_SCENE='layout', FAKE_STOP='20'), tmo=600)
+        n_arm = txt.count('[fake] /ts/arm/') + txt.count('== 팔 ')
+        chk('L 팔 끔 + 중단 (/ts/demo/stop): 바퀴 0, /ts/arm/stop 포함 팔 명령 0 개', '중단' in txt and n_arm == 0, n_arm)
     # K 11/23 리드 '집기 건너뜀' (--skip-pick / pick.skip): 주문 한 번 = 식기함 주차 + scan, 식탁 주차, 집기·놓기 명령 없음, 물건마다 skipped
     if 'K' in parts:
         rc, st, txt = run('K_skip', ['run', '--live', '--fake', '--skip-pick', '--items', 'plate,cup'], dict(FAKE_SCENE='layout'), tmo=1500)
@@ -2285,6 +2300,6 @@ def navgoal(verbose=True, parts='ABC'):
 
 
 if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'navgoal':
-    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGHIJK'))
+    R = navgoal(parts=os.environ.get('NAVGOAL_PARTS', 'ABCDEFGHIJKL'))
     print('통과 %d / %d' % (sum(x[1] for x in R), len(R)))
     sys.exit(0 if all(x[1] for x in R) else 1)

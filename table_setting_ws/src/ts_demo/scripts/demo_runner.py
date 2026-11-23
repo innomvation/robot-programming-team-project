@@ -1331,10 +1331,11 @@ class RosIO:
         self.photos, self.photo_lock = [], threading.Lock()      # 손목 사진 (/ts/arm/wrist_photo), 최근 30 장
         self.net.create_subscription(CompressedImage, '/ts/arm/wrist_photo', self._on_photo, 10)
         self.cmd_pub = self.lo.create_publisher(Twist, cfg['cmd_vel_topic'], 10) if live else None
-        self.req_pub = self.net.create_publisher(String, '/ts/arm/vision_req', 10) if live else None
-        self.stop_pub = self.net.create_publisher(Empty, '/ts/arm/stop', 10) if live else None
+        arm_off = bool((cfg.get('arm') or {}).get('off'))   # 11/23 리드 --no-arm: 팔 명령 토픽은 만들지도 않음 (팀원이 팔 작업 중)
+        self.req_pub = self.net.create_publisher(String, '/ts/arm/vision_req', 10) if live and not arm_off else None
+        self.stop_pub = self.net.create_publisher(Empty, '/ts/arm/stop', 10) if live and not arm_off else None
         self.say_pub = self.net.create_publisher(String, '/ts/say', 10) if live else None
-        self.traj_pub = self.net.create_publisher(String, '/ts/arm/traj', 10) if live else None
+        self.traj_pub = self.net.create_publisher(String, '/ts/arm/traj', 10) if live and not arm_off else None
         ex = SingleThreadedExecutor()
         ex.add_node(self.lo)
         self.exs = [ex]
@@ -1585,6 +1586,16 @@ class Runner:
     def __init__(self, cfg, lcfg, io, live, logdir):
         self.c, self.lcfg, self.io, self.live, self.logdir = cfg, lcfg, io, live, logdir
         self._last_log, self._last_block = '', (0.0, None)
+        self.arm_off = bool((cfg.get('arm') or {}).get('off'))
+        if self.arm_off:
+            # 11/23 리드 (--no-arm, arm.off): 팔에 아무것도 안 보냄 (vision_req·traj·stop). 집기 건너뜀처럼 돌고 scan 도 안 함.
+            # 멈춤·중단은 바퀴만 0. 팔 상태 구독 (읽기) 은 남지만 아무것도 그 값에 기대지 않음
+            cfg.setdefault('pick', {})['skip'] = True
+            for nm_ in ('arm_req', 'arm_traj', 'arm_stop'):
+                try:
+                    setattr(io, nm_, lambda *a_, **k_: None)
+                except Exception:  # noqa: BLE001
+                    pass
         try:
             io.runner = self                   # 가짜 세상 기록 (닿기 직전 명령·판단을 남김)
         except Exception:  # noqa: BLE001
@@ -1721,6 +1732,8 @@ class Runner:
             raise GoalPreempted('새 목표가 와서 앞 목표 취소')   # 목표 이동 중 새 /ts/nav/goal (앞 목표는 canceled)
 
     def arm_idle(self):
+        if getattr(self, 'arm_off', False):
+            return True, ''                   # 팔 끔: 팔 상태와 상관없이 주행
         a = self.io.arm_status()
         if a is None:
             return False, '팔 상태(/ts/arm/status)가 안 옴'
@@ -1771,7 +1784,7 @@ class Runner:
         A = self.c.get('arm') or {}
         if not A.get('drive_check', True):
             return True, ''
-        if not A.get('required', True):
+        if not A.get('required', True) or getattr(self, 'arm_off', False):
             # 팔을 빼고 주행·주차만 시험할 때 (11/23 리드, Webots 시뮬 설정만 false): 팔 상태·자세·접기를 안 봄. 실물 설정은 기본 true
             return True, ''
         ok, why = self.arm_idle()
@@ -7960,7 +7973,10 @@ class Runner:
             self.carrying = False                      # 안 쥐었음: 라이다 carry 규칙·팔 확인이 쥔 물체를 가정하지 않음
             pl_ = self.holder_plan(it) if (c.get('pick') or {}).get('skip_reuse_scan', True) else []
             P_ = c.get('pick') or {}
-            if pl_ and pl_[0][0] == self.holder_n and abs(float(pl_[0][1]) - float(self.holder_s)) <= float(P_.get('reach_along_m', 0.05)):
+            if self.arm_off:
+                res_, code, o_ = [], 'arm_off', {}
+                self.log('  [팔 끔] scan 건너뜀')
+            elif pl_ and pl_[0][0] == self.holder_n and abs(float(pl_[0][1]) - float(self.holder_s)) <= float(P_.get('reach_along_m', 0.05)):
                 # 11/23 리드 (시간 줄이기): 첫 scan 이 준 물체 자리로 이 옆면·이 s 에서 닿음이 예측되면 다시 scan 안 함 (집기 건너뜀 모드만.
                 # 실제 집기는 예전처럼 그 자리에서 scan 한 번 뒤 get)
                 res_, code = [], 'reused'
@@ -8053,7 +8069,7 @@ class Runner:
         threading.Thread(target=self.status_loop, daemon=True).start()
         self.set_status()
         self.log('시작: %s, 단계 %s, 물건 %s, 출발 자리 %s, 로그 %s' % ('LIVE' if self.live else 'DRY (명령 안 보냄)', steps, items, start_at, self.logdir))
-        if self.live:
+        if self.live and not self.arm_off:
             # 팔 상태 기다림 (11/22 Webots: 실행기를 막 켜면 /ts/arm/status 구독이 연결되기 전 첫 주행에서 '팔 상태가 안 옴' 으로 바로 중단).
             # 팔은 2 Hz 이상으로 상태를 내므로 연결만 되면 온다. arm_wait_s 안에 안 오면 예전처럼 첫 주행에서 막힘으로 처리
             t_a = time.time()
@@ -8166,7 +8182,7 @@ class Runner:
             ok = all(r.get('ok') for r in recs)
             self.say('done' if ok else 'done_partial')
             sk_ = ok and bool(recs) and all(r.get('skipped') for r in recs)
-            self.set_status(state='done' if ok else 'failed', step='', item='', result=('done (pick skipped)' if sk_ else 'ok') if ok else 'fail',
+            self.set_status(state='done' if ok else 'failed', step='', item='', result=(('done (arm off)' if self.arm_off else 'done (pick skipped)') if sk_ else 'ok') if ok else 'fail',
                             message=('세팅 완료 (집기 건너뜀)' if sk_ else '세팅 완료') if ok else '일부 물건을 놓지 못했습니다', error='')
         except Abort as e:
             ok = False
@@ -9138,6 +9154,7 @@ def main():
     r.add_argument('--items', help='놓을 물건 순서 (기본 설정 objects). 예: plate 또는 plate,cup')
     r.add_argument('--fake', action='store_true', help='가짜 세상으로 시험 (ROS 없음, test_demo_fake.py)')
     r.add_argument('--skip-pick', action='store_true', help='집기 건너뜀 모드 (설정 pick.skip): 식기함 주차 -> scan -> (안 집음) -> 식탁 주차 -> (안 놓음)')
+    r.add_argument('--no-arm', action='store_true', help='팔 끔 (설정 arm.off): /ts/arm/* 명령을 아무것도 안 보냄, scan 도 안 함 (주행·주차만)')
     r.add_argument('--table', type=int, help='식탁 번호 (1, 2). 기본 설정 table_no')
     r.add_argument('--people', type=int, default=1, help='인원 (1, 2). 2 이면 식탁 맞은편 자리도')
     p = sub.add_parser('pose')
@@ -9150,6 +9167,7 @@ def main():
     sv.add_argument('--live', action='store_true', help='바퀴·팔·음성 명령을 실제로 보냄 (없으면 DRY)')
     sv.add_argument('--fake', action='store_true', help='가짜 세상 (FAKE_ORDER 로 주문)')
     sv.add_argument('--skip-pick', action='store_true', help='집기 건너뜀 모드 (설정 pick.skip)')
+    sv.add_argument('--no-arm', action='store_true', help='팔 끔 (설정 arm.off): /ts/arm/* 명령을 아무것도 안 보냄')
     sub.add_parser('check')
     gt = sub.add_parser('goto', help='목표 대기: /ts/nav/goal (PoseStamped, frame map|odom) 을 받으면 실행기 길 찾기 (지역 지도 + A*) 로 그리로, '
                                      '상태 /ts/nav/goal/status')
@@ -9166,6 +9184,9 @@ def main():
     args = ap.parse_args()
     cfg, lcfg = load_cfgs(args)
     if getattr(args, 'skip_pick', False):
+        cfg.setdefault('pick', {})['skip'] = True
+    if getattr(args, 'no_arm', False):
+        cfg.setdefault('arm', {})['off'] = True
         cfg.setdefault('pick', {})['skip'] = True
     if args.cmd in ('run', 'detect', 'serve', 'refl', 'map', 'goto') and args.fake:
         import test_demo_fake
