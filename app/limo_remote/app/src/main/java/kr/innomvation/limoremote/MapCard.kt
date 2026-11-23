@@ -367,7 +367,7 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("화살표 = " + (if (initMode) "LIMO 가 보는 방향" else "도착했을 때 LIMO 가 볼 방향"), fontSize = 14.sp)
-                    if (!hasMapTf) Text("위치 추정 값(map→odom)이 아직 안 와서 map = odom 으로 계산합니다", fontSize = 12.sp, color = Palette.Warn)
+                    if (!hasMapTf && initMode) Text("위치 추정 값(map→odom)이 아직 안 와서 map = odom 으로 계산합니다", fontSize = 12.sp, color = Palette.Warn)
                     if (!initMode) Text("멈추려면 '목표 취소' 또는 비상 정지", fontSize = 12.sp, color = cs.onSurfaceVariant)
                 }
             },

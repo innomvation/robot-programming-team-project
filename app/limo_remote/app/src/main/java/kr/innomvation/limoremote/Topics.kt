@@ -16,6 +16,8 @@ object Topics {
     const val MARKERS = "/ts/demo/markers"      // visualization_msgs/MarkerArray  RViz 와 같은 표시용 도형 (odom 틀, 실행기 2 Hz)
     const val ARM_MARKERS = "/ts/arm/object_markers"   // visualization_msgs/MarkerArray  팔 세션의 식기 도형
     const val FURNITURE_MARKERS = "/ts/localizer/furniture_markers"   // MarkerArray  위치 추정 노드가 아는 가구 (실행기 꺼져도 1 Hz)
+    const val NAV_GOAL = "/ts/nav/goal"          // geometry_msgs/PoseStamped (frame odom)  자체 실행기 목표 (리드 11/23: Nav2 대신)
+    const val NAV_GOAL_STATUS = "/ts/nav/goal/status"   // String JSON {state: going|done|failed|canceled, goal, why}
     const val GOAL_POSE = "/goal_pose"          // geometry_msgs/PoseStamped (frame map)  Nav2 목표 (RViz 2D Goal Pose 와 같음)
     const val INITIAL_POSE = "/initialpose"     // geometry_msgs/PoseWithCovarianceStamped (frame map)  위치 맞추기 (RViz 2D Pose Estimate)
     const val ARM_OBJECTS = "/ts/arm/objects"       // String JSON  팔이 식기함 사진에서 본 물체 (Fetch.kt)

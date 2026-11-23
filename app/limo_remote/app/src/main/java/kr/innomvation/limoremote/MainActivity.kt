@@ -63,6 +63,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -130,12 +131,13 @@ fun RemoteScreen(vm: RemoteViewModel) {
             onAssign = vm::assignOne, onAssignAll = vm::assignAll, onAuto = vm::assignAuto,
             marks = (locMarks + marks + armMarks).mapNotNull { mk -> RosMsg.toOdom(mk.frame, mapToOdom, pose)?.let { mk.moved(it).moved(frame) } },
             plan = RosMsg.toOdom(plan.first, mapToOdom, pose)?.let { f -> plan.second.map { frame.apply(f.apply(it)) } } ?: emptyList(),
-            goal = goal?.let { RosMsg.mapToDisplay(it, frame, mapToOdom) }, hasMapTf = mapToOdom != null,
+            goal = goal?.let(frame::apply), hasMapTf = mapToOdom != null, goalEnabled = true,
             onGoal = vm::sendGoal, onInitialPose = vm::sendInitialPose, onCancelGoal = vm::cancelGoal, fill = fill)
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Header(conn, err, vm.bridge.currentUrl) { showSettings = true }
+        // 태블릿(가로 720dp 넘음)은 제목·연결 표시를 한 줄로 작게 (리드 11/23: 위쪽이 너무 큼)
+        Header(conn, err, vm.bridge.currentUrl, compact = LocalConfiguration.current.screenWidthDp >= 720) { showSettings = true }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth >= 720.dp     // 갤럭시 탭 가로: 두 칸
             if (wide) {
@@ -147,7 +149,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
                         fetchCard()
                         SayCard(say)
                     }
-                    Column(Modifier.weight(0.58f).fillMaxHeight().padding(vertical = 12.dp)) { map(true) }
+                    Column(Modifier.weight(0.58f).fillMaxHeight().padding(top = 4.dp, bottom = 12.dp)) { map(true) }
                 }
             } else {
                 Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -178,13 +180,32 @@ private fun Pane(modifier: Modifier, content: @Composable ColumnScope.() -> Unit
 
 // ───────────────────────── 위: 제목 + 연결 ─────────────────────────
 @Composable
-fun Header(conn: RosBridge.Conn, err: String?, url: String?, onSettings: () -> Unit) {
+fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = false, onSettings: () -> Unit) {
     val (color, text) = when (conn) {
         RosBridge.Conn.CONNECTED -> Palette.Ok to "연결됨"
         RosBridge.Conn.CONNECTING -> Palette.Warn to "연결 중"
         RosBridge.Conn.DISCONNECTED -> Palette.Stop to if (url == null) "설정 필요" else "끊김 · 다시 붙는 중"
     }
     val dot by animateColorAsState(color, label = "dot")
+    if (compact) {
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("LIMO 리모컨", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.width(12.dp))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+                Spacer(Modifier.width(6.dp))
+                Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = dot)
+                if (url != null) Text("  ${url.removePrefix("ws://")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (conn != RosBridge.Conn.CONNECTED && err != null)
+                    Text("  $err", fontSize = 12.sp, color = Palette.Stop, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onSettings, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.Settings, "연결 설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

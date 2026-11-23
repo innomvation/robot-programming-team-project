@@ -172,8 +172,8 @@ object RosMsg {
     /** stamp 0 = "가장 최근 TF 로" (RViz 와 같음) */
     fun header(frame: String): JSONObject = JSONObject().put("frame_id", frame).put("stamp", JSONObject().put("sec", 0).put("nanosec", 0))
 
-    /** /goal_pose 메시지 (PoseStamped, frame map) */
-    fun goalMsg(p: Pose2): JSONObject = JSONObject().put("header", header("map")).put("pose", poseJson(p))
+    /** 목표 메시지 (PoseStamped). 자체 실행기 /ts/nav/goal 은 frame odom (실행기 map 틀과 localizer map 이 다를 수 있음) */
+    fun goalMsg(p: Pose2, frame: String = "map"): JSONObject = JSONObject().put("header", header(frame)).put("pose", poseJson(p))
 
     /** /initialpose 메시지 (PoseWithCovarianceStamped, frame map). 공분산 x·y 0.25, yaw 0.07 (메인 세션 요청) */
     fun initialPoseMsg(p: Pose2): JSONObject {

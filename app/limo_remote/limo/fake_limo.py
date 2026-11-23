@@ -107,6 +107,9 @@ class FakeLimo(Node):
         self.create_subscription(String, '/ts/demo/assign', self.on_assign, 10)
         # 목표 보내기·위치 맞추기 (Nav2 표준 입구). 가짜에서는 map = home 이라 map->odom = ODOM_IN_HOME
         self.create_subscription(PoseStamped, '/goal_pose', self.on_goal, 10)
+        self.create_subscription(PoseStamped, '/ts/nav/goal', self.on_nav_goal, 10)   # 자체 실행기 목표 (frame odom)
+        self.p_navst = self.create_publisher(String, '/ts/nav/goal/status', 10)
+        self.nav_st, self.nav_tail = None, 0.0
         self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 10)
         self.p_plan = self.create_publisher(Path, '/plan', 10)
         self.p_m2o = self.create_publisher(PoseStamped, '/ts/localizer/map_to_odom', 10)
@@ -304,6 +307,21 @@ class FakeLimo(Node):
         if self.state == 'running':
             self.state = 'stopped'                  # 진짜도 목표 대기 모드 (데모와 동시에 안 돎)
 
+    def on_nav_goal(self, m):
+        q = m.pose.orientation
+        x, y, yaw = m.pose.position.x, m.pose.position.y, 2 * math.atan2(q.z, q.w)
+        if m.header.frame_id.endswith('odom'):      # odom -> home (= 가짜의 map·실행기 틀)
+            ox, oy, oyaw = ODOM_IN_HOME
+            c, s_ = math.cos(oyaw), math.sin(oyaw)
+            x, y, yaw = ox + c * x - s_ * y, oy + s_ * x + c * y, yaw + oyaw
+        g = {'x': round(x, 3), 'y': round(y, 3), 'yaw': round(yaw, 3), 'frame': m.header.frame_id}
+        self.get_logger().info('nav goal %s' % json.dumps(g))
+        if self.state == 'running' or (self.job is not None and self.job.get('last', {}).get('state') in ('accepted', 'running')):
+            self.nav_st, self.nav_tail = {'state': 'busy', 'goal': g, 'why': '주문을 하는 중'}, 10.0
+            return
+        self.nav = (x, y, yaw)
+        self.nav_st, self.nav_tail = {'state': 'going', 'goal': g, 'why': ''}, 0.0
+
     def on_initialpose(self, m):
         q = m.pose.pose.orientation
         self.x, self.y, self.yaw = m.pose.pose.position.x, m.pose.pose.position.y, 2 * math.atan2(q.z, q.w)
@@ -312,6 +330,17 @@ class FakeLimo(Node):
 
     def tick_nav_topics(self):
         st = self.get_clock().now().to_msg()
+        if self.nav_st:                             # 일하는 동안·끝난 뒤 10 s 동안 반복 (0.5 s 타이머라 두 번에 한 번만)
+            self.nav_tick = getattr(self, 'nav_tick', 0) + 1
+            if self.nav_st['state'] == 'going' and self.nav is None:
+                self.nav_st, self.nav_tail = dict(self.nav_st, state='canceled' if getattr(self, 'nav_canceled', False) else 'done'), 10.0
+                self.nav_canceled = False
+            if self.nav_tick % 2 == 0:
+                self.p_navst.publish(String(data=json.dumps(self.nav_st, ensure_ascii=False)))
+            if self.nav_st['state'] != 'going':
+                self.nav_tail -= 0.5
+                if self.nav_tail <= 0:
+                    self.nav_st = None
         t = PoseStamped()
         t.header.stamp, t.header.frame_id = st, 'map'
         ox, oy, oyaw = ODOM_IN_HOME
@@ -330,7 +359,9 @@ class FakeLimo(Node):
         self.p_plan.publish(path)
 
     def on_stop(self, _):
-        self.nav = None                             # 정지는 Nav2 목표도 취소 (LIMO ts_nav_bridge 와 같게)
+        if self.nav is not None:
+            self.nav_canceled = True
+        self.nav = None                             # 정지는 목표도 취소 (실행기와 같게)
         if self.job is not None and self.job.get('last', {}).get('state') in ('accepted', 'running'):
             self.fetch_abort = True
         self.stops = getattr(self, 'stops', 0) + 1

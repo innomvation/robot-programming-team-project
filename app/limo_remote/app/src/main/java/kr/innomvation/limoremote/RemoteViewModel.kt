@@ -43,7 +43,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val mapToOdom: StateFlow<Frame2?> = _mapToOdom
     private val _locMarks = MutableStateFlow<List<Mark>>(emptyList())   // 위치 추정 노드가 아는 가구
     val locMarks: StateFlow<List<Mark>> = _locMarks
-    private val _goal = MutableStateFlow<Pose2?>(null)   // 앱이 보낸 목표 (map 기준). 닿거나 취소하면 지움
+    private val _goal = MutableStateFlow<Pose2?>(null)   // 앱이 보낸 목표 (odom 기준). 끝나거나 취소하면 지움
     val goal: StateFlow<Pose2?> = _goal
     private val _objects = MutableStateFlow(ArmObjects())          // 식기함 물체 목록
     val objects: StateFlow<ArmObjects> = _objects
@@ -52,6 +52,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val _fetch = MutableStateFlow<FetchStatus?>(null)      // 이 앱이 보낸 요청의 마지막 상태
     val fetch: StateFlow<FetchStatus?> = _fetch
     private var myReq = ""
+    private var lastNav = ""
     private var myCmd = ""
     private val _armMarks = MutableStateFlow<List<Mark>>(emptyList())   // 식기 도형 (팔 세션)
     val armMarks: StateFlow<List<Mark>> = _armMarks
@@ -71,6 +72,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         bridge.advertise(Topics.STOP, Topics.EMPTY)
         bridge.advertise(Topics.ASSIGN, Topics.STRING)
         bridge.advertise(Topics.GOAL_POSE, Topics.POSE_STAMPED)
+        bridge.advertise(Topics.NAV_GOAL, Topics.POSE_STAMPED)
         bridge.advertise(Topics.FETCH, Topics.STRING)
         bridge.advertise(Topics.INITIAL_POSE, Topics.POSE_COV_STAMPED)
         bridge.subscribe(Topics.STATUS, Topics.STRING) { m ->
@@ -102,9 +104,20 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _pose.collect { p ->
                 val g = _goal.value ?: return@collect
-                val gd = RosMsg.mapToDisplay(g, Frame2(), _mapToOdom.value)   // map → odom
-                if (p != null && Math.hypot(p.x - gd.x, p.y - gd.y) < 0.15) _goal.value = null
+                if (p != null && Math.hypot(p.x - g.x, p.y - g.y) < 0.15) _goal.value = null
             }
+        }
+        // 실행기 목표 진행 (/ts/nav/goal/status): 바뀔 때만 알림, 끝나면 목표 표시를 지움
+        bridge.subscribe(Topics.NAV_GOAL_STATUS, Topics.STRING) { m ->
+            val o = try { JSONObject(m.optString("data")) } catch (e: Exception) { return@subscribe }
+            val st = o.optString("state"); val why = if (o.isNull("why")) "" else o.optString("why")
+            val text = when (st) {
+                "going" -> "목표로 가는 중"; "done" -> "목표에 도착했어요"; "failed" -> "목표에 못 갔어요"
+                "canceled" -> "목표를 취소했어요"; "busy" -> "다른 일을 하는 중이라 지금은 못 가요"; else -> st
+            } + if (why.isNotEmpty() && st != "going" && st != "done") " ($why)" else ""
+            // 실행기는 일하는 동안 1 Hz, 끝난 뒤 10 s 같은 상태를 반복 → 바뀔 때만 알림
+            if (text != lastNav) { lastNav = text; _notice.value = "${now()} $text" }
+            if (st == "done" || st == "failed" || st == "canceled" || st == "busy") _goal.value = null
         }
         // RViz 와 같은 그림: 표시용 도형(실행기 2 Hz)·이동 경로. 둘 다 0.5 초에 한 번만 받는다
         bridge.subscribe(Topics.MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _marks.value = RosMsg.markers(m) }
@@ -154,13 +167,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         _notice.value = if (ok) "${now()} 보냄: $what" else "못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 
-    /** 지도에서 고른 목표(앱 지도 = home 기준)를 map 으로 바꿔 /goal_pose 로 보냄 */
+    /**
+     * 지도에서 고른 목표(앱 지도 = home 기준)를 odom 으로 바꿔 자체 실행기 /ts/nav/goal 로 보냄 (리드 11/23: Nav2 안 씀).
+     * 실행기 'map' 틀은 localizer map 과 다를 수 있어 odom 으로 보낸다 (메인 세션 안내).
+     */
     fun sendGoal(display: Pose2) {
-        val p = RosMsg.displayToMap(display, _frame.value, _mapToOdom.value)
-        val ok = bridge.publish(Topics.GOAL_POSE, RosMsg.goalMsg(p))
+        val p = _frame.value.inverse().apply(display)
+        lastNav = ""
+        val ok = bridge.publish(Topics.NAV_GOAL, RosMsg.goalMsg(p, "odom"))
         if (ok) _goal.value = p
-        _notice.value = if (ok) "${now()} 목표 보냄: (%.2f, %.2f) m, %.0f°".format(p.x, p.y, Math.toDegrees(p.yaw)) +
-            (if (_mapToOdom.value == null) " — 위치 추정 값이 아직 없어 map = odom 으로 보냄" else "")
+        _notice.value = if (ok) "${now()} 목표 보냄: odom (%.2f, %.2f) m, %.0f°".format(p.x, p.y, Math.toDegrees(p.yaw))
         else "목표 못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 
@@ -172,7 +188,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         else "위치 못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 
-    /** 목표 취소: Nav2 액션 취소는 9093 에서 막혀 있어 /ts/demo/stop 으로 (LIMO 쪽 ts_nav_bridge 가 Nav2 목표를 취소) */
+    /** 목표 취소: 실행기는 /ts/demo/stop 으로 목표를 멈춘다 */
     fun cancelGoal() {
         val ok = bridge.publish(Topics.STOP, JSONObject())
         if (ok) _goal.value = null

@@ -75,4 +75,36 @@ class GoalLiveTest {
         assertEquals(1.3, at.x, 0.05); assertEquals(-0.4, at.y, 0.05)
         b.disconnect()
     }
+
+    /** 자체 실행기 목표 /ts/nav/goal (frame odom) → going → done, 그 자리에 닿음. 정지로 취소하면 canceled */
+    @Test fun executorGoalInOdom() {
+        val target = System.getenv("LIMO_WS"); assumeTrue("LIMO_WS 없음: 건너뜀", target != null)
+        val (h, p) = target!!.split(":")
+        val b = RosBridge(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        var odom: Pose2? = null
+        val states = java.util.concurrent.CopyOnWriteArrayList<String>()
+        b.advertise(Topics.NAV_GOAL, Topics.POSE_STAMPED); b.advertise(Topics.STOP, Topics.EMPTY)
+        b.subscribe(Topics.POSE, Topics.ODOM, 100) { odom = RosMsg.pose(it) }
+        b.subscribe(Topics.NAV_GOAL_STATUS, Topics.STRING) { states += JSONObject(it.optString("data")).optString("state") }
+        b.connect(h, p.toInt())
+        val e0 = System.currentTimeMillis() + 6000
+        while (odom == null && System.currentTimeMillis() < e0) Thread.sleep(50)
+        assertTrue("odom 안 옴", odom != null); Thread.sleep(800)
+        val goal = Pose2(odom!!.x + 0.6, odom!!.y - 0.3, odom!!.yaw)      // 지금 자리에서 가까운 곳 (odom)
+        assertTrue(b.publish(Topics.NAV_GOAL, RosMsg.goalMsg(goal, "odom")))
+        val t0 = System.currentTimeMillis()
+        val end = t0 + 15000
+        while (System.currentTimeMillis() < end && "done" !in states) Thread.sleep(100)
+        assertTrue("going 안 옴: $states", "going" in states); assertTrue("done 안 옴: $states", "done" in states)
+        assertEquals(goal.x, odom!!.x, 0.05); assertEquals(goal.y, odom!!.y, 0.05)
+        println("실행기 목표 닿음: ${System.currentTimeMillis() - t0} ms, 상태 ${states.distinct()}")
+        // 취소
+        states.clear()
+        assertTrue(b.publish(Topics.NAV_GOAL, RosMsg.goalMsg(Pose2(goal.x - 1.0, goal.y, 0.0), "odom")))
+        Thread.sleep(1500); assertTrue(b.publish(Topics.STOP, JSONObject()))
+        val e2 = System.currentTimeMillis() + 4000
+        while (System.currentTimeMillis() < e2 && "canceled" !in states) Thread.sleep(100)
+        assertTrue("canceled 안 옴: $states", "canceled" in states)
+        b.disconnect()
+    }
 }
