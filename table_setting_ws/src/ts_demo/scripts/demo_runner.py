@@ -5497,7 +5497,12 @@ class Runner:
         self.cur_goal = (name, tuple(sp))
         self.pub_scene()
         if not self.side_relocal(name, '출발 전'):
-            self.side_look(name)
+            if (r or {}).get('verified') and not SF.get('look_if_verified', False):
+                # 11/23 리드 (시간 줄이기): 이미 확인 (verified) 한 가구는 보는 자리를 들르지 않고 등록 위치로 계산한 출발점까지 지도 길 한 번.
+                # 출발점에서 다시 보고 (side_relocal / 안 보이면 side_look force) 고치는 것은 그대로
+                self.log('  확인한 %s 라 보는 자리 안 들르고 출발점으로 바로' % gd.NAME[self.kind_of(name)])
+            else:
+                self.side_look(name)
         sp = self.station_pose(name)
         backs = [float(SF.get('start_back_m', 0.25))] + [float(x) for x in (SF.get('start_back_min') or [0.25, 0.15]) if float(x) < float(SF.get('start_back_m', 0.25))]
         self.side_back = None
