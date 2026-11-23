@@ -43,6 +43,39 @@ def yaw_of_rot(R):
     return math.atan2(R[3], R[0])
 
 
+def clutter_gap(nm, q, body):
+    """LIMO 몸 다각형 - 헷갈리는 물체 (gen_demo_world.clutter 와 같은 모양) 최소 거리 (겹치면 0). q = (x, y, yaw)."""
+    kind, (sx, sy, h) = C.CLUTTER[nm]
+    T = (q[0], q[1], q[2] if len(q) > 2 else 0.0)
+    if kind == 'box':
+        return C.poly_gap(body, C.rect_corners(T[:2], T[2], (sx, sy)))
+    if kind in ('chair', 'stool', 'bin'):
+        if kind == 'bin':
+            legs, r = [(0.0, 0.0)], sx / 2
+        elif kind == 'stool':
+            legs, r = [(0.13 * math.cos(a), 0.13 * math.sin(a)) for a in (0.0, 2.094, 4.189)], 0.015
+        else:
+            legs, r = [(sx / 2 - 0.02, sy / 2 - 0.02), (-sx / 2 + 0.02, sy / 2 - 0.02), (-sx / 2 + 0.02, -sy / 2 + 0.02), (sx / 2 - 0.02, -sy / 2 + 0.02)], 0.015
+        g = 9.0
+        for lx, ly in legs:
+            w = C.compose(T, (lx, ly, 0.0))[:2]
+            d = min(C._seg_dist(w, body[i], body[(i + 1) % 4]) for i in range(4)) - r
+            g = min(g, 0.0 if C.in_rect(w, *_body_rect(body)) else d)
+        return max(0.0, g)
+    g = 9.0                                            # backpack: 부분 상자 3 개 (0.3 rad 돌림)
+    for (x, y), (a, b) in (((0, 0), (0.30, 0.20)), ((0.06, 0.13), (0.18, 0.08)), ((-0.03, -0.02), (0.24, 0.16))):
+        c_ = C.compose(T, (x, y, 0.0))[:2]
+        g = min(g, C.poly_gap(body, C.rect_corners(c_, T[2] + 0.3, (a, b))))
+    return g
+
+
+def _body_rect(body):
+    """몸 다각형 (네 꼭짓점) -> (가운데, yaw, 크기) (C.in_rect 인자)."""
+    cx, cy = sum(p[0] for p in body) / 4, sum(p[1] for p in body) / 4
+    a, b, c = body[0], body[1], body[2]
+    return (cx, cy), math.atan2(a[1] - b[1], a[0] - b[0]), (math.hypot(a[0] - b[0], a[1] - b[1]), math.hypot(b[0] - c[0], b[1] - c[1]))
+
+
 class Sup:
     def __init__(self):
         self.s = Supervisor()
@@ -63,7 +96,7 @@ class Sup:
         self.pp = {}                                  # 사람 k -> {path, i, speed, wait, back}
         self.hpose = self._pose(self.holder)
         self.tpose = self._pose(self.table)
-        self.clear_min, self.person_min, self.person_wait = 9.0, 9.0, 0.0
+        self.clear_min, self.person_min, self.person_wait, self.clutter_min = 9.0, 9.0, 0.0, 9.0
         rclpy.init(args=None)
         self.n = rclpy.create_node('ts_demo_sim_supervisor')
         self.truth_pub = self.n.create_publisher(String, '/ts/sim/truth', 10)
@@ -132,7 +165,7 @@ class Sup:
             for k in self.people:
                 self.pp.pop(k, None)
                 self._set(self.people[k], PARK[k][0], PARK[k][1], PED_Z, 0.0)
-            self.clear_min, self.person_min, self.person_wait = 9.0, 9.0, 0.0
+            self.clear_min, self.person_min, self.person_wait, self.clutter_min = 9.0, 9.0, 0.0, 9.0
             self.layout_id = c.get('id')
             self._done_at = self.s.getTime() + 0.5      # 물리 초기화가 끝나고 알림
         elif op == 'item':
@@ -310,6 +343,8 @@ class Sup:
             body = self.limo_poly(lp)
             for c, (x, y, yw) in ((C.HOLDER, self.hpose), (C.TABLE, self.tpose)):
                 self.clear_min = min(self.clear_min, C.poly_gap(body, C.rect_corners((x, y), yw, c['top'])))
+            for nm, q in self.cpose.items():               # 헷갈리는 물체 (상자·통·의자 다리 등) 도 가구: 닿으면 실패 (11/23 리드 검은 상자에 붙어 6 분)
+                self.clutter_min = min(self.clutter_min, clutter_gap(nm, q, body))
             pts = []
             pgap = {}
             for k in self.people:
@@ -328,7 +363,7 @@ class Sup:
                      'clutter': self.cpose,
                      'people_gap': [round(pgap.get(k, 9.0), 4) for k in (1, 2)],      # 사람 k 다리 - LIMO 몸 지금 간격 (m, 0 이하 = 닿음)
                      'people_arrived': [bool(self.pp[k].get('arrived')) if k in self.pp else False for k in (1, 2)],
-                     'clear_min': round(self.clear_min, 4), 'person_min': round(self.person_min, 4), 'person_wait_s': round(self.person_wait, 1)}
+                     'clear_min': round(self.clear_min, 4), 'clutter_min': round(self.clutter_min, 4), 'person_min': round(self.person_min, 4), 'person_wait_s': round(self.person_wait, 1)}
                 self.truth_pub.publish(String(data=json.dumps(d)))
 
 

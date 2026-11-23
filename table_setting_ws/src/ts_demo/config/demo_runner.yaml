@@ -390,6 +390,7 @@ arm:                           # 11/23 리드: 목표 (/ts/nav/goal) 시작·실
   auto_rest_q: [0.0, -1.64, 1.66, 1.15, 0.0]   # = arm_safe_stop.sh REST_Q
   grip_open: 0.0184            # 11/23 15:00 실물 /ts/arm/status g (열림·쉼). 접기 전 쥔 것 판정: g 가 이 값 ± grip_open_tol 밖이면 쥔 것
   grip_open_tol: 0.01
+  required: true               # 11/23 리드: false = 팔 없이 주행·주차만 시험 (arm_drive_check·접기를 안 봄). Webots 시뮬 SIM_ARM_OFF=1 일 때만 false, 실물은 true
   auto_rest_min_t: 6.0         # 접는 시간 최소 (실제 = max(이 값, |Δj1| / 0.4 rad/s))
   drive_safe_poses:            # 이름: {label (상태 why 에 나옴), q [j1..j5], tol [j1..j5]}
     fold:                      # 접기 = 들고 다니는 자세. 출처: LIMO ~/ts_sim/config/arm_daemon.yaml fold_q, 11/18 리드 규칙 (물건은 팔을 든 채 나름)

@@ -627,6 +627,10 @@ def make_state(state):
     cfg.setdefault('nav', {})['backend'] = os.environ.get('SIM_NAV_BACKEND') or (cfg.get('nav') or {}).get('backend', 'legacy')   # 실물 설정 그대로 (지금 legacy)
     cfg.setdefault('localizer', {})['state_path'] = os.path.join(state, 'localizer_state.yaml')
     cfg['wrist_dir'] = os.path.join(state, 'wrist')
+    if os.environ.get('SIM_ARM_OFF') == '1':
+        # 11/23 리드: 팔을 빼고 주행·주차만 먼저 (집기 건너뜀 pick.skip + 주행 전 팔 확인 끔 arm.required false). 시뮬 설정만, 실물 설정은 그대로
+        cfg.setdefault('pick', {})['skip'] = True
+        cfg.setdefault('arm', {})['required'] = False
     p = os.path.join(state, 'demo_runner_sim.yaml')
     yaml.safe_dump(cfg, open(p, 'w'), allow_unicode=True, sort_keys=False)
     return p, nav
@@ -926,7 +930,12 @@ def main():
         freg = false_regs(new[-1] if new else None, L)
         for fr in freg:
             log_line(a.log, 'FALSEREG ep=%d type=%s %s' % (ep, kind, fr))
-        ok = rn.returncode == 0 and len(on_tab) == len(names) and T.get('clear_min', 9.0) > 0.0   # 가구에 닿으면 성공 아님
+        skipped = skipped_items(new[-1] if new else None)
+        skip_mode = os.environ.get('SIM_ARM_OFF') == '1'
+        # 집기 건너뜀 (SIM_ARM_OFF=1): 물건이 식탁에 안 감 -> 물건마다 식기함 주차 + scan + 식탁 주차를 끝낸 것 (pick_skipped 이벤트 + 실행기 성공) 으로 셈
+        done_n = len(skipped) if skip_mode else len(on_tab)
+        touched = T.get('clear_min', 9.0) <= 0.0 or T.get('clutter_min', 9.0) <= 0.0
+        ok = rn.returncode == 0 and done_n == len(names) and not touched   # 가구 (식기함·식탁·헷갈리는 물체) 에 닿으면 성공 아님
         if sim_dead is None and res['reason'] and '스캔이 안 옴' in res['reason'] and time.time() - R.truth_t > 5.0:
             sim_dead = '시뮬 멈춤 (실행기 \'스캔이 안 옴\' 때 /ts/sim/truth 도 끊김)'
         if sim_dead:
@@ -952,10 +961,10 @@ def main():
             tally.setdefault(kind, [0, 0])
             tally[kind][0] += int(ok)
             tally[kind][1] += 1
-        log_line(a.log, 'RESULT ep=%d type=%s ok=%s reason=%s time=%.0fs placed=%d/%d(%s) touched_furniture=%s clear_min=%.3f '
-                        'people=%d person_blocked=%s reaction=%s person_min=%.2f false_reg=%d clutter=%d runner_exit=%s log=%s' % (
+        log_line(a.log, 'RESULT ep=%d type=%s ok=%s reason=%s time=%.0fs placed=%d/%d(%s) touched_furniture=%s clear_min=%.3f clutter_min=%.3f '
+                        'skipped=%s people=%d person_blocked=%s reaction=%s person_min=%.2f false_reg=%d clutter=%d runner_exit=%s log=%s' % (
                             ep, kind, 'INVALID' if sim_dead else ('OK' if ok else 'FAIL'), json.dumps((res['reason'] or '-')[:160], ensure_ascii=False), dur, len(on_tab), len(names),
-                            ','.join(on_tab) or '-', T.get('clear_min', 9) <= 0.0, T.get('clear_min', 9.0), len(crossings),
+                            ','.join(on_tab) or '-', touched, T.get('clear_min', 9.0), T.get('clutter_min', 9.0), (','.join(skipped) or '-') if skip_mode else 'no', len(crossings),
                             'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), len(freg), len(L['clutter']), rn.returncode, new[-1] if new else rlog))
         log_line(a.log, 'TALLY ' + tally_text(tally))
         if rec is not None and not sim_dead:
@@ -1082,6 +1091,21 @@ def tally_text(tally):
     if not tally:
         return '누계: -'
     return '누계: ' + '  '.join('%s %d/%d' % (k, v[0], v[1]) for k, v in sorted(tally.items()))
+
+
+def skipped_items(logdir):
+    """집기 건너뜀 모드: 실행기가 식기함 주차 + scan 을 끝내고 건너뛴 물건 (events.jsonl pick_skipped). 식탁 주차까지 끝났는지는 실행기 종료 코드로 봄."""
+    out = []
+    p = os.path.join(logdir, 'events.jsonl') if logdir else None
+    if p and os.path.exists(p):
+        for s in open(p, errors='replace'):
+            try:
+                e = json.loads(s)
+            except ValueError:
+                continue
+            if e.get('kind') == 'pick_skipped' and e.get('item') not in out:
+                out.append(e.get('item'))
+    return out
 
 
 def summarize(logdir, rlog):

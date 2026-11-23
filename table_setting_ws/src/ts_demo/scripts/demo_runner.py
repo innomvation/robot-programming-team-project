@@ -1758,6 +1758,9 @@ class Runner:
         A = self.c.get('arm') or {}
         if not A.get('drive_check', True):
             return True, ''
+        if not A.get('required', True):
+            # 팔을 빼고 주행·주차만 시험할 때 (11/23 리드, Webots 시뮬 설정만 false): 팔 상태·자세·접기를 안 봄. 실물 설정은 기본 true
+            return True, ''
         ok, why = self.arm_idle()
         if not ok and self.io.arm_status() is not None:
             ok, why = self.arm_wait_idle(why, '주행')    # 막 끝난 팔 일 (접기 등) 은 기다림
