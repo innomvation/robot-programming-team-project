@@ -5764,9 +5764,27 @@ class Runner:
         # 확인 (라이다 옆면): 성공 = 간격 0.5~8 cm, 방향 ±5°, 앞뒤 ±5 cm
         self.side_wall = (sw, want)
         try:
-            ms_ = [meas_ok() for _ in range(5)]
+            raw_ = [self.side_measure(name, sp, sw) for _ in range(5)]
         finally:
             self.side_wall = None
+        ms_ = raw_
+        if trk is not None:
+            pd_ = self._line_from_odom(trk, self.io.odom_pose())
+            ms_ = [m_ for m_ in raw_ if m_ is not None and m_['src'] != '등록 가구' and self._line_close((m_['d'], m_['phi']), pd_, gm_, gdeg_)]
+            lid_ = [m_ for m_ in raw_ if m_ is not None and m_['src'] != '등록 가구']
+            if not ms_ and len(lid_) >= 4:
+                dd_ = [sw * m_['d'] for m_ in lid_]
+                pp_ = [math.degrees(m_['phi']) for m_ in lid_]
+                med_ = (float(np.median([m_['d'] for m_ in lid_])), math.radians(float(np.median(pp_))))
+                if max(dd_) - min(dd_) < 0.015 and max(pp_) - min(pp_) < 2.0 and self._line_close(med_, pd_, 0.08, math.radians(12.0)):
+                    # 멈춘 뒤 라이다 옆면 4~5 장이 서로 맞고 (1.5 cm·2° 안) 추적과는 조금 (8 cm·12° 안) 다름 = 따라가는 동안 odom 이 옆으로
+                    # 미끄러져 추적이 어긋난 것 (11/23 Webots: 추적 +0.9° 를 믿고 성공 -> 참 각도 4° 넘게 틀려 팔이 '안 닿음' 되풀이).
+                    # 옆면 직선은 15° 안 직선만 잡으므로 판 끝 짧은 면이 아님 -> 라이다로 확인
+                    self.log('  끝 확인: 라이다 옆면 %d 장이 서로 맞고 추적 (%.1f cm, %+.1f°) 과 달라 라이다로 확인 (%.1f cm, %+.1f°)' % (
+                        len(lid_), 100 * (sw * pd_[0] - 0.11), math.degrees(pd_[1]), 100 * (sw * med_[0] - 0.11), math.degrees(med_[1])))
+                    ms_ = lid_
+        else:
+            ms_ = [m_ for m_ in raw_ if m_ is not None]
         # 확인은 라이다로 본 옆면만 (등록 가구 값은 확인이 아님): 예전에는 라이다 옆면이 한 장도 없으면 등록 가구 값으로 '간격 3.2 cm' 성공이라 했고,
         # 자세가 0.5 m·20° 틀린 날 (가짜 세상: 경유점으로 여러 번 돈 뒤) 판과 먼 곳에 선 채 성공 -> 놓기 단계까지 감 (참 앞뒤 54 cm)
         ms_ = [x for x in ms_ if x is not None and x['src'] != '등록 가구']
