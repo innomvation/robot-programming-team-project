@@ -11,7 +11,8 @@
 
 실행 (시뮬, 데모와 다른 도메인 예):
   ROS_DOMAIN_ID=78 python3 furniture_cam.py --ros-args -p use_sim_time:=true
-매개변수: color_topic, depth_topic, info_topic, compressed(bool), base_frame, target_frames, model, conf, rate, floor_z, debug_image.
+매개변수: color_topic, depth_topic, info_topic, compressed(bool), base_frame, target_frames, model, conf, rate, floor_z, debug_image,
+  scan_topic(/scan, '' = 라이다 안 씀), lidar_x(0.103), gate(true = 크기 증거가 맞을 때만 holder/table, furniture_fusion.py).
 모델이 없거나 ultralytics·onnx 를 못 읽으면 깊이 기하만으로 돈다 (yolo: "off").
 """
 import json
@@ -25,6 +26,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import furniture_depth as fd  # noqa: E402
+import furniture_fusion as ff  # noqa: E402
 
 NAMES = ['holder', 'table', 'distractor']
 LONGEST = max(max(v) for v in fd.SPEC.values())
@@ -121,8 +123,9 @@ def _bbox_floor_point(bbox, geom_res, K, T):
     return [round(float(p[0]), 3), round(float(p[1]), 3)]
 
 
-def fuse(geom_res, yolo_dets, K=fd.DEFAULT_K, T=fd.DEFAULT_T_BASE_CAM, decide=0.7):
-    """깊이 기하 결과 + YOLO 상자 -> 하나의 검출 목록 (base_link 좌표)."""
+def fuse(geom_res, yolo_dets, K=fd.DEFAULT_K, T=fd.DEFAULT_T_BASE_CAM, decide=0.7, lidar=None, gate=True):
+    """깊이 기하 결과 + YOLO 상자 (+ 라이다 geom_detect.detect 결과) -> 하나의 검출 목록 (base_link 좌표).
+    gate=True 면 furniture_fusion.gate 로 '크기 증거가 클래스와 맞을 때만' holder/table 을 인정한다 (False = 11/22 예전 방식, 비교용)."""
     out, used = [], set()
     geoms = geom_res['objects']
     for y in sorted(yolo_dets, key=lambda d: -d['score']):
@@ -148,9 +151,57 @@ def fuse(geom_res, yolo_dets, K=fd.DEFAULT_K, T=fd.DEFAULT_T_BASE_CAM, decide=0.
         if max(g['probs'].get('holder', 0), g['probs'].get('table', 0)) < 0.3 or g['n_pts'] < 40:
             continue
         out.append(_merge(g, None, geom_res, K, T, decide))
+    if gate:
+        lfeats = ff.lidar_features(lidar) if lidar is not None else []
+        n, dd = geom_res['floor']['n'], geom_res['floor']['d']
+        floor_z = -dd / n[2] if abs(n[2]) > 0.5 else fd.DEFAULT_FLOOR_Z
+        for d in out:
+            apply_gate(d, lfeats, K, T, floor_z, decide, lidar is not None)
     for k, d in enumerate(out):
         d['id'] = k
     return out
+
+
+def _plain(o):
+    """numpy 값·튜플을 JSON 으로 바꿀 수 있게."""
+    if isinstance(o, dict):
+        return {k: _plain(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple, np.ndarray)):
+        return [_plain(v) for v in o]
+    if isinstance(o, (np.bool_, bool)):
+        return bool(o)
+    if isinstance(o, (np.floating, float)):
+        return round(float(o), 4)
+    if isinstance(o, np.integer):
+        return int(o)
+    return o
+
+
+def apply_gate(d, lfeats, K, T, floor_z, decide, have_lidar):
+    """한 검출에 센서 셋 판정을 붙인다. 새 필드: class, yolo_conf, depth_size, lidar, agree, fused_conf, reason, decided_by."""
+    y = d['yolo']
+    yconf = y['score'] if y else 0.0
+    box = y['bbox'] if y else d['geom']['pix']
+    hit = ff.feats_in_box(lfeats, box, T, K, floor_z)
+    d['cls_prev'] = d['cls']
+    d['yolo_conf'] = round(yconf, 3)
+    d['depth_size'] = None if not d['geom'] else dict(sides=d['geom']['sides'], top_h=d['geom']['top_h'])
+    d['lidar'] = None if not have_lidar else [dict(kind=f['kind'], how=f['how'], sides=_plain(f['sides'])) for f in hit]
+    cand = y['cls'] if y and y['cls'] in ff.SPEC else (d['cls'] if d['cls'] in ff.SPEC else None)
+    if cand is None:
+        d.update({'class': d['cls'], 'agree': None, 'fused_conf': d['score'], 'reason': [], 'decided_by': ['yolo'] if y else ['depth']})
+        return
+    r = ff.gate(d, cand, hit, yconf if (y and y['cls'] == cand) else 0.0, decide)
+    if not r['agree'] and 'contra' in (r['depth_ev'], r['lidar_ev']):
+        # YOLO 클래스와 크기가 어긋남 -> 크기가 다른 가구 클래스를 확실히(strong) 지지하면 그쪽 (YOLO 표 없이)
+        other = 'table' if cand == 'holder' else 'holder'
+        r2 = ff.gate(d, other, hit, 0.0, decide)
+        if r2['agree'] and r2['cls'] == other:
+            r2['reason'] = [f'yolo {cand} 와 크기가 어긋남 -> 크기로 {other}'] + r2['reason']
+            r = r2
+    d.update({'class': r['cls'], 'agree': r['agree'], 'fused_conf': r['fused_conf'], 'reason': r['reason'], 'decided_by': r['decided_by'],
+              'evidence': dict(depth=r['depth_ev'], lidar=r['lidar_ev'])})
+    d['cls'], d['score'] = r['cls'], r['fused_conf']
 
 
 def _merge(g, y, geom_res, K, T, decide):
@@ -214,7 +265,8 @@ def main():
     from rclpy.node import Node
     from rclpy.qos import qos_profile_sensor_data
     from rclpy.time import Time
-    from sensor_msgs.msg import CameraInfo, CompressedImage, Image
+    from sensor_msgs.msg import CameraInfo, CompressedImage, Image, LaserScan
+    import geom_detect as gd
     from std_msgs.msg import String
     import tf2_ros
 
@@ -247,6 +299,14 @@ def main():
             self.debug_image = P('debug_image', True).value
             self.max_dt = float(P('max_sync_dt', 0.1).value)
             self.yolo = Yolo(model, conf=float(P('conf', 0.3).value))
+            # 라이다 (몸통 /scan): 다리 간격·곧은 옆면 길이로 크기 증거 (furniture_fusion). '' 이면 안 씀
+            self.scan_topic = P('scan_topic', '/scan').value
+            self.lidar_x = float(P('lidar_x', 0.103).value)
+            self.gate = bool(P('gate', True).value)
+            self.spec = {k: dict(v) for k, v in gd.DEFAULT_SPEC.items()}
+            self.spec['holder'].update(legs=[0.497, 0.312], legs_tol=0.07)      # demo_runner.yaml geom 대략값 (러너 설정은 안 읽음)
+            self.spec['table'].update(legs=[0.547, 0.522], legs_tol=0.07)
+            self.scan = None
             self.K = fd.DEFAULT_K
             self.color = self.depth = None
             self.tfbuf = tf2_ros.Buffer()
@@ -257,6 +317,8 @@ def main():
                 self.create_subscription(Image, self.color_topic, self.on_color, qos_profile_sensor_data)
             self.create_subscription(Image, self.depth_topic, self.on_depth, qos_profile_sensor_data)
             self.create_subscription(CameraInfo, self.info_topic, self.on_info, qos_profile_sensor_data)
+            if self.scan_topic:
+                self.create_subscription(LaserScan, self.scan_topic, lambda m: setattr(self, 'scan', (self.stamp(m), m)), qos_profile_sensor_data)
             self.pub = self.create_publisher(String, '/ts/furniture/camera_detections', 10)
             self.pub_dbg = self.create_publisher(Image, '/ts/furniture/camera_debug', 2)
             self.create_timer(1.0 / self.rate, self.tick)
@@ -335,7 +397,16 @@ def main():
                 T = fd.DEFAULT_T_BASE_CAM
             geom = fd.analyze(dep, K=self.K, rgb=bgr, T_base_cam=T, floor_z=self.floor_z)
             ydets = self.yolo(bgr)
-            dets = fuse(geom, ydets, self.K, T)
+            lid = None
+            if self.scan is not None and abs(self.scan[0] - td) < 0.3:
+                m = self.scan[1]
+                try:
+                    lid = gd.detect(m.angle_min, m.angle_increment, np.array(m.ranges, float), self.lidar_x, self.spec)
+                except Exception as e:  # noqa: BLE001
+                    self.warn_once('lidar', f'라이다 판별 실패: {e}')
+            elif self.scan_topic:
+                self.warn_once('scan', f'{self.scan_topic} 없음 또는 시각 차이 큼 -> 라이다 증거 없이')
+            dets = fuse(geom, ydets, self.K, T, lidar=lid, gate=self.gate)
             target, Tt = None, None
             for f in self.target_frames:
                 Tt = self.lookup(f, self.base_frame, hd.stamp, allow_latest=False)
@@ -350,7 +421,7 @@ def main():
                                                            math.cos(d['yaw'] + math.atan2(Tt[1, 0], Tt[0, 0]))), 3)
                     d['faces_target'] = [dict(f, p0=(Tt[:2, :2] @ np.array(f['p0']) + Tt[:2, 3]).round(3).tolist(),
                                               p1=(Tt[:2, :2] @ np.array(f['p1']) + Tt[:2, 3]).round(3).tolist()) for f in d['faces']]
-            msg = dict(stamp=round(td, 3), frame=self.base_frame, target_frame=target, yolo=self.yolo.backend,
+            msg = dict(stamp=round(td, 3), frame=self.base_frame, target_frame=target, yolo=self.yolo.backend, lidar=lid is not None,
                        floor=geom['floor'], proc_ms=round((time.time() - t0) * 1000, 1), detections=dets)
             self.pub.publish(String(data=json.dumps(msg, ensure_ascii=False)))
             if self.debug_image and self.pub_dbg.get_subscription_count() > 0:
@@ -364,9 +435,10 @@ def main():
 
     rclpy.init()
     node = FurnitureCam()
+    from rclpy.executors import ExternalShutdownException
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()

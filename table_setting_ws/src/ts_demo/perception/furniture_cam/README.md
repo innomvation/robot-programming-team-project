@@ -60,19 +60,86 @@ LAYOUT=0 bash table_setting_ws/src/ts_demo/perception/furniture_cam/sim/run_sim_
 - `yaw`: 직사각형 첫 축(a)의 방향 (base_link, π 주기). `*_target` 은 `target_frame` 으로 바꾼 값 (TF 가 있을 때만).
 - `geom.top_h`: 윗면 높이 추정 (바닥 기준). 식기함·식탁 차이(5 mm)는 못 가른다. `legs`: 다리 띠 점 덩어리 수, `solid_low`: 밑이 막힘, `items_above`: 판 위로 솟은 점 수.
 
+## 센서 셋 합치기: 크기 증거가 맞을 때만 인정 (11/23, `scripts/furniture_fusion.py`)
+**결론:** YOLO 가 holder/table 이라고 해도 **깊이나 라이다가 잰 크기가 그 클래스와 맞을 때만** 인정한다. 어긋나면 `class: "unknown"` 과 이유.
+11/22 의 '확률 곱하기' 는 YOLO 0.9 가 깊이의 '0.45 m 변' 을 뒤집어 90x45 판을 holder 라고 했다 (근본 원인). 이제 크기 어긋남은 YOLO 가 못 뒤집는다.
+
+| 센서 | 맡는 것 | 약점 (다른 센서가 메움) |
+|---|---|---|
+| YOLO (몸통 컬러) | 무엇처럼 보이나, 식기함↔식탁 고르기, 사진 속 위치 | 크기를 모름 → 깊이·라이다가 막음 |
+| 깊이 (몸통 깊이) | 보인 변 길이, 윗면 높이 0.14~0.184 m, **밑이 비었나 (종이컵 다리 사이 빈 곳)** | 검은 판 끝 손실·0.3 m 안 없음 → 라이다·YOLO |
+| 라이다 (/scan 0.111 m) | 판 옆면 윤곽 길이, 직각 모서리, 시뮬은 다리 직사각형 (짧은 변 40 vs 61) | 65x61 상자와 식탁을 못 가름 (판 옆면에 걸림), 겉모습 모름 → 깊이 '밑이 막힘'·YOLO |
+
+판정 (`gate`): 어긋남(contra) 하나라도 → unknown. 아니면 가르는 크기(40, 65, 라이다 확정)가 맞으면 strong(인정), 60≈61 처럼 못 가르는 크기만 맞으면 weak(YOLO 가 가르고 신뢰도 x0.85), 크기 증거가 없으면 인정 안 함(`no_size_evidence`).
+어긋남: 잰 변이 그 클래스 변보다 3.5 cm 넘게 길거나 8 cm 넘게 짧음(실물 깊이는 짧게 나옴), 보인 길이만으로 이미 너무 김, 윗면 높이가 판 높이 밖, **밑이 바닥까지 막힘 + 다리 없음(상자)**, 라이다가 다른 클래스로 확정.
+깊이 덩어리가 YOLO 상자 폭의 70 % 미만만 덮으면 깊이의 '잰 변' 을 최소 길이로만 쓴다 (실물 검은 판에서 조각을 양 끝 잰 변으로 냄, tbl_now 0.289 m).
+**색을 쓰지 않는다:** 판정 근거는 크기·윗면 높이·밑의 빈 곳뿐이다. 종이컵 다리 색(파랑·노랑·빨강·흰색·무늬, 식탁·식기함 공용, 아무 때나 바뀜)은 YOLO 학습 증강으로만 다룬다 (아래 "미세 학습").
+
+추가 출력 필드 (검출마다): `class`(= `cls`), `yolo_conf`, `depth_size`{sides, top_h}, `lidar`[{kind, how, sides}], `agree`, `fused_conf`(= `score`), `reason`[], `decided_by`[depth/lidar/yolo], `evidence`{depth, lidar}, `cls_prev`(11/22 방식 결과).
+노드 매개변수 추가: `scan_topic`(/scan, '' = 끔), `lidar_x`(0.103), `gate`(true).
+
+**같은 장면 예전 vs 새 판정** (`train/eval_fusion_frames.py`, 시뮬 시험 월드에서 2 장/초 저장한 같은 사진을 두 방식으로):
+| 물체 | 예전: holder/table 이라고 한 수 | 새: holder/table 이라고 한 수 |
+|---|---|---|
+| 90x45 판 (배치 0, 21 검출) | holder 11, table 3 | 0 |
+| 61x30 판 (배치 1, 23) | holder 14 | holder 2 (61 변 weak + YOLO) |
+| 80x60 판 (배치 1, 30) | holder 6, table 5 | 0 |
+| 65x61 막힌 상자 (배치 2, 21) | table 3 | 0 (이유: 밑이 막힘) |
+| 60x40 막힌 상자 (배치 2, 25) | table 2 | 0 |
+| 진짜 식기함 (배치 0/1/2) | 49/52, 21/23, 47/50 맞음 | 50/52, 23/23, 49/50 |
+| 진짜 식탁 (배치 0/1/2) | 12/26, 28/51, 13/27 맞음 (holder 오답 3/8/5) | 24/26, 49/51, 25/27 (오답 0) |
+라이다 없이 깊이만으로 gate 하면 오검출은 똑같이 막지만 진짜 식기함도 52 중 3 장만 인정한다 (YOLO 상자에 깊이 '잰 변' 이 드묾) → 라이다가 사실상 필요.
+ROS 노드 실시간 시험 (`run_sim_test.sh`, 11/22 수치 → 11/23): 90x45 판 holder 19/31 → 0/31, 식탁 맞음 16/35 → 33/37, 식기함 64/69 → 52/53.
+**실물 사진 8 장 (11/23, 라벨 없음, 눈으로 확인):** 식기함 v01_m97·h113·h040 → holder (0.80·0.77·0.78; 라이다 모서리 애매 + YOLO), 같은 자리 식탁 tbl_now → table (0.79; 라이다 모서리가 식탁만 맞음).
+아주 가까운 식기함(v02·v03, 깊이 없음) → unknown (0.60). 뒤 선반의 검은 하드 케이스는 깊이 '밑이 막힘, 다리 0' (식기함·식탁이면 contra).
+**한계:** 카메라가 밑을 못 보고 (깊이 없음) 라이다가 식탁 크기라고 하고 YOLO 도 table 이면 상자를 못 막는다 → 러너는 카메라 `agree=true` + 깊이 `evidence.depth != None` 일 때만 새 등록을 허락하기를 권한다.
+
+## 실물 사진 모으기 (`capture_real.py`, 읽기 전용)
+rosbridge(ws://100.74.196.60:9091)로 몸통 컬러(`/camera/color/image_raw/compressed`) + 컬러에 맞춘 깊이(`/camera/depth/image_raw`) + camera_info + 같은 순간의 `/scan` + `/odometry/filtered` 를 구독만 해서 저장한다.
+보내는 메시지는 subscribe/unsubscribe 뿐 (코드에서 다른 op 를 막음). 시스템 python3 로 돌고 추가 설치 없음.
+```bash
+cd table_setting_ws/src/ts_demo/perception/furniture_cam
+python3 capture_real.py --note "식기함 주변, 형광등"          # 1 장/초, Ctrl+C 로 끝 -> ~/ts_furniture_data/real/<날짜>/<시각>/
+python3 capture_real.py --manual                              # Enter 마다 1 장, q 로 끝
+python3 capture_real.py --rate 2 --max 300                    # 300 장 모이면 끝
+```
+장마다 `f_000001.jpg`, `f_000001_depth.png`(16 bit mm), `f_000001.json`(시각·K·scan·자세). 11/23 시험: 10 장, 컬러-깊이 짝 0~116 ms, 장당 약 160 KB.
+
+## 자동 라벨 (`autolabel.py`) 과 손 라벨 (`label_tool.py`)
+라이다 판별(`geom_detect`, 실행기와 같은 것)로 종류가 확정된 특징(다리 직사각형·직각 모서리, 한 변만은 안 씀)을 odom 에 모아 3 장 넘게 같은 자리면 '등록 가구'.
+그 시간대의 사진마다 가구 3D 상자(판 크기 x 바닥~윗면)를 카메라로 투영해 YOLO 라벨을 쓴다. 가구를 손으로 옮겨도 무리를 '본 시간대' 로 나눠 옛 자리를 그리지 않는다.
+깊이로 그 자리 '밑이 막힘' 표가 '다리 보임' 표보다 많은 무리는 상자로 보고 뺀다 (라이다만으로는 65x61 상자를 식탁으로 등록함).
+```bash
+python3 autolabel.py ~/ts_furniture_data/real/<날짜>/<시각> --profile real [--export ~/ts_furniture_data/real/train/<이름>]
+~/lerobot-venv/bin/python autolabel.py <폴더> --profile real --yolo ~/ts_furniture_data/models/furniture_v1_y8.pt   # YOLO 와 어긋나는 장 review 표시
+python3 label_tool.py <폴더> --only-review      # 검사 필요·라벨 없는 장만 손으로 (끌기 = 상자, 0/1/2 = 클래스, 스페이스 = 저장·다음)
+```
+시뮬 검증 (정답 월드와 비교, 배치 0/1/2): 정답 상자 55/51/54 중 IoU 0.5 넘음 100/100/98 %, 틀린 상자 0 (한 변 무리를 버리기 전에는 40x40 상자를 식기함으로 7 장 틀림).
+주의: 시뮬은 odom 이 완벽하고 라이다가 다리를 본다. 실물 라이다는 판 옆면을 보므로 모서리 특징으로만 등록되고, 실물 11/23 10 장(정지)에서는 확정 특징 0 → 로봇을 움직여 여러 각도에서 찍어야 한다.
+distractor 는 자동 라벨이 안 된다 (라이다로 이름을 못 붙임). 상자 없는 장은 기본으로 라벨을 안 쓴다 (화면에 등록 안 된 가구가 있을 수 있어서). 가구가 없게 찍은 세션만 `--empty-as-negative`.
+
+## 미세 학습 계획 (v2, 실물 사진이 모인 뒤)
+1. **데이터:** 시뮬 6,794 장(+ 다리 색 무작위로 다시 촬영한 것) + 실물 자동 라벨. 실물은 `--real-repeat 5` 로 비중을 올린다.
+2. **평가용 실물은 따로:** 다른 날·다른 배치·다른 컵 색으로 찍은 세션 하나 이상(목표 100 장)을 통째로 평가용으로 두고 학습에 안 넣는다 (같은 세션 앞뒤 장을 나누면 점수가 부풀려짐). 평가용은 `label_tool.py` 로 사람이 전부 확인.
+   헷갈리는 물건 평가용: 검은 하드 케이스·종이 상자(65x61 근처 포함)·의자를 찍은 세션 (가구 없음 → `--empty-as-negative`).
+3. **목표 수치:** 실물 평가용 mAP50 ≥ 0.85 (holder·table 각각), 헷갈리는 물건 세션에서 YOLO holder/table 오검출 장 비율 ≤ 5 %, gate 뒤 오인정 0.
+4. **다리 색에 기대지 않기:** 학습 증강 `hsv_h 0.5`(색상환 거의 전체), `hsv_s 0.8`, `bgr 0.3`(채널 바꾸기), 흑백 15 % (`train.py` 기본값). 시뮬 촬영은 컵 색을 다리마다 무작위(절반은 아무 색). 실물은 컵 색을 바꿔 가며 찍는다.
+   점검: 평가용 실물을 흑백·채널 바꾼 사본으로도 mAP50 를 재서 원본과 0.05 넘게 차이 나면 색에 기대는 것.
+5. 명령: `python3 train/build_dataset.py --train s1 s2 s3 s5 s6 --val s4 --real-train real/train/<세션...> --real-val real/val/<세션> --real-repeat 5` → `~/lerobot-venv/bin/python train/train.py --weights ~/ts_furniture_data/models/furniture_v1_y8.pt --name v2 --epochs 30`.
+
 ## 러너에 붙일 때 (다른 세션이 할 일, 제안)
 1. 라이다 `geom_detect` 후보와 `center_target`(map/odom) 이 0.3 m 안이면 같은 가구로 보고, 라이다가 '애매(60≈61)' 일 때 `probs` 를 곱해 가른다.
 2. `cls` 가 holder/table 이고 `score ≥ 0.8` 이 3 장 연속이면 등록 후보로 (라이다 3 장 일치 규칙과 같은 방식).
 3. `faces` 의 bounded 변은 길이를 믿어도 된다 (시뮬 중앙 오차 약 1 cm). bounded 가 아닌 변으로 크기를 판단하지 않는다.
-4. 카메라 결과만으로 등록하지 않는다. YOLO 만 holder 라고 하고 깊이가 지지하지 않으면(`geom` 이 null 이거나 `geom.probs[cls] < 0.5`) 등록 근거로 쓰지 않는다 (아래 한계 2).
+4. 카메라 결과만으로 등록하지 않는다. 11/23 부터는 `agree` 가 true 이고 `class` 가 holder/table 일 때만 표로 쓴다 (크기 증거 gate). 라이다로 새 등록할 때도 카메라가 그 자리를 보면 `agree=true` 를 요구하면 상자 오등록(11/23 15:07)을 막는다.
 
 ## 실물 사진 추가 안내 (리드·팀원용)
 시뮬만으로 학습한 YOLO 는 실물에서 틀릴 가능성이 크다(질감·조명·검은 판 반사). 실물 사진을 조금만 넣어도 크게 나아지는 것이 보통이라 아래만큼 찍기를 권한다.
-1. **어떻게 찍나:** LIMO 몸통 카메라 그대로(`/camera/color/image_raw/compressed`), 640x480. `ros2 run image_view extract_images` 나 rqt 이미지 저장으로 1~2 초에 한 장. 사람 손으로 든 휴대폰 사진은 높이·화각이 달라 쓰지 않는다.
+1. **어떻게 찍나:** `capture_real.py` (위). LIMO 몸통 카메라 그대로 640x480, 깊이·라이다·자세도 같이 저장되어 자동 라벨이 된다. 사람 손으로 든 휴대폰 사진은 높이·화각이 달라 쓰지 않는다.
 2. **얼마나:** 처음 **300 장** (식기함 보이는 것 120, 식탁 120, 둘 다 없거나 의자·상자만 60). 늘리면 600 장. 학습 400, 평가 100 처럼 **날짜·장소를 나눠** 평가용을 따로 둔다 (같은 영상의 앞뒤 장을 학습·평가에 나누면 점수가 부풀려짐).
 3. **무엇을 바꿔 가며:** 거리 0.4~3 m, 정면·비스듬·모서리, 판 일부만 보임(화면 끝), 위에 식기 있음/없음, 조명(낮·밤·형광등), 다른 방, 의자·상자·사람 다리가 같이 보이게.
 4. **라벨 규칙:** 클래스 0 holder(식기함), 1 table(식탁), 2 distractor(낮은 상자·의자·통 등 헷갈리는 것). **보이는 부분만** 감싼다 (가려진 부분을 상상해 늘리지 않음). 판 + 다리를 한 상자로, 위에 놓인 식기는 상자에 넣지 않는다. 너무 작은 것(높이 10 px 미만)은 빼도 된다.
-5. **도구:** X-AnyLabeling(`~/xanylabeling-venv`, 손목 YOLO 때 쓴 것) 이나 labelImg 로 YOLO txt 저장. 먼저 `eval_yolo.py --real` 이나 노드 결과 상자를 초안으로 쓰고 사람이 고치면 빠르다.
+5. **도구:** 먼저 `autolabel.py` (라이다 자동 라벨), 검사 필요 장만 `label_tool.py` 로. 많이 고쳐야 하면 X-AnyLabeling(`~/xanylabeling-venv`).
 6. **폴더:** `~/ts_furniture_data/real/train/{images,labels}`, `~/ts_furniture_data/real/val/{images,labels}` → `python3 train/build_dataset.py --train s1 s2 s3 s5 s6 --val s4 --real-train real/train --real-val real/val --real-repeat 5` → `train.py --name v2`.
 
 ## 결과 (2026-11-22)

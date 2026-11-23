@@ -184,11 +184,18 @@ def furniture_color():
 CUP_COLORS = [[0.95, 0.95, 0.93], [0.9, 0.35, 0.1], [0.95, 0.8, 0.1], [0.15, 0.25, 0.6], [0.8, 0.1, 0.1], [0.6, 0.6, 0.6]]
 
 
+def cup_color():
+    """다리 컵 색: 절반은 실물에 있는 색, 절반은 아무 색 (11/23 리드: 컵 색이 섞여 있고 아무 때나 바뀜 -> 색으로 배우지 않게)."""
+    if rng.random() < 0.5:
+        return rng.choice(CUP_COLORS)
+    return [round(rng.random(), 3) for _ in range(3)]
+
+
 def cup_leg(x, y, h, r):
-    """뒤집은 종이컵 다리 (단색 또는 위아래 두 색)."""
-    c1 = rng.choice(CUP_COLORS)
+    """뒤집은 종이컵 다리 (단색 또는 위아래 두 색). 다리마다 따로 고름."""
+    c1 = cup_color()
     if rng.random() < 0.4:
-        c2 = rng.choice(CUP_COLORS)
+        c2 = cup_color()
         f = rng.uniform(0.3, 0.7)
         return [cyl([x, y, h * f / 2], r, h * f, c1), cyl([x, y, h * f + h * (1 - f) / 2], r * 0.92, h * (1 - f), c2)]
     return [cyl([x, y, h / 2], r, h, c1)]
