@@ -46,6 +46,8 @@ def _params(params_file, use_sim_time):
     walk(d)
     d['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml'] = os.path.join(HERE, 'bt', 'navigate_demo.xml')
     d['bt_navigator']['ros__parameters']['default_nav_through_poses_bt_xml'] = os.path.join(HERE, 'bt', 'navigate_through_poses_demo.xml')
+    if 'docking_server' in d:   # 11/24: 도킹 대기 자리로 갈 때만 방향까지 맞추는 트리 (도착 기준 staging_goal_checker)
+        d['docking_server']['ros__parameters']['navigator_bt_xml'] = os.path.join(HERE, 'bt', 'navigate_staging.xml')
     fd, path = tempfile.mkstemp(prefix='ts_nav2_', suffix='.yaml')
     with os.fdopen(fd, 'w') as f:
         yaml.safe_dump(d, f)
@@ -57,13 +59,17 @@ def _setup(context):
     comp = LaunchConfiguration('use_composition').perform(context).lower() in ('true', '1')
     log_level = LaunchConfiguration('log_level').perform(context)
     p = _params(LaunchConfiguration('params_file').perform(context), use_sim_time)
-    names = [n[2] for n in NODES]
+    nodes = list(NODES)
+    if LaunchConfiguration('with_docking').perform(context).lower() in ('true', '1'):
+        # 11/24 리드: 식기함·식탁 옆에 붙는 마지막 접근을 Nav2 도킹 서버 (opennav_docking, 충전 없는 자리 SimpleNonChargingDock) 로 시험
+        nodes.append(('opennav_docking', 'opennav_docking::DockingServer', 'docking_server', 'opennav_docking', True))
+    names = [n[2] for n in nodes]
     lm = {'autostart': True, 'node_names': names, 'bond_timeout': 10.0, 'use_sim_time': use_sim_time}
 
     def remap(nav):
         return [('cmd_vel', 'cmd_vel_nav')] if nav else []
     if comp:
-        cn = [ComposableNode(package=pk, plugin=pl, name=nm, parameters=[p], remappings=remap(nav)) for pk, pl, nm, _, nav in NODES]
+        cn = [ComposableNode(package=pk, plugin=pl, name=nm, parameters=[p], remappings=remap(nav)) for pk, pl, nm, _, nav in nodes]
         cn.append(ComposableNode(package='nav2_lifecycle_manager', plugin='nav2_lifecycle_manager::LifecycleManager',
                                  name='lifecycle_manager_navigation', parameters=[lm]))
         return [ComposableNodeContainer(name='ts_nav2_container', namespace='', package='rclcpp_components',
@@ -73,7 +79,7 @@ def _setup(context):
                                         # ComposableNode parameters 로는 값을 못 받는다 (노드 이름별로 걸러짐)
                                         arguments=['--ros-args', '--log-level', log_level, '--params-file', p])]
     out = [Node(package=pk, executable=ex, name=nm, parameters=[p], remappings=remap(nav), output='screen',
-                arguments=['--ros-args', '--log-level', log_level]) for pk, _, nm, ex, nav in NODES]
+                arguments=['--ros-args', '--log-level', log_level]) for pk, _, nm, ex, nav in nodes]
     out.append(Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_navigation',
                     parameters=[lm], output='screen'))
     return out
@@ -85,5 +91,6 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('use_composition', default_value='true'),
         DeclareLaunchArgument('log_level', default_value='info'),
+        DeclareLaunchArgument('with_docking', default_value='false'),
         OpaqueFunction(function=_setup),
     ])
