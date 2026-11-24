@@ -80,6 +80,10 @@ class ObjectMarkers:
         self.photo_pub = node.create_publisher(CompressedImage, '/ts/arm/scan_photo', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.photo = None             # 지금 검출에 쓰는 전체 보기 사진 이름 (set_photo)
         self.ov = None; self.surface_z = None
+        # 11/24 scan side: 판이 오른쪽이면 전체 보기 자세의 joint1 만 돌려서 찍는다. 다른 관절이 같으므로 사진 전체가 joint1 축 둘레로
+        # view_rot 만큼 돈 것과 같다 → 가르친 대응식(map_u) 결과를 그 축 둘레로 view_rot 만큼 돌리면 그 자세의 바닥 좌표가 된다
+        self.view_rot = 0.0           # 지금 전체 보기 joint1 − 가르친 전체 보기 joint1 (rad)
+        self.view_q = None            # 지금 쓰는 전체 보기 자세 (None 이면 가르친 자세 ov['q'])
         self.tracks = {}              # id → {'id','obj','conf','odom':(x,y,z,yaw),'frame','state','where','t','miss','base':(x,y)}
         self.counter = {}             # 종류 → 마지막 번호
         self.picking = None           # 노드가 지금 집으려는 id (get object_id)
@@ -141,10 +145,25 @@ class ObjectMarkers:
         t = self._tf(BASE, frame)
         return None if t is None else self._apply(t, x, y, z, 0.0)[:3]
 
+    def set_view(self, q0=None):
+        """전체 보기 joint1 을 q0 으로 (None = 가르친 자세 그대로). scan 이 찍기 전에 부른다."""
+        if not self.ov:
+            return
+        ovq = [float(v) for v in self.ov['q']]
+        if q0 is None:
+            self.view_rot = 0.0; self.view_q = None
+        else:
+            self.view_rot = float(q0) - ovq[0]
+            self.view_q = [float(q0)] + ovq[1:]
+
+    def overview_q(self):
+        return list(self.view_q) if self.view_q else ([float(v) for v in self.ov['q']] if self.ov else None)
+
     def at_overview(self, q):
-        if not self.ov or q is None:
+        ovq = self.overview_q()
+        if not ovq or q is None:
             return False
-        return max(abs(float(a) - float(b)) for a, b in zip(q, self.ov['q'])) < 0.08
+        return max(abs(float(a) - float(b)) for a, b in zip(q, ovq)) < 0.08
 
     def to_xy(self, u, v):
         """전체 보기 사진의 화면 점 → base_link 바닥 x, y (손끝 높이 기준) 와 map 회전 a."""
@@ -152,8 +171,14 @@ class ObjectMarkers:
         if not m:
             return None
         pu = self.n.und([[u, v]])[0]
-        w = complex(*m['a']) * complex(float(pu[0]), -float(pu[1])) + complex(*m['b'])
-        return w.real, w.imag, complex(*m['a'])
+        a = complex(*m['a'])
+        w = a * complex(float(pu[0]), -float(pu[1])) + complex(*m['b'])
+        if self.view_rot:
+            import cmath
+            import omx_ik
+            c = complex(omx_ik.J1[0], omx_ik.J1_Y); r = cmath.exp(1j * self.view_rot)
+            w = c + (w - c) * r; a = a * r
+        return w.real, w.imag, a
 
     def box_world(self, b):
         """YOLO 상자 하나 → (x, y, yaw) base_link. 긴 축: OBB 각도가 있으면 그것, 없으면 상자의 긴 변 (화면 각 → 바닥 각 = map 회전 − 화면 각)."""

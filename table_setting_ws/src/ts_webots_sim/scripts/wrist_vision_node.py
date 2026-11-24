@@ -1246,6 +1246,31 @@ class Vision(Node):
             return (None, dict(info, why='옆 물체가 %s cm 로 너무 가까움 (한도 %.0f cm) → 손가락이 부딪힐 수 있어 집지 않음' % (near, clear * 100)))
         return w, info
 
+    SCAN_BEARING_MAX = math.radians(25.0)     # board_bearing_deg 로 side 기본 방향에서 더 돌리는 최대 각
+    SCAN_J1_LIMIT = 2.5                         # 팔로워 joint1 한계 ±2.60 rad 보다 조금 안쪽
+
+    @classmethod
+    def scan_view(cls, ov, req):
+        """scan 요청의 side·board_bearing_deg → 전체 보기 joint1 (11/24, docs/status/2026-11-23-arm-scan-side-request.md).
+        가르친 전체 보기(overview_ref.json)는 판이 왼쪽일 때 자세다. side 가 right 면 joint1 부호를 바꾼 거울 방향,
+        left·없음이면 그대로. board_bearing_deg 가 있으면 그 방향(앞 0, 왼쪽 +)으로 맞추되 side 기본 방향에서 ±25° 안에서만 돈다.
+        모르는 side 값은 무시 (이전 실행기 호환)."""
+        q_ref = float(ov['q'][0])
+        side = req.get('side')
+        q0 = -q_ref if side == 'right' else q_ref
+        bd = req.get('board_bearing_deg')
+        used_bearing = False
+        if bd is not None:
+            try:
+                tb = math.radians(float(bd))
+                q0 = q0 + max(-cls.SCAN_BEARING_MAX, min(cls.SCAN_BEARING_MAX, tb - q0))
+                used_bearing = True
+            except (TypeError, ValueError):
+                pass
+        q0 = max(-cls.SCAN_J1_LIMIT, min(cls.SCAN_J1_LIMIT, q0))
+        return {'side': side if side in ('left', 'right') else None, 'board_bearing_deg': bd if used_bearing else None,
+                'q0': round(q0, 4), 'rot_deg': round(math.degrees(q0 - q_ref), 1)}
+
     def scan(self, req):
         """식기함을 한 장 찍어 물체 목록(/ts/arm/objects)을 채운다 (앱에서 고르기 전에). {"cmd": "scan", "objects": [...], "hold_s": 2}
         11/23: "approach": {"kind", "rule", ...} 를 주면 인식 직후 접지 않고 바로 그 물체로 접근한다 (hold_s 를 8 로 줘야 인식이 끝날 때까지 팔이 선 채로 기다린다).
@@ -1261,9 +1286,11 @@ class Vision(Node):
         g_now = (self.arm or {}).get('g')
         if g_now is not None and 0.2 < float(g_now) < 0.55:
             return {'ok': False, 'why': '그리퍼 %.2f: 무언가 쥐고 있음 → 쥔 채 전체 보기로 가지 않음' % float(g_now)}
-        ovq = [round(float(v), 4) for v in ov['q']]
+        view = self.scan_view(ov, req)
+        m.set_view(view['q0'] if view['rot_deg'] else None)
+        ovq = [round(float(v), 4) for v in m.overview_q()]
         if not m.at_overview(self.arm['q']):
-            go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ov['q'], list(self.arm['q']), speed=float(req.get('speed', 0.5)))
+            go = vr.overview_go('%s_go_%s' % (rid, time.strftime('%H%M%S')), ovq, list(self.arm['q']), speed=float(req.get('speed', 0.5)))
             go['hold_s'] = min(8.0, float(req.get('hold_s', 2.0)))
             self.traj_pub.publish(String(data=json.dumps(go)))
             ovq = go['waypoints'][-1]['q']
@@ -1275,7 +1302,7 @@ class Vision(Node):
         if img is None:
             return {'ok': False, 'why': '사진 없음'}
         if not m.at_overview(q):
-            return {'ok': False, 'why': '전체 보기 자세에 못 섬 (관절 차이 %.3f rad)' % max(abs(a - b) for a, b in zip(q, ov['q']))}
+            return {'ok': False, 'why': '전체 보기 자세에 못 섬 (관절 차이 %.3f rad)' % max(abs(a - b) for a, b in zip(q, ovq)), 'view': view}
         self.save('%s_overview.jpg' % rid, img)
         m.set_photo('%s_overview.jpg' % rid, img)          # 앱용: 이 사진 + 상자 (objects 의 photo·box_px)
         counts = {}
@@ -1286,7 +1313,7 @@ class Vision(Node):
         with m.lock:
             ts = [dict(t) for t in m.tracks.values() if t.get('state') == 'seen']
         reach = {t['id']: self.reach_info(*t['base']) for t in ts if t['obj'] == 'cup' and t.get('base')}
-        res = {'ok': True, 'counts': counts, 'seen': sorted(t['id'] for t in ts), 'reach': reach}
+        res = {'ok': True, 'counts': counts, 'seen': sorted(t['id'] for t in ts), 'reach': reach, 'view': view}
         ap = req.get('approach')
         if ap:
             # 11/23 정후: scan 직후 팔이 전체 보기에 있는 채로 (접지 않고) 바로 접근한다. 사진·인식 뒤 hold 창 안에 접근 요청이 와야 해서
