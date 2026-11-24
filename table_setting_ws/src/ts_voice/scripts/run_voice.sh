@@ -32,16 +32,12 @@ PY
 source /opt/ros/humble/setup.bash
 [[ -f "$VOICE_WORKSPACE/install/setup.bash" ]] || { echo '먼저 table_setting_ws에서 colcon build --packages-select ts_voice를 실행하세요.' >&2; exit 1; }
 source "$VOICE_WORKSPACE/install/setup.bash"
-VOICE_ARGS=(-p "voice_dir:=$VOICE_FILES")
-if [[ "$VOICE_MODE" == pc ]]; then
-  VOICE_ARGS+=(-p "alsa_card_name:=''" -p alsa_device:=pulse)
-else
-  python3 - <<'PY'
-from pathlib import Path
-text = Path('/proc/asound/cards').read_text().lower()
-if not any(name in text for name in ('generalplus', 'usb pnp audio device')):
-    raise SystemExit('지원 USB 출력이 없습니다. 스피커 연결과 /proc/asound/cards를 확인하세요.')
-PY
+# 11/24 LIMO 현장: 직접 ALSA 출력은 무음, 사용자 세션 Pulse 출력은 청취 확인.
+# NoMachine으로 로그인한 wego 사용자로 실행한다. sudo로 실행하지 않는다.
+VOICE_ARGS=(-p "voice_dir:=$VOICE_FILES" -p "alsa_card_name:=''" -p alsa_device:=pulse)
+if [[ "$VOICE_MODE" == limo ]]; then
+  export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-53}"
+  export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
 fi
 echo "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0} — BT와 같은 값인지 확인하세요."
 echo '음성 노드를 실행합니다. /ts/say 문장을 수신합니다.'
