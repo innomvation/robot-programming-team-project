@@ -14,20 +14,18 @@ done
 mkdir -p "$HOME/.cache/ts_voice"
 exec 9>"$HOME/.cache/ts_voice/run.lock"
 flock -n 9 || { echo '이 실행기로 시작한 음성 노드가 이미 있습니다.' >&2; exit 1; }
-if pgrep -f '[/ ]say_node([ ]|$)' >/dev/null; then
+if pgrep -f '[t]s_voice.say_node|[/]say_node([ ]|$)|ros2 run ts_voice [s]ay_node' >/dev/null; then
   echo '이미 say_node가 실행 중입니다. 기존 노드를 그대로 둡니다.' >&2; exit 1
 fi
-python3 - "$VOICE_FILES" <<'PY'
-import json, sys
+python3 - "$VOICE_FILES" "$VOICE_PACKAGE_DIR" <<'PY'
+import sys
 from pathlib import Path
-root = Path(sys.argv[1]).expanduser()
-manifest = json.loads((root / 'manifest.json').read_text())
-if manifest.get('schema') != 1:
-    raise SystemExit('음성 목록 schema가 올바르지 않습니다')
-for name in [manifest['fallback'], *manifest['phrases'].values()]:
-    if not (root / name).is_file():
-        raise SystemExit(f'음성 파일 누락: {name}')
-print(f'음성 파일 확인: {len(manifest["phrases"])}개')
+sys.path.insert(0, sys.argv[2])
+from ts_voice.manifest import load_manifest
+phrases, _, warnings = load_manifest(Path(sys.argv[1]).expanduser())
+for warning in warnings:
+    print(f'경고: {warning}', file=sys.stderr)
+print(f'재생 가능한 음성 파일: {len(phrases)}개. 없는 문장은 노드 로그에 남깁니다.')
 PY
 source /opt/ros/humble/setup.bash
 [[ -f "$VOICE_WORKSPACE/install/setup.bash" ]] || { echo '먼저 table_setting_ws에서 colcon build --packages-select ts_voice를 실행하세요.' >&2; exit 1; }

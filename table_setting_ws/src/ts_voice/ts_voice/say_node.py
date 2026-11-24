@@ -1,9 +1,10 @@
-"""BT의 /ts/say 문장을 미리 만든 WAV 또는 동적 한국어 음성으로 재생한다."""
-
+"""BT 문장 및 진행 사건을 받아 한국어 안내를 재생한다."""
 import json
 import shutil
 import subprocess
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 import rclpy
@@ -11,131 +12,173 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 from ts_voice.audio import find_card_device
-from ts_voice.catalog import DEFAULT_SPEECH, normalize, priority, progress_phrases, compose_keys, missing_phrases, read_bt_speech
+from ts_voice.catalog import (DEFAULT_SPEECH, normalize, priority, progress_phrases,
+                              compose_keys, missing_phrases, read_bt_speech)
+from ts_voice.manifest import load_manifest
+from ts_voice.player import Player, Interrupted
+from ts_voice.progress import Progress
 from ts_voice.queueing import SpeechQueue
 
 
 class SayNode(Node):
     def __init__(self):
         super().__init__('ts_voice')
-        self.declare_parameter('voice_dir', '~/.local/share/ts_voice')
-        self.declare_parameter('alsa_device', 'default')
-        self.declare_parameter('alsa_card_name', 'GeneralPlus,USB PnP Audio Device')   # 쉼표로 여러 개 = 스피커 여러 대에 동시에
-        self.declare_parameter('queue_size', 10)
-        self.declare_parameter('dynamic_voice', 'ko')
-        self.declare_parameter('dynamic_speed', 145)
-        self.declare_parameter('person_near', DEFAULT_SPEECH['person_near'])
-        self.declare_parameter('bt_config', '')
-        self._voice_dir = Path(str(self.get_parameter('voice_dir').value)).expanduser()
-        fallback = str(self.get_parameter('alsa_device').value)
-        names = [n.strip() for n in str(self.get_parameter('alsa_card_name').value).split(',') if n.strip()]
-        devices = []
-        for n in names or ['']:
-            d = self._resolve_device(n, None)
-            if d and d not in devices:
-                devices.append(d)
-        self._devices = devices or [fallback]
-        self._device = ', '.join(self._devices)
-        self._voice = str(self.get_parameter('dynamic_voice').value)
-        self._speed = int(self.get_parameter('dynamic_speed').value)
-        self._person_near = str(self.get_parameter('person_near').value)
-        self._messages = SpeechQueue(int(self.get_parameter('queue_size').value))
-        self._stop = threading.Event()
+        defaults = dict(voice_dir='~/.local/share/ts_voice', alsa_device='pulse',
+                        alsa_card_name='', queue_size=10, normal_ttl=10.0,
+                        dynamic_voice='ko', dynamic_speed=145,
+                        person_near=DEFAULT_SPEECH['person_near'], bt_config='',
+                        progress_from_status=True, status_topic='/ts/status')
+        for key, value in defaults.items():
+            self.declare_parameter(key, value)
+        val = lambda key: self.get_parameter(key).value
+        self._voice_dir = Path(str(val('voice_dir'))).expanduser()
+        self._person_near = str(val('person_near'))
+        self._voice, self._speed = str(val('dynamic_voice')), int(val('dynamic_speed'))
         if not 80 <= self._speed <= 300:
             raise ValueError('dynamic_speed는 80~300이어야 합니다')
-        if shutil.which('aplay') is None:
-            raise RuntimeError('aplay 실행 파일이 없습니다')
-        manifest = json.loads((self._voice_dir / 'manifest.json').read_text(encoding='utf-8'))
-        if manifest.get('schema') != 1:
-            raise ValueError('음성 목록 형식(schema)을 확인하세요')
-        self._phrases = manifest['phrases']
-        self._fallback = self._voice_dir / manifest['fallback']
-        if not self._fallback.is_file() or any(
-                not (self._voice_dir / name).is_file() for name in self._phrases.values()):
-            raise FileNotFoundError('음성 목록에 적힌 WAV 파일이 없습니다')
-        bt_config = str(self.get_parameter('bt_config').value)
-        speech = read_bt_speech(bt_config) if bt_config else None
-        missing = missing_phrases(speech, self._phrases)
-        if missing:
-            self.get_logger().warning(f'사전 생성되지 않은 안내 {len(missing)}개: {missing}')
-        self._dynamic_available = shutil.which('espeak-ng') is not None
-        if not self._dynamic_available:
-            self.get_logger().warning('espeak-ng가 없습니다: 목록 밖 도움 요청은 기본 안내로 대체됩니다')
-        self._worker = threading.Thread(target=self._speak_loop, daemon=True)
-        self.create_subscription(String, '/ts/say', self._on_say, 10)
-        self._worker.start()
-        self.get_logger().info(f'/ts/say 음성 안내 준비 완료 (출력 장치: {self._device})')
-
-    def _resolve_device(self, card_name, fallback):
-        """카드 번호는 USB 연결 순서에 따라 바뀌므로 카드 이름으로 출력 장치를 찾는다."""
-        if not card_name:
-            return fallback
-        try:
-            device = find_card_device(card_name, Path('/proc/asound/cards').read_text())
-        except OSError:
-            device = None
-        if device is None:
-            self.get_logger().warning(f"'{card_name}' 오디오 카드를 찾지 못했습니다")
-            return fallback
-        return device
-
-    def _on_say(self, message):
-        phrase = message.data.strip()
-        if not phrase:
-            return
-        rank = 3 if normalize(phrase) in {normalize(p) for p in progress_phrases()} else priority(phrase, self._person_near)
-        if not self._messages.put(phrase, rank):
-            self.get_logger().warning('일반 안내 대기열이 가득 차 문장을 버렸습니다')
-
-    def _play(self, wav, data=None):
-        """찾은 스피커 모두에 동시에 재생한다 (하나라도 실패하면 예외)."""
-        procs = []
-        for dev in self._devices:
-            cmd = ['aplay', '-q', '-D', dev] + ([] if data is not None else [str(wav)])
-            procs.append(subprocess.Popen(cmd, stdin=subprocess.PIPE if data is not None else None,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
-        errs = []
-        for dev, pr in zip(self._devices, procs):
+        if not shutil.which('aplay'):
+            raise RuntimeError('aplay가 없습니다. 시스템 담당자에게 문의하세요.')
+        devices = []
+        for name in str(val('alsa_card_name')).split(','):
+            if not name.strip():
+                continue
             try:
-                _, err = pr.communicate(input=data, timeout=30)
-            except subprocess.TimeoutExpired:
-                pr.kill()
-                raise
-            if pr.returncode != 0:
-                errs.append(f'{dev}: {err.decode(errors="ignore").strip()}')
-        if errs:
-            raise subprocess.CalledProcessError(1, 'aplay', stderr='; '.join(errs))
+                device = find_card_device(name.strip(), Path('/proc/asound/cards').read_text())
+            except OSError:
+                device = None
+            if device and device not in devices:
+                devices.append(device)
+            elif not device:
+                self.get_logger().warning(f'출력 카드를 찾지 못함: {name}')
+        devices = devices or [str(val('alsa_device'))]
+        self._player = Player(devices)
+        self._phrases, self._fallback, warnings = load_manifest(self._voice_dir)
+        for warning in warnings:
+            self.get_logger().warning(warning)
+        self._speech = DEFAULT_SPEECH
+        if val('bt_config'):
+            try:
+                self._speech = {**DEFAULT_SPEECH, **read_bt_speech(str(val('bt_config')))}
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self.get_logger().error(f'BT 설정 읽기 실패: {exc}')
+        missing = missing_phrases(self._speech, self._phrases)
+        if missing:
+            self.get_logger().warning(f'누락된 안내 {len(missing)}개: {missing}')
+        self._dynamic = shutil.which('espeak-ng')
+        if not self._dynamic:
+            self.get_logger().warning('eSpeak NG 없음: 고정 문장·조각 WAV 사용, 미지원 문장은 오류와 기본 안내')
+        self._progress = Progress()
+        self._progress_keys = {normalize(p) for p in progress_phrases()}
+        self._messages = SpeechQueue(int(val('queue_size')), float(val('normal_ttl')))
+        self._stop = threading.Event()
+        self._last_input = None
+        self.create_subscription(String, '/ts/say', self._on_say, 10)
+        self.create_subscription(String, '/ts/say_urgent', self._on_urgent, 10)
+        if val('progress_from_status'):
+            self.create_subscription(String, str(val('status_topic')), self._on_status, 10)
+        self._worker = threading.Thread(target=self._speak_loop, daemon=True)
+        self._worker.start()
+        self.get_logger().info(f'/ts/say 준비 완료 (출력 {devices}, ROS 도메인은 BT와 같아야 함)')
+
+    def _enqueue(self, text, rank):
+        now = time.monotonic()
+        if self._last_input and self._last_input[0] == text and rank >= self._last_input[2] and now - self._last_input[1] <= 10:
+            return
+        self._last_input = (text, now, rank)
+        if rank == 0:
+            # 새 안전 안내가 현재 재생/조각 연결을 중단한다.
+            self._player.interrupt()
+        if not self._messages.put(text, rank):
+            self.get_logger().warning('안내 대기열 초과 또는 종료 상태: 문장 폐기')
+
+    def _on_say(self, msg):
+        text = msg.data.strip()
+        if not text:
+            return
+        rank = None
+        if text.startswith('{'):
+            try:
+                event = json.loads(text)
+                key, args = event['key'], event.get('args', {})
+                ranks = {'person_near': 0, 'help': 1, 'progress': 3,
+                         'order_ok': 2, 'start': 2, 'done': 2}
+                rank = ranks[key]
+                if key in self._speech:
+                    text = self._speech[key].format(**args)
+                else:
+                    text = args['text']
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError('text는 비어 있지 않은 문자열이어야 합니다')
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                self.get_logger().error(f'안내 사건 형식 오류: {exc}')
+                return
+        if rank is None:
+            rank = 3 if normalize(text) in self._progress_keys else priority(text, self._person_near)
+        self._enqueue(text, rank)
+
+    def _on_urgent(self, msg):
+        if msg.data.strip():
+            self._enqueue(msg.data.strip(), 0)
+
+    def _on_status(self, msg):
+        text = self._progress.feed(msg.data)
+        if text:
+            self._enqueue(text, 3)
+
+    def _synth(self, text, path, epoch):
+        process = subprocess.Popen([self._dynamic, '-v', self._voice, '-s', str(self._speed),
+                                    '-w', str(path), text], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 30
+        try:
+            while process.poll() is None:
+                if epoch != self._player.epoch:
+                    raise Interrupted()
+                if time.monotonic() > deadline:
+                    raise TimeoutError('동적 합성 30초 초과')
+                time.sleep(0.02)
+            if process.returncode:
+                raise RuntimeError('동적 음성 합성 실패')
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
 
     def _speak_loop(self):
         while not self._stop.is_set():
-            phrase = self._messages.get()
-            if phrase is None:
+            epoch = self._player.epoch
+            item = self._messages.get_item()
+            if item is None:
                 continue
-            name = self._phrases.get(normalize(phrase))
+            text, rank = item
+            if rank == 0:
+                epoch = self._player.epoch
             try:
-                if name is not None:
-                    self._play(self._voice_dir / name)
-                elif (parts := compose_keys(phrase, self._phrases)):
-                    for part in parts:
-                        self._play(self._voice_dir / self._phrases[part])
-                elif self._dynamic_available:
-                    self.get_logger().warning(f'목록 밖 문장을 동적 합성합니다: {phrase}')
-                    wav = subprocess.run(
-                        ['espeak-ng', '-v', self._voice, '-s', str(self._speed), '--stdout', phrase],
-                        capture_output=True, timeout=30, check=True,
-                    ).stdout
-                    self._play(None, data=wav)
+                parts = compose_keys(text, self._phrases)
+                if parts:
+                    for key in parts:
+                        self._player.play(self._voice_dir / self._phrases[key], epoch)
+                elif self._dynamic:
+                    with tempfile.TemporaryDirectory(prefix='ts-voice-') as temp:
+                        path = Path(temp) / 'speech.wav'
+                        self._synth(text, path, epoch)
+                        self._player.play(path, epoch)
                 else:
-                    self.get_logger().error(f'목록 밖 문장을 읽지 못해 기본 안내를 재생합니다: {phrase}')
-                    self._play(self._fallback)
-                self.get_logger().info(f'음성 재생 완료: {phrase}')
-            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    self.get_logger().error(f'미지원 문장: {text}')
+                    if self._fallback:
+                        self._player.play(self._fallback, epoch)
+                    continue
+                self.get_logger().info(f'음성 재생 완료: {text}')
+            except Interrupted:
+                self.get_logger().info('긴급 안내 또는 종료로 이전 재생 중단')
+            except (OSError, RuntimeError, TimeoutError) as exc:
                 self.get_logger().error(f'음성 출력 실패: {exc}')
 
     def destroy_node(self):
         self._stop.set()
         self._messages.close()
-        self._worker.join(timeout=1)
+        self._player.interrupt()
+        self._worker.join(timeout=2)
         return super().destroy_node()
 
 
@@ -148,7 +191,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        if node is not None:
+        if node:
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

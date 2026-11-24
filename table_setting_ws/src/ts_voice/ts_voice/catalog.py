@@ -14,7 +14,7 @@ FALLBACK = '안내 내용을 확인해 주세요.'
 
 
 def progress_phrases():
-    result = {'다시 집어 보겠습니다.', '제자리로 돌아갑니다.'}
+    result = {'다시 집어 보겠습니다.', '다시 시도하겠습니다.', '제자리로 돌아갑니다.'}
     for name in ITEMS.values():
         obj = name + ('을' if (ord(name[-1]) - 0xAC00) % 28 else '를')
         result.update((f'{obj} 가지러 갑니다.', f'{obj} 집었습니다.', f'{obj} 놓았습니다.'))

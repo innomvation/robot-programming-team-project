@@ -4,6 +4,10 @@
 import sys
 import json
 import os
+import tempfile
+import threading
+import time
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -11,9 +15,87 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ts_voice.audio import find_card_device  # noqa: E402
 from ts_voice.catalog import DEFAULT_SPEECH, normalize, phrases, priority, compose_keys, fragments, read_bt_speech, missing_phrases  # noqa: E402
 from ts_voice.queueing import SpeechQueue  # noqa: E402
+from ts_voice.progress import Progress  # noqa: E402
+from ts_voice.manifest import load_manifest  # noqa: E402
+from ts_voice.player import Player, Interrupted  # noqa: E402
 
 
 class VoiceTest(unittest.TestCase):
+    def test_progress_matches_existing_bt_status_transcript(self):
+        p = Progress()
+        rows = [
+            ('주문: 테이블 1, 1자리 → 작업 1개 (cup), 리플랜 켬', None),
+            ('작업 시작: cup → table1_seat1 (남은 작업 0개)', None),
+            ('이동: holder_b (0.00, 0.00, 0°)', '컵을 가지러 갑니다.'),
+            ('집음: cup (이동 자세)', '컵을 집었습니다.'),
+            ('이동: seat (0.00, 0.00, 0°)', '1번 테이블 1번 자리로 갑니다.'),
+            ('작업 성공: cup → table1_seat1', '컵을 놓았습니다.'),
+            ('이동: home (0.00, 0.00, 0°)', '제자리로 돌아갑니다.'),
+            ('MISSION_DONE 주문 "1 1": 성공 1개', None),
+            ('이동: seat (0.00, 0.00, 0°)', None),
+        ]
+        for status, expected in rows:
+            self.assertEqual(p.feed(status), expected)
+
+    def test_expiry_duplicates_and_urgent_preservation(self):
+        now = [0.0]
+        q = SpeechQueue(2, clock=lambda: now[0])
+        q.put('진행', 3)
+        q.put('진행', 3)
+        q.put('도움', 1)
+        now[0] = 11.0
+        self.assertEqual(q.get(), '도움')
+        self.assertIsNone(q.get(timeout=0))
+        q.put('진행', 3)
+        self.assertEqual(q.get(), '진행')
+
+    def test_missing_manifest_or_wav_keeps_valid_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(load_manifest(root)[0], {})
+            (root / 'ok.wav').write_bytes(b'x' * 45)
+            (root / 'manifest.json').write_text(json.dumps(dict(
+                schema=1, fallback='missing.wav', phrases={'ok': 'ok.wav', 'bad': 'missing.wav'})))
+            phrases, fallback, warnings = load_manifest(root)
+            self.assertEqual(phrases, {'ok': 'ok.wav'})
+            self.assertIsNone(fallback)
+            self.assertTrue(warnings)
+
+    def test_urgent_interrupt_reaps_all_outputs(self):
+        class Process:
+            def __init__(self):
+                self.returncode = None
+                self.stderr = None
+            def poll(self):
+                return self.returncode
+            def terminate(self):
+                self.returncode = -15
+            def kill(self):
+                self.returncode = -9
+            def communicate(self):
+                return b'', b''
+            def wait(self):
+                return self.returncode
+        player = Player(['one', 'two'])
+        children = [Process(), Process()]
+        interrupted = []
+        def run():
+            try:
+                player.play('/example.wav', 0)
+            except Interrupted:
+                interrupted.append(True)
+        with patch('ts_voice.player.subprocess.Popen', side_effect=children):
+            thread = threading.Thread(target=run)
+            thread.start()
+            until = time.monotonic() + 2
+            while len(player._active) != 2 and time.monotonic() < until:
+                time.sleep(0.005)
+            player.interrupt()
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(interrupted, [True])
+        self.assertTrue(all(p.poll() is not None for p in children))
+
     def test_compound_help_keeps_every_location_and_item(self):
         available = {normalize(text) for text in fragments()}
         for text in (
