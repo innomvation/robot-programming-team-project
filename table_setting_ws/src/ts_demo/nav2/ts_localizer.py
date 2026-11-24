@@ -101,6 +101,7 @@ def main():
             self.jump_m, self.jump_w = float(L.get('jump_m', 0.30)), math.radians(float(L.get('jump_deg', 15.0)))
             self.lock = threading.Lock()
             self.odom = None                      # (x, y, yaw) odom->base_link
+            self.odom_hist = []                   # [(시각, odom, |w|)] 최근 1 s
             self.scan = None
             self.target = self.cur = None         # map->odom (x, y, yaw)
             self.source, self.seq = 'none', 0
@@ -135,6 +136,10 @@ def main():
         def _on_odom(self, m):
             p = m.pose.pose
             self.odom = (p.position.x, p.position.y, yaw_of(p.orientation))
+            t = m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec
+            self.odom_hist.append((t, self.odom, abs(m.twist.twist.angular.z)))   # 라이다 찍은 시각의 odom 을 찾으려고 (1 s)
+            while self.odom_hist and t - self.odom_hist[0][0] > 1.0:
+                self.odom_hist.pop(0)
             if self.target is None:
                 self._init_pose()
 
@@ -292,9 +297,17 @@ def main():
 
         # ---- 가구로 위치 고치기 (Runner.motion_track 과 같은 규칙: 길이를 그대로 잰 변·모서리·다리, 등록 위치 0.3 m·15° 안)
         def _track(self):
-            m, o = self.scan, self.odom
-            if m is None or o is None or self.target is None or not self.furn:
+            m = self.scan
+            if m is None or self.target is None or not self.furn or not self.odom_hist:
                 return
+            # 11/25: 라이다를 찍은 시각의 odom 을 쓰고, 도는 중에 찍은 장은 안 쓴다. 예전엔 가장 최근 odom 과 짝지었고 도는 중에도 고쳐,
+            # 대기 자리에서 0.8 rad/s 로 돈 뒤 map->odom 방향이 2~3.5° 틀어졌다가 멈춘 뒤 3 s 에 걸쳐 돌아옴 (Webots: odom 방향은 IMU 라
+            # 참값과 0.02° 안). 그 사이 시작한 도킹이 끝 방향 -3~-5°, 옆 5 cm 로 밀림
+            ts = m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec
+            near = min(self.odom_hist, key=lambda h: abs(h[0] - ts))
+            if abs(near[0] - ts) > 0.1 or max(h[2] for h in self.odom_hist if abs(h[0] - ts) < 0.15) > 0.3:   # 0.1 이면 MPPI 의 작은 회전에도 다 버려 한 판 내내 못 고침 (EP 61). 0.3 rad/s = 한 장 1.7°, 절반만 반영
+                return
+            o = near[1]
             r = np.asarray(m.ranges, np.float32)
             det = gd.detect(float(m.angle_min), float(m.angle_increment), r, cfg['lidar_x'], spec)
             P = compose(self.target, o)

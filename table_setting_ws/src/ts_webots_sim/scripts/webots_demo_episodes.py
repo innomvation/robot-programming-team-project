@@ -952,11 +952,16 @@ def main():
         import yaml
         R.odom = None
         t0 = time.time()
-        while R.odom is None and time.time() - t0 < 20:
+        # 11/25: 새 드라이버의 odom (자리 0, 방향 0) 이 올 때까지. 예전엔 첫 odom 만 기다려, 꺼지기 직전 옛 드라이버의 마지막 odom
+        # (자리는 0 근처, 방향 20°) 을 출발 자리로 적는 때가 있었다 -> 위치 추정이 처음부터 20° 어긋나 (15° 넘게는 안 고침) 한 판 내내 못 고침
+        while time.time() - t0 < 20:
+            o = R.odom
+            if o is not None and math.hypot(o[0], o[1]) < 0.05 and abs(o[2]) < math.radians(2.0):
+                break
             time.sleep(0.2)
         time.sleep(0.5)
         o = R.odom
-        if o is None or math.hypot(o[0], o[1]) > 0.05:
+        if o is None or math.hypot(o[0], o[1]) > 0.05 or abs(o[2]) > math.radians(2.0):
             log_line(a.log, 'EP %d 경고: 드라이버를 다시 켰는데 odom 이 0 이 아님 %s' % (ep, o))
         yaml.safe_dump({'poses': {'home': [round(float(v), 4) for v in o]},
                         'meta': {'home': {'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'topic': '/odometry/filtered', 'by': 'webots_demo_episodes'}}},

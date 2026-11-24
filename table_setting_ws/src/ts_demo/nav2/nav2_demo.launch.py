@@ -16,7 +16,7 @@ import tempfile
 
 import yaml
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import ExecuteProcess, DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, Node
 from launch_ros.descriptions import ComposableNode
@@ -68,6 +68,13 @@ def _setup(context):
 
     def remap(nav):
         return [('cmd_vel', 'cmd_vel_nav')] if nav else []
+    extra = []
+    if 'docking_server' in names:   # 11/25: 도킹 자리 찾기 (라이다 옆면 -> detected_dock_pose)
+        with open(p) as f:        # 대기 거리는 도킹 설정 하나에서만 (11/25: 1.0 m 로 바꾼 뒤 노드가 0.7 로 계산해 30 cm 모자란 곳에 섬)
+            stage = abs(float(yaml.safe_load(f)['docking_server']['ros__parameters']['nonchg']['staging_x_offset']))
+        extra.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(HERE, 'ts_dock_detector.py'), '--ros-args',
+                                          '-p', 'use_sim_time:=%s' % ('true' if use_sim_time else 'false'),
+                                          '-p', 'stage_m:=%.3f' % stage], output='screen'))
     if comp:
         cn = [ComposableNode(package=pk, plugin=pl, name=nm, parameters=[p], remappings=remap(nav)) for pk, pl, nm, _, nav in nodes]
         cn.append(ComposableNode(package='nav2_lifecycle_manager', plugin='nav2_lifecycle_manager::LifecycleManager',
@@ -77,12 +84,12 @@ def _setup(context):
                                         parameters=[{'use_sim_time': use_sim_time}], output='screen',
                                         # 컨테이너 전체 rcl 인자로도 params 파일: 컨트롤러·계획기 안에서 만드는 costmap 노드(local_costmap/local_costmap)는
                                         # ComposableNode parameters 로는 값을 못 받는다 (노드 이름별로 걸러짐)
-                                        arguments=['--ros-args', '--log-level', log_level, '--params-file', p])]
+                                        arguments=['--ros-args', '--log-level', log_level, '--params-file', p])] + extra
     out = [Node(package=pk, executable=ex, name=nm, parameters=[p], remappings=remap(nav), output='screen',
                 arguments=['--ros-args', '--log-level', log_level]) for pk, _, nm, ex, nav in nodes]
     out.append(Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_navigation',
                     parameters=[lm], output='screen'))
-    return out
+    return out + extra
 
 
 def generate_launch_description():

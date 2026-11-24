@@ -10,9 +10,10 @@
 2) Nav2 -> 바퀴 (cmd 문)
    controller -> cmd_vel_nav -> collision_monitor -> /ts/nav2/cmd_vel -> [이 문] -> /cmd_vel
    - 실행기가 주행 중(self_mask active 또는 nav2_drive)이면 문을 닫는다: 그때는 실행기가 자기 안전 검사 뒤 직접 /cmd_vel 로 보낸다.
-   - 문이 열려 있어도 막는 것: 팔 busy·팔 상태 안 옴 (실행기 arm_idle 과 같은 규칙), 라이다 점이 지금 명령의 호를 따라 obstacle_m 안에서
-     몸에 닿음 (실행기 Nav2Link.guard 와 같은 규칙), 명령이 0.3 s 넘게 오래됨 -> 0 한 번.
-   - /ts/demo/stop (앱 멈춤) -> 0 + Nav2 의 모든 목표 취소 (navigate_to_pose, navigate_through_poses, follow_waypoints).
+   - 문이 열려 있어도 막는 것: 팔 busy·팔 상태 안 옴 (실행기 arm_idle 과 같은 규칙), 명령이 0.3 s 넘게 오래됨 -> 0 한 번.
+   - 장애물은 Nav2 (costmap·collision_monitor 정지 구역) 가 맡는다. 11/24 리드: 예전에는 여기서도 '명령 호 0.25 m 안 몸 + 2 cm 에 닿을 점'
+     으로 한 번 더 막았는데, 가구 옆 3 cm 로 붙는 도킹 마지막 붙기를 매번 막아 (Webots 식기함 ②③④ 면 905) 뺐다.
+   - /ts/demo/stop (앱 멈춤) -> 0 + Nav2 의 모든 목표 취소 (navigate_to_pose, navigate_through_poses, follow_waypoints, dock_robot, undock_robot).
    - 문은 Nav2 명령이 올 때만 /cmd_vel 을 낸다 (가만히 있을 때 0 을 계속 내서 다른 명령(safe_move 등)과 다투지 않음).
 """
 import argparse
@@ -74,7 +75,8 @@ def main():
             self.create_subscription(Twist, '/ts/nav2/cmd_vel', self._on_cmd, 10)
             self.create_subscription(Empty, '/ts/demo/stop', self._on_stop, 10)
             self.cancels = [self.create_client(CancelGoal, '/%s/_action/cancel_goal' % a)
-                            for a in ('navigate_to_pose', 'navigate_through_poses', 'follow_waypoints')]
+                            for a in ('navigate_to_pose', 'navigate_through_poses', 'follow_waypoints',
+                                      'dock_robot', 'undock_robot')]   # 11/25: 도킹·언도킹도 (멈춤 뒤에도 도킹이 계속 몰았음)
             self.create_timer(0.1, self._watchdog)
             self.create_timer(1.0, self._pub_footprint)
             self.get_logger().info('ts_nav_bridge: /scan·깊이 -> /ts/nav2/*, /ts/nav2/cmd_vel -> %s (실행기 주행 중이면 닫음)' % cfg['cmd_vel_topic'])
@@ -167,39 +169,6 @@ def main():
                     return '손목 노드가 일하는 중'
             return None
 
-        def guard(self, v, w):
-            """실행기 Nav2Link.guard 와 같은 규칙 (가구 모델 점은 실행기가 돌 때만 있으므로 여기선 라이다만)."""
-            m = self.scan
-            if m is None or time.time() - self.scan_rx > 1.0:
-                return '스캔이 안 옴 (1 s 넘음)'
-            ang, r = self._masked(m)
-            ok = np.isfinite(r) & (r > 0.05) & (r < 3.0)
-            pts = np.stack([cfg['lidar_x'] + r[ok] * np.cos(ang[ok]), r[ok] * np.sin(ang[ok])], axis=1)
-            pts = pts[np.hypot(pts[:, 0], pts[:, 1]) < 0.8]
-            if not len(pts):
-                return None
-            ex = float(cfg.get('carry_extra_m', 0.08)) if self.carrying() else 0.0
-            hx, hy = float(cfg['body_front_m']) + ex, float(cfg['corridor_half_m']) + ex
-            if v > 0.005:
-                S = float(cfg['obstacle_m'])
-                poses = []
-                for s in np.linspace(0.0, S, 11):
-                    th = w * s / v
-                    poses.append((s, 0.0, 0.0) if abs(w) < 1e-3 else (v / w * math.sin(th), v / w * (1 - math.cos(th)), th))
-            elif v < -0.005:
-                return None                # 후진은 BT BackUp 0.15 m 만 (Nav2 costmap 이 검사). 실행기와 같은 규칙
-            elif abs(w) > 1e-3:
-                poses = [(0.0, 0.0, a) for a in np.linspace(0.0, math.copysign(math.radians(20.0), w), 6)]
-            else:
-                return None
-            for x, y, th in poses:
-                q = pts - np.array([x, y])
-                qx, qy = math.cos(th) * q[:, 0] + math.sin(th) * q[:, 1], -math.sin(th) * q[:, 0] + math.cos(th) * q[:, 1]
-                hit = (np.abs(qx) < hx) & (np.abs(qy) < hy)
-                if hit.sum() >= 2:
-                    return '명령 호(v %.2f, w %+.2f) %.2f m 안 몸에 닿을 점 %d 개' % (v, w, float(cfg['obstacle_m']), int(hit.sum()))
-            return None
-
         def _send(self, v, w):
             t = Twist()
             t.linear.x, t.angular.z = float(v), float(w)
@@ -208,8 +177,6 @@ def main():
         def _on_cmd(self, m):
             v, w = float(m.linear.x), float(m.angular.z)
             why = self.closed_why()
-            if why is None and (v or w):
-                why = self.guard(v, w)
             if why is not None:
                 if self.open_was:
                     self._send(0.0, 0.0)   # 열려 있다가 닫힘: 0 한 번
