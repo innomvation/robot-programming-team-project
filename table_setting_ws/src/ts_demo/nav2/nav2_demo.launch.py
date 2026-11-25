@@ -75,6 +75,9 @@ def _setup(context):
         extra.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(HERE, 'ts_dock_detector.py'), '--ros-args',
                                           '-p', 'use_sim_time:=%s' % ('true' if use_sim_time else 'false'),
                                           '-p', 'stage_m:=%.3f' % stage], output='screen'))
+        # 가구 찾기 (11/25 리드: LIMO 혼자, 애매하면 다가가 다시 봄). BT 가 주문 시작 때 /ts/find_furniture 로 부른다
+        extra.append(ExecuteProcess(cmd=['python3', '-u', os.path.join(HERE, 'ts_furniture_finder.py'), '--ros-args',
+                                          '-p', 'use_sim_time:=%s' % ('true' if use_sim_time else 'false')], output='screen'))
     if comp:
         cn = [ComposableNode(package=pk, plugin=pl, name=nm, parameters=[p], remappings=remap(nav)) for pk, pl, nm, _, nav in nodes]
         cn.append(ComposableNode(package='nav2_lifecycle_manager', plugin='nav2_lifecycle_manager::LifecycleManager',

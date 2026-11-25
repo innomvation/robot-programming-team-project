@@ -20,7 +20,7 @@
 
 controller_server:
   ros__parameters:
-    controller_frequency: 20.0          # MPPI model_dt 0.05 와 맞춤 (MPPI 문서: model_dt 는 제어 주기와 같게)
+    controller_frequency: 10.0          # 11/25 실물: Jetson 부하 (팔 YOLO·카메라와 같이) 로 20 Hz 를 못 맞춰 10 Hz. MPPI model_dt 0.1 과 맞춤
     costmap_update_timeout: 0.30
     odom_topic: /odometry/filtered
     min_x_velocity_threshold: 0.001
@@ -51,9 +51,9 @@ controller_server:
       yaw_goal_tolerance: 3.14          # 11/25 리드 후진 없음: 위치만 맞춘다 (방향은 그 자리에서 Spin). 후진 없이 위치·방향을 함께 맞추려니 목표 옆에서 "Failed to make progress"
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
-      time_steps: 56
-      model_dt: 0.05
-      batch_size: 2000
+      time_steps: 28
+      model_dt: 0.1
+      batch_size: 1000
       ax_max: 3.0
       ax_min: -3.0
       ay_max: 3.0
@@ -326,7 +326,7 @@ collision_monitor:
       min_points: 3
       visualize: False
       enabled: True
-    observation_sources: ["scan", "depth"]
+    observation_sources: ["scan"]   # 11/25 실물: 깊이 점 시각이 TF 보다 앞서 "invalid source" 로 계속 정지 -> 라이다만 (깊이는 costmap 에 그대로)
     scan:
       type: "scan"
       topic: "/ts/nav2/scan"
@@ -342,7 +342,7 @@ collision_monitor:
 # 대기 자리 (staging) = 그 자리에서 옆면을 따라 뒤로 staging_x_offset, 거기서 옆면과 나란히 앞으로 들어감 (지금 옆면 따라 주차와 같은 꼴)
 docking_server:
   ros__parameters:
-    controller_frequency: 20.0
+    controller_frequency: 10.0
     initial_perception_timeout: 5.0
     wait_charge_timeout: 1.0
     dock_approach_timeout: 30.0         # 11/24 리드 20 s (0.7 m / 0.05 m/s = 14 s) -> 11/25 대기 거리 1.0 m 라 30 s (= Nav2 기본)
