@@ -15,13 +15,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ts_voice.audio import find_card_device  # noqa: E402
 from ts_voice.catalog import DEFAULT_SPEECH, normalize, phrases, priority, compose_keys, fragments, read_bt_speech, missing_phrases  # noqa: E402
 from ts_voice.queueing import SpeechQueue  # noqa: E402
-from ts_voice.progress import Progress  # noqa: E402
+from ts_voice.progress import Progress, DemoProgress  # noqa: E402
 from ts_voice.manifest import load_manifest  # noqa: E402
 from ts_voice.player import Player, Interrupted  # noqa: E402
 from ts_voice.catalog import spoken_text  # noqa: E402
 
 
 class VoiceTest(unittest.TestCase):
+    def test_actual_demo_json_status_does_not_claim_skipped_or_failed_success(self):
+        p = DemoProgress()
+        def feed(**values):
+            return p.feed(json.dumps(dict(state='running', table=1, people=1, item='cup', **values)))
+        self.assertIn('컵을 가지러 갑니다.', feed(step='holder', message='컵 가지러 식기함으로'))
+        self.assertEqual(feed(step='holder', message='컵 가지러 식기함으로'), [])
+        self.assertEqual(feed(step='pick', message='컵 집기 건너뜀'), [])
+        self.assertNotIn('컵을 집었습니다.', feed(step='table', message='컵 들고 1번 식탁으로'))
+        self.assertEqual(feed(step='place', message='컵 놓는 중'), ['컵을 놓는 중입니다.'])
+        self.assertNotIn('컵을 놓았습니다.', feed(step='place', result='fail', message='놓기 실패'))
+        self.assertEqual(feed(step='place', result='ok', message='컵 놓음'), ['컵을 놓았습니다.'])
+        self.assertEqual(feed(step='place', result='ok', message='컵 놓음'), [])
+        self.assertEqual(p.feed('malformed'), [])
+        normal = DemoProgress()
+        normal.feed(json.dumps(dict(state='running', step='pick', item='cup', table=1, people=1, message='컵 집는 중')))
+        self.assertEqual(normal.feed(json.dumps(dict(state='running', step='table', item='cup', table=1, people=1,
+                                                    message='컵 들고 1번 식탁으로'))), ['1번 테이블로 갑니다.'])
     def test_numbers_are_spoken_in_korean_without_changing_lookup_keys(self):
         self.assertEqual(spoken_text('1번 테이블 2명 세팅 주문을 확인했습니다.'),
                          '일 번 테이블 두 명 세팅 주문을 확인했습니다.')

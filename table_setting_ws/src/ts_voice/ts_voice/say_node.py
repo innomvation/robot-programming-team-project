@@ -16,7 +16,7 @@ from ts_voice.catalog import (DEFAULT_SPEECH, normalize, priority, progress_phra
                               compose_keys, missing_phrases, read_bt_speech)
 from ts_voice.manifest import load_manifest
 from ts_voice.player import Player, Interrupted
-from ts_voice.progress import Progress
+from ts_voice.progress import Progress, DemoProgress
 from ts_voice.queueing import SpeechQueue
 
 
@@ -27,7 +27,8 @@ class SayNode(Node):
                         alsa_card_name='', queue_size=10, normal_ttl=10.0,
                         dynamic_voice='ko', dynamic_speed=145,
                         person_near=DEFAULT_SPEECH['person_near'], bt_config='',
-                        progress_from_status=True, status_topic='/ts/status')
+                        progress_from_status=True, status_topic='/ts/status',
+                        demo_progress_from_status=True, demo_status_topic='/ts/demo/status')
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         val = lambda key: self.get_parameter(key).value
@@ -68,6 +69,7 @@ class SayNode(Node):
         if not self._dynamic:
             self.get_logger().warning('eSpeak NG 없음: 고정 문장·조각 WAV 사용, 미지원 문장은 오류와 기본 안내')
         self._progress = Progress()
+        self._demo_progress = DemoProgress()
         self._progress_keys = {normalize(p) for p in progress_phrases()}
         self._messages = SpeechQueue(int(val('queue_size')), float(val('normal_ttl')))
         self._stop = threading.Event()
@@ -76,6 +78,8 @@ class SayNode(Node):
         self.create_subscription(String, '/ts/say_urgent', self._on_urgent, 10)
         if val('progress_from_status'):
             self.create_subscription(String, str(val('status_topic')), self._on_status, 10)
+        if val('demo_progress_from_status'):
+            self.create_subscription(String, str(val('demo_status_topic')), self._on_demo_status, 10)
         self._worker = threading.Thread(target=self._speak_loop, daemon=True)
         self._worker.start()
         self.get_logger().info(f'/ts/say 준비 완료 (출력 {devices}, ROS 도메인은 BT와 같아야 함)')
@@ -124,6 +128,10 @@ class SayNode(Node):
         text = self._progress.feed(msg.data)
         if text:
             self._enqueue(text, 3)
+
+    def _on_demo_status(self, msg):
+        for text in self._demo_progress.feed(msg.data):
+            self._enqueue(text, 2 if '주문을 확인했습니다' in text else 3)
 
     def _synth(self, text, path, epoch):
         process = subprocess.Popen([self._dynamic, '-v', self._voice, '-s', str(self._speed),

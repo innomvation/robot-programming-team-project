@@ -19,6 +19,7 @@ bash scripts/run_voice.sh limo
 
 - `/ts/say` (`std_msgs/String`): 기존 문장 또는 아래 JSON 사건. 기본 안내는 PR #45가 주문 수락·완료·실패에 맞춰 발행한다.
 - `/ts/status`: PR #45의 기존 상태 문자열을 읽어 가지러 이동·집기 성공·자리 이동·놓기 성공·재시도·복귀를 자동 안내한다. BT 변경 없이 사용할 수 있다. `progress_from_status:=false`로 끌 수 있으며 BT가 직접 진행 안내를 발행하도록 바뀌면 끈다. 상태 문자열 형식 변경 시 `Progress`와 시험을 함께 갱신한다.
+- `/ts/demo/status`: 현재 현장의 `demo_runner` JSON 상태도 지원한다. 1초마다 반복되는 상태는 억제하고, 집는 중·놓는 중·명시적인 놓기 성공·이동·복귀를 안내한다. `table` 단계 진입만으로 집기 성공을 추측하지 않는다(현장 실행기는 최종 집기 결과 전 이동을 시작할 수 있음). `demo_progress_from_status:=false`로 끌 수 있다. 현장 추가 문구를 포함한 최신 생성 대상은 **109개**다.
 - `/ts/say_urgent`: 문자열 문장을 우선순위 0으로 처리하고 현재 재생을 중단한다.
 - JSON 종류: `person_near`(0), `help`(1), `order_ok/start/done`(2), `progress`(3). 기존 문자열은 사람 접근 문장 일치/도움 요청 표현으로 우선순위를 추정한다. **명시적 종류 또는 긴급 토픽이 권장 경로**다.
 
@@ -64,4 +65,4 @@ export ROS_DOMAIN_ID=53 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 ros2 topic pub --once /ts/say std_msgs/msg/String "{data: '1번 테이블 세팅을 시작합니다.'}"
 ```
 
-9개 단위 시험, Humble 빌드와 별도 도메인 223의 ROS 사건 흐름(null 출력)을 확인했다. 95개 파일의 PCM 형식과 BT 설정 대조 완료. 실제 LIMO에서는 이전 Pulse 시험 노드의 시작 문장을 들었다. 최신 전체 묶음의 현장 청취·Jazzy BT→Humble 전체 주문·두 스피커 동시 출력은 아직 확인 전이다. [11/24 진행 기록](../../../docs/status/2026-11-24-speaker-completion.md)과 [설계/현장 기준](../../../docs/design/speaker.md)을 따른다.
+11개 단위 시험과 109개 실제 파일 목록 대조를 확인했다. 현장 Jazzy→Humble `/ts/say` 수신과 가짜 하드웨어를 쓰는 현장 실행기 전체 흐름의 실제 스피커 재생 로그를 확인했다. 이는 실제 로봇 주문 전체 흐름과 다르다. 최신 상태는 [11/25 연동 기록](../../../docs/status/2026-11-25-speaker-integration.md)을 따른다. 스피커 장착·두 출력·거리별 명료도 및 실제 팔/주행 주문은 아직 확인 전이다.

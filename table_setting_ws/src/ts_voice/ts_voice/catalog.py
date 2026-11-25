@@ -26,8 +26,10 @@ def progress_phrases():
     result = {'다시 집어 보겠습니다.', '다시 시도하겠습니다.', '제자리로 돌아갑니다.'}
     for name in ITEMS.values():
         obj = name + ('을' if (ord(name[-1]) - 0xAC00) % 28 else '를')
-        result.update((f'{obj} 가지러 갑니다.', f'{obj} 집었습니다.', f'{obj} 놓았습니다.'))
+        result.update((f'{obj} 가지러 갑니다.', f'{obj} 집었습니다.', f'{obj} 놓았습니다.',
+                       f'{obj} 집는 중입니다.', f'{obj} 놓는 중입니다.'))
     for table in range(1, 4):
+        result.add(f'{table}번 테이블로 갑니다.')
         for seat in range(1, 3):
             result.add(f'{table}번 테이블 {seat}번 자리로 갑니다.')
     return result
@@ -89,7 +91,7 @@ def phrases(speech=None):
     여러 자리 묶음·중단 이유처럼 가변인 문장은 LIMO의 동적 합성으로 처리한다.
     """
     speech = {**DEFAULT_SPEECH, **(speech or {})}
-    result = {FALLBACK} | progress_phrases() | fragments()
+    result = {FALLBACK, '팔을 주행 자세로 접고 출발합니다', '집기 건너뜀', '놓기 건너뜀'} | progress_phrases() | fragments()
     for table in range(1, 4):
         for people in range(1, 3):
             for key in ('order_ok', 'start', 'done'):
