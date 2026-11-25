@@ -10,6 +10,7 @@
 #         voice-up | voice-down | voice-log [줄]
 #         app-bridge-up | app-bridge-down | app-bridge-log [줄]   휴대폰 리모컨 앱 전용 rosbridge 9093 (허용 목록 apps/rosbridge_app.yaml)
 #         loc-up | loc-down | loc-log [줄]    위치 추정 ts_localizer (map->odom, /initialpose) + Nav2 다리 ts_nav_bridge (늘 켬)
+#         bt-up | bt-down | bt-log [줄]   자리 세팅 BT (~/ts_demo/bt, 태블릿 주문을 받아 LIMO 혼자. MOCK_ARM=0 이면 팔 흉내 서버 안 켬)
 #         nav2-up | nav2-down | nav2-log [줄] Nav2 (~/ts_demo/nav2/nav2_demo.launch.py, /goal_pose·Nav2 패널 표준 입구)
 #         demo <demo.sh 인자...>     예: demo check / demo dry --items plate / demo live --steps holder / demo stop / demo log
 #         move turn <도> | move drive <m> [속도] [self_r]     (safe_move, 닫힌 고리 + 장애물 정지)
@@ -32,7 +33,9 @@
 #   TS_DESKTOP_DDS  1 이면 데스크탑이 DDS 로 직접 붙는 옛 방식 (RViz ROS_STATIC_PEERS, 문서 13절). 기본 0 = 켜지 않음.
 #                    1 일 때만 NET_SCOPE=subnet 으로 바뀌고 TS_STATIC_PEERS 가 쓰인다 (와이파이 의존, LIMO 안 통신도 와이파이를 탐).
 #   TS_STATIC_PEERS  데스크탑 Tailscale IP (';' 로 여럿). TS_DESKTOP_DDS=1 일 때만 ROS_STATIC_PEERS 로 넣는다. 아니면 무시하고 경고.
-#   BOOT_NAV2        1 이면 boot 가 Nav2 도 켬 (기본 0: 11/22·11/23 리드 결정, 이동은 모두 실행기 길 찾기. Nav2 는 비교한 대안이라 nav2-up 으로만)
+#   BOOT_NAV2        1 이면 boot 가 Nav2 도 켬 (기본 1: 11/25 리드, 실행기 대신 BT + Nav2 도킹으로 LIMO 혼자 돌게. 0 이면 nav2-up 으로만)
+#   BOOT_BT          1 이면 boot 가 Nav2 다음에 자리 세팅 BT 도 켬 (기본 1, 11/25 리드: LIMO 혼자)
+#   NAV2_DOCKING     1 이면 Nav2 를 도킹 서버·자리 찾기 노드와 함께 켬 (기본 1, BT 의 Dock 이 씀)
 #   BOOT_UP_ARGS     boot 가 센서 launch 에 주는 인자 (기본 'arm_tf:=true': base_link->world 로 팔 TF 를 한 나무로. 팔 높이 0.06 m 확인 필요)
 #   RMW_IMPLEMENTATION 기본 rmw_fastrtps_cpp
 #   NET_SCOPE       local(기본, 11/23 밤 근본 해결) | lo | subnet (lo·subnet 은 비상용)
@@ -87,7 +90,9 @@ APP_PORT=${APP_PORT:-9093}
 APP_YAML=$HERE/../apps/rosbridge_app.yaml
 TS_DEMO_DIR=${TS_DEMO_DIR:-$HOME/ts_demo}
 BOOT_UP_ARGS=${BOOT_UP_ARGS:-arm_tf:=true}
-BOOT_NAV2=${BOOT_NAV2:-0}
+BOOT_NAV2=${BOOT_NAV2:-1}
+NAV2_DOCKING=${NAV2_DOCKING:-1}
+BOOT_BT=${BOOT_BT:-1}
 RB_PORT=${RB_PORT:-9091}
 RB_YAML=$HERE/../limo_jazzy_bringup/config/rosbridge_9091.yaml
 SRC='source /opt/ros/jazzy/setup.bash && source /root/limo_jazzy_ws/install/setup.bash'
@@ -311,7 +316,8 @@ case "${1:-status}" in
     in_apps "tail -n ${2:-40} /tmp/ts_voice.log" ;;
   app-bridge-up)
     # 휴대폰 리모컨 앱 전용 rosbridge. 허용 목록(apps/rosbridge_app.yaml) 밖은 모두 막힘
-    in_apps "p=\$(cat /tmp/ts_app_bridge.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "이미 켜져 있음 (포트 $APP_PORT)"; exit 0; }
+    # pid 만 보면 재부팅 뒤 남은 pid 파일 번호가 다른 프로세스와 겹쳐 '이미 켜져 있음' 으로 속는다 (11/25: 태블릿 연결 안 됨). 포트도 열려 있어야 켜진 것
+    in_apps "p=\$(cat /tmp/ts_app_bridge.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && port_busy "$APP_PORT" && { say "이미 켜져 있음 (포트 $APP_PORT)"; exit 0; }
     port_busy "$APP_PORT" && { say "포트 $APP_PORT 를 이미 누가 씀 -> 확인 뒤 PID 로 끈다"; ss -ltnp 2>/dev/null | grep ":$APP_PORT "; exit 3; }
     # 허용 목록 = apps/rosbridge_app.yaml (호스트 파일을 컨테이너 /tmp 에 넣어 --params-file). 이미지 다시 빌드 없이 down -> up 으로 바뀜
     docker cp "$APP_YAML" "$APPS:/tmp/rosbridge_app.yaml" >/dev/null || { say "$APP_YAML 을 컨테이너에 못 넣음"; exit 2; }
@@ -346,7 +352,7 @@ case "${1:-status}" in
     # Nav2 (표준 입구 /goal_pose·navigate_to_pose·navigate_through_poses·follow_waypoints). 위치 추정 노드가 먼저 켜져 있어야 활성화가 바로 끝남
     in_apps "p=\$(cat /tmp/ts_nav2.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "Nav2 이미 켜져 있음"; exit 0; }
     in_apps "source /opt/ros/jazzy/setup.bash
-      setsid nohup env --default-signal=INT ros2 launch $TS_DEMO_DIR/nav2/nav2_demo.launch.py > /tmp/ts_nav2.log 2>&1 < /dev/null & echo \$! > /tmp/ts_nav2.pid
+      setsid nohup env --default-signal=INT ros2 launch $TS_DEMO_DIR/nav2/nav2_demo.launch.py $([ "$NAV2_DOCKING" = 1 ] && echo with_docking:=true) > /tmp/ts_nav2.log 2>&1 < /dev/null & echo \$! > /tmp/ts_nav2.pid
       for i in \$(seq 60); do grep -q 'Managed nodes are active' /tmp/ts_nav2.log && break; sleep 1; done
       grep -q 'Managed nodes are active' /tmp/ts_nav2.log && echo 'Nav2 활성화 끝' || { echo 'Nav2 가 60 s 안에 활성화 안 됨 (nav2-log)'; exit 2; }" ;;
   nav2-down)
@@ -355,6 +361,18 @@ case "${1:-status}" in
       kill -TERM -- -$p 2>/dev/null; sleep 3; kill -0 -- -$p 2>/dev/null && kill -KILL -- -$p 2>/dev/null; rm -f /tmp/ts_nav2.pid; echo "Nav2 SIGTERM/SIGKILL"' ;;
   nav2-log)
     in_apps "tail -n ${2:-40} /tmp/ts_nav2.log" ;;
+  bt-up)
+    # 자리 세팅 BT (~/ts_demo/bt/run_bt_limo.sh): 태블릿 /ts/order 를 받아 LIMO 혼자 끝까지 (11/25 리드). Nav2 (도킹) 가 먼저 켜져 있어야 함.
+    # 팔 서버가 아직 없으면 MOCK_ARM=1 (기본) 로 찾기·집기·놓기 흉내 서버를 같이 켠다
+    in_apps "p=\$(cat /tmp/ts_bt.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "BT 이미 켜져 있음"; exit 0; }
+    in_apps "MOCK_ARM=${MOCK_ARM:-1} setsid nohup env --default-signal=INT bash $TS_DEMO_DIR/bt/run_bt_limo.sh > /tmp/ts_bt.log 2>&1 < /dev/null & echo \$! > /tmp/ts_bt.pid
+      for i in \$(seq 30); do grep -qE '주문|Traceback|Error' /tmp/ts_bt.log && break; sleep 1; done; tail -n 5 /tmp/ts_bt.log" ;;
+  bt-down)
+    in_apps 'p=$(cat /tmp/ts_bt.pid 2>/dev/null); [ -z "$p" ] && { echo "BT 꺼져 있음"; exit 0; }
+      kill -INT -- -$p 2>/dev/null; for i in $(seq 20); do kill -0 -- -$p 2>/dev/null || { rm -f /tmp/ts_bt.pid; echo "BT 꺼짐"; exit 0; }; sleep 0.5; done
+      kill -TERM -- -$p 2>/dev/null; rm -f /tmp/ts_bt.pid; echo "BT SIGTERM"' ;;
+  bt-log)
+    in_apps "tail -n ${2:-40} /tmp/ts_bt.log" ;;
   demo)
     shift
     D=$HOME/ts_demo
@@ -375,6 +393,8 @@ case "${1:-status}" in
     [ -f "$HOME/ts_noauto" ] && { say "~/ts_noauto 가 있어 켜지 않음"; exit 0; }
     for _ in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
     sleep "${BOOT_SETTLE_S:-20}"     # 호스트 자동 시작(teleop 등)이 있으면 그것이 먼저 뜰 시간을 준 뒤 본다
+    # 컨테이너 /tmp 는 재부팅해도 남는다 -> 예전 pid 파일을 지워야 'X 이미 켜져 있음' 으로 속지 않는다 (11/25)
+    docker start "$APPS" >/dev/null 2>&1 && in_apps 'rm -f /tmp/ts_*.pid' 2>/dev/null
     pids=$(host_pids)
     if [ -n "$pids" ]; then say "호스트 센서 프로세스가 장치를 잡고 있음 ($pids) -> 컨테이너를 켜지 않음 (호스트 자동 시작을 먼저 끈다, 문서 9-6)"; exit 3; fi
     docker inspect "$NAME" >/dev/null 2>&1 || bash "$SELF" create || exit 2
@@ -387,6 +407,7 @@ case "${1:-status}" in
       bash "$SELF" loc-up || { nav_ok=0; say "위치 추정을 못 켬 -> Nav2 도 안 켬 (loc-log)"; }
       [ $nav_ok = 1 ] && [ "$BOOT_NAV2" = 1 ] && { bash "$SELF" nav2-up || { nav_ok=0; say "Nav2 를 못 켬 (nav2-log). 센서·음성·앱은 그대로"; }; }
       [ $nav_ok = 1 ] && [ "$BOOT_NAV2" != 1 ] && nav_ok=2
+      [ $nav_ok = 1 ] && [ "$BOOT_BT" = 1 ] && [ -f "$TS_DEMO_DIR/bt/run_bt_limo.sh" ] && { bash "$SELF" bt-up || say "BT 를 못 켬 (bt-log)"; }
     else nav_ok=0; say "$TS_DEMO_DIR/nav2/ts_localizer.py 없음 (deploy_demo.sh 먼저) -> 위치 추정·Nav2 안 켬"; fi
     bash "$SELF" voice-up
     bash "$SELF" app-bridge-up || say "앱 rosbridge 를 못 켬 (센서·음성은 그대로). app-bridge-log 확인"
