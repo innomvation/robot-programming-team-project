@@ -36,6 +36,11 @@ VOICE_ARGS=(-p "voice_dir:=$VOICE_FILES" -p "alsa_card_name:=''" -p alsa_device:
 if [[ "$VOICE_MODE" == limo ]]; then
   export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-53}"
   export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
+  VOICE_DDS_PROFILE=/home/wego/limo_jazzy/docker/fastdds_localhost_udp.xml
+  if [[ -f "$VOICE_DDS_PROFILE" ]]; then
+    export FASTRTPS_DEFAULT_PROFILES_FILE="$VOICE_DDS_PROFILE"
+    unset ROS_AUTOMATIC_DISCOVERY_RANGE ROS_LOCALHOST_ONLY
+  fi
 fi
 echo "ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0} — BT와 같은 값인지 확인하세요."
 echo '음성 노드를 실행합니다. /ts/say 문장을 수신합니다.'

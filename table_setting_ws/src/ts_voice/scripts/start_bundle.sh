@@ -13,6 +13,11 @@ source /opt/ros/humble/setup.bash
 export PYTHONPATH="$VOICE_BUNDLE/ts_voice${PYTHONPATH:+:$PYTHONPATH}"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-53}"
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
+VOICE_DDS_PROFILE=/home/wego/limo_jazzy/docker/fastdds_localhost_udp.xml
+if [[ -f "$VOICE_DDS_PROFILE" ]]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE="$VOICE_DDS_PROFILE"
+  unset ROS_AUTOMATIC_DISCOVERY_RANGE ROS_LOCALHOST_ONLY
+fi
 exec /usr/bin/python3 -c 'from ts_voice.say_node import main; main()' --ros-args \
   -r __node:=ts_voice_live \
   -p "voice_dir:=$VOICE_BUNDLE/ts_voice_wav" -p "alsa_card_name:=''" -p alsa_device:=pulse
