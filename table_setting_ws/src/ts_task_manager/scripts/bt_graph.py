@@ -11,11 +11,13 @@ import xml.etree.ElementTree as ET
 HERE = os.path.dirname(os.path.realpath(__file__))
 TREES = os.path.join(HERE, '..', 'scenarios', 'table_setting')
 REPO = os.path.realpath(os.path.join(HERE, '..', '..', '..', '..'))
-CONTROL = {'Sequence': '→', 'Fallback': '?', 'ReactiveSequence': 'R→', 'ReactiveFallback': 'R?', 'ForEachTask': '↻ 작업마다'}
-DECOR = {'ForceSuccess': '항상 성공', 'Inverter': 'NOT', 'RetryUntilSuccessful': '다시 (빠진 것 있으면)'}
+CONTROL = {'Sequence': 'Sequence', 'Fallback': 'Fallback', 'ReactiveSequence': 'Reactive Sequence', 'ReactiveFallback': 'Reactive Fallback',
+           'ForEachTask': 'ForEach (작업마다)'}
+DECOR = {'ForceSuccess': 'ForceSuccess\n(실패해도 다음 단계로)', 'Inverter': 'Inverter (NOT)', 'RetryUntilSuccessful': 'Retry\n(빠진 것 있으면 다시)'}
+SUBFIG = {'set_one_item': '②', 'pick_side': '③', 'at_holder': '④', 'at_seat': '④ 와 같은 모양', 'task_outcome': '⑤'}
 CONDS = {'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
          'UseMethod', 'TaskSucceeded', 'MissionAborted', 'HoldingIs', 'AttemptsLeft', 'RetryAllowed', 'FailedAt', 'SeatBlocked',
-         'SeatGaveUp', 'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough', 'AlwaysFailure', 'CanDefer'}
+         'SeatGaveUp', 'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough', 'AlwaysFailure', 'CanDefer', 'ReachHere'}
 # 조건·행동 이름을 발표용 한국어로 (없으면 XML 이름 그대로)
 KO = {'OrderReceived': '주문 받음?', 'AllSeatsDone': '모든 자리 완료?', 'NoEStop': '비상 정지 아님?', 'BatteryOk': '배터리 OK?',
       'WaitPersonClear': '사람 없음? (있으면 대기)', 'ItemAtSeat': '이미 놓임?', 'Holding': '쥐고 있음?\n(떨어뜨림 감지)', 'AtStation': '이미 옆에 서 있음?',
@@ -25,7 +27,8 @@ KO = {'OrderReceived': '주문 받음?', 'AllSeatsDone': '모든 자리 완료?'
       'MissionAborted': '중단?', 'AttemptsLeft': '시도 남음?', 'RetryAllowed': '바로 다시 가능?', 'SeatBlocked': '자리 막힘?',
       'SeatGaveUp': '막힌 자리 마지막도 실패?', 'LastFindAbsent': '식기함에 없음?', 'ItemEmpty': '물건 다 떨어짐?', 'IsProbe': '확인 시도?',
       'OtherSeatWantsItem': '쥔 물건 필요한\n다른 자리?', 'TimeEnough': '남은 시간 충분?', 'CanDefer': '미뤄도 되나?\n(아직 안 미룸, 다른 일 남음)',
-      'Relocalize': '위치 다시 맞추기\n+ 가구 다시 찾기', 'WaitFor': '기다리기\n(block_wait_s)'}
+      'Relocalize': '위치 다시 맞추기\n+ 가구 다시 찾기', 'ReachHere': '① 지금 옆면에서\n팔 닿음?',
+      'ChooseSide': '닿는 옆면 고르기\n(② 반대 긴 · ③ 위 · ④ 아래)\n판은 LIMO 왼편', 'WaitFor': '기다리기\n(block_wait_s)'}
 VAL = {'normal': '보통', 'reapproach': '물러났다 다시', 'next_candidate': '다음 후보', 'holder': '식기함', 'seat': '자리', 'home': '홈',
        'back': '30 cm 물러나기', 'holder_back': '경유점', 'holder_opposite': '식기함 반대쪽', 'seat_opposite': '자리 반대쪽',
        'unfolded': '펴져 있으면', 'yes': '쥠', 'unknown': '모름', 'item': '다른 물건', 'station_holder': '식기함 옆에 못 섬'}
@@ -76,7 +79,8 @@ class G:
     def walk(self, el):
         tag = el.tag
         if tag == 'SubTree':
-            return self.node(f'⧉ {el.attrib["ID"]}', shape='folder', style='filled', fillcolor='#e8e8e8')
+            sid = el.attrib["ID"]
+            return self.node(f'SubTree: {sid}\n(그림 {SUBFIG.get(sid, "아래")})', shape='folder', style='filled', fillcolor='#e8e8e8')
         if tag in CONTROL:
             label = CONTROL[tag] + ('\n' + el.attrib['label'] if el.attrib.get('label') else '')
             color = {'Fallback': '#fde2c4', 'ReactiveFallback': '#f9b97a', 'ReactiveSequence': '#9fd0f5', 'Sequence': '#d7ebfa'}.get(tag, '#e2d4f5')
@@ -106,8 +110,10 @@ def render(names, out, title, legend=False):
         g.edge(top, g.walk(tree_root(nm)))
         body.append(f' subgraph cluster_{i} {{\n  label=""; color="#bbbbbb";\n' + '\n'.join(g.lines) + '\n }')
     if legend:
-        title += ('\\n→ Sequence (차례로)   ? Fallback (위에서부터 하나라도 성공하면 끝)   R→ Reactive (매 tick 처음부터 다시 확인, 굵은 테두리)'
-                  '   타원 = 조건   상자 = 행동   ⧉ = 서브트리 (아래 그림)')
+        title += ('\\n\\n[읽는 법]  Sequence = 왼쪽부터 차례로, 하나라도 실패하면 멈춤   |   Fallback = 왼쪽부터 시도, 하나라도 성공하면 끝'
+                  '   |   Reactive Sequence (굵은 테두리) = 매 tick 왼쪽 조건부터 다시 확인, 조건이 깨지면 하던 행동을 멈춤'
+                  '\\n초록 타원 = 조건 (예/아니오)   |   흰 상자 = 행동   |   회색 육각형 = 데코레이터 (자식 결과를 바꿈)'
+                  '   |   폴더 = SubTree (다른 그림에 펼침)   |   ForceSuccess = 안이 실패해도 다음 단계(팔 정리·결과 보고)로 넘어가게 함')
     dot = ('digraph BT {\n graph [rankdir=TB, fontname="Noto Sans CJK KR", labelloc=t, fontsize=20, label="' + title +
            '", nodesep=0.15, ranksep=0.35, ordering=out];\n node [fontname="Noto Sans CJK KR", fontsize=11];\n edge [arrowsize=0.6];\n'
            + '\n'.join(body) + '\n}\n')
@@ -140,9 +146,10 @@ if __name__ == '__main__':
     for i, (nm, title) in enumerate([
             ('table_setting', '① 목표 「모든 자리 완료」 (매 tick 비상 정지·배터리 확인, 사람 도움 요청 없음)'),
             ('set_one_item', '② 작업 하나 「물건이 자리에 놓임」 (집기 방법 = Fallback 자식)'),
-            ('at_holder', '③ 「식기함 옆에 서기」 (at_seat.xml 도 같은 모양)')]):
+            ('pick_side', '③ 「찾기 → 닿는 옆면에서 집기」 (물건 위치 시나리오 ①~④, 간격 다시 줄이지 않음)'),
+            ('at_holder', '④ 「식기함 옆에 서기」 (at_seat.xml 도 같은 모양)')]):
         part = out.replace('.png', f'-{i}.png')
         render([nm], part, title, legend=(i == 0))
         parts.append(part)
     stack(parts, out)
-    render(['task_outcome'], out.replace('.png', '-outcome.png'), '④ 작업 결과 처리 (예전 Replan 을 조건 + Fallback 으로 나눔)', legend=True)
+    render(['task_outcome'], out.replace('.png', '-outcome.png'), '⑤ 작업 결과 처리 (예전 Replan 을 조건 + Fallback 으로 나눔)', legend=True)

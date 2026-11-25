@@ -16,7 +16,7 @@ import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 BASE = os.environ.get('TS_TEST_DIR', '/tmp/ts_bt_tests')
-MOTION_KINDS = ('nav', 'align', 'find', 'pick', 'place', 'fold', 'carry')
+MOTION_KINDS = ('nav', 'dock', 'spin', 'align', 'find', 'pick', 'place', 'fold', 'carry')
 ALL4 = 'plate,cup,spoon,chopsticks'
 
 
@@ -354,14 +354,14 @@ def suite_replan(ck, only):
         ck.case('1 기준: 실패 없음 → 8/8, 리플랜 0회', r, c, r.done_line()[-60:])
 
     if want('2_bad_pose'):
-        env = {'TS_ITEMS': 'plate,cup', 'MOCK_BAD_POSE': 'holder_a:1', 'TS_CFG': json.dumps({'recheck_rounds': 0})}
+        env = {'TS_ITEMS': 'plate,cup', 'MOCK_BAD_POSE': 'holder_s2:1', 'TS_CFG': json.dumps({'recheck_rounds': 0, 'item_spot': {'plate': 'holder_s2'}})}
         a = run_case(S, '2a_bad_pose_replan', env)
         b = run_case(S, '2b_bad_pose_no_replan', dict(env, TS_REPLAN=0))
         ta, tb = task(a.record, 'plate', 'table1_seat1'), task(b.record, 'plate', 'table1_seat1')
         c = common(a) + common(b) + [
             (ta and ta['result'] == 'success' and ta['attempts'] == 2 and ta['strategies'] == ['normal', 'reapproach'],
              f'켬: 2번째 시도에 reapproach 로 성공해야 함: {ta}'),
-            (any(e[4].startswith('(0.00, 0.34)') for e in a.starts('nav')), '켬: 경유점(approach_alt)으로 가지 않음'),
+            (sum(e[4] == 'holder_s2' for e in a.starts('dock')) >= 2, '켬: 앞으로 빠졌다가 다시 도킹하지 않음'),
             ((a.record or {}).get('done') == 4, f'켬: 4/4 아님: {a.done_line()}'),
             (tb and tb['result'] == 'giveup' and tb['attempts'] == 3 and set(tb['strategies']) == {'normal'},
              f'끔: 같은 방법 3번 뒤 포기해야 함: {tb}'),
@@ -486,54 +486,52 @@ def suite_ppa(ck, only):
             print(f'       · {b}')
 
     if want('p1_nav_stall'):
-        # 식기함 가는 Nav2 가 제자리걸음 → nav_progress_s 뒤 취소 → "30 cm 물러나 costmap 비우고 Nav2" 가지
-        r = run_case(S, 'p1_nav_stall', {'TS_ITEMS': 'cup', 'MOCK_NAV_STALL': 'holder_b:1', 'TS_CFG': json.dumps({'nav_progress_s': 1.0})})
+        # 식기함 대기 자리로 가는 Nav2 가 제자리걸음 → nav_progress_s 뒤 취소 → 다음 방법 "위치 다시 맞추고 다시" (11/25 도킹 트리)
+        r = run_case(S, 'p1_nav_stall', {'TS_ITEMS': 'cup', 'MOCK_NAV_STALL': 'holder_s1:1', 'TS_CFG': json.dumps({'nav_progress_s': 1.0})})
         rec = r.record or {}
         sc = stop_then_next(r, 'nav')
         c = common(r) + [
-            (r.has(r'GoTo\[holder\] 실패: 제자리걸음'), 'Nav2 제자리걸음 실패 로그가 없음'),
+            (r.has(r'GoTo\[holder_stage\] 실패: 제자리걸음'), 'Nav2 제자리걸음 실패 로그가 없음'),
             (sc is not None and not sc[2], f'제자리걸음 취소~정지 사이에 다른 동작: {sc and sc[2]}'),
-            (r.has(r'가지\[식기함 출발점 확보\] GoTo\[holder\] 실패 → 30 cm 물러나 costmap 비우고 Nav2'), '다음 방법(물러나 costmap 비우고 Nav2) 가지 로그 없음'),
-            ('CLEAR /global_costmap' in r.mock_raw, 'costmap 비우기 서비스를 안 부름'),
+            (r.has(r'가지\[식기함 옆에 서기 방법\] 빠지기 → 대기 자리 → 도킹 실패 → 위치 다시 맞추고 다시'), '다음 방법(위치 다시 맞추고 다시) 가지 로그 없음'),
+            (bool(r.starts('reloc')), '위치 다시 맞추기 서비스를 안 부름'),
             (rec.get('done') == 2 and rec.get('complete'), f'2/2 아님: {r.done_line()}')] + voice(r, True)
-        ck.case('P1 Nav2 제자리걸음 시간 초과 → 다음 방법', r, c, r.done_line()[17:60])
+        ck.case('P1 Nav2 제자리걸음 시간 초과 → 다음 방법 (위치 다시 맞추고 다시)', r, c, r.done_line()[17:60])
         show(r)
 
     if want('p2_park_retry'):
-        r = run_case(S, 'p2_park_retry', {'TS_ITEMS': 'cup', 'MOCK_PARK_FAIL': 'holder_b:1'})
+        r = run_case(S, 'p2_park_retry', {'TS_ITEMS': 'cup', 'MOCK_PARK_FAIL': 'holder_s1:1'})
         rec = r.record or {}
         c = common(r) + [
-            (r.has(r'Park\[holder\] 실패: 주차 실패'), '주차 실패 로그 없음'),
-            (r.has(r'가지\[식기함 옆에 서기 방법\] 출발점 확보 → 옆면 따라 들어가기 실패 → 30 cm 물러났다가 다시 주차'),
-             '물러났다가 다시 주차 가지 로그 없음'),
+            (r.has(r'Dock\[holder\] 실패: 도킹 실패'), '도킹 실패 로그 없음'),
+            (r.has(r'가지\[식기함 옆에 서기 방법\] 빠지기 → 대기 자리 → 도킹 실패 → 위치 다시 맞추고 다시'), '다음 방법(위치 다시 맞추고 다시) 가지 로그 없음'),
             (not rec.get('helps'), f'도움 요청이 생김: {rec.get("helps")}'),
             (rec.get('done') == 2 and rec.get('complete'), f'2/2 아님: {r.done_line()}')]
-        ck.case('P2 주차 실패 → 30 cm 물러났다 다시 주차 → 성공', r, c, r.done_line()[17:60])
+        ck.case('P2 도킹 실패 → 위치 다시 맞추고 다시 도킹 → 성공', r, c, r.done_line()[17:60])
         show(r)
 
     if want('p3a_park_defer'):
-        # 식기함 주차가 한동안 계속 실패 → 물러났다 다시 → 반대쪽 출발점 → 위치 다시 맞추기 → 기다렸다 다시 → 미룸
+        # 식기함 도킹이 한동안 계속 실패 → 위치 다시 맞추고 다시 → 기다렸다 다시 → 미룸
         # → 다른 작업 먼저 → 미룬 작업을 나중에 한 번 더 해서 성공 (사람 개입 없음)
-        r = run_case(S, 'p3a_park_defer', {'TS_ITEMS': 'cup', 'MOCK_PARK_FAIL': 'holder_b:5', 'TS_PLACES': opposite_places(),
+        r = run_case(S, 'p3a_park_defer', {'TS_ITEMS': 'cup', 'MOCK_PARK_FAIL': 'holder_s1:3',
                                            'TS_CFG': json.dumps({'block_wait_s': 0.5})})
         rec = r.record or {}
         seats = [t['seat'] for t in succ(rec)]
         c = common(r) + [
-            (r.has(r'가지\[식기함 옆에 서기 방법\] 30 cm 물러났다가 다시 주차 실패 → 반대쪽 출발점에서 주차'), '반대쪽 출발점 가지 로그 없음'),
-            (r.has(r'가지\[식기함 옆에 서기 방법\] 반대쪽 출발점에서 주차 실패 → 위치 다시 맞추고 가구 다시 찾은 뒤 주차'), '위치 다시 맞추기 가지 로그 없음'),
-            (r.has(r'가지\[식기함 옆에 서기 방법\] 위치 다시 맞추고 가구 다시 찾은 뒤 주차 실패 → 기다렸다 다시'), '기다렸다 다시 가지 로그 없음'),
+            (r.has(r'가지\[식기함 옆에 서기 방법\] 빠지기 → 대기 자리 → 도킹 실패 → 위치 다시 맞추고 다시'), '위치 다시 맞추기 가지 로그 없음'),
+            (r.has(r'가지\[식기함 옆에 서기 방법\] 위치 다시 맞추고 다시 실패 → 기다렸다 다시'), '기다렸다 다시 가지 로그 없음'),
             (r.has(r'작업 결과: cup@table1_seat1 → defer'), '미룸 결정 로그 없음'),
             (bool(r.starts('reloc')), '위치 다시 맞추기 서비스를 안 부름'),
             (seats == ['table1_seat2', 'table1_seat1'], f'다른 자리를 먼저 하고 미룬 작업을 나중에 해야 함: {seats}'),
             (len(rec.get('deferred', [])) == 1, f'미룸 기록 1개 아님: {rec.get("deferred")}'),
             (rec.get('done') == 2 and rec.get('complete'), f'2/2 아님: {r.done_line()}')] + voice(r, True) + no_human(r)
-        ck.case('P3a 주차 실패 → 다시 → 다른 출발점 → 미룸 → 나중에 성공', r, c, f'성공 순서 {[x[-1] for x in seats]}')
+        ck.case('P3a 도킹 실패 → 다른 방법 → 미룸 → 나중에 성공', r, c, f'성공 순서 {[x[-1] for x in seats]}')
         show(r)
 
     if want('p3b_park_giveup'):
-        # 컵 자리(holder_b) 주차가 끝까지 안 됨 → 컵 작업은 미뤘다가 한 번 더 → 또 안 되면 포기 기록, 접시는 계속 (사람 개입 없음)
-        r = run_case(S, 'p3b_park_giveup', {'TS_ITEMS': 'plate,cup', 'MOCK_PARK_FAIL': 'holder_b:999', 'TS_PLACES': opposite_places(),
-                                            'TS_CFG': json.dumps({'block_wait_s': 0.3, 'recheck_rounds': 0})}, timeout=240)
+        # 컵 자리(holder_s1, 접시는 이 시험만 holder_s2) 주차가 끝까지 안 됨 → 컵 작업은 미뤘다가 한 번 더 → 또 안 되면 포기 기록, 접시는 계속 (사람 개입 없음)
+        r = run_case(S, 'p3b_park_giveup', {'TS_ITEMS': 'plate,cup', 'MOCK_PARK_FAIL': 'holder_s1:999',
+                                            'TS_CFG': json.dumps({'block_wait_s': 0.3, 'recheck_rounds': 0, 'item_spot': {'plate': 'holder_s2'}})}, timeout=240)
         rec = r.record or {}
         gave = {(g['item'], g['seat']) for g in rec.get('given_up', [])}
         c = common(r) + [
@@ -595,7 +593,7 @@ def suite_ppa(ck, only):
             (dfr and all(d['seat'] == 'table1_seat1' for d in dfr), f'미룬 작업 기록(deferred)이 없거나 틀림: {dfr}'),
             (r.has(r'작업 결과: plate@table1_seat1 → retarget'), '작업 결과 가지(retarget) 로그 없음'),
             (r.has(r'가지\[자리 옆에 서기 방법\] .* 실패 → 기다렸다 다시 \(길 막힘\)'), '기다렸다 다시 가지 로그 없음'),
-            (r.has(r'가지\[자리 출발점 확보\] GoTo\[seat\] 실패 → 30 cm 물러나 costmap 비우고 Nav2'), '자리 출발점 다른 방법 가지 로그 없음'),
+            (r.has(r'가지\[자리 옆에 서기 방법\] 빠지기 → 대기 자리 → 도킹 실패 → 위치 다시 맞추고 다시'), '자리 서기 다른 방법 가지 로그 없음'),
             (SAY_DONE in r.says, '다 했는데 완료 안내가 없음')] + no_human(r)
         ck.case('P6 자리 막힘 → 미룸 → 나중에 성공 (deferred 기록)', r, c, f'성공 순서 {[x[-1] for x in seats]}, 미룸 {len(dfr)}개')
         show(r)
@@ -617,9 +615,9 @@ def suite_ppa(ck, only):
         # 전체 흐름: 실패를 여러 가지 섞어도 사람 개입 없이 끝까지 간다 (도움 요청 0, 부탁 문장 0, 잠금 없음, 홈 복귀)
         r = run_case(S, 'p8_no_human', {
             'TS_ITEMS': ALL4, 'MOCK_SEED': 5, 'MOCK_FAIL': 'pick:0.25,find:0.15,place_drop:0.1,pick_hold:0.1,nav:0.05',
-            'MOCK_PARK_FAIL': 'holder_a:2', 'MOCK_BLOCK': 'table1_seat2:1', 'MOCK_DROP': 'cup:1', 'MOCK_NAV_STALL': 'holder_b:1',
+            'MOCK_PARK_FAIL': 'holder_s2:2', 'MOCK_BLOCK': 'table1_seat2:1', 'MOCK_DROP': 'cup:1', 'MOCK_NAV_STALL': 'holder_s1:1',
             'TS_CFG': json.dumps({'holding_topic': '/ts/gripper_holding', 'drop_confirm_s': 0.1, 'nav_progress_s': 1.0,
-                                  'block_wait_s': 0.5})}, timeout=400)
+                                  'block_wait_s': 0.5, 'item_spot': {'plate': 'holder_s2'}})}, timeout=400)
         rec = r.record or {}
         c = common(r) + [
             (not rec.get('abort') and not rec.get('latch'), f'중단·잠금됨: {rec.get("abort")}'),
@@ -630,18 +628,30 @@ def suite_ppa(ck, only):
         show(r)
 
 
-def opposite_places():
-    """시험용 places.yaml: holder_b 에 반대쪽 출발점(approach_opposite)을 넣은 사본 (실물 값은 아직 없음, 확인 필요)."""
-    import yaml
-    src = os.path.join(HERE, '..', 'config', 'places.yaml')
-    with open(src, encoding='utf-8') as f:
-        d = yaml.safe_load(f)
-    d['holder_spots']['holder_b']['approach_opposite'] = {'x': 0.05, 'y': -0.62, 'yaw_deg': 0}
-    os.makedirs(BASE, exist_ok=True)
-    out = os.path.join(BASE, 'places_opposite.yaml')
-    with open(out, 'w', encoding='utf-8') as f:
-        yaml.safe_dump(d, f, allow_unicode=True)
-    return out
+    # 물건 위치 시나리오 ①~④ (11/24 팀장): ① 처음 옆면에서 찾고, 안 닿으면 간격을 다시 줄이지 않고 닿는 옆면으로 바로 옮긴다.
+    # 컵 위치는 map (식기함 판 x 0~0.60, y -0.20~0.20). 어느 옆면이든 판이 LIMO 왼편 (서는 방향은 places.yaml).
+    for name, w, side, goal, title in [
+            ('s1_here', '0.30:-0.10', None, None, '① 처음 옆면에서 닿음 → 그대로 집기'),
+            ('s2_far', '0.30:0.15', '② 반대 긴 옆면', 'holder_s2', '② 물체가 판 안쪽 멀리 → 반대 긴 옆면으로 바로'),
+            ('s4_low', '0.04:0.00', '④ 아래 짧은 옆면', 'holder_s4', '④ 물체가 벽 반대쪽 끝 → 아래 짧은 옆면으로 바로'),
+            ('s3_wall', '0.56:0.00', None, None, '③ 물체가 벽 쪽 끝 → ③ 은 벽 때문에 못 섬, 닿는 옆면 없음 → 포기')]:
+        if not want(name):
+            continue
+        r = run_case(S, name, {'TS_ITEMS': 'cup', 'MOCK_OBJ_W': 'cup:' + w,
+                               'TS_CFG': json.dumps({'recheck_rounds': 0, 'block_wait_s': 0.3})}, timeout=240)
+        rec = r.record or {}
+        moved = r.has(r'로 바로 옮김 \(판 안쪽')
+        if name == 's1_here':
+            c = common(r) + [(rec.get('done') == 2, f'2/2 아님: {r.done_line()}'), (not moved, '옆면을 옮김')]
+        elif name == 's3_wall':
+            c = common(r) + [(rec.get('done') == 0, f'놓으면 안 됨: {r.done_line()}'), (not moved, '옆면을 옮김'),
+                             (r.has('은 닿지만 설 수 없음'), '③ 막힘 안내 없음'), (r.has('닿는 다른 옆면 없음'), '옆면 없음 안내 없음'),
+                             (not any(e[4].startswith('holder_s3') for e in r.starts('dock')), '벽 쪽 옆면으로 감')] + no_human(r)
+        else:
+            c = common(r) + [(rec.get('done') == 2, f'2/2 아님: {r.done_line()}'), (r.has(side + ' 로 바로 옮김'), f'{side} 로 안 옮김'),
+                             (any(e[4].startswith(goal) for e in r.starts('dock')), f'{goal} 로 도킹 안 함')]
+        ck.case('S' + name[1] + ' ' + title, r, c, r.done_line()[17:90])
+        show(r)
 
 
 def main():

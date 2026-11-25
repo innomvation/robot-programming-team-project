@@ -39,8 +39,12 @@ table_setting:
   estop_topic: null                       # 비상 정지 (std_msgs/Bool). 켜지면 모든 동작 취소·안전 잠금 (/ts/human_ok 로 해제)
   holding_topic: null                     # 그리퍼 쥠 판정 (std_msgs/Bool). 운반 중 false 면 떨어뜨림 → 다시 집기. 서버 담당 확인 필요
   stop_confirm_timeout_s: 5.0            # 취소 뒤 서버가 멈췄다고 알려 줄 때까지 기다리는 최대 시간. 넘으면 중단·잠금 (실제 서버 값 확인 필요)
-  # 물건별 식기함 앞 서는 자리 (ADR-9 6번). holder_a = 접시 자리, holder_b = 컵·수저 자리. places.yaml 에 holder_spots 가 없으면 holder 하나를 쓴다
-  item_spot: {plate: holder_a, cup: holder_b, spoon: holder_b, chopsticks: holder_b}   # 11/16 팀장 확정 (컵은 holder_b)
+  # 물건마다 처음 서는 식기함 옆면 (11/24 팀장: 모두 ① 에서 먼저 찾고, 안 닿으면 닿는 옆면으로). places.yaml 에 holder_spots 가 없으면 holder 하나를 쓴다
+  item_spot: {plate: holder_s1, cup: holder_s1, spoon: holder_s1, chopsticks: holder_s1}
+  # 팔 닿기 예측 (pick_side.xml 의 ReachHere·ChooseSide). 실행기 demo_runner 의 pick.reach_* 와 같은 규칙.
+  #   깊이 = 판 가장자리에서 판 안쪽으로 depth_m 까지 (가짜 팔 0.30 - (몸 반폭 0.11 + 간격 0.03)). 실물 OMX-F 값은 확인 필요 (정후)
+  #   앞뒤 = 옆면 길이/2 - side_end_m 안에서 LIMO 가 앞뒤로 옮길 수 있고, 넘친 양이 along_m 안이면 닿음 (짧은 옆면 40 cm → 0.10)
+  reach: {depth_m: 0.16, along_m: 0.05, side_end_m: 0.10, taught_x_m: 0.0, body_half_w_m: 0.11, gap_m: 0.03}
   # 리플랜 (README "리플랜"). 빠진 값은 bt_nodes.py DEFAULTS. 끄려면 enabled: false 또는 환경 변수 TS_REPLAN=0
   replan:
     enabled: true

@@ -4,7 +4,8 @@
      ReactiveSequence 라서 매 tick 사전조건을 다시 본다:
        운반 중 떨어뜨리면 Holding 이 실패 → 집기 가지가 다시 돌고, 하던 자리 이동은 취소된다 (다시 계획 없이 다시 줍기).
        놓기가 쥔 채 실패하면 다음 시도에서 Holding·AtStation 이 이미 참이라 놓기만 다시 한다.
-     "다른 방법 고르기"는 집기 Fallback 의 자식이다: 보통 → 물러났다 다시 → 다음 후보 → 팔 접고 실패.
+     찾기·집기는 pick_side.xml (① 지금 옆면에서 닿으면 집고, 안 닿으면 ②③④ 닿는 옆면으로 바로 옮겨 집기, 11/24).
+     "다른 방법 고르기"는 집기 Fallback 의 자식이다: 보통 → 빠졌다 다시 → 다음 후보 → 팔 접고 실패.
        각 자식 앞의 UseMethod 가 그 방법을 지금 써도 되는지 본다 (직전 실패 단계, 시도 횟수, 빈 물건, 중단).
        방법을 바꿀 때마다 팔이 펴져 있으면 먼저 접는다 (SafeArm when=unfolded, OMX 어깨 과부하 방지).
      집기·놓기가 실패하면 팔을 편 채 두지 않고 접은 뒤(쥐었으면 carry 자세) 실패를 올린다. 다음 할 일은 task_outcome 이 정한다. -->
@@ -20,23 +21,20 @@
               <SafeArm when="unfolded"/>
               <UseMethod method="normal"/>
               <SubTree ID="at_holder"/>
-              <FindObject/>
-              <PickObject/>
+              <SubTree ID="pick_side"/>
             </Sequence>
-            <Sequence label="물러났다 다시 들어와 집기">
+            <Sequence label="앞으로 빠졌다 다시 들어와 집기">
               <SafeArm when="unfolded"/>
               <UseMethod method="reapproach"/>
-              <GoTo target="holder_back"/>
+              <LeaveStation/>
               <SubTree ID="at_holder"/>
-              <FindObject/>
-              <PickObject/>
+              <SubTree ID="pick_side"/>
             </Sequence>
             <Sequence label="다음 후보 집기">
               <SafeArm when="unfolded"/>
               <UseMethod method="next_candidate"/>
               <SubTree ID="at_holder"/>
-              <FindObject/>
-              <PickObject/>
+              <SubTree ID="pick_side"/>
             </Sequence>
             <Sequence label="팔 정리하고 실패">
               <SafeArm/>

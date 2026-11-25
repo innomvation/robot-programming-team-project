@@ -30,12 +30,14 @@
   MOCK_BAD_CANDIDATE="cup:0"  그 물건의 N 번 후보는 집을 수 없다 (식기함에 붙어 있다고 가정. 집기 빈손 실패, 그 후보는 계속 남음)
   MOCK_STOCK="cup:3"          식기함에 있는 개수 (기본 물건마다 4). 찾기의 candidates_total 이 된다
   MOCK_BLOCK="table1_seat1:2" 그 자리로 가는 처음 N 번의 이동이 실패한다 (Nav2 abort)
-  MOCK_BAD_POSE="holder_a:1"  그 서는 자리에 처음 N 번 "보통으로" 도착했을 때 자세가 안 맞아 집기가 계속 빈손 실패한다.
+  MOCK_OBJ_W="cup:0.30:0.15" 물체의 map 위치 (식기함 위). 찾기 결과를 지금 선 옆면 기준(base_link)으로 바꿔 준다 (물건 위치 시나리오 ①~④).
+                              없으면 예전처럼 LIMO 앞 0.22 m.
+  MOCK_BAD_POSE="holder_s1:1"  그 서는 자리에 처음 N 번 "보통으로" 도착했을 때 자세가 안 맞아 집기가 계속 빈손 실패한다.
                               경유점(approach_alt 또는 places.yaml 에 없는 점)을 들렀다가 다시 들어오면 맞는 자세가 된다.
                               같은 자리에 그대로 다시 오면(예전 방식의 다시 시도) 계속 안 맞는다.
   -- PPA 시험용 (11/19) --
-  MOCK_NAV_STALL="holder_b:1" 그곳으로 가는 처음 N 번의 Nav2 가 제자리걸음 (남은 거리 feedback 이 줄지 않고 스스로 안 끝남)
-  MOCK_PARK_FAIL="holder_b:1" 그곳의 처음 N 번 주차가 실패 (옆면 못 찾음)
+  MOCK_NAV_STALL="holder_s1:1" 그곳으로 가는 처음 N 번의 Nav2 가 제자리걸음 (남은 거리 feedback 이 줄지 않고 스스로 안 끝남)
+  MOCK_PARK_FAIL="holder_s1:1" 그곳의 처음 N 번 주차가 실패 (옆면 못 찾음)
   MOCK_DROP="cup:1"           그 물건을 쥐고 이동하는 처음 N 번, 이동 중간에 떨어뜨린다 (/ts/gripper_holding 이 false)
   MOCK_BATTERY="12.0"         /ts/mock_battery 로 이 전압을 보낸다
   MOCK_BATTERY_LOW_AT_NAV="3:9.0"  N 번째 Nav2 goal 이 시작되면 그때부터 전압을 9.0 으로
@@ -72,7 +74,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
 import yaml
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import DockRobot, NavigateToPose, Spin
 from nav2_msgs.srv import ClearEntireCostmap
 from std_msgs.msg import Bool, Float32, String
 from std_srvs.srv import Trigger
@@ -107,6 +109,7 @@ BLOCK = _pairs('MOCK_BLOCK', int)
 BAD_POSE = _pairs('MOCK_BAD_POSE', int)
 NAV_STALL = _pairs('MOCK_NAV_STALL', int)
 PARK_FAIL = _pairs('MOCK_PARK_FAIL', int)
+OBJ_W = {k: tuple(float(x) for x in v.split(':')) for k, v in _pairs('MOCK_OBJ_W', str).items()}
 DROP = _pairs('MOCK_DROP', int)
 BATTERY = os.environ.get('MOCK_BATTERY')
 BATTERY_LOW = os.environ.get('MOCK_BATTERY_LOW_AT_NAV', '')
@@ -114,6 +117,9 @@ PERSON = [(float(a), float(b)) for a, b in _pairs('MOCK_PERSON', str).items()]
 _PLACES_FILE = os.environ.get('TS_PLACES') or os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'config', 'places.yaml')
 with open(_PLACES_FILE) as _f:
     PLACES = yaml.safe_load(_f)
+
+
+STAGE_M = float(os.environ.get('MOCK_STAGE_M', '1.0'))
 
 
 def _named_points():
@@ -126,7 +132,13 @@ def _named_points():
     for t, te in PLACES.get('tables', {}).items():
         for n, se in te['seats'].items():
             pts.append((f'table{t}_seat{n}', se['approach']))
-    return [(n, float(p['x']), float(p['y'])) for n, p in pts]
+    out = [(n, float(p['x']), float(p['y'])) for n, p in pts]
+    # Nav2 도킹 (11/25): 대기 자리 = 주차 자리 뒤 1 m (BT dock.stage_m), 이름 '<서는 곳>.stage'. 막힘·제자리걸음 시험은 서는 곳 이름으로 건다
+    for n, p in pts:
+        if n not in ('home', 'holder') and not n.endswith('.alt'):
+            yaw = math.radians(float(p.get('yaw_deg', 0.0)))
+            out.append((n + '.stage', float(p['x']) - STAGE_M * math.cos(yaw), float(p['y']) - STAGE_M * math.sin(yaw)))
+    return out
 
 
 POINTS = _named_points()
@@ -139,7 +151,7 @@ def place_name(x, y):
     return 'other'
 rng = random.Random(int(os.environ.get('MOCK_SEED', '0')))
 lock = threading.Lock()
-DURATION = {'nav': 4.0, 'park': 2.0, 'align': 1.5, 'find': 2.0, 'pick': 8.0, 'place': 6.0, 'fold': 2.0}
+DURATION = {'nav': 4.0, 'park': 2.0, 'dock': 2.0, 'spin': 1.0, 'align': 1.5, 'find': 2.0, 'pick': 8.0, 'place': 6.0, 'fold': 2.0}
 ARM_SLOW_S = 200.0
 _ids = itertools.count(1)
 
@@ -181,6 +193,7 @@ class Mock(Node):
         self.drop_left = dict(DROP)
         self.held_at_start = {}   # 놓기 goal 번호 -> 시작할 때 쥐고 있었나
         specs = [('nav', NavigateToPose, '/navigate_to_pose'), ('park', ParkAlongSide, '/ts/park_along_side'),
+                 ('dock', DockRobot, '/dock_robot'), ('spin', Spin, '/spin'),
                  ('align', AlignToStation, '/ts/align_to_station'),
                  ('find', FindObject, '/ts/find_object'), ('pick', PickObject, '/ts/pick_object'),
                  ('place', PlaceObject, '/ts/place_object')]
@@ -307,14 +320,15 @@ class Mock(Node):
         g = handle.request
         gid = next(_ids)
         what = {'nav': lambda: f'({g.pose.pose.position.x:.2f}, {g.pose.pose.position.y:.2f})',
-                'park': lambda: g.station, 'align': lambda: g.station, 'find': lambda: g.object, 'pick': lambda: g.object,
+                'park': lambda: g.station, 'dock': lambda: place_name(g.dock_pose.pose.position.x, g.dock_pose.pose.position.y),
+                'spin': lambda: f'{math.degrees(g.target_yaw):+.0f}°', 'align': lambda: g.station, 'find': lambda: g.object, 'pick': lambda: g.object,
                 'place': lambda: f'{g.object} → {g.seat}'}[kind]()
         hang = take_hang(kind)
         if kind == 'place':
             self.held_at_start[gid] = bool(self.holding)
         stall = False
         if kind == 'nav':
-            name = place_name(g.pose.pose.position.x, g.pose.pose.position.y)
+            name = place_name(g.pose.pose.position.x, g.pose.pose.position.y).replace('.stage', '')
             with lock:
                 self.nav_count += 1
                 if self.stall_left.get(name, 0) > 0:
@@ -378,7 +392,8 @@ class Mock(Node):
         res = typ.Result()
         bad = fails(kind)
         if kind == 'nav':
-            name = place_name(g.pose.pose.position.x, g.pose.pose.position.y)
+            full = place_name(g.pose.pose.position.x, g.pose.pose.position.y)
+            name = full.replace('.stage', '')
             with lock:
                 if self.block_left.get(name, 0) > 0:
                     self.block_left[name] -= 1
@@ -388,7 +403,7 @@ class Mock(Node):
                 handle.abort()
                 self.motion('정지', kind, gid, '(abort)')
                 return res
-            self.arrive(name)
+            self.arrive(full)
         elif kind == 'park':
             with lock:
                 pf = self.park_left.get(g.station, 0) > 0
@@ -401,6 +416,22 @@ class Mock(Node):
             res.message = '옆면 못 찾음 (가짜)' if bad else ''
             if pf:
                 self.get_logger().info(f'[park] {g.station}: 주차 실패 (가짜, 남은 {self.park_left[g.station]}번)')
+        elif kind == 'dock':
+            # Nav2 도킹 (11/25). 주차 자리 이름은 places.yaml approach 와 맞춰 본다. MOCK_PARK_FAIL 을 같이 쓴다
+            name = place_name(g.dock_pose.pose.position.x, g.dock_pose.pose.position.y)
+            with lock:
+                pf = self.park_left.get(name, 0) > 0
+                if pf:
+                    self.park_left[name] -= 1
+            bad = bad or pf
+            res.success = not bad
+            res.error_code = 905 if bad else 0
+            if pf:
+                self.get_logger().info(f'[dock] {name}: 도킹 실패 (가짜, 남은 {self.park_left[name]}번)')
+            if not bad:
+                self.arrive(name)
+        elif kind == 'spin':
+            pass
         elif kind == 'align':
             res.success, res.distance_error_m, res.angle_error_deg = not bad, 0.012, 1.5
         elif kind == 'find':
@@ -423,6 +454,14 @@ class Mock(Node):
             res.confidence = 0.85 if res.found else 0.0
             res.pose.header.frame_id = 'base_link'
             res.pose.pose.position.x, res.pose.pose.position.z = 0.22, 0.05
+            spot = (PLACES.get('holder_spots') or {}).get(self.at)
+            if item in OBJ_W and spot:
+                a = spot['approach']
+                yaw = math.radians(float(a.get('yaw_deg', 0.0)))
+                dx, dy = OBJ_W[item][0] - float(a['x']), OBJ_W[item][1] - float(a['y'])
+                res.pose.pose.position.x = math.cos(yaw) * dx + math.sin(yaw) * dy
+                res.pose.pose.position.y = -math.sin(yaw) * dx + math.cos(yaw) * dy
+                self.get_logger().info(f'[find] {item} 는 {self.at} 기준 앞 {res.pose.pose.position.x:+.2f} m, 왼쪽 {res.pose.pose.position.y:+.2f} m')
             if not res.found:
                 res.message = res.message or ('식기함에 없음' if res.item_absent else '후보 없음')
                 bad = True

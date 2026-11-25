@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 자리: 대기 자리 → 도킹 (11/25 Webots 시험 순서). 대기 자리 쪽이 60° 넘게 다르면 먼저 돌고, 대기 자리 위치까지 Nav2 (방향은 안 봄),
+     주차 방향으로 제자리 회전, 위치 안정을 기다린 뒤 DockRobot. 후진 없음. -->
+<root BTCPP_format="4">
+  <BehaviorTree ID="dock_seat">
+    <Sequence label="대기 자리 → 도킹">
+      <Turn target="seat" toward="stage"/>
+      <GoTo target="seat_stage"/>
+      <Turn target="seat" toward="park"/>
+      <Dock target="seat"/>
+    </Sequence>
+  </BehaviorTree>
+</root>
