@@ -29,8 +29,6 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from rclpy.time import Time
-import tf2_ros
 from nav2_msgs.action import DockRobot, NavigateToPose, Spin
 from nav2_msgs.srv import ClearEntireCostmap
 from std_msgs.msg import Bool, Float32, String
@@ -57,11 +55,11 @@ from modules.utils import config
 BTNodeList.ACTION_NODES.extend([
     'GoTo', 'Park', 'Align', 'ClearCostmap', 'Relocalize', 'WaitFor', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'StationFailed',
     'CheckAndRequeue', 'ReportDone', 'UseMethod', 'ChooseSide', 'NoteResult', 'Decide', 'DropLowPriority', 'SortQueue',
-    'Turn', 'Dock', 'LeaveStation',
+    'Turn', 'Dock', 'LeaveStation', 'FindFurniture',
 ])
 BTNodeList.CONDITION_NODES.extend([
     'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
-    'ReachHere',
+    'ReachHere', 'FurnitureKnown',
     # 작업 결과 판단 (task_outcome.xml)
     'TaskSucceeded', 'MissionAborted', 'HoldingIs', 'AttemptsLeft', 'RetryAllowed', 'FailedAt', 'SeatBlocked', 'SeatGaveUp',
     'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough', 'CanDefer',
@@ -130,7 +128,7 @@ DEFAULTS = {
     'battery_min_v': 10.0,                 # LIMO는 9.4 V 에서 꺼진다
     'server_wait_s': 5.0,                  # 서버가 이 시간 안에 안 뜨면 실패
     'timeouts_s': {'nav': 120.0, 'park': 40.0, 'align': 30.0, 'find': 30.0, 'pick': 45.0, 'place': 45.0, 'fold': 20.0, 'carry': 20.0,
-                   'check': 15.0, 'clear': 3.0, 'relocalize': 20.0, 'dock': 60.0, 'spin': 30.0, 'leave': 30.0},
+                   'check': 15.0, 'clear': 3.0, 'relocalize': 20.0, 'dock': 60.0, 'spin': 30.0, 'leave': 30.0, 'find_furniture': 300.0},
     # 취소(cancel)를 보낸 뒤 서버가 "멈췄다"(goal 이 끝난 상태)고 알려 줄 때까지 기다리는 최대 시간.
     # 이 안에 확인이 안 오면 중단하고 사람을 부른다. 실제 서버가 멈추는 데 걸리는 시간은 확인 필요
     'stop_confirm_timeout_s': 5.0,
@@ -140,7 +138,8 @@ DEFAULTS = {
         'fold': '/ts/fold_arm', 'carry': '/ts/carry_arm', 'check': '/ts/check_setting', 'park': '/ts/park_along_side',
         'clear': ['/global_costmap/clear_entirely_global_costmap', '/local_costmap/clear_entirely_local_costmap'],
         'dock': '/dock_robot', 'spin': '/spin', 'cmd_vel': '/cmd_vel_nav', 'odom': '/odometry/filtered',
-        'furniture': '/ts/localizer/furniture_list', 'dock_expected': '/ts/dock/expected',
+        'furniture': '/ts/localizer/furniture_list', 'dock_expected': '/ts/dock/expected', 'map_to_odom': '/ts/localizer/map_to_odom',
+        'find_furniture': '/ts/find_furniture',  # 가구 찾기 (ts_furniture_finder, std_srvs/Trigger, LIMO 가 돌아보고 다가가 봄)
         'relocalize': '/ts/relocalize',    # 위치 다시 맞추기 + 가구(식기함·식탁 옆면) 다시 찾기 (std_srvs/Trigger, 실행기 담당)
         'say': '/ts/say',                  # 스피커로 말할 문장 (std_msgs/String). ts_voice 의 say_node 가 받아 소리로 낸다
         'human_ok': '/ts/human_ok',        # 사람이 로봇을 확인했다는 신호 (std_msgs/String, 내용 상관없음). 중단 잠금을 푼다
@@ -841,8 +840,9 @@ def robot_io(agent):
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
     ROBOT['node'] = node
     ROBOT['odom'] = None
-    ROBOT['tf'] = tf2_ros.Buffer()
-    ROBOT['tfl'] = tf2_ros.TransformListener(ROBOT['tf'], node)
+    # TF 수신기는 쓰지 않는다 (11/25 실물: 파이썬 TF 수신기가 카메라 TF 까지 다 받아 Jetson CPU 를 80 % 넘게 먹고 Nav2 TF 가 늦어짐).
+    # map 자리 = 위치 추정 노드의 map->odom (/ts/localizer/map_to_odom) ∘ odom
+    ROBOT['m2o'] = None
     ROBOT['cmd'] = node.create_publisher(Twist, CFG['names']['cmd_vel'], 10)
     ROBOT['expected'] = node.create_publisher(PoseStamped, CFG['names']['dock_expected'], latched)
 
@@ -853,6 +853,8 @@ def robot_io(agent):
             pass
     node.create_subscription(String, CFG['names']['furniture'], on_furn, latched)
     node.create_subscription(Odometry, CFG['names']['odom'], lambda m: ROBOT.__setitem__('odom', m), 20)
+    node.create_subscription(PoseStamped, CFG['names']['map_to_odom'], lambda m: ROBOT.__setitem__(
+        'm2o', (m.pose.position.x, m.pose.position.y, tf_yaw(m.pose.orientation))), 10)
     return ROBOT
 
 
@@ -868,12 +870,19 @@ def tf_yaw(q):
 
 
 def map_pose(agent, parent='map', child='base_link'):
-    """(x, y, yaw) 또는 None."""
-    try:
-        t = robot_io(agent)['tf'].lookup_transform(parent, child, Time())
-    except Exception:
+    """(x, y, yaw) 또는 None. map->base_link = map->odom ∘ odom->base_link, map->odom 은 그 값만."""
+    io = robot_io(agent)
+    m2o, o = io.get('m2o'), io.get('odom')
+    if m2o is None:
         return None
-    return t.transform.translation.x, t.transform.translation.y, tf_yaw(t.transform.rotation)
+    if child == 'odom':
+        return m2o
+    if o is None:
+        return None
+    p = o.pose.pose
+    b = (p.position.x, p.position.y, tf_yaw(p.orientation))
+    c, s_ = math.cos(m2o[2]), math.sin(m2o[2])
+    return m2o[0] + c * b[0] - s_ * b[1], m2o[1] + s_ * b[0] + c * b[1], wrap(m2o[2] + b[2])
 
 
 def station_entry(bb, kind):
@@ -949,6 +958,14 @@ class OrderReceived(Node):
         bb.update({'order': msg.data, 'table': table, 'people': n_seats, 'seats': seats, 'queue': queue, 'done': [], 'failed': [], 'round': 0,
                    'abort': None, 'abort_kind': None, 'arm_state': 'ok', 'arm_folded': True,   # 시작 때 팔은 접혀 있다고 본다 (확인 필요)
                    't0': time.monotonic(), 'records': [], 'stage_fail': {}, 'helps': [], 'drops': 0})
+        # 출발 자리·홈 = 주문을 받은 순간의 LIMO map 자리 (11/25 실물: poses.yaml home 은 odom 기록이라 위치 추정의 map 과 5 m 어긋남).
+        # LIMO 를 출발 자리에 두고 주문한다. 자리를 모르면 places 의 home 그대로
+        here = map_pose(agent)
+        if here is not None:
+            PLACES['home'] = {'x': here[0], 'y': here[1], 'yaw_deg': math.degrees(here[2])}
+            CFG['dock']['start_xy'] = [here[0], here[1]]
+            FURN['sig'] = None            # 출발 자리가 바뀌면 ①~④ 순서를 다시 계산
+            say(agent, f'출발 자리 (map): ({here[0]:.2f}, {here[1]:.2f}, {math.degrees(here[2]):.0f}°)')
         init_world(bb)
         say(agent, f'주문: 테이블 {table}, {n_seats}자리 → 작업 {len(queue)}개 ({", ".join(CFG["items"])}), '
                    f'리플랜 {"켬 (" + RP()["order"] + ")" if replan_on() else "끔"}')
@@ -2333,7 +2350,11 @@ class LeaveStation(Node):
         self.type = 'Action'
         self.io = robot_io(agent)
         self._drv = None
-        self._timer = agent.ros_bridge.node.create_timer(0.05, self._tick)
+        # 20 Hz 주행 고리는 노드 하나에 타이머 하나만 (11/25 실물: LeaveStation 마다 타이머를 만들면 트리 안 10 여 개가 초당 수백 번 깨어나 Jetson CPU 를 먹음)
+        if 'leave_timer' not in self.io:
+            self.io['leave_active'] = None
+            self.io['leave_timer'] = agent.ros_bridge.node.create_timer(
+                0.05, lambda: self.io['leave_active'] and self.io['leave_active']._tick())
 
     def _pose(self):
         o = self.io.get('odom')
@@ -2404,6 +2425,7 @@ class LeaveStation(Node):
             self._drv = {'x0': odom[0], 'y0': odom[1], 'h0': odom[2], 'dist': dist, 'best': 0.0, 't_best': time.monotonic(),
                          't0': time.monotonic(), 'result': None, 's': 0.0}
             bb['parked'], bb['near'] = None, None
+            self.io['leave_active'] = self
             say(agent, f'앞으로 곧게 빠짐: {line["station"]} 에서 {dist:.2f} m')
             self.status = Status.RUNNING
             return self.status
@@ -2415,6 +2437,8 @@ class LeaveStation(Node):
             self.status = Status.RUNNING
             return self.status
         self._drv = None
+        if self.io.get('leave_active') is self:
+            self.io['leave_active'] = None
         if d['result'] == 'ok':
             say(agent, f'빠짐 완료 ({d["dist"]:.2f} m)')
             bb['line'] = None
@@ -2432,6 +2456,8 @@ class LeaveStation(Node):
             self._drv['result'] = 'halt'
             self.io['cmd'].publish(Twist())
         self._drv = None
+        if self.io.get('leave_active') is self:
+            self.io['leave_active'] = None
 
 
 class ClearCostmap(Node):
@@ -2481,6 +2507,81 @@ class StationFailed(Node):
         say(agent, f'{reason} → 이 작업은 미루거나 포기하고 다음 작업으로', 'warn')
         self.status = Status.FAILURE
         return self.status
+
+
+class FurnitureKnown(Cond):
+    """가구 지도에 식기함과 주문한 번호의 식탁이 있나 (/ts/localizer/furniture_list). 없으면 FindFurniture 가 LIMO 혼자 찾는다."""
+
+    def check(self, agent, bb):
+        refresh_places(agent)
+        lst = FURN.get('list') or []
+        t = bb.get('table')
+        return any(f.get('kind') == 'holder' for f in lst) and any(
+            f.get('kind') == 'table' and (t is None or int(f.get('number') or 0) == int(t)) for f in lst)
+
+
+class FindFurniture(Node):
+    """가구 찾기 (11/25 리드: 클로드·사람 없이 LIMO 혼자). /ts/find_furniture 를 불러 끝날 때까지 RUNNING.
+    찾는 쪽이 제자리에서 보고 → 돌아보고 → 애매한 윤곽 옆으로 다가가 다시 본다 (바퀴는 Nav2). 찾으면 위치 추정 노드·지도 파일에 넣는다.
+    서버가 없거나 못 찾으면 FAILURE (주문을 시작하지 않고 결과 보고로)."""
+
+    def __init__(self, name, agent):
+        super().__init__(name)
+        self.type = 'Action'
+        self.client = agent.ros_bridge.node.create_client(Trigger, CFG['names']['find_furniture'])
+        self._fut, self._t0, self._wait_list = None, None, None
+
+    async def run(self, agent, bb):
+        now = time.monotonic()
+        if self._wait_list is not None:
+            if FurnitureKnown.check(self, agent, bb) or now - self._wait_list > 5.0:
+                self._wait_list = None
+                self.status = Status.SUCCESS
+            else:
+                self.status = Status.RUNNING
+            return self.status
+        if self._fut is None:
+            if blocked_reason(bb):
+                self.status = Status.FAILURE
+                return self.status
+            if not wait_for_motion_slot(self, agent, bb):
+                self.status = Status.RUNNING
+                return self.status
+            if self._t0 is None:
+                self._t0 = now
+            if not self.client.service_is_ready():
+                if now - self._t0 > CFG['server_wait_s']:
+                    say(agent, f'가구 찾기 서버 {CFG["names"]["find_furniture"]} 없음', 'error')
+                    bb['last_fail'] = {'stage': 'find_furniture', 'reason': '서버 없음', 'code': 'NO_SERVER'}
+                    self._t0 = None
+                    self.status = Status.FAILURE
+                    return self.status
+                self.status = Status.RUNNING
+                return self.status
+            say(agent, '가구 지도에 식기함·식탁이 없어 LIMO 가 직접 찾습니다')
+            self._fut, self._t0 = self.client.call_async(Trigger.Request()), now
+            bb['parked'], bb['near'], bb['line'] = None, None, None
+        if not self._fut.done():
+            if now - self._t0 > float(CFG['timeouts_s']['find_furniture']):
+                say(agent, '가구 찾기 시간 초과', 'error')
+                self._fut, self._t0 = None, None
+                self.status = Status.FAILURE
+                return self.status
+            self.status = Status.RUNNING
+            return self.status
+        r = self._fut.result()
+        self._fut, self._t0 = None, None
+        say(agent, f'가구 찾기: {r.message if r else "응답 없음"}', 'info' if r and r.success else 'warn')
+        if r is not None and r.success:
+            self._wait_list = now          # 위치 추정 노드가 새 가구 목록을 낼 때까지 (다음 tick 들에서 확인)
+            self.status = Status.RUNNING
+        else:
+            bb['last_fail'] = {'stage': 'find_furniture', 'reason': r.message if r else '응답 없음', 'code': 'NOT_FOUND'}
+            self.status = Status.FAILURE
+        return self.status
+
+    def halt(self):
+        self._fut, self._t0, self._wait_list = None, None, None
 
 
 class WaitFor(Node):

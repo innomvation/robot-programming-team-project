@@ -1,0 +1,18 @@
+# LIMO 안에서 BT 돌리기 (11/25)
+
+데스크탑 없이 LIMO 혼자 태블릿 주문(`/ts/order`)을 받아 끝까지 하려고, BT 를 LIMO 의 `ts_apps` 컨테이너 안에서 돌린다.
+
+LIMO 에 놓는 모양 (`~/ts_demo/bt/`, 컨테이너 안에서도 같은 경로):
+
+| 경로 | 무엇 |
+|---|---|
+| `run_bt_limo.sh` | 이 폴더의 실행 스크립트. `limo_jazzy.sh bt-up` 이 부른다 |
+| `py_bt_ros/` | BT 실행 틀 (`~/py_bt_ros` 사본) |
+| `ts_task_manager/` | 이 패키지 (scenarios, config, scripts) |
+| `ws/install/` | `ts_interfaces` 빌드 결과 (컨테이너 안에서 `colcon build --packages-select ts_interfaces`) |
+| `pylib/pygame/` | 이 폴더의 pygame 대역. `ts_apps` 에는 pip·pygame 이 없고, py_bt_ros 는 화면을 안 켜도 `pygame.time.Clock` 으로 tick 간격을 맞춘다 |
+
+- 출발 자리·홈 = 주문을 받은 순간의 LIMO map 자리 (LIMO 를 출발 자리에 두고 주문).
+- 가구 지도에 식기함·주문한 식탁이 없으면 `FindFurniture` 가 `/ts/find_furniture` (rpt-demo `ts_demo/nav2/ts_furniture_finder.py`) 를 부른다.
+- 팔 서버가 아직 없으면 `MOCK_ARM=1` (기본) 로 찾기·집기·놓기 흉내 서버를 같이 켠다.
+- Jetson CPU: 파이썬 TF 수신기를 쓰지 않는다 (map 자리 = `/ts/localizer/map_to_odom` ∘ odom). 노드마다 타이머를 만들지 않는다.

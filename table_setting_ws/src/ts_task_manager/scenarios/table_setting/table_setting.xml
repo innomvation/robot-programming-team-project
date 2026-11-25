@@ -14,6 +14,10 @@
         <ReactiveSequence label="매 tick 안전 확인">
           <NoEStop/>
           <BatteryOk/>
+          <Fallback label="가구를 앎 (식기함·주문한 식탁)" quiet="true">
+            <FurnitureKnown/>
+            <FindFurniture/>
+          </Fallback>
           <Fallback label="모든 자리 완료" quiet="true">
             <AllSeatsDone/>
             <RetryUntilSuccessful num_attempts="5">
