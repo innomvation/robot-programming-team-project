@@ -34,7 +34,7 @@ controller_server:
     # 11/24 리드: 제어기는 Nav2 기본 설정 (nav2_bringup nav2_params.yaml, Jazzy) 그대로 쓰고 LIMO 최고 속도만 넣는다.
     # 예전에는 후진 금지 (vx_min 0)·느린 회전 (wz 0.8, az 1.2) 으로 묶고 RotationShim 과 여러 설정을 덧댔는데, 그래서 MPPI 가 목표 근처에서
     # 물러나거나 바로 멈춰 돌지 못해 출발 회전·지나침·맴돌기가 생겼다. 기본 설정으로 Webots 식기함 도킹 3 판 연속 성공 (23~25 s).
-    # 판단 필요 (리드): 실물 후진 -0.35 m/s (LIMO 뒤에 라이다 없음), 회전 1.9 rad/s 가 팔을 실은 LIMO 에 괜찮은지 (확인 필요).
+    # 11/25 리드: 후진은 막음 (vx_min 0). 회전 1.9 rad/s 가 팔을 실은 LIMO 에 괜찮은지는 확인 필요.
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
       required_movement_radius: 0.5
@@ -48,7 +48,7 @@ controller_server:
       plugin: "nav2_controller::SimpleGoalChecker"
       stateful: True
       xy_goal_tolerance: 0.05           # 2 cm 로 하면 MPPI 가 60 s 안에 못 맞춤 (Webots ③ 면 903). 옆 오차는 도킹 제어기가 대기 거리 동안 바로잡음
-      yaw_goal_tolerance: 0.10          # 0.03 (1.7°) 은 MPPI 가 90 s 안에 못 맞춤 (Webots ③ 면). 붙는 동안 옆 밀림은 자리 찾기 (ts_dock_detector) 가 고침
+      yaw_goal_tolerance: 3.14          # 11/25 리드 후진 없음: 위치만 맞춘다 (방향은 그 자리에서 Spin). 후진 없이 위치·방향을 함께 맞추려니 목표 옆에서 "Failed to make progress"
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
       time_steps: 56
@@ -63,7 +63,7 @@ controller_server:
       vy_std: 0.2
       wz_std: 0.4
       vx_max: 0.35                      # LIMO (기본 0.5). 11/22 리드 0.35
-      vx_min: -0.35
+      vx_min: 0.0                       # 11/25 리드: 후진 안 함 (LIMO 뒤에는 라이다·카메라가 없다). Nav2 기본 -0.35
       vy_max: 0.5
       wz_max: 1.9
       iteration_count: 1
@@ -245,10 +245,12 @@ behavior_server:
     local_footprint_topic: local_costmap/published_footprint
     global_footprint_topic: global_costmap/published_footprint
     cycle_frequency: 10.0
-    behavior_plugins: ["backup", "wait"]   # Spin 은 안 씀 (가구 옆 제자리 크게 돌기 금지, 11/18 식기함 쓰러뜨림)
+    behavior_plugins: ["backup", "wait", "spin"]   # Spin: 도킹 대기 자리 (가구에서 1 m) 에서만 제자리로 주차 방향을 맞춤 (11/25, 후진 없이). 가구 옆에선 안 씀 (11/18 식기함 쓰러뜨림)
     # 11/25: 주차 뒤 앞으로 곧게 빠지기 (DriveOnHeading) 를 시험했으나 가구 옆 3 cm 에선 지금 자리부터 '충돌' 로 봐 못 움직임 -> 뺌 (언도킹 = 후진)
     backup:
       plugin: "nav2_behaviors::BackUp"
+    spin:
+      plugin: "nav2_behaviors::Spin"
     wait:
       plugin: "nav2_behaviors::Wait"
     local_frame: odom

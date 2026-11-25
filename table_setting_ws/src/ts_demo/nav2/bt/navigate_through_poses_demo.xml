@@ -3,7 +3,7 @@
   Nav2 기본 navigate_through_poses_w_replanning_and_recovery.xml (nav2_bt_navigator/behavior_trees) 을 그대로 따르고
   복구 동작만 navigate_demo.xml 과 같게 바꿨다:
   - Spin 을 뺐다: LIMO 는 가구(식기함·식탁) 옆에서 제자리로 크게 돌면 몸·쥔 물체가 가구를 친다 (11/18 식기함 쓰러뜨림).
-  - 복구 = 지역 costmap 지우기 -> 3 s 기다리기 (사람은 지나감) -> 0.15 m 천천히 후진 (LIMO 뒤에는 라이다가 없어 짧게).
+  - 복구 = 지역 costmap 지우기 -> 3 s 기다리기 (사람은 지나감) (11/25 리드: 후진 복구는 뺐다. LIMO 뒤에는 라이다가 없다).
   - 지나간 목표 지우기 반경 0.7 -> 0.3 m (강의실이 좁아 목표 사이가 가깝다).
 -->
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
@@ -42,7 +42,6 @@
           <RoundRobin name="RecoveryActions">
             <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
             <Wait wait_duration="3.0"/>
-            <BackUp backup_dist="0.15" backup_speed="0.05" error_code_id="{backup_code_id}"/>
           </RoundRobin>
         </ReactiveFallback>
       </Sequence>

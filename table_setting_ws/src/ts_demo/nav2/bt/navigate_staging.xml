@@ -49,7 +49,6 @@
           <RoundRobin name="RecoveryActions">
             <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
             <Wait wait_duration="3.0"/>
-            <BackUp backup_dist="0.15" backup_speed="0.05" error_code_id="{backup_code_id}"/>
           </RoundRobin>
         </ReactiveFallback>
       </Sequence>

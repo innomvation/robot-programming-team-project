@@ -3,7 +3,8 @@
 설 수 없는 면 (주차 자리·대기 자리가 전역 지도에서 막힘) 은 건너뜀. 판이 끝나면 가짜 실행기를 끝내 다음 판으로.
   ROS_DOMAIN_ID=79 python3 nav2_scenario_test.py --log ~/webots_demo_i2.log [--now] [--n 1] [--only 식탁]
 순서 (자리마다): 대기 자리까지 NavigateToPose (bt/navigate_staging.xml) -> 위치 안정 기다림 -> /ts/dock/expected 알림 -> DockRobot
-(대기 자리 주행 없이) -> UndockRobot. 시뮬 참값 (/ts/sim/truth) 으로 주차 자리를 계산하고 결과를 잰다. 시뮬 진행 스크립트는 APPROACH_HOLD_S=900 으로
+(대기 자리 주행 없이) -> 앞으로 곧게 빠짐 (후진 없음, 11/25 리드).
+대기 자리는 위치까지 곧게 간 뒤 제자리 회전 (Spin) 으로 방향을 맞춘다. 식탁 자리 2 는 자리 1 에서 줄을 따라 앞으로. 시뮬 참값 (/ts/sim/truth) 으로 주차 자리를 계산하고 결과를 잰다. 시뮬 진행 스크립트는 APPROACH_HOLD_S=900 으로
 (여섯 자리에 5 분 넘게 걸림) 띄우고, Nav2 는 nav2_demo.launch.py with_docking:=true.
 """
 import argparse, json, math, os, re, signal, time
@@ -14,9 +15,10 @@ from rclpy.node import Node
 from rclpy.action import ActionClient
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from std_msgs.msg import String
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist
+from nav_msgs.msg import Odometry
 from nav_msgs.msg import OccupancyGrid
-from nav2_msgs.action import DockRobot, UndockRobot, NavigateToPose
+from nav2_msgs.action import DockRobot, UndockRobot, NavigateToPose, Spin, BackUp, DriveOnHeading
 
 SIZE = {'holder': (0.60, 0.40), 'table': (0.65, 0.61)}   # (yaw 방향 길이, 가로)
 LIMO_HALF_W, GAP, STAGE = 0.11, 0.03, 1.0
@@ -33,6 +35,12 @@ class T(Node):
         self.ac = ActionClient(self, DockRobot, 'dock_robot')
         self.uac = ActionClient(self, UndockRobot, 'undock_robot')
         self.nac = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.sac = ActionClient(self, Spin, 'spin')
+        self.bac = ActionClient(self, BackUp, 'backup')
+        self.fac = ActionClient(self, DriveOnHeading, 'drive_on_heading')
+        self.odom = None
+        self.create_subscription(Odometry, '/odometry/filtered', lambda m: setattr(self, 'odom', m), 20)
+        self.cmd_pub = self.create_publisher(Twist, 'cmd_vel_nav', 10)   # Nav2 정지 구역 (collision_monitor) 이 받는 곳
         self.exp_pub = self.create_publisher(PoseStamped, '/ts/dock/expected', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
         self.buf = tf2_ros.Buffer(); tf2_ros.TransformListener(self.buf, self)
 
@@ -80,13 +88,54 @@ def measure(limo, f, spot):
 STAGE_BT = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', 'ts_demo', 'nav2', 'bt', 'navigate_staging.xml')
 
 
+def map_pose(t):
+    tf = t.buf.lookup_transform('map', 'base_link', Time()); q = tf.transform.rotation
+    return tf.transform.translation.x, tf.transform.translation.y, math.atan2(2 * q.w * q.z, 1 - 2 * q.z * q.z)
+
+
+def spin_to(t, heading, timeout=30.0):
+    """제자리에서 map 방향 heading 으로 (Nav2 Spin, 도는 동안 몸이 닿는지 검사). 대기 자리 (가구에서 1 m) 에서만 쓴다."""
+    for _ in range(10):
+        try:
+            _, _, yaw = map_pose(t); break
+        except Exception:
+            rclpy.spin_once(t, timeout_sec=0.1)
+    else:
+        return False
+    d = math.atan2(math.sin(heading - yaw), math.cos(heading - yaw))
+    if abs(d) < math.radians(2.0):
+        return True
+    g = Spin.Goal(); g.target_yaw = float(d); g.time_allowance.sec = int(timeout)
+    fut = t.sac.send_goal_async(g); rclpy.spin_until_future_complete(t, fut, timeout_sec=5.0)
+    gh = fut.result()
+    if gh is None or not gh.accepted:
+        return False
+    rf = gh.get_result_async(); rclpy.spin_until_future_complete(t, rf, timeout_sec=timeout + 5)
+    return rf.result() is not None and rf.result().status == 4
+
+
 def to_staging(t, spot, timeout):
-    """대기 자리 (주차 자리에서 뒤로 STAGE) 까지 일반 주행. 도킹 전용 트리 (도착 기준 5 cm·6°)."""
+    """대기 자리 (주차 자리에서 뒤로 STAGE) 위치까지 일반 주행 (도착 기준 5 cm, 방향은 안 봄) -> 제자리에서 주차 방향으로 Spin.
+    11/25 리드 후진 없음: 후진 없이 위치·방향을 함께 맞추려니 목표 옆에서 'Failed to make progress'. 목표 방향은 '지금 자리에서 대기 자리를
+    바라보는 쪽' 으로 줘서 곧게 다가가 멈추게 함."""
     _, x, y, h, _, _ = spot
+    sx, sy = x - STAGE * math.cos(h), y - STAGE * math.sin(h)
+    try:
+        rx, ry, ryaw = map_pose(t); gy = math.atan2(sy - ry, sx - rx) if math.hypot(sx - rx, sy - ry) > 0.1 else ryaw
+    except Exception as e:
+        print('    (지금 자리 못 읽음: %s)' % e, flush=True)
+        rx = ry = ryaw = None; gy = h
+    # 가야 할 쪽이 지금 방향과 60° 넘게 다르면 먼저 제자리에서 돈다 (후진 없는 MPPI 는 제자리 180° 회전을 못 하고, 진행 확인은
+    # 도는 동안을 진행으로 안 세어 'Failed to make progress'. 11/25 식탁 자리 1 에서 앞으로 빠진 뒤 자리 2 대기 자리로 못 감)
+    if ryaw is None:
+        print('    (먼저 돌기: 지금 방향을 몰라 건너뜀)', flush=True)
+    elif abs(math.atan2(math.sin(gy - ryaw), math.cos(gy - ryaw))) > math.radians(60):
+        sp = spin_to(t, gy)
+        print('    먼저 제자리 돌기 %.0f° -> %.0f° %s' % (math.degrees(ryaw), math.degrees(gy), '성공' if sp else '실패'), flush=True)
     g = NavigateToPose.Goal()
     g.pose = PoseStamped(); g.pose.header.frame_id = 'map'
-    g.pose.pose.position.x, g.pose.pose.position.y = float(x - STAGE * math.cos(h)), float(y - STAGE * math.sin(h))
-    g.pose.pose.orientation.z, g.pose.pose.orientation.w = math.sin(h / 2), math.cos(h / 2)
+    g.pose.pose.position.x, g.pose.pose.position.y = float(sx), float(sy)
+    g.pose.pose.orientation.z, g.pose.pose.orientation.w = math.sin(gy / 2), math.cos(gy / 2)
     g.behavior_tree = STAGE_BT
     fut = t.nac.send_goal_async(g); rclpy.spin_until_future_complete(t, fut, timeout_sec=10.0)
     gh = fut.result()
@@ -97,7 +146,9 @@ def to_staging(t, spot, timeout):
         cf = gh.cancel_goal_async(); rclpy.spin_until_future_complete(t, cf, timeout_sec=5.0)
         rclpy.spin_until_future_complete(t, rf, timeout_sec=5.0)
         return False
-    return rf.result().status == 4    # SUCCEEDED
+    if rf.result().status != 4:
+        return False
+    return spin_to(t, h)
 
 
 def wait_localized(t, still_s=0.5, tol_m=0.002, tol_deg=0.2, max_s=3.0):
@@ -120,7 +171,78 @@ def wait_localized(t, still_s=0.5, tol_m=0.002, tol_deg=0.2, max_s=3.0):
     return None
 
 
+def backup(t, dist=0.06, speed=0.05):
+    """곧게 dist 만큼 뒤로 (Nav2 behavior_server BackUp). 1차 도킹 뒤 도킹 서버가 '이미 주차됨' 으로 보지 않게 (주차 기준 3 cm)."""
+    g = BackUp.Goal(); g.target.x = float(dist); g.speed = float(speed)
+    g.time_allowance.sec = 10
+    fut = t.bac.send_goal_async(g); rclpy.spin_until_future_complete(t, fut, timeout_sec=5.0)
+    gh = fut.result()
+    if gh is None or not gh.accepted:
+        return False
+    rf = gh.get_result_async(); rclpy.spin_until_future_complete(t, rf, timeout_sec=15.0)
+    return rf.result() is not None and rf.result().status == 4
 
+
+def drive_out(t, dist, speed=0.15):
+    """주차 뒤 앞으로 곧게 dist 만큼 (Nav2 behavior_server DriveOnHeading, 가는 길에 닿을 게 있으면 멈춤)."""
+    g = DriveOnHeading.Goal(); g.target.x = float(dist); g.speed = float(speed)
+    g.time_allowance.sec = int(dist / speed + 8)
+    fut = t.fac.send_goal_async(g); rclpy.spin_until_future_complete(t, fut, timeout_sec=5.0)
+    gh = fut.result()
+    if gh is None or not gh.accepted:
+        return False
+    rf = gh.get_result_async(); rclpy.spin_until_future_complete(t, rf, timeout_sec=dist / speed + 15)
+    return rf.result() is not None and rf.result().status == 4
+
+
+def to_point(t, spot, timeout):
+    """spot 자리로 일반 주행 (기본 트리, 도착 기준 25 cm). 앞으로 빠지기용."""
+    _, x, y, h, _, _ = spot
+    g = NavigateToPose.Goal()
+    g.pose = PoseStamped(); g.pose.header.frame_id = 'map'
+    g.pose.pose.position.x, g.pose.pose.position.y = float(x), float(y)
+    g.pose.pose.orientation.z, g.pose.pose.orientation.w = math.sin(h / 2), math.cos(h / 2)
+    fut = t.nac.send_goal_async(g); rclpy.spin_until_future_complete(t, fut, timeout_sec=10.0)
+    gh = fut.result()
+    if gh is None or not gh.accepted:
+        return False
+    rf = gh.get_result_async(); rclpy.spin_until_future_complete(t, rf, timeout_sec=timeout)
+    if rf.result() is None:
+        cf = gh.cancel_goal_async(); rclpy.spin_until_future_complete(t, cf, timeout_sec=5.0)
+        rclpy.spin_until_future_complete(t, rf, timeout_sec=5.0)
+        return False
+    return rf.result().status == 4
+
+
+def drive_forward(t, dist, v=0.12, stall_s=4.0):
+    """앞으로 곧게 dist 만큼 (후진 없음). odom 으로 거리를 재고 출발 방향을 지킨다. 명령은 cmd_vel_nav 로 보내 Nav2 정지 구역
+    (Approach) 을 거친다 -> 앞에 무언가 있으면 줄이거나 멈춤. stall_s 동안 못 나아가면 실패 (그 자리에 멈춘 채, 후진 안 함).
+    11/25 리드: 언도킹 (1 m 후진) 은 LIMO 뒤에 라이다·카메라가 없어 뺀다. Nav2 의 DriveOnHeading·도킹·MPPI 는 가구 옆 3 cm 에서 못 움직였다."""
+    def pose():
+        p = t.odom.pose.pose
+        return p.position.x, p.position.y, math.atan2(2 * p.orientation.w * p.orientation.z, 1 - 2 * p.orientation.z ** 2)
+    for _ in range(20):
+        if t.odom is not None:
+            break
+        rclpy.spin_once(t, timeout_sec=0.1)
+    if t.odom is None:
+        return False
+    x0, y0, h0 = pose(); last_d, last_t = 0.0, time.time(); ok = False
+    while True:
+        rclpy.spin_once(t, timeout_sec=0.05)
+        x, y, h = pose(); d = (x - x0) * math.cos(h0) + (y - y0) * math.sin(h0)
+        if d >= dist:
+            ok = True; break
+        if d > last_d + 0.01:
+            last_d, last_t = d, time.time()
+        elif time.time() - last_t > stall_s:
+            break
+        cmd = Twist(); cmd.linear.x = v
+        cmd.angular.z = max(-0.2, min(0.2, 1.5 * math.atan2(math.sin(h0 - h), math.cos(h0 - h))))
+        t.cmd_pub.publish(cmd)
+    for _ in range(3):
+        t.cmd_pub.publish(Twist()); rclpy.spin_once(t, timeout_sec=0.05)
+    return ok
 
 
 def dock(t, spot, timeout):
@@ -200,11 +322,33 @@ def main():
         seat = lambda k: (nm, sx + k * q * math.cos(sh), sy + k * q * math.sin(sh), sh, sm, shalf)
         plan += [('식탁 자리 1', seat(-1)), ('식탁 자리 2', seat(+1))]
         # 주차 자리에서 뒤로 가구 옆면 끝까지 (앞 자리 계산용): 식기함은 면 가운데, 식탁 자리는 긴 면 가운데에서 -/+ q
+        reach = {l: (SIZE['holder'][0] / 2 if s_[0].startswith('긴') else SIZE['holder'][1] / 2) for l, s_ in plan if l[0] in '①②③④'}
+        reach.update({'식탁 자리 1': SIZE['table'][0] / 2 - q, '식탁 자리 2': SIZE['table'][0] / 2 + q})
+        reach_far = dict(reach); reach_far.update({'식탁 자리 1': SIZE['table'][0] / 2 + q, '식탁 자리 2': SIZE['table'][0] / 2 - q})   # 주차 자리에서 앞쪽 가구 끝까지
         print('EP %s 시작: 식기함 (%.2f, %.2f, %.0f°) 식탁 (%.2f, %.2f, %.0f°)' % (ep, H[0], H[1], math.degrees(H[2]), TB[0], TB[1], math.degrees(TB[2])), flush=True)
         ok_all = True
+        # 주차 자리에서 앞쪽 가구 끝까지 (앞으로 빠질 거리): 식기함은 면 가운데, 식탁 자리 1 = 가운데 - q (앞쪽 끝까지 + q), 자리 2 = 가운데 + q
+        reach_far = {l: (SIZE['holder'][0] / 2 if s_[0].startswith('긴') else SIZE['holder'][1] / 2) for l, s_ in plan if l[0] in '①②③④'}
+        reach_far.update({'식탁 자리 1': SIZE['table'][0] / 2 + q, '식탁 자리 2': SIZE['table'][0] / 2 - q})
         plan = [(l, s_) for l, s_ in plan if l.startswith(a.only)]
+        prev_ok = None
         for label, spot in plan:
             f = H if label[0] in '①②③④' else TB
+            if label == '식탁 자리 2' and prev_ok == '식탁 자리 1':
+                # 식탁 자리 2 는 자리 1 과 같은 면·같은 방향으로 2q (32.5 cm) 앞: 빠졌다 돌아오지 않고 줄을 따라 곧게 앞으로 (후진 없음).
+                # 11/25: 자리 1 에서 앞으로 빠진 뒤 자리 2 대기 자리로 돌아가려면 식탁 옆을 3~5 cm 로 1.4 m 지나야 해 MPPI 가 못 감
+                ts = time.time(); okf = drive_forward(t, 2 * q, v=0.08)
+                for _ in range(10):
+                    rclpy.spin_once(t, timeout_sec=0.1)
+                gap, along, dyaw = measure(t.truth['limo'], f, spot)
+                ok = okf and abs(along) < 0.05 and 0.0 < gap < 0.06
+                ok_all &= ok
+                print('  %s: %s (자리 1 에서 줄 따라 앞으로 %.3f m) %.0f s | 간격 %.1f cm, 앞뒤 %+.1f cm, 방향 %+.1f° | 가구 최소 간격 %.3f m' % (
+                    label, '성공' if ok else '실패', 2 * q, time.time() - ts, 100 * gap, 100 * along, dyaw, t.truth.get('clear_min', 9.0)), flush=True)
+                fd = reach_far[label] + 0.161 + 0.10; tu = time.time(); fw = drive_forward(t, fd)
+                print('    앞으로 빠짐 %s %.2f m %.0f s' % ('성공' if fw else '실패 (앞이 막힘, 멈춘 채)', fd, time.time() - tu), flush=True)
+                prev_ok = label if ok else None
+                continue
             _, x, y, h, _, _ = spot
             stx, sty = x - STAGE * math.cos(h), y - STAGE * math.sin(h)
             for _ in range(5):
@@ -224,12 +368,14 @@ def main():
             print('  %s: %s (오류 %s) %.0f s, 위치 안정 %s | 간격 %.1f cm, 앞뒤 %+.1f cm, 방향 %+.1f° | 가구 최소 간격 %.3f m' % (
                 label, '성공' if ok else '실패', r.error_code if r else '시간 초과', time.time() - ts, ('%.1f s' % wl) if wl is not None else '안 됨',
                 100 * gap, 100 * along, dyaw, t.truth.get('clear_min', 9.0)), flush=True)
-            # 빠지기 = 언도킹 (들어온 줄로 1.0 m 후진). 11/25: 앞으로 곧게 빠지기는 Nav2 로 안 됨 — DriveOnHeading 은 가구 옆 3 cm 에서
-            # 지금 자리부터 충돌로 보고, 도킹 서버는 '이미 주차됨' 으로 바로 끝내고, MPPI 는 모든 길이 부딪힘 (지역 지도 2.5 cm 에서도).
-            # 실물은 뒤에 라이다가 없으므로 BT 에서 곧게 가는 동작을 따로 만들어야 함 (상태 문서)
+            # 빠지기 = 앞으로 곧게 (가구 끝 + 몸 반 0.161 + 10 cm). 후진 없음 (11/25 리드: LIMO 뒤엔 라이다·카메라가 없다)
+            prev_ok = label if ok else None
+            if ok and label == '식탁 자리 1' and any(l == '식탁 자리 2' for l, _ in plan):
+                continue                                   # 앞으로 빠지지 않고 자리 2 로 줄 따라 감
             if r is not None:
-                tu = time.time(); u = undock(t)
-                print('    언도킹 %s (오류 %s) %.0f s' % ('성공' if u and u.success else '실패', u.error_code if u else '시간 초과', time.time() - tu), flush=True)
+                tu = time.time(); fd = reach_far[label] + 0.161 + 0.10
+                fw = drive_forward(t, fd)
+                print('    앞으로 빠짐 %s %.2f m %.0f s' % ('성공' if fw else '실패 (앞이 막힘, 멈춘 채)', fd, time.time() - tu), flush=True)
         print('EP %s 끝: %s' % (ep, '모두 성공' if ok_all else '실패 있음'), flush=True)
         done += 1
         end_episode()
