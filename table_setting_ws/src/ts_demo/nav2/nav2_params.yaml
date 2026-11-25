@@ -102,7 +102,7 @@ local_costmap:
       rolling_window: true
       width: 3
       height: 3
-      resolution: 0.05
+      resolution: 0.025                 # 11/25: 0.05 면 가구 옆 3 cm 주차에서 몸이 가구 칸에 걸쳐 보여 DriveOnHeading "Collision Ahead", MPPI "길 못 찾음". 3 x 3 m 라 120 x 120 칸
       footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"   # LIMO 322 x 220 mm
       footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
       track_unknown_space: false
@@ -246,6 +246,7 @@ behavior_server:
     global_footprint_topic: global_costmap/published_footprint
     cycle_frequency: 10.0
     behavior_plugins: ["backup", "wait"]   # Spin 은 안 씀 (가구 옆 제자리 크게 돌기 금지, 11/18 식기함 쓰러뜨림)
+    # 11/25: 주차 뒤 앞으로 곧게 빠지기 (DriveOnHeading) 를 시험했으나 가구 옆 3 cm 에선 지금 자리부터 '충돌' 로 봐 못 움직임 -> 뺌 (언도킹 = 후진)
     backup:
       plugin: "nav2_behaviors::BackUp"
     wait:
@@ -357,6 +358,7 @@ docking_server:
       staging_x_offset: -1.0            # 11/25: 0.7 이면 가구 끝까지 0.4 m 뿐이라 대기 자리 옆 오차 (최대 5 cm) 를 못 바로잡고 앞 모서리가 가구 끝에 걸림 (재 봄: 0.19 m 에 1.7 cm 줄어듦)
       use_external_detection_pose: true   # 11/25: ts_dock_detector.py 가 라이다 옆면을 odom 틀로 냄 (위치 추정 오차가 빠짐). 예전에 map 틀로 냈을 땐 위치 추정 흔들림이 섞여 실패
       external_detection_timeout: 1.0
+      filter_coef: 1.0                    # 11/25: 기본 0.1 (새 값 10 %) 이면 자리를 바꿔도 직전 자리 (+65 cm, -179°) 를 2 s 넘게 끌고 가 처음 2 s 를 엉뚱하게 조향 -> 옆 4~7 cm 틀어진 채 출발. 다듬기는 ts_dock_detector (10 장 중앙값) 가 함
       external_detection_translation_x: 0.0   # detected_dock_pose 가 곧 주차 자리 (기본값은 카메라 마커용)
       external_detection_translation_y: 0.0
       external_detection_rotation_roll: 0.0

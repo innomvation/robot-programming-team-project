@@ -120,6 +120,9 @@ def wait_localized(t, still_s=0.5, tol_m=0.002, tol_deg=0.2, max_s=3.0):
     return None
 
 
+
+
+
 def dock(t, spot, timeout):
     """대기 자리에 선 뒤 도킹 (대기 자리 주행 없이): 주차 자리를 붙기 직전에 odom 으로 바꿔, 대기 자리까지 돌며 쌓인 odom 오차가 안 남음."""
     _, x, y, h, _, _ = spot
@@ -196,6 +199,7 @@ def main():
         nm, sx, sy, sh, sm, shalf = tlong[0]; q = SIZE['table'][0] / 4
         seat = lambda k: (nm, sx + k * q * math.cos(sh), sy + k * q * math.sin(sh), sh, sm, shalf)
         plan += [('식탁 자리 1', seat(-1)), ('식탁 자리 2', seat(+1))]
+        # 주차 자리에서 뒤로 가구 옆면 끝까지 (앞 자리 계산용): 식기함은 면 가운데, 식탁 자리는 긴 면 가운데에서 -/+ q
         print('EP %s 시작: 식기함 (%.2f, %.2f, %.0f°) 식탁 (%.2f, %.2f, %.0f°)' % (ep, H[0], H[1], math.degrees(H[2]), TB[0], TB[1], math.degrees(TB[2])), flush=True)
         ok_all = True
         plan = [(l, s_) for l, s_ in plan if l.startswith(a.only)]
@@ -220,7 +224,10 @@ def main():
             print('  %s: %s (오류 %s) %.0f s, 위치 안정 %s | 간격 %.1f cm, 앞뒤 %+.1f cm, 방향 %+.1f° | 가구 최소 간격 %.3f m' % (
                 label, '성공' if ok else '실패', r.error_code if r else '시간 초과', time.time() - ts, ('%.1f s' % wl) if wl is not None else '안 됨',
                 100 * gap, 100 * along, dyaw, t.truth.get('clear_min', 9.0)), flush=True)
-            if r is not None:                          # 실패해도 가구 옆에 서 있으면 먼저 빠져나옴 (그 자리에선 MPPI 가 길을 못 찾음)
+            # 빠지기 = 언도킹 (들어온 줄로 1.0 m 후진). 11/25: 앞으로 곧게 빠지기는 Nav2 로 안 됨 — DriveOnHeading 은 가구 옆 3 cm 에서
+            # 지금 자리부터 충돌로 보고, 도킹 서버는 '이미 주차됨' 으로 바로 끝내고, MPPI 는 모든 길이 부딪힘 (지역 지도 2.5 cm 에서도).
+            # 실물은 뒤에 라이다가 없으므로 BT 에서 곧게 가는 동작을 따로 만들어야 함 (상태 문서)
+            if r is not None:
                 tu = time.time(); u = undock(t)
                 print('    언도킹 %s (오류 %s) %.0f s' % ('성공' if u and u.success else '실패', u.error_code if u else '시간 초과', time.time() - tu), flush=True)
         print('EP %s 끝: %s' % (ep, '모두 성공' if ok_all else '실패 있음'), flush=True)

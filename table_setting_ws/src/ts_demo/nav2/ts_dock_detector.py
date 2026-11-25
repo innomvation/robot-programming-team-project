@@ -5,7 +5,7 @@ Nav2 도킹 서버 (SimpleNonChargingDock, use_external_detection_pose) 는 대�
 그것을 주차 자리로 쓴다. 이 노드가 그 값을 낸다:
 
   /ts/dock/expected (도킹을 보내는 쪽) ->  이번 주차 자리 (예상값)
-  /ts/nav2/scan (쥔 물체·몸을 뺀 라이다) ->  예상 옆면 줄 (주차 자리 왼쪽 gap + 반폭) 에서 band_m 안 점으로 직선 맞춤
+  /scan (원래 라이다, 몸 사각형 안만 뺌) ->  예상 옆면 줄 (주차 자리 왼쪽 gap + 반폭) 에서 band_m 안 점으로 직선 맞춤
   /detected_dock_pose (odom)           <-  맞춘 직선에서 gap + 반폭 떨어진 자리, 방향은 직선과 나란히
 
 옆 간격·방향을 고친다 (앞뒤는 예상값). 옆면이 아직 잘 안 보이면 예상값, 한 번 잰 뒤엔 잰 값 유지. 가구는 LIMO 왼편 (식기함·식탁 모두). 위치 추정이 몇 cm 어긋나도
@@ -54,9 +54,11 @@ class DockDetector(Node):
         self.pub = self.create_publisher(PoseStamped, 'detected_dock_pose', 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(PoseStamped, '/ts/dock/expected', self.on_expected, latched)   # 늦게 떠도 마지막 값을 받음   # 도킹을 보내는 쪽 (BT·시험) 이 이번 주차 자리를 알림
-        self.create_subscription(LaserScan, '/ts/nav2/scan', self.on_scan, qos_profile_sensor_data)
+        # 원래 라이다 (/scan). 11/25: /ts/nav2/scan 은 쥔 물체를 지우려고 라이다 0.24 m 안을 지워, 가구 옆 3 cm (라이다에서 0.14~0.2 m) 의
+        # 옆면 점이 사라짐 -> 짧은 면에서 잰 옆 거리가 +5.8 cm 로 틀어짐. 도킹 땐 팔을 접으므로 몸 사각형 안 점만 뺀다
+        self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.last_warn = 0.0
-        self.get_logger().info('ts_dock_detector: /staging_pose + /ts/nav2/scan -> /detected_dock_pose')
+        self.get_logger().info('ts_dock_detector: /ts/dock/expected + /scan -> /detected_dock_pose')
 
     def on_expected(self, m):
         """도킹을 보내기 직전에 받는 이번 주차 자리. 11/25: 예전엔 도킹 서버의 /staging_pose 를 썼는데, 언도킹 때도 나오고
@@ -130,6 +132,15 @@ class DockDetector(Node):
         ly = yaw_of(q)
         wx = t.x + math.cos(ly) * px - math.sin(ly) * py
         wy = t.y + math.sin(ly) * px + math.cos(ly) * py
+        try:                                               # 몸 사각형 (LIMO 322 x 220 mm + 1 cm) 안 점은 뺀다
+            tb = self.buf.lookup_transform('base_link', m.header.frame_id, Time())
+            bt, bq = tb.transform.translation, tb.transform.rotation
+            by = yaw_of(bq)
+            bx_, by_ = bt.x + math.cos(by) * px - math.sin(by) * py, bt.y + math.sin(by) * px + math.cos(by) * py
+            keep = ~((np.abs(bx_) < 0.171) & (np.abs(by_) < 0.12))
+            wx, wy = wx[keep], wy[keep]
+        except Exception:
+            pass
         # 예상 옆면 줄: 주차 자리에서 왼쪽 (gap + 반폭), 주차 방향과 나란
         ux, uy = math.cos(eh), math.sin(eh)
         nx, ny = -uy, ux                                    # 왼쪽 = 가구 쪽
@@ -137,47 +148,45 @@ class DockDetector(Node):
         sx, sy = ex + nx * off, ey + ny * off
         along = (wx - sx) * ux + (wy - sy) * uy
         lat = (wx - sx) * nx + (wy - sy) * ny
-        sel = (np.abs(lat) < self.band_m) & (np.abs(along) < self.along_m)
-        if sel.sum() < self.min_pts:
-            # 아직 옆면이 잘 안 보임 (대기 자리 1.0 m 에선 옆면이 빛과 거의 나란해 점 4~6 개): 예상 자리를 그대로 낸다.
-            # 가까이 가서 점이 차면 잰 값으로 바뀜 (도킹 서버가 부드럽게 다듬어 씀). 11/25: 안 내니 도킹 서버가 5 s 기다리다 904
-            # 11/25: 한 번 잰 뒤엔 그 값을 유지 (예상 자리로 돌아가면 1~5 cm 씩 튀어 도킹이 흔들리다 식기함에 1 cm 까지 다가감)
-            k = float(np.median(self.shifts)) if self.shifts else 0.0
-            self.warn('옆면 점 부족 (%d 개) -> %s' % (int(sel.sum()), '잰 값 유지' if self.shifts else '예상 자리 그대로'))
-            self.publish(m.header.stamp, ex + nx * k, ey + ny * k, eh)
+        # 옆 위치 (11/25 새벽): 예상 옆면 줄 둘레 (바깥 band_m ~ 안쪽 0.30 m, 앞뒤 -1.0 ~ +along_m) 의 가구 점 중 가장 바깥 (하위 5 %).
+        # 다가가는 쪽 앞면 (끝 면) 의 끝점 = 옆면 모서리라, 옆면이 빛과 나란해 점이 적은 대기 자리에서도 정면으로 보이는 앞면 점으로
+        # 옆면 줄을 잰다. 예전엔 옆면 점만 써서 옆면 바로 옆에 와서야 4 cm 를 바로잡았고, 남은 0.5 m 안에 못 붙어 끝 모서리에 멈춤
+        win = (lat > -self.band_m) & (lat < 0.30) & (along > -1.0) & (along < self.along_m)
+        if win.sum() >= self.min_pts:
+            self.shifts = (self.shifts + [float(np.percentile(lat[win], 5))])[-10:]
+        sel = (np.abs(lat) < self.band_m) & (np.abs(along) < self.along_m)     # 옆면 점 (방향 재기용)
+        if not self.shifts:
+            self.warn('가구 바깥선 점 부족 (%d 개) -> 예상 자리 그대로' % int(win.sum()))
+            self.publish(m.header.stamp, ex, ey, eh)
             return
-        # 11/25: 띠 (±6 cm, 앞뒤 ±0.8 m) 에는 끝 모서리 근처의 직각 짧은 면 점도 들어와 직선이 늘 -2~-3° 기울었다 (Webots 식기함 ① 면).
-        # 맞춘 직선에서 2 cm, 1 cm 안 점으로 두 번 더 맞춰 그 점들을 뺀다
-        X = np.stack([wx[sel], wy[sel]], axis=1)
-        for keep in (None, 0.02, 0.01):
-            if keep is not None:
-                X = X[np.abs((X - c) @ np.array([-d[1], d[0]])) < keep]
-                if len(X) < self.min_pts:
-                    break
-            c = X.mean(axis=0)
-            _, _, vt = np.linalg.svd(X - c, full_matrices=False)
-            d = vt[0]
-        if d[0] * ux + d[1] * uy < 0:
-            d = -d
-        dyaw = math.atan2(d[1] * ux - d[0] * uy, d[0] * ux + d[1] * uy)
-        if abs(dyaw) > self.max_dyaw:
-            self.warn('옆면 방향이 예상과 %.0f° 다름 -> 안 냄' % math.degrees(dyaw))
-            return
-        # 방향: 점이 30 개 넘으면 잰 옆면 방향 (최근 10 장 중앙값), 아니면 예상값. 11/25: 예상값 (위치 추정이 odom 으로 옮긴 값) 은
-        # 그 순간 위치 추정 방향 오차 2~4° 가 들어가 옆면 쪽으로 틀어짐 (식기함 ① 면 -4.4°). odom 틀로 재면 위치 추정 흔들림이 안 섞임
+        shift = float(np.median(self.shifts))              # 최근 10 장 중앙값 (라이다 1.5 cm 단위 흔들림을 줄임)
+        dyaw = 0.0
         if sel.sum() >= 30:
-            self.yaws = (self.yaws + [dyaw])[-10:]
+            # 방향: 옆면 점이 30 개 넘으면 잰 옆면 방향 (최근 10 장 중앙값), 아니면 예상값. 예상값엔 위치 추정 방향 오차 2~4° 가 들어감.
+            # 띠에는 끝 모서리 근처 직각 앞면 점도 들어오므로 맞춘 직선에서 2 cm, 1 cm 안 점으로 두 번 더 맞춤 (안 거르면 늘 -2~-3° 기욺)
+            X = np.stack([wx[sel], wy[sel]], axis=1)
+            for keep in (None, 0.02, 0.01):
+                if keep is not None:
+                    X2 = X[np.abs((X - c) @ np.array([-d[1], d[0]])) < keep]
+                    if len(X2) < self.min_pts:
+                        break
+                    X = X2
+                c = X.mean(axis=0)
+                _, _, vt = np.linalg.svd(X - c, full_matrices=False)
+                d = vt[0]
+            if d[0] * ux + d[1] * uy < 0:
+                d = -d
+            dyaw = math.atan2(d[1] * ux - d[0] * uy, d[0] * ux + d[1] * uy)
+            if abs(dyaw) <= self.max_dyaw:
+                self.yaws = (self.yaws + [dyaw])[-10:]
         h = eh + (float(np.median(self.yaws)) if self.yaws else 0.0)
         dn = (-math.sin(h), math.cos(h))
-        foot = c + ((np.array([sx, sy]) - c) @ d) * d       # 거른 직선 위, 예상 옆면 점 옆
-        self.shifts = (self.shifts + [float((foot - np.array([sx, sy])) @ np.array([nx, ny]))])[-10:]   # 예상 옆면 줄에서 실제 옆면까지 (가구 쪽 +)
-        shift = float(np.median(self.shifts))              # 최근 10 장 중앙값: 한 장씩 ±1.5 cm 흔들림 (라이다 1.5 cm 단위) 을 줄임
-        fx, fy = sx + nx * shift, sy + ny * shift          # 실제 옆면 위 점 (주차 자리 옆, 방향 차이 몇 ° 는 옆 거리에 1 mm 안)
+        fx, fy = sx + nx * shift, sy + ny * shift          # 실제 옆면 위 점 (주차 자리 옆)
         out = self.publish(m.header.stamp, fx - dn[0] * off, fy - dn[1] * off, h)
         if time.time() - getattr(self, 'last_log', 0.0) > 1.0:      # 예상 대비 얼마나 고쳤는지 (옆 = 가구 쪽 +)
             self.last_log = time.time()
             dl = (out.pose.position.x - ex) * nx + (out.pose.position.y - ey) * ny
-            self.get_logger().info('고친 주차 자리: 옆 %+.1f cm, 방향 %+.1f°, 점 %d 개' % (100 * dl, math.degrees(dyaw), int(sel.sum())))
+            self.get_logger().info('고친 주차 자리: 옆 %+.1f cm, 방향 %+.1f°, 바깥선 점 %d 개, 옆면 점 %d 개' % (100 * dl, math.degrees(h - eh), int(win.sum()), int(sel.sum())))
 
 
 def main():
