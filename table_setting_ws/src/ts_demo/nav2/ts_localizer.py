@@ -118,6 +118,8 @@ def main():
             self.m2o_pub = self.create_publisher(PoseStamped, '/ts/localizer/map_to_odom', 10)
             self.state_pub = self.create_publisher(String, '/ts/localizer/state', 10)
             self.mk_pub = self.create_publisher(MarkerArray, '/ts/localizer/furniture_markers', 10)
+            # 가구 목록 (map 틀, JSON). BT 가 식기함 네 면·식탁 자리를 여기서 계산한다 (위치 추정과 같은 가구, 11/25)
+            self.flist_pub = self.create_publisher(String, '/ts/localizer/furniture_list', latched)
             self._mk_n = 0
             self.create_timer(1.0, self._pub_markers)
             self.create_subscription(Odometry, cfg['pose_topic'], self._on_odom, 20)
@@ -395,6 +397,9 @@ def main():
             if sig == self._fmap_sig:
                 return
             self._fmap_sig = sig
+            self.flist_pub.publish(String(data=json.dumps(
+                [{'kind': f['kind'], 'center': [float(f['center'][0]), float(f['center'][1])], 'yaw': float(f['yaw']),
+                  'dims': [float(x) for x in f['dims']], 'number': f.get('number'), 'key': f.get('key')} for f in self.furn])))
             res = 0.05
             pad = float((cfg.get('nav') or {}).get('furniture_pad_m', 0.0))
             if rects:
