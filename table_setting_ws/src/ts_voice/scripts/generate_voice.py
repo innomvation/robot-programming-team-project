@@ -10,7 +10,7 @@ import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ts_voice.catalog import FALLBACK, normalize, phrases, read_bt_speech  # noqa: E402
+from ts_voice.catalog import FALLBACK, normalize, phrases, read_bt_speech, spoken_text  # noqa: E402
 
 
 def create_tts(model_dir):
@@ -91,13 +91,14 @@ def main():
         name = hashlib.sha256(key.encode('utf-8')).hexdigest()[:20] + '.wav'
         target = args.output / name
         start = time.monotonic()
-        audio = tts.generate(text, cfg)
+        audio = tts.generate(spoken_text(text), cfg)
         if len(audio.samples) == 0:
             raise RuntimeError(f'음성 합성 결과가 비었습니다: {text}')
         save_pcm16(target, audio)
         mapping[key] = name
         print(f'{time.monotonic() - start:.2f}s {name} {text}', flush=True)
     manifest = {'schema': 1, 'engine': 'sherpa-onnx Supertonic 3 ko',
+                'pronunciation': 'Korean numerals: 일 번/이 번/삼 번, 한 명/두 명',
                 'num_steps': args.num_steps, 'sid': args.sid,
                 'fallback': mapping[normalize(FALLBACK)], 'phrases': mapping}
     (args.output / 'manifest.json').write_text(

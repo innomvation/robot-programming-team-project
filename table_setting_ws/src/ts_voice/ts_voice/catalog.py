@@ -1,6 +1,15 @@
 """BT 문장과 미리 만든 음성 파일 사이의 공통 규칙."""
 
 import unicodedata
+import re
+
+
+def spoken_text(text):
+    """TTS가 숫자를 영어로 읽지 않도록 음성 입력만 한글 수사로 바꾼다."""
+    sino = {'1': '일', '2': '이', '3': '삼'}
+    people = {'1': '한', '2': '두', '3': '세'}
+    text = re.sub(r'(?<!\d)([123])\s*번', lambda m: sino[m[1]] + ' 번', text)
+    return re.sub(r'(?<!\d)([123])\s*명', lambda m: people[m[1]] + ' 명', text)
 
 
 DEFAULT_SPEECH = {

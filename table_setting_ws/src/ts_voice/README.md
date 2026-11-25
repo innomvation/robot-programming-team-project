@@ -41,6 +41,8 @@ manifest/WAV 일부가 없으면 경고 후 나머지를 재생한다. 목록 �
 
 ## WAV 생성과 BT 문장 일치 확인
 
+숫자를 영어처럼 읽지 않도록 생성 시에만 `1번 → 일 번`, `2번 → 이 번`, `3번 → 삼 번`, `1명 → 한 명`, `2명 → 두 명`으로 변환한다. 토픽 입력 문장·manifest 검색 키·파일 이름은 그대로 유지한다. 생성 뒤 `scripts/normalize_voice.py --input /원본/WAV --output /별도/음량조정/WAV`로 원본을 보존하며 평균 신호 크기를 맞출 수 있다. 음량 조정 스크립트는 재생하지 않는다.
+
 노트북 전용 Python 환경에 `sherpa-onnx`, `PyYAML`을 설치하고 [공식 Supertonic 모델](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models)을 별도 폴더에 둔다. 생성 WAV·모델은 Git에 넣지 않는다.
 
 ```bash

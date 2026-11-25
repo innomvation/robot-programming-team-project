@@ -18,9 +18,16 @@ from ts_voice.queueing import SpeechQueue  # noqa: E402
 from ts_voice.progress import Progress  # noqa: E402
 from ts_voice.manifest import load_manifest  # noqa: E402
 from ts_voice.player import Player, Interrupted  # noqa: E402
+from ts_voice.catalog import spoken_text  # noqa: E402
 
 
 class VoiceTest(unittest.TestCase):
+    def test_numbers_are_spoken_in_korean_without_changing_lookup_keys(self):
+        self.assertEqual(spoken_text('1번 테이블 2명 세팅 주문을 확인했습니다.'),
+                         '일 번 테이블 두 명 세팅 주문을 확인했습니다.')
+        self.assertEqual(spoken_text('3번 테이블 2번 자리로 갑니다.'),
+                         '삼 번 테이블 이 번 자리로 갑니다.')
+        self.assertEqual(spoken_text('컵을 집었습니다.'), '컵을 집었습니다.')
     def test_progress_matches_existing_bt_status_transcript(self):
         p = Progress()
         rows = [
