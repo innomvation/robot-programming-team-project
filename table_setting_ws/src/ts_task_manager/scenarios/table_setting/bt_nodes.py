@@ -90,6 +90,10 @@ DEFAULTS = {
         'sizes': {'holder': [0.60, 0.40], 'table': [0.65, 0.61]},   # 기본 크기 (가구 목록에 dims 가 없을 때)
         'start_xy': [0.0, 0.0],            # ①(출발 쪽 긴 면)·③(먼 짧은 면)을 가르는 출발 자리 (map)
         'turn_first_deg': 60.0,            # 대기 자리 쪽이 지금 방향과 이보다 다르면 먼저 제자리에서 돈다 (후진 없는 MPPI 는 제자리 180° 못 함)
+        # 가까운 목표 (11/26 실물 3차: 대기 자리 위에 이미 서 있는데 목표 방향을 '지금 자리 → 대기 자리' 로 계산해 벽 쪽 114° 가 나왔고,
+        #   RotationShim 없는 MPPI 는 제자리 회전만으로 못 가서 제자리걸음으로 끝남).
+        #   near_goal_m 안이면 GoTo 를 보내지 않고 (Turn 이 방향만 맞춤), short_goal_m 안이고 목표 방향과 short_turn_deg 넘게 다르면 먼저 Turn
+        'near_goal_m': 0.2, 'short_goal_m': 0.5, 'short_turn_deg': 60.0,
         'turn_tol_deg': 2.0,
         'still_s': 0.5, 'still_m': 0.002, 'still_deg': 0.2, 'still_max_s': 3.0,   # 위치 안정 (map->odom) 기다림
         'exit_margin_m': 0.10, 'exit_v': 0.12, 'exit_stall_s': 4.0, 'exit_near_m': 0.40,
@@ -2267,14 +2271,12 @@ class GoTo(TimedAction):
     def _pose(self, bb):
         """(목표 dict, 이름). 없으면 (None, 이유)."""
         if self.target in ('holder_stage', 'seat_stage'):
-            # 대기 자리 = 주차 자리 뒤 stage_m. 위치만 맞춘다 (도착 기준 staging_goal_checker, 방향은 Turn 이 맞춤).
-            # 목표 방향 = 지금 자리에서 대기 자리를 바라보는 쪽 → 곧게 다가가 멈춘다 (후진 없음, 11/25)
+            # 대기 자리 = 주차 자리 뒤 stage_m. 목표 방향은 그 옆면의 도킹 방향 (주차 방향) 으로 고정한다.
+            # 예전에는 '지금 자리 → 대기 자리' 방향이라 대기 자리 근처에서는 아무 방향이나 나왔다 (11/26 실물 3차, -113°~114°)
             refresh_places(self._agent)
             e = station_entry(bb, self.kind)
             sx, sy, h = stage_of(e)
-            cur = map_pose(self._agent)
-            yaw = math.atan2(sy - cur[1], sx - cur[0]) if cur and math.hypot(sx - cur[0], sy - cur[1]) > 0.1 else (cur[2] if cur else h)
-            return {'x': sx, 'y': sy, 'yaw_deg': math.degrees(yaw)}, f'{station_of(bb, self.kind)} 대기 자리'
+            return {'x': sx, 'y': sy, 'yaw_deg': math.degrees(h)}, f'{station_of(bb, self.kind)} 대기 자리'
         if self.target == 'seat':
             return seat_entry(bb['task']['seat'])['approach'], bb['task']['seat']
         if self.target == 'holder':
@@ -2296,6 +2298,17 @@ class GoTo(TimedAction):
         return PLACES[self.target], self.target
 
     def skip_motion(self, agent, bb):
+        if self.target in ('holder_stage', 'seat_stage', 'home') and (bb.get('task') or self.target == 'home'):
+            p = self._pose(bb)[0] if self.target != 'home' else PLACES['home']
+            cur = map_pose(agent)
+            if p is not None and cur is not None and math.hypot(float(p['x']) - cur[0], float(p['y']) - cur[1]) < float(CFG['dock']['near_goal_m']):
+                # 이미 목표 위: Nav2 를 보내지 않는다 (가까운 목표의 제자리 회전은 MPPI 가 못 해 제자리걸음). 방향은 앞뒤 Turn 이 맞춘다
+                say(agent, f'{self.name}: 이미 목표 {CFG["dock"]["near_goal_m"]:g} m 안 '
+                           f'({math.hypot(float(p["x"]) - cur[0], float(p["y"]) - cur[1]):.2f} m) → 이동 안 함')
+                if self.target != 'home':
+                    bb['near'] = station_of(bb, self.kind)
+                if not (self.target == 'home' and blocked_reason(bb)):
+                    return Status.SUCCESS
         if self.target == 'home' and bb.get('order'):
             # 쥐고 있어도 바로 앞의 팔 정리(carry)가 성공했으면 쥔 채 이동 자세라 주행해도 된다.
             # 안전 잠금(팔 상태 모름 포함)일 때만 제자리에 멈춘다
@@ -2414,16 +2427,25 @@ class Turn(TimedAction):
         self._d = None
 
     def _delta(self, agent, bb):
+        """돌 양 (rad). 0 이면 안 돎. 가까운 목표 (short_goal_m 안) 면 목표 쪽이 아니라 목표의 방향 (대기 자리 = 주차 방향, 홈 = 홈 방향) 으로."""
         refresh_places(agent)
         cur = map_pose(agent)
         if cur is None:
             return None
+        D = CFG['dock']
+        if self.target == 'home':           # toward=home: 홈이 가까울 때만 홈 방향으로 먼저 돈다 (먼 홈은 Nav2 가 돎, 큰 회전 먼저 하기는 미룸)
+            hp = PLACES['home']
+            gx, gy, gh = float(hp['x']), float(hp['y']), math.radians(float(hp.get('yaw_deg', 0.0)))
+            if math.hypot(gx - cur[0], gy - cur[1]) >= float(D['short_goal_m']):
+                return 0.0
+            return wrap(gh - cur[2])
         e = station_entry(bb, self.target)
         if self.toward == 'stage':
-            sx, sy, _ = stage_of(e)
-            if math.hypot(sx - cur[0], sy - cur[1]) < 0.1:
-                return 0.0
-            want = math.atan2(sy - cur[1], sx - cur[0])
+            sx, sy, sh = stage_of(e)
+            if math.hypot(sx - cur[0], sy - cur[1]) < float(D['short_goal_m']):
+                want = sh                   # 대기 자리 근처: 대기 자리 방향 (= 주차 방향) 으로 먼저 돈다
+            else:
+                want = math.atan2(sy - cur[1], sx - cur[0])
         else:
             want = park_of(e)[2]
         return wrap(want - cur[2])
@@ -2433,7 +2455,8 @@ class Turn(TimedAction):
         if d is None:
             say(agent, f'{self.name}: 지금 방향을 몰라 (TF 없음) 돌지 않음', 'warn')
             return Status.SUCCESS
-        lim = float(CFG['dock']['turn_first_deg' if self.toward == 'stage' else 'turn_tol_deg'])
+        lim = float(CFG['dock']['turn_first_deg' if self.toward == 'stage' else
+                               'short_turn_deg' if self.toward == 'home' else 'turn_tol_deg'])
         if abs(math.degrees(d)) <= lim:
             return Status.SUCCESS
         self._d = d

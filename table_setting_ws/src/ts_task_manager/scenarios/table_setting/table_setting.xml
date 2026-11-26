@@ -41,6 +41,7 @@
         <Sequence label="팔 정리 → 홈">
           <SafeArm/>
           <LeaveStation/>
+          <Turn target="home" toward="home"/>
           <GoTo target="home"/>
         </Sequence>
       </ForceSuccess>
