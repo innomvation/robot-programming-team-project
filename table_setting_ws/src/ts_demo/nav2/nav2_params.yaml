@@ -53,7 +53,7 @@ controller_server:
       plugin: "nav2_mppi_controller::MPPIController"
       time_steps: 28
       model_dt: 0.1
-      batch_size: 1000
+      batch_size: 500                   # 11/26 실물: load 8~9 로 ekf·TF 가 1~2 s 멈춤 -> MPPI 계산량 절반 (10 Hz x 500 x 28)
       ax_max: 3.0
       ax_min: -3.0
       ay_max: 3.0
