@@ -343,7 +343,7 @@ collision_monitor:
 docking_server:
   ros__parameters:
     controller_frequency: 10.0
-    initial_perception_timeout: 5.0
+    initial_perception_timeout: 30.0     # 11/26 밤: 5 -> 30. ts_dock_detector 가 자리를 내기 전에 제자리 회전 -> 곧게 -> 나란히 (최대 align_timeout_s 25 s) 를 하는 동안 서버는 여기서 기다림 (명령을 안 냄)
     wait_charge_timeout: 1.0
     dock_approach_timeout: 30.0         # 11/24 리드 20 s (0.7 m / 0.05 m/s = 14 s) -> 11/25 대기 거리 1.0 m 라 30 s (= Nav2 기본)
     undock_linear_tolerance: 0.05
