@@ -128,8 +128,12 @@ def main():
             self.create_subscription(String, '/ts/localizer/correction', self._on_correction, 20)
             self.create_subscription(String, '/ts/localizer/furniture', self._on_furniture, latched)
             self.create_subscription(String, '/ts/nav2/self_mask', self._on_mask, 10)
-            self.create_timer(1.0 / self.rate_hz, self._tick)
-            self.create_timer(0.5, self._slow)
+            # 11/26 실물: 가구로 위치 고치기(_slow -> _track, 파이썬 판별)가 부하에서 1~2 s 걸리면 한 스레드 실행기에서 _tick 이 그동안 못 돌아
+            #   map->odom 이 1.8 s 늦어지고 Nav2 가 'extrapolation into the future' 로 목표를 버렸다. map->odom 발행은 따로 묶음(그룹)으로
+            #   다른 스레드에서 돌린다 (MultiThreadedExecutor, 아래 main). 상태는 self.lock 으로 지킨다.
+            from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+            self.create_timer(1.0 / self.rate_hz, self._tick, callback_group=MutuallyExclusiveCallbackGroup())
+            self.create_timer(0.5, self._slow)          # 구독 콜백과 같은 기본 그룹 (odom_hist 등을 동시에 고치지 않게)
             self._load_map_furniture()
             self.get_logger().info('ts_localizer: map->odom %.0f Hz, 미래 시각 %.2f s, 가구 %d 개 (%s)' % (
                 self.rate_hz, self.tol, len(self.furn), self.furn_src))
@@ -425,9 +429,11 @@ def main():
             self.fmap_pub.publish(g)
 
     node = Localizer()
-    from rclpy.executors import ExternalShutdownException
+    from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+    ex = MultiThreadedExecutor(num_threads=3)     # map->odom (_tick) 이 가구 판별(_slow) 에 막히지 않게
+    ex.add_node(node)
     try:
-        rclpy.spin(node)
+        ex.spin()
     except (KeyboardInterrupt, ExternalShutdownException):    # Ctrl-C / SIGTERM (limo_jazzy.sh loc-down)
         pass
     finally:
