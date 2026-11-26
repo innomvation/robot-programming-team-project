@@ -82,6 +82,9 @@ DEFAULTS = {
     # 도착 근처 멈춤 = 도착 (11/26 실물 4차: Nav2 는 위치만 맞추고 (rpt-demo 4374ad4, goal checker yaw 3.14), 남은 거리가 0 근처에서 멈춘 채 안 끝남).
     #   남은 거리가 nav_arrive_m 안에서 nav_arrive_s 동안 머물면 Nav2 를 취소하고 도착으로 본다. 방향은 뒤따르는 Turn 이 맞춘다
     'nav_arrive_m': 0.10, 'nav_arrive_s': 5.0,
+    # 지도 자리 (map->odom ∘ odom) 로 잰 목표까지 거리가 이 안이면 바로 도착 (11/26 실물 5차: Nav2 feedback 남은 거리가 0.00 으로만 와서
+    #   위 규칙이 안 걸리고 제자리걸음까지 섰다). rpt-demo 39d762f staging xy 허용 0.12 와 같게. 제자리걸음 판정도 지도 자리 거리로 본다
+    'nav_arrive_now_m': 0.12,
     'nav_min_progress_m': 0.05,
     'block_wait_s': 10.0,                  # 서기의 "기다렸다 다시" 가지: 길이 막혔으면 이만큼 기다린다 (사람이 지나가는 경우)
     # Nav2 도킹으로 서기 (11/25 Webots 시험 nav2_scenario_test.py 를 옮김). 가구 위치는 위치 추정 노드의 /ts/localizer/furniture_list.
@@ -2345,10 +2348,18 @@ class GoTo(TimedAction):
         self._best, self._near_t, self._arrived = None, None, False
 
     def check_progress(self, agent, bb, now, e):
-        fb = (e or {}).get('feedback')
-        if fb is None or not hasattr(fb, 'distance_remaining'):
-            return None
-        d = float(fb.distance_remaining)
+        g, cur = getattr(self, '_goal_xy', None), map_pose(agent)
+        if g is not None and cur is not None:
+            # 지도 자리로 잰 거리 (Nav2 feedback 의 남은 거리는 실물에서 0.00 만 오는 때가 있다)
+            d = math.hypot(g[0] - cur[0], g[1] - cur[1])
+            if d < float(CFG['nav_arrive_now_m']):
+                self._arrived = True
+                return f'도착: 지도 자리로 목표까지 {d:.2f} m (< {CFG["nav_arrive_now_m"]:g} m) → Nav2 취소하고 도착으로 봄'
+        else:
+            fb = (e or {}).get('feedback')
+            if fb is None or not hasattr(fb, 'distance_remaining'):
+                return None
+            d = float(fb.distance_remaining)
         if d < float(CFG['nav_arrive_m']):
             if self._near_t is None:
                 self._near_t = now
@@ -2394,6 +2405,7 @@ class GoTo(TimedAction):
             bb['last_goal_pose'] = dict(p)
         goal = NavigateToPose.Goal()
         goal.pose = make_pose(p)
+        self._goal_xy = (float(p['x']), float(p['y']))
         # stamp 은 0 (= 가장 최근 변환). BT 노드 시계가 시뮬 시계가 아니면 '미래 시각' 변환 오류가 난다 (11/25 시험)
         if self.target.endswith('_stage'):
             goal.behavior_tree = os.path.expanduser(os.environ.get('TS_STAGE_BT') or CFG['dock']['stage_bt'] or '')
