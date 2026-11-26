@@ -109,6 +109,23 @@ ROSENV=(-e ROS_DOMAIN_ID="$DOMAIN" -e RMW_IMPLEMENTATION="$RMW" -e ROS_AUTOMATIC
 XMLMNT=(-v "$DDS_XML_HOST:/etc/limo_jazzy/fastdds_localhost_udp.xml:ro")
 
 # ts_apps 안에서 명령 (LOCAL=1 이면 이 컴퓨터에서 같은 환경으로)
+# 11/26 실물: bt-down 이 TERM 뒤 살아 있는 BT 를 두고 pid 파일만 지워서, BT 3 개가 같이 /ts/order 를 받아
+# 서로 Nav2 목표를 덮어썼다 (GoTo 상태 6 반복). 그래서 pid 그룹을 INT → TERM → KILL 로 끄고,
+# 손으로 띄운 것까지 BT·다리·흉내 서버를 이름으로 모두 찾아 끈다. bt-up 도 시작 전에 이걸 돌린다.
+BT_REAP='p=$(cat /tmp/ts_bt.pid 2>/dev/null)
+if [ -n "$p" ]; then
+  kill -INT -- -$p 2>/dev/null
+  for i in $(seq 20); do kill -0 -- -$p 2>/dev/null || break; sleep 0.5; done
+  kill -0 -- -$p 2>/dev/null && { kill -TERM -- -$p 2>/dev/null; sleep 2; }
+  kill -0 -- -$p 2>/dev/null && { kill -KILL -- -$p 2>/dev/null; echo "BT 가 INT·TERM 에 안 죽어 KILL"; }
+fi
+rm -f /tmp/ts_bt.pid
+left=$(pgrep -f "[m]ain.py --config=scenarios/table_setting|[t]s_arm_bt_bridge.py|[m]ock_servers.py|[r]un_bt_limo.sh")
+if [ -n "$left" ]; then
+  kill -TERM $left 2>/dev/null; sleep 2
+  for q in $left; do kill -0 $q 2>/dev/null && kill -KILL $q 2>/dev/null; done
+  echo "남은 BT 프로세스 $(echo $left | wc -w) 개 정리 (PID $(echo $left))"
+fi'
 in_apps() {
   if [ "${LOCAL:-0}" = 1 ]; then
     env ROS_DOMAIN_ID="$DOMAIN" RMW_IMPLEMENTATION="$RMW" ROS_AUTOMATIC_DISCOVERY_RANGE="$RANGE" \
@@ -373,12 +390,11 @@ case "${1:-status}" in
     #   PLACE_MODE=park_only bash limo_jazzy.sh bt-up  진짜 팔로 집고 자리 옆 주차까지만 (그리퍼 안 엶, 주문당 1개)
     #   TS_ITEMS=cup bash limo_jazzy.sh bt-up 물건 고르기 (기본 plate,cup,spoon,chopsticks = 1인 4개, 왕복 4번). TS_REPLAN=0 = 리플랜 끔
     in_apps "p=\$(cat /tmp/ts_bt.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "BT 이미 켜져 있음"; exit 0; }
+    in_apps "$BT_REAP"   # 손으로 띄웠거나 안 죽은 옛 BT 가 남아 있으면 먼저 정리 (BT 는 반드시 하나만)
     in_apps "MOCK=${MOCK:-0} ARM_OFF=${ARM_OFF:-0} SKIP_PICK=${SKIP_PICK:-0} ${TS_ITEMS:+TS_ITEMS=$TS_ITEMS} ${TS_REPLAN:+TS_REPLAN=$TS_REPLAN} ${PLACE_MODE:+PLACE_MODE=$PLACE_MODE} setsid nohup env --default-signal=INT bash $TS_DEMO_DIR/bt/run_bt_limo.sh > /tmp/ts_bt.log 2>&1 < /dev/null & echo \$! > /tmp/ts_bt.pid
       for i in \$(seq 30); do grep -qE '주문|Traceback|Error' /tmp/ts_bt.log && break; sleep 1; done; grep -m1 '=== BT 팔 모드' /tmp/ts_bt.log; tail -n 5 /tmp/ts_bt.log" ;;
   bt-down)
-    in_apps 'p=$(cat /tmp/ts_bt.pid 2>/dev/null); [ -z "$p" ] && { echo "BT 꺼져 있음"; exit 0; }
-      kill -INT -- -$p 2>/dev/null; for i in $(seq 20); do kill -0 -- -$p 2>/dev/null || { rm -f /tmp/ts_bt.pid; echo "BT 꺼짐"; exit 0; }; sleep 0.5; done
-      kill -TERM -- -$p 2>/dev/null; rm -f /tmp/ts_bt.pid; echo "BT SIGTERM"' ;;
+    in_apps "$BT_REAP"; say "BT 꺼짐" ;;
   bt-log)
     in_apps "tail -n ${2:-40} /tmp/ts_bt.log; echo '--- 팔 다리 (/tmp/ts_arm_bridge.log) ---'; tail -n 10 /tmp/ts_arm_bridge.log 2>/dev/null" ;;
   demo)
