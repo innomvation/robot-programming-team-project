@@ -66,18 +66,24 @@ def main():
             self.cloud_pub = self.create_publisher(PointCloud2, '/ts/nav2/depth_points', qos_profile_sensor_data)
             self.fp_pubs = [self.create_publisher(Polygon, t, 10) for t in ('/local_costmap/footprint', '/global_costmap/footprint')]
             self.cmd_pub = self.create_publisher(Twist, cfg['cmd_vel_topic'], 10)
-            self.create_subscription(LaserScan, '/scan', self._on_scan, qos_profile_sensor_data)
-            self.create_subscription(Image, cfg['depth_topic'], self._on_depth, qos_profile_sensor_data)
-            self.create_subscription(CameraInfo, cfg['depth_info_topic'], lambda m: setattr(self, 'K', list(m.k)), qos_profile_sensor_data)
+            # 11/26 실물: 한 스레드 실행기에서 깊이 점구름(_on_depth, 파이썬)이 부하에서 1~2 s 걸리면 /scan 중계가 밀려
+            #   collision_monitor 가 '타임스탬프 2 s 차이 -> invalid source' 로 멈췄다. scan 중계·깊이·속도 문을 따로 묶음으로 나눠
+            #   MultiThreadedExecutor 로 돌린다 (아래 main). 공유 값은 통째로 바꾸는 대입만 쓴다.
+            from rclpy.callback_groups import MutuallyExclusiveCallbackGroup as _G
+            self.g_scan, self.g_depth, self.g_cmd = _G(), _G(), _G()
+            self.create_subscription(LaserScan, '/scan', self._on_scan, qos_profile_sensor_data, callback_group=self.g_scan)
+            self.create_subscription(Image, cfg['depth_topic'], self._on_depth, qos_profile_sensor_data, callback_group=self.g_depth)
+            self.create_subscription(CameraInfo, cfg['depth_info_topic'], lambda m: setattr(self, 'K', list(m.k)), qos_profile_sensor_data,
+                                     callback_group=self.g_depth)
             self.create_subscription(String, '/ts/nav2/self_mask', self._on_mask, 10)
             self.create_subscription(String, '/ts/arm/status', lambda m: setattr(self, 'arm', (time.time(), self._js(m))), 10)
             self.create_subscription(String, '/ts/arm/vision', lambda m: setattr(self, 'vision', (time.time(), self._js(m))), 10)
-            self.create_subscription(Twist, '/ts/nav2/cmd_vel', self._on_cmd, 10)
-            self.create_subscription(Empty, '/ts/demo/stop', self._on_stop, 10)
+            self.create_subscription(Twist, '/ts/nav2/cmd_vel', self._on_cmd, 10, callback_group=self.g_cmd)
+            self.create_subscription(Empty, '/ts/demo/stop', self._on_stop, 10, callback_group=self.g_cmd)
             self.cancels = [self.create_client(CancelGoal, '/%s/_action/cancel_goal' % a)
                             for a in ('navigate_to_pose', 'navigate_through_poses', 'follow_waypoints',
                                       'dock_robot', 'undock_robot')]   # 11/25: 도킹·언도킹도 (멈춤 뒤에도 도킹이 계속 몰았음)
-            self.create_timer(0.1, self._watchdog)
+            self.create_timer(0.1, self._watchdog, callback_group=self.g_cmd)
             self.create_timer(1.0, self._pub_footprint)
             self.get_logger().info('ts_nav_bridge: /scan·깊이 -> /ts/nav2/*, /ts/nav2/cmd_vel -> %s (실행기 주행 중이면 닫음)' % cfg['cmd_vel_topic'])
 
@@ -207,9 +213,11 @@ def main():
             self.get_logger().info('/ts/demo/stop -> 바퀴 0, Nav2 목표 모두 취소')
 
     node = Bridge()
-    from rclpy.executors import ExternalShutdownException
+    from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+    ex = MultiThreadedExecutor(num_threads=4)     # scan 중계·속도 문이 깊이 점구름에 막히지 않게 (11/26)
+    ex.add_node(node)
     try:
-        rclpy.spin(node)
+        ex.spin()
     except (KeyboardInterrupt, ExternalShutdownException):    # Ctrl-C / SIGTERM (limo_jazzy.sh loc-down)
         pass
     finally:
