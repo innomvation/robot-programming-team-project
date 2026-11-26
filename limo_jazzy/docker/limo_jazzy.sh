@@ -370,9 +370,10 @@ case "${1:-status}" in
     # 진짜 팔 다리 (ts_arm_bt_bridge.py) 는 MOCK 이 아니면 run_bt_limo.sh 가 같이 켠다 (로그 /tmp/ts_arm_bridge.log).
     #   ARM_OFF=1 bash limo_jazzy.sh bt-up   팔 끔: 팔에 아무것도 안 보내고 주행만 (흉내 서버 없이)
     #   SKIP_PICK=1 bash limo_jazzy.sh bt-up 집기·놓기 건너뜀: scan 은 진짜 팔로, 식탁·홈까지 주행
+    #   PLACE_MODE=park_only bash limo_jazzy.sh bt-up  진짜 팔로 집고 자리 옆 주차까지만 (그리퍼 안 엶, 주문당 1개)
     #   TS_ITEMS=cup bash limo_jazzy.sh bt-up 물건 고르기 (기본 plate,cup,spoon,chopsticks = 1인 4개, 왕복 4번). TS_REPLAN=0 = 리플랜 끔
     in_apps "p=\$(cat /tmp/ts_bt.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "BT 이미 켜져 있음"; exit 0; }
-    in_apps "MOCK=${MOCK:-0} ARM_OFF=${ARM_OFF:-0} SKIP_PICK=${SKIP_PICK:-0} ${TS_ITEMS:+TS_ITEMS=$TS_ITEMS} ${TS_REPLAN:+TS_REPLAN=$TS_REPLAN} setsid nohup env --default-signal=INT bash $TS_DEMO_DIR/bt/run_bt_limo.sh > /tmp/ts_bt.log 2>&1 < /dev/null & echo \$! > /tmp/ts_bt.pid
+    in_apps "MOCK=${MOCK:-0} ARM_OFF=${ARM_OFF:-0} SKIP_PICK=${SKIP_PICK:-0} ${TS_ITEMS:+TS_ITEMS=$TS_ITEMS} ${TS_REPLAN:+TS_REPLAN=$TS_REPLAN} ${PLACE_MODE:+PLACE_MODE=$PLACE_MODE} setsid nohup env --default-signal=INT bash $TS_DEMO_DIR/bt/run_bt_limo.sh > /tmp/ts_bt.log 2>&1 < /dev/null & echo \$! > /tmp/ts_bt.pid
       for i in \$(seq 30); do grep -qE '주문|Traceback|Error' /tmp/ts_bt.log && break; sleep 1; done; grep -m1 '=== BT 팔 모드' /tmp/ts_bt.log; tail -n 5 /tmp/ts_bt.log" ;;
   bt-down)
     in_apps 'p=$(cat /tmp/ts_bt.pid 2>/dev/null); [ -z "$p" ] && { echo "BT 꺼져 있음"; exit 0; }
