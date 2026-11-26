@@ -47,7 +47,7 @@ controller_server:
     staging_goal_checker:               # 도킹 대기 자리 전용 (bt/navigate_staging.xml). 25 cm 면 옆으로 5 cm 어긋난 채 내려와 속도 문이 식기함 모서리에 막음 (Webots EP 12)
       plugin: "nav2_controller::SimpleGoalChecker"
       stateful: True
-      xy_goal_tolerance: 0.12           # 2 cm 로 하면 MPPI 가 60 s 안에 못 맞춤 (Webots ③ 면 903). 옆 오차는 도킹 제어기가 대기 거리 동안 바로잡음
+      xy_goal_tolerance: 0.30           # 2 cm 로 하면 MPPI 가 60 s 안에 못 맞춤 (Webots ③ 면 903). 옆 오차는 도킹 제어기가 대기 거리 동안 바로잡음
       yaw_goal_tolerance: 3.14          # 11/25 리드 후진 없음: 위치만 맞춘다 (방향은 그 자리에서 Spin). 후진 없이 위치·방향을 함께 맞추려니 목표 옆에서 "Failed to make progress"
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
