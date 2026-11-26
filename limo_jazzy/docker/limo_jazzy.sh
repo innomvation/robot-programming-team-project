@@ -112,6 +112,8 @@ XMLMNT=(-v "$DDS_XML_HOST:/etc/limo_jazzy/fastdds_localhost_udp.xml:ro")
 # 11/26 실물: bt-down 이 TERM 뒤 살아 있는 BT 를 두고 pid 파일만 지워서, BT 3 개가 같이 /ts/order 를 받아
 # 서로 Nav2 목표를 덮어썼다 (GoTo 상태 6 반복). 그래서 pid 그룹을 INT → TERM → KILL 로 끄고,
 # 손으로 띄운 것까지 BT·다리·흉내 서버를 이름으로 모두 찾아 끈다. bt-up 도 시작 전에 이걸 돌린다.
+# 11/26: nav2-up·bt-up 이 로그를 덮어써 실패 순간 로그가 사라졌다 -> 켜기 전에 옛 로그를 시각 붙여 옮기고 최근 5 개만 둔다.
+LOGROT='rot(){ for f in "$@"; do [ -s "$f" ] && mv "$f" "${f%.log}_$(date +%m%d_%H%M%S).log"; ls -t "${f%.log}"_*.log 2>/dev/null | tail -n +6 | xargs -r rm -f; done; }'
 BT_REAP='p=$(cat /tmp/ts_bt.pid 2>/dev/null)
 if [ -n "$p" ]; then
   kill -INT -- -$p 2>/dev/null
@@ -370,7 +372,7 @@ case "${1:-status}" in
   nav2-up)
     # Nav2 (표준 입구 /goal_pose·navigate_to_pose·navigate_through_poses·follow_waypoints). 위치 추정 노드가 먼저 켜져 있어야 활성화가 바로 끝남
     in_apps "p=\$(cat /tmp/ts_nav2.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "Nav2 이미 켜져 있음"; exit 0; }
-    in_apps "source /opt/ros/jazzy/setup.bash
+    in_apps "$LOGROT; rot /tmp/ts_nav2.log; source /opt/ros/jazzy/setup.bash
       setsid nohup env --default-signal=INT ros2 launch $TS_DEMO_DIR/nav2/nav2_demo.launch.py $([ "$NAV2_DOCKING" = 1 ] && echo with_docking:=true) > /tmp/ts_nav2.log 2>&1 < /dev/null & echo \$! > /tmp/ts_nav2.pid
       for i in \$(seq 60); do grep -q 'Managed nodes are active' /tmp/ts_nav2.log && break; sleep 1; done
       grep -q 'Managed nodes are active' /tmp/ts_nav2.log && echo 'Nav2 활성화 끝' || { echo 'Nav2 가 60 s 안에 활성화 안 됨 (nav2-log)'; exit 2; }" ;;
@@ -391,7 +393,7 @@ case "${1:-status}" in
     #   TS_ITEMS=cup bash limo_jazzy.sh bt-up 물건 고르기 (기본 plate,cup,spoon,chopsticks = 1인 4개, 왕복 4번). TS_REPLAN=0 = 리플랜 끔
     in_apps "p=\$(cat /tmp/ts_bt.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "BT 이미 켜져 있음"; exit 0; }
     in_apps "$BT_REAP"   # 손으로 띄웠거나 안 죽은 옛 BT 가 남아 있으면 먼저 정리 (BT 는 반드시 하나만)
-    in_apps "MOCK=${MOCK:-0} ARM_OFF=${ARM_OFF:-0} SKIP_PICK=${SKIP_PICK:-0} ${TS_ITEMS:+TS_ITEMS=$TS_ITEMS} ${TS_REPLAN:+TS_REPLAN=$TS_REPLAN} ${PLACE_MODE:+PLACE_MODE=$PLACE_MODE} setsid nohup env --default-signal=INT bash $TS_DEMO_DIR/bt/run_bt_limo.sh > /tmp/ts_bt.log 2>&1 < /dev/null & echo \$! > /tmp/ts_bt.pid
+    in_apps "$LOGROT; rot /tmp/ts_bt.log /tmp/ts_arm_bridge.log; MOCK=${MOCK:-0} ARM_OFF=${ARM_OFF:-0} SKIP_PICK=${SKIP_PICK:-0} ${TS_ITEMS:+TS_ITEMS=$TS_ITEMS} ${TS_REPLAN:+TS_REPLAN=$TS_REPLAN} ${PLACE_MODE:+PLACE_MODE=$PLACE_MODE} setsid nohup env --default-signal=INT bash $TS_DEMO_DIR/bt/run_bt_limo.sh > /tmp/ts_bt.log 2>&1 < /dev/null & echo \$! > /tmp/ts_bt.pid
       for i in \$(seq 30); do grep -qE '주문|Traceback|Error' /tmp/ts_bt.log && break; sleep 1; done; grep -m1 '=== BT 팔 모드' /tmp/ts_bt.log; tail -n 5 /tmp/ts_bt.log" ;;
   bt-down)
     in_apps "$BT_REAP"; say "BT 꺼짐" ;;
