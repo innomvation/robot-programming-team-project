@@ -40,12 +40,13 @@ def clamp(a):
 class Bridge:
     def __init__(self, ws):
         self.ws, self.status, self.photos, self.results = ws, None, {}, {}
+        self.vision = {}      # /ts/arm/vision 의 끝난 응답 (id → 응답). detect 용 (cup_refine)
 
     async def send(self, d):
         await self.ws.send(json.dumps(d))
 
     async def setup(self):
-        for t, ty in (('/ts/arm/status', 'std_msgs/String'), ('/ts/arm/result', 'std_msgs/String'), ('/ts/arm/wrist_photo', 'sensor_msgs/CompressedImage')):
+        for t, ty in (('/ts/arm/status', 'std_msgs/String'), ('/ts/arm/result', 'std_msgs/String'), ('/ts/arm/wrist_photo', 'sensor_msgs/CompressedImage'), ('/ts/arm/vision', 'std_msgs/String')):
             await self.send({'op': 'subscribe', 'topic': t, 'type': ty})
         for t, ty in (('/ts/arm/vision_req', 'std_msgs/String'), ('/ts/arm/traj', 'std_msgs/String'), ('/ts/arm/stop', 'std_msgs/Empty')):
             await self.send({'op': 'advertise', 'topic': t, 'type': ty})
@@ -63,6 +64,22 @@ class Bridge:
                 r = json.loads(msg['data']); self.results[r.get('id')] = r
             elif t == '/ts/arm/wrist_photo':
                 self.photos[msg['header']['frame_id']] = msg['data']
+            elif t == '/ts/arm/vision':
+                v = json.loads(msg['data'])
+                if v.get('id') and v.get('ok') is not None:
+                    self.vision[v['id']] = v
+
+    async def detect(self, obj, timeout=10.0):
+        """손목 노드의 detect (YOLO) 로 지금 사진에서 obj 를 찾는다. 응답 dict (boxes: [x1, y1, x2, y2, conf] 목록). 안 오면 None."""
+        rid = 'det_%s_%d' % (RUN, int(time.time() * 1000) % 100000)
+        t0, sent = time.time(), 0
+        while time.time() - t0 < timeout:
+            if time.time() - t0 >= sent * 1.0 and sent < 6:       # 노드가 못 받을 수 있어 1 s 마다 다시 (같은 id 는 한 번만 실행됨)
+                await self.pub('/ts/arm/vision_req', {'cmd': 'detect', 'object': obj, 'id': rid}); sent += 1
+            if rid in self.vision:
+                return self.vision.pop(rid)
+            await asyncio.sleep(0.05)
+        return None
 
     async def pub(self, topic, data):
         await self.send({'op': 'publish', 'topic': topic, 'msg': {'data': json.dumps(data)} if data is not None else {}})
@@ -162,7 +179,18 @@ async def main(a):
                     await asyncio.sleep(0.05)
                 if not got:
                     print('접근 도착을 못 봄 (시간 초과) → 아무것도 안 함'); return
-                print('접근 도착 감지 (%s, 멈춤 확인) → 바로 시작' % rid_run, flush=True)
+                print('접근 도착 감지 (%s, 멈춤 확인) → %s' % (rid_run, '보정' if (a.refine or a.refine_only) else '바로 시작'), flush=True)
+                if a.refine or a.refine_only:
+                    # 11/26: 접근 도착 사진에서 컵을 시범 시작 구도로 맞춘다 (cup_refine.py). 못 맞추면 모델을 시작하지 않는다 (데몬이 hold 뒤 접음)
+                    import cup_refine
+                    ok, info = await cup_refine.refine(br, out, RUN, obj=a.obj, speed=a.speed)
+                    log.write(json.dumps({'k': 'refine', 'ok': ok, 'info': info}, ensure_ascii=False) + '\n'); log.flush()
+                    if not ok:
+                        print('보정 실패 → 모델을 시작하지 않음 (%s)' % info.get('why'), flush=True); return
+                    print('보정 완료 (이동 합계 %s cm)' % info.get('total_cm'), flush=True)
+                    if a.refine_only:
+                        cv2.imwrite(os.path.join(out, 'end.jpg'), await br.snap('act_end_%s' % RUN))
+                        print('--refine-only: 모델은 실행하지 않음 (데몬이 hold 뒤 접음)', flush=True); return
             elif a.no_start:
                 s = br.status or {}
                 if not s.get('q') or max(abs(x - y) for x, y in zip(s['q'], FOLD_Q)) < 0.25:
@@ -208,7 +236,19 @@ async def main(a):
                 for i in idx:
                     w = {'q': [round(v, 4) for v in clamp(cmd[i])]}   # 시간은 데몬이 속도·가속 한계에 맞춰 정함 (11/19: 0.333 고정이면 들어 올릴 때 joint2 1.44 > 1.2 로 거부)
                     if i == grasp_idx:
-                        w['g'] = -0.14; w['tag'] = 'act_grasp'; mid_closed = True
+                        mid_closed = True
+                        if a.dz > 0:
+                            # 11/26: 컵을 3번 빈손으로 닫았다 (보정으로 구도를 맞춘 뒤에도). 11/19 에도 '자리는 맞았는데 살짝 위에서 쥐어 빗나감' 이라 쥐기 직전에 손끝을 dz 만큼
+                            # 수직으로 내린 뒤 닫았다. 중간 닫기로 바꾸면서 그 경로를 건너뛰었으니 여기서도 한다: 모델의 닫는 자세 → (같은 자리에서) dz 내림 → 거기서 닫기
+                            qg = clamp(cmd[i]); xg, yg, zg = omx_ik.fk(qg)
+                            try:
+                                ql = clamp(omx_ik.ik_q5(xg, yg, zg - a.dz, qg[4], qg[1] + qg[2] + qg[3]))
+                                wps.append(w)                                                 # 모델의 닫는 자세 (그리퍼는 아직 안 닫음)
+                                w = {'q': [round(v, 4) for v in ql], 't': 1.0}                # 거기서 수직으로 dz 내려간 자세
+                                print('   닫기 전에 %.1f cm 내림 (손끝 높이 %.3f → %.3f m)' % (a.dz * 100, zg, zg - a.dz), flush=True)
+                            except ValueError as e:
+                                print('   내리기 자세를 못 만듦 (%s) → 그 자리에서 닫음' % e, flush=True)
+                        w['g'] = -0.14; w['tag'] = 'act_grasp'
                     wps.append(w)
                 if mid_closed:
                     gripped = True; lowered_done_close = True
@@ -286,6 +326,8 @@ if __name__ == '__main__':
     p.add_argument('--no-start', action='store_true', help='고정 시작 자세로 가지 않고 지금 자세에서 바로 시작 (접근 도착 자세). 접힌 자세면 거부')
     p.add_argument('--wait-approach', action='store_true', help='접근 도착 (chain_open) 을 기다렸다가 바로 시작. --no-start 를 겸함')
     p.add_argument('--wait-timeout', type=int, default=90, help='--wait-approach 가 기다리는 최대 초')
+    p.add_argument('--refine', action='store_true', help='--wait-approach 와 함께: 접근 도착 직후 컵을 시범 시작 구도로 맞춘 뒤 모델 시작 (cup_refine.py). 못 맞추면 시작 안 함')
+    p.add_argument('--refine-only', action='store_true', help='--wait-approach 와 함께: 보정까지만 하고 모델은 실행하지 않음 (보정 시험)')
     a = p.parse_args()
     try:
         asyncio.run(main(a))
