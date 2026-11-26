@@ -557,6 +557,16 @@ class Mock(Node):
                 bad = True
         elif kind == 'pick':
             why = None
+            unreach = self.unreachable(g.object)
+            if unreach:
+                # 진짜 팔처럼 지금 옆면에서 안 닿으면 need_move (BT 는 예측이 아니라 이것으로 옆면을 바꾼다, a8e2f54)
+                res.success, res.holding_object, res.error_code = False, False, PickObject.Result.ERR_UNREACHABLE
+                res.message = 'target_map=(%.3f, %.3f) 팔이 닿지 않음 (가짜, %s 에서 판 안쪽 %.2f m, 앞뒤 넘침 %.2f m)' % unreach
+                self.holding, self.held = False, ''
+                handle.succeed()
+                self.motion('정지', kind, gid, '(실패)')
+                self.get_logger().info(f'[pick] {res.message}')
+                return res
             if self.pose_bad.get(self.at):
                 why = f'{self.at} 에서 자세가 안 맞아 못 집음 (가짜)'
             elif self.last_cand.get(g.object, 0) in BAD_CAND.get(g.object, set()):
@@ -598,6 +608,30 @@ class Mock(Node):
         handle.succeed()
         self.motion('정지', kind, gid, '(실패)' if bad else '(성공)')
         return res
+
+    def unreachable(self, item):
+        """MOCK_OBJ_W·MOCK_OBJ_REL 물체가 지금 선 식기함 옆면에서 안 닿으면 (map x, y, 옆면, 판 안쪽, 앞뒤 넘침), 닿거나 모르면 None.
+        규칙은 BT config reach 기본값과 같다 (판 안쪽 0.16 m, 옆면 길이/2 - 0.10 넘어 0.05 m 까지)."""
+        spot = (PLACES.get('holder_spots') or {}).get(self.at)
+        w = None
+        hf = self.holder_frame() if item in OBJ_REL and hasattr(self, 'furn') else None
+        if hf is not None:
+            (cx, cy), u, v, _ = hf
+            du, dv = OBJ_REL[item]
+            w = (cx + du * u[0] + dv * v[0], cy + du * u[1] + dv * v[1])
+        elif item in OBJ_W:
+            w = OBJ_W[item][:2]
+        if w is None or spot is None:
+            return None
+        a = spot['approach']
+        yaw = math.radians(float(a.get('yaw_deg', 0.0)))
+        dx, dy = w[0] - float(a['x']), w[1] - float(a['y'])
+        lat, fwd = -math.sin(yaw) * dx + math.cos(yaw) * dy, math.cos(yaw) * dx + math.sin(yaw) * dy
+        depth = lat - 0.14
+        over = max(0.0, abs(fwd) - max(0.0, float(spot.get('side_len_m', 0.60)) / 2 - 0.10))
+        if depth <= 0.16 and over <= 0.05:
+            return None
+        return (w[0], w[1], self.at, depth, over)
 
     def stock_of(self, item):
         return self.stock.setdefault(item, STOCK.get(item, 4))
