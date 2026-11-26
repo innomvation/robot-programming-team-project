@@ -470,6 +470,7 @@ class Mock(Node):
                     bad = True
                     self.get_logger().info(f'[nav] {name} 가는 길 막힘 (가짜, 남은 {self.block_left[name]}번)')
             if bad:
+                res.error_code = 208 if name in BLOCK else 105    # 막힘 = NO_VALID_PATH, 그 밖 = FAILED_TO_MAKE_PROGRESS (진짜 Nav2 와 같은 꼴)
                 handle.abort()
                 self.motion('정지', kind, gid, '(abort)')
                 return res

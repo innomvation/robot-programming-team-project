@@ -2265,6 +2265,10 @@ def behind(p, d):
     return {'x': float(p['x']) - d * math.cos(yaw), 'y': float(p['y']) - d * math.sin(yaw), 'yaw_deg': p.get('yaw_deg', 0.0)}
 
 
+# Nav2 오류 중 "길이 막힘" (ComputePathToPose START_OCCUPIED 205·GOAL_OCCUPIED 206·NO_VALID_PATH 208, FollowPath NO_VALID_CONTROL 106)
+NAV_BLOCKED = {205, 206, 208, 106}
+
+
 class GoTo(TimedAction):
     """Nav2 큰 이동 (목적지 = 옆면과 평행한 출발점). target:
       holder / seat                 이 작업의 식기함 출발점(holder_s1~s4, places.yaml) / 자리 출발점
@@ -2388,6 +2392,15 @@ class GoTo(TimedAction):
             if ss is not None:
                 ss['nav_fail_count'] += 1
         return super().fail(agent, bb, reason, code or 'NAV_FAILED', **extra)
+
+    def _interpret_result(self, result, agent, bb, status_code=None):
+        if status_code != GoalStatus.STATUS_SUCCEEDED:
+            # Nav2 가 길이 막혔다고 한 것 (자리·목표가 막힘, 길 없음, 장애물 때문에 못 움직임) 만 BLOCKED. 그때만 "기다렸다 다시" 가 기다린다
+            code = int(getattr(result, 'error_code', 0) or 0) if result is not None else 0
+            self.state_unknown(agent, bb)
+            return self.fail(agent, bb, f'액션 상태 {status_code} (Nav2 오류 {code} {getattr(result, "error_msg", "") if result is not None else ""})',
+                             'BLOCKED' if code in NAV_BLOCKED else 'NAV_FAILED', nav_error=code)
+        return self.judge(result, agent, bb)
 
     def judge(self, result, agent, bb):
         if self.target in ('holder', 'seat', 'holder_opposite', 'seat_opposite', 'holder_stage', 'seat_stage'):
@@ -2862,6 +2875,12 @@ class WaitFor(Node):
     async def run(self, agent, bb):
         lim = float(self.seconds if self.seconds is not None else CFG['block_wait_s'])
         now = time.monotonic()
+        f = bb.get('last_fail') or {}
+        if self._t0 is None and self.seconds is None and f.get('code') != 'BLOCKED':
+            # 서 있는 시간을 줄인다 (11/26 리드): 제자리걸음·시간 초과처럼 막힘이 아닌 실패면 기다리지 않고 바로 다시 한다
+            say(agent, f'길 막힘이 아님 ({f.get("code") or "?"}) → 기다리지 않고 바로 다시')
+            self.status = Status.SUCCESS
+            return self.status
         if self._t0 is None:
             self._t0 = now
             say(agent, f'길이 막혔을 수 있음 → {lim:g} s 기다렸다 다시')
