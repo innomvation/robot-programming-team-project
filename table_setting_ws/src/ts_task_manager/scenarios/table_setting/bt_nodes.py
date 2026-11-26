@@ -94,7 +94,8 @@ DEFAULTS = {
     #   서기 = 대기 자리(주차 자리 뒤 stage_m) 위치까지 Nav2 → 제자리 회전(Spin) → 위치 안정 기다림 → /ts/dock/expected → DockRobot.
     #   빠지기 = 앞으로 곧게 (가구 앞 끝 + 몸 반 + exit_margin_m). 후진 없음 (11/25 리드: LIMO 뒤엔 라이다·카메라가 없다)
     'dock': {
-        'stage_m': 1.4,                    # nav2_params.yaml docking_server nonchg.staging_x_offset 과 같게 (부호만 반대)
+        'pre_straight_m': 0.20,            # 11/26 리드: 대기 자리에서 주차 방향으로 돈 뒤 20 cm 곧게 가고 도킹
+        'stage_m': 1.0,                    # nav2_params.yaml docking_server nonchg.staging_x_offset 과 같게 (부호만 반대)
         'gap_m': 0.03, 'body_half_w_m': 0.11, 'body_half_l_m': 0.161,
         'sizes': {'holder': [0.60, 0.40], 'table': [0.65, 0.61]},   # 기본 크기 (가구 목록에 dims 가 없을 때)
         'start_xy': [0.0, 0.0],            # ①(출발 쪽 긴 면)·③(먼 짧은 면)을 가르는 출발 자리 (map)
@@ -2580,6 +2581,35 @@ class Dock(TimedAction):
         self.stage = f'park_{target}'
         self._hist, self._w0 = [], None
 
+    def _pre_straight(self, agent, now):
+        """도킹 직전 앞으로 곧게 pre_straight_m (11/26 리드: '오른쪽으로 꺾고 20 cm 직진한 뒤 도킹'). 방향은 시작 때 몸 방향을 지킨다.
+        cmd_vel_nav 로 보내 collision_monitor 를 거친다. 끝났거나 못 나아가면 True (그다음 DockRobot)."""
+        dist = float(CFG['dock'].get('pre_straight_m', 0.0))
+        if dist <= 0.0:
+            return True
+        io = robot_io(agent)
+        o = io.get('odom')
+        if o is None or io.get('cmd') is None:
+            return True
+        p = o.pose.pose
+        x, y, yaw = p.position.x, p.position.y, tf_yaw(p.orientation)
+        if getattr(self, '_pre', None) is None:
+            self._pre = {'x0': x, 'y0': y, 'h0': yaw, 'best': 0.0, 't_best': now}
+            say(agent, f'{self.name}: 도킹 전 앞으로 곧게 {dist:.2f} m')
+        d = self._pre
+        s = (x - d['x0']) * math.cos(d['h0']) + (y - d['y0']) * math.sin(d['h0'])
+        if s > d['best'] + 0.01:
+            d['best'], d['t_best'] = s, now
+        if s >= dist or now - d['t_best'] > 3.0:
+            io['cmd'].publish(Twist())
+            say(agent, f'{self.name}: 곧게 {s:.2f} m 감' + ('' if s >= dist else ' (더 못 감)'))
+            return True
+        cmd = Twist()
+        cmd.linear.x = float(CFG['dock'].get('exit_v', 0.08))
+        cmd.angular.z = max(-0.2, min(0.2, 1.5 * wrap(d['h0'] - yaw)))
+        io['cmd'].publish(cmd)
+        return False
+
     def ready(self, agent, bb):
         D = CFG['dock']
         now = time.monotonic()
@@ -2593,9 +2623,12 @@ class Dock(TimedAction):
             win = [x for x in h if h[-1][0] - x[0] <= float(D['still_s'])]
             if all(math.hypot(x[1] - h[-1][1], x[2] - h[-1][2]) < float(D['still_m'])
                    and abs(math.degrees(wrap(x[3] - h[-1][3]))) < float(D['still_deg']) for x in win):
-                say(agent, f'{self.name}: 위치 안정 {now - self._w0:.1f} s')
-                self._w0 = None
-                return True
+                if getattr(self, '_pre', None) is None:
+                    say(agent, f'{self.name}: 위치 안정 {now - self._w0:.1f} s')
+                if self._pre_straight(agent, now):
+                    self._w0, self._pre = None, None
+                    return True
+                return False
         if now - self._w0 > float(D['still_max_s']):
             say(agent, f'{self.name}: 위치가 {D["still_max_s"]:g} s 안에 안 멈춤 → 그대로 도킹', 'warn')
             self._w0 = None
