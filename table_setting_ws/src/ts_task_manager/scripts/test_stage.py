@@ -80,5 +80,10 @@ r = run('home_from_board_side', '0.30:-0.34:0', order='home',
         fake_env={'FAKE_FURN': '[{"kind": "holder", "center": [0.30, 0.0], "yaw": 0.0, "dims": [0.6, 0.4]}]'})
 check('home_from_board_side: 판 옆이면 Nav2 전에 먼저 빠짐', r.has('빠질 줄 없음, 하지만 holder') and r.has('앞으로 곧게 빠짐')
       and not r.starts('nav'), r.lines('LeaveStation|빠짐')[:2])
+# 대기 자리에서 도킹이 실패 (가구 옆에 안 들어감) → 다음 가지의 빠지기는 빠지지 않아야 함 (11/26 실물 10차: 다시 할 때마다 같은 줄로
+# 0.64 m 씩 또 빠짐. 대기 자리에서 '앞으로' 가면 가구 옆면을 따라 끝까지 들어간다)
+r = run('dock_fail_at_stage', '-0.70:-0.34:0', env={'MOCK_PARK_FAIL': 'holder_s1:1'})
+check('dock_fail_at_stage: 도킹 실패 뒤 빠지기 안 함 (아직 가구 옆이 아님)', r.has('holder_s1 에서 빠질 필요 없음 \\(아직 가구 옆이 아님')
+      and not r.has('앞으로 곧게 빠짐') and len(r.starts('dock')) >= 2, r.lines('빠질 필요|곧게 빠짐')[:2])
 print(f'\n결과: {sum(res)}/{len(res)} 통과')
 sys.exit(0 if all(res) else 1)

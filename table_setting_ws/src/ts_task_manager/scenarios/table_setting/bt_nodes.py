@@ -2838,7 +2838,20 @@ class LeaveStation(Node):
             spin_r = math.hypot(float(D['body_half_l_m']), float(D['body_half_w_m']))
             past = max(float(D['body_half_l_m']) + float(D['exit_margin_m']), spin_r + float(D['spin_clear_m']))
             dist = line['far'] - s + past + float(line.get('more', 0.0))
-            if abs(lat) > float(D['exit_near_m']) or dist < 0.02:
+            # 빠질 필요가 없으면 줄을 지우고 끝 (11/26 실물 10차: 도킹 실패 뒤 다시 할 때마다 같은 줄로 또 빠졌다).
+            #   줄에서 옆으로 멂 / 이미 가구 끝 + 회전 여유를 지남 / 아직 가구 옆에 안 들어옴 (대기 자리에서 도킹이 실패한 경우:
+            #   여기서 '앞으로' 가면 가구 옆면을 따라 끝까지 들어간다) / 판 가장자리에서 near_board_m 넘게 떨어짐
+            board = float(line.get('board', 1.0))
+            edge = float(D['body_half_w_m']) + float(D['gap_m'])
+            off_l = max(0.0, abs(s) - float(line['far']))
+            to_board = math.hypot(off_l, max(0.0, edge - board * lat))
+            skip = ('줄에서 옆으로 멂' if abs(lat) > float(D['exit_near_m']) else
+                    '이미 가구 끝을 지남' if dist < 0.02 else
+                    '아직 가구 옆이 아님 (가구 뒤)' if s + float(D['body_half_l_m']) < -float(line['far']) else
+                    f'판 가장자리에서 {to_board:.2f} m (> {D["near_board_m"]:g})' if to_board > float(D['near_board_m']) else None)
+            if skip:
+                if line.get('station'):
+                    say(agent, f'LeaveStation: {line["station"]} 에서 빠질 필요 없음 ({skip})')
                 bb['line'] = None
                 self.status = Status.SUCCESS
                 return self.status
