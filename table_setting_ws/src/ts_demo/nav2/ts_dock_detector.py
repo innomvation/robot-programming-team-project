@@ -12,6 +12,9 @@ Nav2 도킹 서버 (SimpleNonChargingDock, use_external_detection_pose) 는 대�
 실제 옆면을 따라 붙는다 (11/24 Webots: 출발 자리에서 먼 식탁에서 2.6 cm 밀려 정지 구역에 걸림).
 가구 종류·크기 판정은 하지 않는다: 어느 옆면에 붙을지는 도킹 목표를 정한 쪽이 이미 정했다.
 
+/ts/phase (std_msgs/String, BT 가 냄, transient_local) 가 "arm" 인 동안은 라이다 계산을 하지 않는다 (11/26 리드: 팔이 일할 때 Jetson CPU 를
+팔 쪽에 양보). 구독은 그대로 두고 받은 장을 바로 버린다. "drive"·"idle" 이 오면 다음 장부터 바로 다시 계산한다.
+
   python3 ts_dock_detector.py --ros-args -p use_sim_time:=true
 """
 import math
@@ -23,6 +26,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from rclpy.time import Time
 from geometry_msgs.msg import PoseStamped
+from std_msgs.msg import String
 from sensor_msgs.msg import LaserScan
 import tf2_ros
 import tf2_geometry_msgs  # noqa: F401  (buf.transform 에 PoseStamped 등록)
@@ -57,8 +61,16 @@ class DockDetector(Node):
         # 원래 라이다 (/scan). 11/25: /ts/nav2/scan 은 쥔 물체를 지우려고 라이다 0.24 m 안을 지워, 가구 옆 3 cm (라이다에서 0.14~0.2 m) 의
         # 옆면 점이 사라짐 -> 짧은 면에서 잰 옆 거리가 +5.8 cm 로 틀어짐. 도킹 땐 팔을 접으므로 몸 사각형 안 점만 뺀다
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        # BT 단계 (11/26): "arm" 이면 on_scan 이 바로 돌아간다. 늦게 떠도 마지막 단계를 받는다 (transient_local)
+        self.phase = 'idle'
+        self.create_subscription(String, '/ts/phase', self.on_phase, latched)
         self.last_warn = 0.0
         self.get_logger().info('ts_dock_detector: /ts/dock/expected + /scan -> /detected_dock_pose')
+
+    def on_phase(self, m):
+        if m.data != self.phase:
+            self.get_logger().info('BT 단계 %s -> %s%s' % (self.phase, m.data, ' (라이다 계산 쉼)' if m.data == 'arm' else ''))
+        self.phase = m.data
 
     def on_expected(self, m):
         """도킹을 보내기 직전에 받는 이번 주차 자리. 11/25: 예전엔 도킹 서버의 /staging_pose 를 썼는데, 언도킹 때도 나오고
@@ -111,6 +123,8 @@ class DockDetector(Node):
         return out
 
     def on_scan(self, m):
+        if self.phase == 'arm':                          # 팔이 일하는 동안: 구독은 두고 계산만 건너뜀
+            return
         self.take_pending()
         if self.expect is None or time.time() - self.expect[3] > self.active_s:
             return
