@@ -43,6 +43,7 @@
                               같은 자리에 그대로 다시 오면(예전 방식의 다시 시도) 계속 안 맞는다.
   -- PPA 시험용 (11/19) --
   MOCK_NAV_STALL="holder_s1:1" 그곳으로 가는 처음 N 번의 Nav2 가 제자리걸음 (남은 거리 feedback 이 줄지 않고 스스로 안 끝남)
+  MOCK_NAV_STALL_D=0.24        MOCK_NAV_STALL 의 제자리걸음 때 feedback 남은 거리 (기본 1.0)
   MOCK_NAV_NEAR="home:1"       그곳으로 가는 처음 N 번의 Nav2 가 남은 거리 0.05 m 에서 멈춘 채 안 끝남 (11/26 실물: 방향만 남아 제자리걸음)
   MOCK_NAV_ERR="home:102:1"    그곳으로 가는 처음 N 번의 Nav2 가 그 오류 코드로 abort (11/26 실물: 빠진 직후 홈 102)
   MOCK_PARK_FAIL="holder_s1:1" 그곳의 처음 N 번 주차가 실패 (옆면 못 찾음)
@@ -427,7 +428,8 @@ class Mock(Node):
             if kind == 'nav' and cancel_t is None and now - t_fb >= 0.05:
                 t_fb = now
                 fb = NavigateToPose.Feedback()
-                fb.distance_remaining = 0.05 if stall == 'near' else 1.0 if stall else max(0.0, (end - now) / (DURATION['nav'] * SCALE))
+                fb.distance_remaining = 0.05 if stall == 'near' else float(os.environ.get('MOCK_NAV_STALL_D', '1.0')) if stall \
+                    else max(0.0, (end - now) / (DURATION['nav'] * SCALE))
                 handle.publish_feedback(fb)
             if drop_at is not None and now >= drop_at:
                 drop_at = None

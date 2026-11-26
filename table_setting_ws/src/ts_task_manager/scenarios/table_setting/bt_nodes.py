@@ -2390,13 +2390,14 @@ class GoTo(TimedAction):
 
     def on_send(self, agent, bb):
         bb['parked'], bb['near'] = None, None          # 바퀴가 움직인다 → 주차·출발점 도착 기록을 지운다
-        self._best, self._near_t, self._arrived = None, None, False
+        self._best, self._near_t, self._arrived, self._last_d = None, None, False, None
 
     def check_progress(self, agent, bb, now, e):
         g, cur = getattr(self, '_goal_xy', None), map_pose(agent)
         if g is not None and cur is not None:
             # 지도 자리로 잰 거리 (Nav2 feedback 의 남은 거리는 실물에서 0.00 만 오는 때가 있다)
             d = math.hypot(g[0] - cur[0], g[1] - cur[1])
+            self._last_d = (d, '지도 자리')
             if d < float(CFG['nav_arrive_now_m']):
                 self._arrived = True
                 return f'도착: 지도 자리로 목표까지 {d:.2f} m (< {CFG["nav_arrive_now_m"]:g} m) → Nav2 취소하고 도착으로 봄'
@@ -2405,6 +2406,7 @@ class GoTo(TimedAction):
             if fb is None or not hasattr(fb, 'distance_remaining'):
                 return None
             d = float(fb.distance_remaining)
+            self._last_d = (d, 'Nav2 남은 거리')
         if d < float(CFG['nav_arrive_m']):
             if self._near_t is None:
                 self._near_t = now
@@ -2424,7 +2426,17 @@ class GoTo(TimedAction):
     def fail(self, agent, bb, reason, code=None, **extra):
         if self.target.endswith('_stage') and (code == 'NO_PROGRESS' or (code == 'NAV_FAILED' and extra.get('nav_error') == 105)):
             g, cur = getattr(self, '_goal_xy', None), map_pose(agent)
-            d = math.hypot(g[0] - cur[0], g[1] - cur[1]) if g is not None and cur is not None else None
+            # 지금 지도 자리 거리와, 이번 이동에서 가장 가까웠던 거리 (제자리걸음 판정의 최솟값) 중 작은 것.
+            # 11/26 실물 21:13: "남은 거리 0.24 m" 로 멈췄는데 이 가지가 안 걸림 (멈춘 뒤 거리가 기준을 넘었거나 지도 자리를 못 받았을 수 있음)
+            cands = []
+            if g is not None and cur is not None:
+                cands.append((math.hypot(g[0] - cur[0], g[1] - cur[1]), '지금 지도 자리'))
+            if getattr(self, '_best', None):
+                cands.append((self._best[0], '이번 이동에서 가장 가까웠던 거리'))
+            if getattr(self, '_last_d', None):
+                cands.append(self._last_d)
+            d, src = min(cands) if cands else (None, '')
+            say(agent, f'{self.name}: 멈춘 자리에서 대기 자리까지 {"모름" if d is None else f"{d:.2f} m"} ({src}), 기준 {CFG["stage_arrive_m"]:g} m')
             if d is not None and d < float(CFG['stage_arrive_m']):
                 self._arrived = False
                 say(agent, f'{self.name}: 대기 자리 {d:.2f} m 에서 멈춤 → 도착으로 보고 도킹 ({reason})', 'warn')
