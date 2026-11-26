@@ -171,9 +171,26 @@ def extract(a0, inc, ranges, lidar_x=0.103, spec=None):
             'refl': tuple(float(x) for x in spec['table'].get('refl', (0.45, 0.2, 0.85, 0.1)))}
 
 
+def _next_valid(F, b, step, look=4):
+    """끝 빔 b 다음 (step 방향) 으로 look 빔 안에서 처음 잰 빔 번호 (실물 드라이버는 끊기는 곳 빔을 0 으로 줌 -> 0 은 건너뜀). 없으면 None."""
+    r, n_all = F['r'], len(F['r'])
+    for k in range(1, look + 1):
+        j = b + step * k
+        if j < 0 or j >= n_all:
+            return None
+        if np.isfinite(r[j]):
+            return j
+    return None
+
+
+GRAZE_JUMP = 0.30       # 끝 다음 잰 빔이 이보다 멀면 '비스듬해서 끊김' 이 아니라 진짜 끝 (11/25 실물 식기함 긴 변 끝: 1.50 -> 다음 2.68 m)
+STUB_PTS = 3            # 같은 덩어리에서 직선 끝 너머 남은 점이 이보다 적으면 그 끝은 끝 (11/25 실물 식탁: 섞인 빔 1 개, 식기함: 모서리 2 점)
+CORNER_TURN_DEG = 45.0  # 직선 끝 너머 남은 점들이 직선 연장에서 이보다 꺾이면 모서리 (짧은 검은 옆면은 점이 5 개 안 돼 직선이 안 됨, 11/25 실물)
+
+
 def _end_kind(F, ln, end):
     """직선 끝이 진짜 끝인가: 'free' (다음 빔이 없거나 더 멀다 = 끝 뒤로 배경), 'corner' (같은 덩어리에서 직각으로 꺾임),
-    'occluded' (다음 빔이 더 가깝다 = 가려짐), 'fov' (시야 끝), 'cont' (비슷한 방향으로 이어짐)."""
+    'occluded' (다음 빔이 더 가깝다 = 가려짐), 'fov' (시야 끝), 'cont' (비슷한 방향으로 이어짐), 'graze' (비스듬해 끝을 모름)."""
     r, n_all = F['r'], len(F['r'])
     b = ln['beams'][1] if end == 1 else ln['beams'][0]
     step = 1 if end == 1 else -1
@@ -186,20 +203,32 @@ def _end_kind(F, ln, end):
             if (end == 1 and o['beams'][0] in (b, b + 1, b + 2)) or (end == 0 and o['beams'][1] in (b, b - 1, b - 2)):
                 ang = math.degrees(math.acos(min(1.0, abs(float(o['u'] @ ln['u'])))))
                 return 'corner' if ang > 60 else 'cont'
-        return 'cont'
-    nb = b + step
-    if nb < 0 or nb >= n_all:
-        return 'fov'
-    kind = 'free'
-    for k in range(1, 3):           # 바로 옆 1~2 빔
-        j = b + step * k
-        if 0 <= j < n_all and np.isfinite(r[j]):
-            kind = 'occluded' if r[j] < r[b] - 0.03 else 'free'
-            break
+        # 이어진 직선이 없음 (남은 점이 5 개 안 됨): 남은 점이 몇 개뿐이면 끝, 직선 연장에서 꺾이면 모서리
+        rest = [j for j in (range(b + 1, cl1 + 1) if end == 1 else range(b - 1, cl0 - 1, -1)) if np.isfinite(r[j])]
+        if len(rest) < STUB_PTS:
+            kind = 'free'
+        else:
+            v = F['P'][rest[-1]] - F['P'][b]
+            ext = ln['u'] * step
+            cosv = float(v @ ext) / max(1e-9, float(np.linalg.norm(v)))
+            if cosv > math.cos(math.radians(CORNER_TURN_DEG)):
+                return 'cont'
+            return 'corner'
     else:
-        if b + step * 3 < 0 or b + step * 3 >= n_all:
+        nb = b + step
+        if nb < 0 or nb >= n_all:
             return 'fov'
+        j = _next_valid(F, b, step)
+        if j is None:
+            if b + step * 5 < 0 or b + step * 5 >= n_all:
+                return 'fov'
+            kind = 'free'                      # 끝 뒤로 못 잰 빔만 (배경이 멀거나 반사 없음)
+        else:
+            kind = 'occluded' if r[j] < r[b] - 0.03 else 'free'
     if kind == 'free':
+        j = _next_valid(F, b, step)
+        if j is not None and r[j] > r[b] + GRAZE_JUMP:
+            return 'free'                      # 끝 바로 뒤가 훨씬 멂 = 판 끝 너머 배경 (비스듬히 끊긴 것이 아님)
         # 빔이 면을 아주 비스듬히 스치는 끝(검은 면은 비스듬하면 반사가 안 옴)은 실제 모서리보다 앞에서 끊긴다 -> 길이를 모름
         p = F['P'][b]
         v = p - F['sensor']
@@ -330,11 +359,22 @@ def find_holders(F, spec=None, kind='holder'):
 
 GOOD_END = ('free', 'corner')
 AMB_EXTRA = 0.015       # 다른 종류가 tol 보다 이만큼 더 넓게도 맞으면 '애매' (식기함 긴 변 0.60 ↔ 식탁 0.61: 0.575 를 식기함으로 단정하지 않게)
-SP_MAX = 0.035          # 끝 빔 간격이 이보다 넓으면 (약 2.3 m 넘게 멀면) 끝 위치가 빔 간격만큼 흔들려 길이를 '최소 길이'로만 씀 (실측 scan_now 2.9 m: 0.577, scan2 2.2 m: 0.643)
+SP_MAX = 0.035          # (예전) 고정 빔 간격 한계. 지금은 _end_ok / _sp_tol 로 거리에 따라 (11/25 실물 2.6 m 식탁 끝 반 간격 0.0205 > 0.0175 로 버림)
+END_HALF_MAX = 0.03     # 끝 빔 간격의 절반 (= 끝 위치 흔들림, 빔 각 x 거리 / 2) 이 이보다 크면 (약 3.9 m 넘게 멀면) 그 끝은 길이에 안 씀
+SP_FREE = 0.01          # 끝 흔들림이 이 안이면 허용 오차 그대로, 넘는 만큼은 길이 허용 오차에 더한다 (먼 끝일수록 길이를 덜 엄격히)
 
 
 def _half_sp(F, b):
     return 0.5 * float(F['r'][b]) * F['inc'] if np.isfinite(F['r'][b]) else 0.0
+
+
+def _end_ok(F, b):
+    return _half_sp(F, b) <= END_HALF_MAX
+
+
+def _sp_tol(F, *bs):
+    """끝 빔들의 위치 흔들림이 SP_FREE 를 넘는 만큼 (길이 허용 오차에 더함)."""
+    return sum(max(0.0, _half_sp(F, b) - SP_FREE) for b in bs)
 
 
 def _end_add(F, b, step):
@@ -456,13 +496,15 @@ def find_rects(F, spec=None):
             ua, ub = ua / np.linalg.norm(ua), ub / np.linalg.norm(ub)
             if float((C - F['sensor']) @ (ua + ub)) < 0:      # 오목한 모서리 (방 구석): 두 변이 라이다 쪽으로 뻗음 -> 물체 아님
                 continue
-            ea = a['ends'][0] in GOOD_END and _half_sp(F, a['beams'][0]) <= SP_MAX / 2
-            eb = b['ends'][1] in GOOD_END and _half_sp(F, b['beams'][1]) <= SP_MAX / 2
+            ea = a['ends'][0] in GOOD_END and _end_ok(F, a['beams'][0])
+            eb = b['ends'][1] in GOOD_END and _end_ok(F, b['beams'][1])
+            xa, xb = _sp_tol(F, a['beams'][0]), _sp_tol(F, b['beams'][1])
             sides = {'a': (round(la_, 3), ea), 'b': (round(lb_, 3), eb), 'corner': [round(float(C[0]), 3), round(float(C[1]), 3)]}
             cands = []
             for kind, (dims, tol) in kinds.items():
-                fa, fb = side_fits(la_, ea, dims, tol + AMB_EXTRA), side_fits(lb_, eb, dims, tol + AMB_EXTRA)
+                fa, fb = side_fits(la_, ea, dims, tol + xa + AMB_EXTRA), side_fits(lb_, eb, dims, tol + xb + AMB_EXTRA)
                 sa, sb = side_fits(la_, ea, dims, tol), side_fits(lb_, eb, dims, tol)
+                sfa, sfb = side_fits(la_, ea, dims, tol + xa), side_fits(lb_, eb, dims, tol + xb)
                 for ia in fa:
                     for ib in fb:
                         if ia == ib:
@@ -474,6 +516,7 @@ def find_rects(F, spec=None):
                         cd = _rect_cand(F, label(kind), dims, cen, math.atan2(long_dir[1], long_dir[0]), 'corner', sides, spec)
                         cd['merged'] = '#m' in kind
                         cd['strict'] = ia in sa and ib in sb
+                        cd['strict_far'] = ia in sfa and ib in sfb
                         cands.append(cd)
             used.update((i, j))
             feats.append({'how': 'corner', 'sides': sides, 'cands': cands, 'lines': (i, j)})
@@ -482,8 +525,8 @@ def find_rects(F, spec=None):
         if i in used or ln['len'] < 0.15:
             continue
         Lc = ln['len'] + _end_add(F, ln['beams'][0], -1) + _end_add(F, ln['beams'][1], 1)
-        exact = ln['ends'][0] in GOOD_END and ln['ends'][1] in GOOD_END and max(
-            _half_sp(F, ln['beams'][0]), _half_sp(F, ln['beams'][1])) <= SP_MAX / 2
+        exact = ln['ends'][0] in GOOD_END and ln['ends'][1] in GOOD_END and _end_ok(F, ln['beams'][0]) and _end_ok(F, ln['beams'][1])
+        xt = _sp_tol(F, *ln['beams'])
         sides = {'a': (round(Lc, 3), exact), 'ends': ln['ends']}
         cands = []
         if exact:
@@ -491,7 +534,8 @@ def find_rects(F, spec=None):
             mid = (ln['p0'] + ln['p1']) / 2
             for kind, (dims, tol) in kinds.items():
                 strict = side_fits(Lc, True, dims, tol)
-                for k in side_fits(Lc, True, dims, tol + AMB_EXTRA):
+                strict_far = side_fits(Lc, True, dims, tol + xt)
+                for k in side_fits(Lc, True, dims, tol + xt + AMB_EXTRA):
                     other = dims[1 - k]
                     cen = mid + n_in * other / 2
                     d = ln['u'] if k == 0 else n_in
@@ -500,9 +544,10 @@ def find_rects(F, spec=None):
                     cd = _rect_cand(F, label(kind), dims, cen, math.atan2(d[1], d[0]), 'side', sides, spec)
                     cd['merged'] = '#m' in kind
                     cd['strict'] = k in strict
+                    cd['strict_far'] = k in strict_far
                     cands.append(cd)
         how = 'side' if exact else 'partial'
-        good = [ln['ends'][k] in GOOD_END and _half_sp(F, ln['beams'][k]) <= SP_MAX / 2 for k in (0, 1)]
+        good = [ln['ends'][k] in GOOD_END and _end_ok(F, ln['beams'][k]) for k in (0, 1)]
         if not exact and any(good) and Lc >= 0.15:
             # 한 끝만 진짜 끝 (다른 끝은 가림·시야 밖·비스듬): 그 끝 = 모서리 점, 변 방향 = 직선 -> 이미 등록한 물체 확인용 후보 ('end').
             # 어느 변인지(짧은/긴) 모르므로 가능한 것을 다 내고, 실행기가 등록 위치에 가장 가까운 것만 쓴다 (새로 등록하지는 않음)
@@ -540,8 +585,15 @@ def find_rects(F, spec=None):
             # (반대로 식탁만 빠지면 = 깊이 40 뒤로 빔이 지나감 = 진짜 식기함 근거라 그대로 둠)
             f['kind'] = 'ambiguous' if ok else None
         elif len(ks) == 1:           # 한 종류만: 허용 오차(tol) 안에 드는 것만
-            ok = [c for c in ok if c['strict']]
-            f['kind'] = ks[0] if ok else None
+            st = [c for c in ok if c['strict']]
+            if not st and any(c.get('strict_far') for c in ok):
+                # 먼 끝 (빔 간격이 넓어 끝 위치가 흔들림) 때문에만 tol 을 넘음: 길이만으로 단정하지 않고 애매 (반사 색이 있으면 아래에서 가름).
+                # 11/23 실물 tb_p046: 2.9 m 의 검은 물건 변 0.558 을 넓힌 허용 오차로 식기함이라 할 뻔함
+                f['kind'] = 'ambiguous'
+                ok = [c for c in ok if c.get('strict_far')]
+            else:
+                ok = st
+                f['kind'] = ks[0] if ok else None
         else:                        # 두 종류 다 (tol + AMB_EXTRA 안) -> 애매: 기억 위치로 가린다
             f['kind'] = 'ambiguous' if ks else None
         f['ok'] = ok
