@@ -31,7 +31,7 @@ from nav_msgs.msg import Odometry
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from nav2_msgs.action import DockRobot, NavigateToPose, Spin
 from nav2_msgs.srv import ClearEntireCostmap
-from std_msgs.msg import Bool, Float32, String
+from std_msgs.msg import Bool, Empty, Float32, String
 from std_srvs.srv import Trigger
 from ts_interfaces.action import AlignToStation, ParkAlongSide
 # 액션 타입 이름이 BT 노드 이름(FindObject 등)과 겹쳐서 끝에 _ 를 붙여 가져온다
@@ -183,7 +183,8 @@ DEFAULTS = {
         'relocalize': '/ts/relocalize',    # 위치 다시 맞추기 + 가구(식기함·식탁 옆면) 다시 찾기 (std_srvs/Trigger, 실행기 담당)
         'say': '/ts/say',                  # 스피커로 말할 문장 (std_msgs/String). ts_voice 의 say_node 가 받아 소리로 낸다
         'human_ok': '/ts/human_ok',        # 사람이 로봇을 확인했다는 신호 (std_msgs/String, 내용 상관없음). 중단 잠금을 푼다
-        'phase': '/ts/phase',              # BT 단계 drive | arm | idle (std_msgs/String, transient_local). Nav2·팔 쪽이 쉬는 때를 고른다
+        'phase': '/ts/phase',
+        'stop': '/ts/demo/stop',           # 앱 멈춤 (std_msgs/Empty). 하던 동작을 모두 취소하고 주문을 끝냄 (다시 시도 없음, 새 주문까지)              # BT 단계 drive | arm | idle (std_msgs/String, transient_local). Nav2·팔 쪽이 쉬는 때를 고른다
     },
     # 스피커 안내 문장 (docs/design/speaker.md 표). /ts/say 로 한 번씩 보낸다. 빈 문자열이면 그 안내는 말하지 않는다.
     # {table} = 테이블 번호, {people} = 인원. 인원은 주문의 자리 수와 같다 ("1 2" = 1번 테이블 2자리 = 2명)
@@ -402,10 +403,15 @@ def latch(kind, reason):
         LATCH.update(kind=kind, reason=reason)
 
 
+STOP = {'req': False}    # 앱 멈춤 (/ts/demo/stop) 을 받았나. 새 주문을 받으면 지운다
+
+
 def blocked_reason(bb):
     """움직이는 명령을 보내면 안 되는 이유 (없으면 None)."""
     if LATCH['reason']:
         return LATCH['reason']
+    if STOP['req']:
+        return '정지 요청 (/ts/demo/stop)'
     if bb.get('arm_state') == 'unknown':
         return '팔 상태 모름'
     return None
@@ -1131,6 +1137,7 @@ class OrderReceived(Node):
             return self.status
         self._handled = msg
         if LATCH['reason'] is None and is_home_order(msg.data):
+            STOP['req'] = False                    # 홈 주문도 새 주문 (앞 정지 요청을 지움)
             # 홈 복귀 (11/26 리드, 태블릿 "출발 자리 복귀"): 팔 정리 → 앞으로 빠지기 → 홈 → 보고. 가구 찾기·작업 없음. 쥔 물건이 있어도 간다
             bb.clear()
             bb.update({'order': msg.data, 'go_home': True, 'all_done': True, 'table': None, 'people': 0, 'seats': [], 'queue': [],
@@ -1160,6 +1167,9 @@ class OrderReceived(Node):
             self.status = Status.RUNNING
             return self.status
         seats = [f'table{table}_seat{s}' for s in sorted(seats_cfg)[:n_seats]]
+        if STOP['req']:
+            say(agent, '앞 정지 요청을 지움 (새 주문)')
+            STOP['req'] = False
         items, unknown = parse_order_items(msg.data)
         if unknown:
             say(agent, f'주문 글에서 모르는 낱말 무시: {", ".join(unknown)}', 'warn')
@@ -1679,11 +1689,21 @@ class NoEStop(Cond):
         self._on = False
         if CFG.get('estop_topic'):
             agent.ros_bridge.node.create_subscription(Bool, CFG['estop_topic'], self._on_msg, 10)
+        if CFG['names'].get('stop'):
+            # 앱 멈춤 (11/26 실물: 세 번 보내도 BT 가 다음 시도를 시작해 BT 를 죽여야 했다)
+            agent.ros_bridge.node.create_subscription(Empty, CFG['names']['stop'], lambda _m: STOP.__setitem__('req', True), 10)
 
     def _on_msg(self, msg):
         self._on = bool(msg.data)                  # 풀려도 잠금(LATCH)은 사람 확인(/ts/human_ok) 전까지 남는다
 
     def check(self, agent, bb):
+        if STOP['req']:
+            # 멈춤: 매 tick 실패 → ReactiveSequence 가 하던 동작을 모두 취소 (Nav2·도킹·팔 goal). blocked_reason 이 새 명령을 막고
+            # (팔 정리·홈 이동도 안 함), 결과 보고는 "중단: 정지 요청". 잠금은 아니다: 새 주문을 받으면 풀린다
+            if bb.get('abort_kind') != 'stop':
+                bb['abort'], bb['abort_kind'] = '정지 요청 (/ts/demo/stop)', 'stop'
+                say(agent, '정지 요청 (/ts/demo/stop) → 하던 동작을 모두 취소하고 이 주문을 끝냄 (다시 시도 없음)', 'error')
+            return False
         if not self._on:
             return True
         if not LATCH['reason']:

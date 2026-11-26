@@ -47,7 +47,9 @@ if [ "${MOCK:-0}" = 1 ]; then
   MODE="흉내 팔 서버 (MOCK=1)"
 else
   echo "흉내 팔 서버 안 켬 (진짜 팔 서버를 씀)"
-  python3 -u "$B/ts_task_manager/scripts/ts_arm_bt_bridge.py" > /tmp/ts_arm_bridge.log 2>&1 &
+  # 다리는 따로 프로세스 묶음 (setsid) 으로: bt-down 의 INT 가 BT 와 다리에 동시에 가면 BT 가 끝나는 동안 다리가 먼저 죽어
+  # "carry_arm 없음 → 안전 잠금" 이 찍혔다 (11/26). BT 가 끝난 뒤 아래 trap 이 다리를 끈다
+  setsid python3 -u "$B/ts_task_manager/scripts/ts_arm_bt_bridge.py" > /tmp/ts_arm_bridge.log 2>&1 < /dev/null &
   BRIDGE=$!
   trap 'kill -INT $BRIDGE 2>/dev/null || true' EXIT
   if [ "$ARM_OFF" = 1 ]; then MODE="팔 끔 (ARM_OFF=1): 팔에 아무것도 안 보냄, 주행만"

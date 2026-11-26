@@ -33,7 +33,7 @@ def check(name, ok, detail=''):
     print('%s  %s  %s' % ('PASS' if ok else 'FAIL', name, detail), flush=True)
 
 
-def run(name, env, seats=1, timeout=120, after=None):
+def run(name, env, seats=1, timeout=120, after=None, mid=None):
     d = os.path.join(BASE, 'bridge', name)
     os.makedirs(os.path.join(d, 'runs'), exist_ok=True)
     for f in ('bt.log', 'mock.log', 'arm.log', 'bridge.log', 'runs/runs.jsonl'):
@@ -55,6 +55,9 @@ def run(name, env, seats=1, timeout=120, after=None):
             procs.append(subprocess.Popen(cmd, env=e, stdout=files[k], stderr=subprocess.STDOUT))
         time.sleep(4)
         subprocess.run([sys.executable, os.path.join(HERE, 'order.py'), '1', str(seats)], env=e, check=True, stdout=subprocess.DEVNULL)
+        if mid is not None:          # 주문 하는 중에 할 일 (지연 s, 함수(env))
+            time.sleep(mid[0])
+            mid[1](e)
         t_end = time.monotonic() + timeout
         while time.monotonic() < t_end:
             if 'MISSION_DONE' in open(os.path.join(d, 'bt.log'), encoding='utf-8', errors='replace').read() or procs[-1].poll() is not None:
@@ -215,9 +218,26 @@ def t_get_not_found():
     check('get_not_found: 다른 방법으로 다시 get → 성공', r.reqs.count('get') >= 2 and '성공 1개' in r.done_line(), r.reqs)
 
 
+def t_demo_stop():
+    # 11/26 실물: /ts/demo/stop 을 세 번 보내도 BT 가 다음 시도를 시작했다. 집기 중에 멈춤 → 팔 stop, 하던 goal 취소, 주문 끝, 다시 시도 없음
+    stop_t = {}
+
+    def stop(e):
+        stop_t['t'] = time.time()
+        subprocess.run(['ros2', 'topic', 'pub', '--once', '-w', '1', '/ts/demo/stop', 'std_msgs/msg/Empty', '{}'], env=e,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    r = run('demo_stop', {'FAKE_ARM_TIME': '0.6'}, mid=(9.0, stop))
+    check('demo_stop: 주문이 "중단: 정지 요청" 으로 끝남', '정지 요청' in r.done_line(), r.done_line()[:160])
+    check('demo_stop: 팔에 /ts/arm/stop', 'STOP' in r.arm_raw and '앱 멈춤' in r.bridge_raw)
+    late = [e for e in r.events if e[0] == '시작' and e[3] > stop_t.get('t', 0) + 1.5]
+    check('demo_stop: 멈춤 뒤 주행·팔 동작 시작 없음 (팔 정리·홈도 안 함)', 't' in stop_t and not late, [f'{e[1]}#{e[2]}' for e in late][:4])
+    check('demo_stop: 다리가 살아 있고 잠금 아님', r.bridge_alive and not r.has('안전 잠금'), r.lines('안전 잠금')[:1])
+
+
 CASES = {'one_item': t_one_item, 'alarm_pick': t_alarm_pick, 'busy_wait': t_busy_wait, 'pick_skip': t_pick_skip, 'arm_off': t_arm_off,
          'place_unreachable': t_place_unreachable, 'alarm_place': t_alarm_place, 'park_only': t_park_only, 'need_move_side': t_need_move_side,
-         'no_leave_on_prediction': t_no_leave_on_prediction, 'get_not_found': t_get_not_found}
+         'no_leave_on_prediction': t_no_leave_on_prediction, 'get_not_found': t_get_not_found,
+         'demo_stop': t_demo_stop}
 
 if __name__ == '__main__':
     for n in (sys.argv[1:] or list(CASES)):
