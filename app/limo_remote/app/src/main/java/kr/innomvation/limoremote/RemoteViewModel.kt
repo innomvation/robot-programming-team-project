@@ -22,14 +22,18 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val status: StateFlow<DemoStatus?> = _status
     private val _statusAt = MutableStateFlow(0L)           // 마지막 상태를 받은 시각 (ms)
     val statusAt: StateFlow<Long> = _statusAt
+    private val _arm = MutableStateFlow<ArmStatus?>(null)
+    val arm: StateFlow<ArmStatus?> = _arm
+    private val _armAt = MutableStateFlow(0L)
+    val armAt: StateFlow<Long> = _armAt
     private val _say = MutableStateFlow<List<String>>(emptyList())
     val say: StateFlow<List<String>> = _say
     private val _pose = MutableStateFlow<Pose2?>(null)
     val pose: StateFlow<Pose2?> = _pose
     private val _poseAt = MutableStateFlow(0L)
     val poseAt: StateFlow<Long> = _poseAt
-    private val _trail = MutableStateFlow<List<Pose2>>(emptyList())   // 지나온 길 (최근 400 점, 3 cm 넘게 움직였을 때만)
-    val trail: StateFlow<List<Pose2>> = _trail
+    private val _scan = MutableStateFlow<List<Pair<Float, Float>>>(emptyList())   // 마지막 라이다 점 (LIMO 기준 x 앞, y 왼쪽)
+    val scan: StateFlow<List<Pair<Float, Float>>> = _scan
     private val _frame = MutableStateFlow(Frame2())   // odom → home (scene.robot 이 오면 맞춤)
     val frame: StateFlow<Frame2> = _frame
     private val _scene = MutableStateFlow(Scene())
@@ -81,6 +85,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (st.seq < 0 || prev == null || st.seq != prev.seq) _statusAt.value = System.currentTimeMillis()
             _status.value = st
         }
+        bridge.subscribe(Topics.ARM_STATUS, Topics.STRING, throttleMs = 500) { m ->
+            ArmStatus.parse(m.optString("data"))?.let { _arm.value = it; _armAt.value = System.currentTimeMillis() }
+        }
         bridge.subscribe(Topics.SAY, Topics.STRING) { m ->
             _say.value = (listOf("${now()}  ${m.optString("data")}") + _say.value).take(30)
         }
@@ -89,10 +96,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             val p = RosMsg.pose(m) ?: return@subscribe
             _pose.value = p
             _poseAt.value = System.currentTimeMillis()
-            val last = _trail.value.lastOrNull()
-            if (last == null || Math.hypot(p.x - last.x, p.y - last.y) > 0.03) _trail.value = (_trail.value + p).takeLast(400)
         }
-        // 라이다(/scan)는 지도에 안 그림 (리드 11/19: 도형만). 와이파이 부담도 줄어듦
+        // 라이다(/scan): 지도에 옅은 점으로 (리드 11/25: 태블릿에서도 라이다를 보게). 2 Hz, 세 빔에 하나만 (와이파이 부담)
+        bridge.subscribe(Topics.SCAN, Topics.LASER, throttleMs = 500) { m -> _scan.value = RosMsg.scanPoints(m, step = 3) }
         bridge.subscribe(Topics.SCENE, Topics.STRING, throttleMs = 500) { m ->
             val sc = Scene.parse(m.optString("data")) ?: return@subscribe
             _scene.value = sc
@@ -143,10 +149,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         bridge.connect(host, port)
     }
 
-    fun sendOrder(table: Int, people: Int) {
-        val text = Topics.orderText(table, people)
+    fun sendOrder(table: Int, people: Int, items: Set<String>) {
+        val text = Topics.orderText(table, people, items)
         val ok = bridge.publish(Topics.ORDER, JSONObject().put("data", text))
-        if (ok) _trail.value = emptyList()      // 새 주문부터 지나온 길을 새로 그림
         _notice.value = if (ok) "${now()} 주문 보냄: $text" else "주문 못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 
@@ -190,6 +195,15 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         if (ok) _goal.value = p
         _notice.value = if (ok) "${now()} 목표 보냄: odom (%.2f, %.2f) m, %.0f°".format(p.x, p.y, Math.toDegrees(p.yaw))
         else "목표 못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    /**
+     * 원 터치 복귀 (드론의 '홈으로'): BT 에 /ts/order "home" 을 보내 BT 가 GoTo[home] 으로 출발 자리에 간다.
+     * (/ts/nav/goal 은 버린 실행기 입구라 받는 노드가 없음, 11/26 메인 세션. BT 하나만 지휘해 주문과 겹치지 않게)
+     */
+    fun returnHome() {
+        val ok = bridge.publish(Topics.ORDER, JSONObject().put("data", Topics.HOME_ORDER))
+        _notice.value = if (ok) "${now()} 출발 자리로 복귀 보냄" else "복귀 못 보냄: LIMO 와 연결이 끊겨 있습니다"
     }
 
     /** 위치 맞추기: LIMO 가 지금 지도의 이 자리·방향에 있다고 /initialpose 로 알림 */

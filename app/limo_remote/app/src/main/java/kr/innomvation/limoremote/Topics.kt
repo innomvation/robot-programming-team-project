@@ -6,6 +6,7 @@ package kr.innomvation.limoremote
  */
 object Topics {
     const val ORDER = "/ts/order"               // std_msgs/String  "1번 테이블 2명"
+    const val HOME_ORDER = "home"               // /ts/order 로 보내면 BT 가 출발 자리로 돌아감
     const val STOP = "/ts/demo/stop"            // std_msgs/Empty   (실행기 demo_runner.py 가 이미 받음)
     const val STATUS = "/ts/demo/status"        // std_msgs/String  JSON (제안, 아래 DemoStatus)
     const val SAY = "/ts/say"                   // std_msgs/String  음성으로 말한 문장
@@ -26,6 +27,7 @@ object Topics {
     const val FETCH_STATUS = "/ts/fetch/status"     // String JSON  요청 진행 (실행기 → 앱)
     const val COMPRESSED = "sensor_msgs/CompressedImage"
     const val MAP_TO_ODOM = "/ts/localizer/map_to_odom"   // geometry_msgs/PoseStamped (frame map) = TF map→odom, 2 Hz. map 틀 경로를 odom 으로
+    const val ARM_STATUS = "/ts/arm/status"     // String JSON  팔 데몬 상태 (alive, busy, locked, alarm, phase, g …), 1~5 Hz
     const val PLAN = "/plan"                    // nav_msgs/Path  RViz 와 같은 이동 경로
 
     const val ODOM = "nav_msgs/Odometry"
@@ -48,4 +50,22 @@ object Topics {
         require(people in PEOPLE) { "인원은 $PEOPLE" }
         return "${table}번 테이블 ${people}명"
     }
+
+    /** 차릴 수 있는 물건. 순서 = BT 우선순위 (접시 → 컵 → 숟가락 → 젓가락). key 는 BT 의 영어 이름. */
+    data class Item(val key: String, val ko: String, val icon: String)
+    val ITEMS = listOf(Item("plate", "접시", "🍽️"), Item("cup", "컵", "🥤"), Item("spoon", "숟가락", "🥄"), Item("chopsticks", "젓가락", "🥢"))
+
+    /**
+     * 물건을 골라 보내는 주문: "1번 테이블 1명 plate,cup". BT 는 숫자 뒤의 물건 이름만 차린다 (11/26 메인 세션 형식).
+     * 고른 순서와 상관없이 우선순위 순서로 붙이고, 모두 고르면 네 개를 다 적는다 (BT 기본 목록이 줄어 있어도 네 개를 하게).
+     * 물건 이름을 모르는 옛 BT 는 숫자만 읽으므로 그대로 동작한다.
+     */
+    fun orderText(table: Int, people: Int, items: Set<String>): String {
+        val keys = ITEMS.map { it.key }.filter { it in items }
+        require(keys.isNotEmpty()) { "물건을 하나 이상 고르세요" }
+        return orderText(table, people) + " " + keys.joinToString(",")
+    }
+
+    /** 사람이 읽는 물건 목록: "접시·컵" */
+    fun itemsKo(items: Set<String>): String = ITEMS.filter { it.key in items }.joinToString("·") { it.ko }
 }

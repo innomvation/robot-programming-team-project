@@ -75,14 +75,15 @@ private val INITC = Color(0xFF4FC3F7)  // 위치 맞추기 미리보기 (하늘�
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
+fun MapCard(pose: Pose2?, scene: Scene, live: Boolean,
             assign: String = "", canAssign: Boolean = false, onAssign: (String, Int) -> Unit = { _, _ -> },
             onAssignAll: (Map<Int, String>) -> Unit = {}, onAuto: () -> Unit = {},
             marks: List<Mark> = emptyList(), plan: List<Pose2> = emptyList(),
             goal: Pose2? = null, hasMapTf: Boolean = true,
             goalEnabled: Boolean = false,   // Nav2 를 안 쓰기로 함 (리드 11/22): 실행기 목표 입구가 정해질 때까지 숨김
             onGoal: (Pose2) -> Unit = {}, onInitialPose: (Pose2) -> Unit = {}, onCancelGoal: () -> Unit = {},
-            fill: Boolean = false) {   // true = 태블릿: 카드가 받은 높이를 지도로 꽉 채움
+            fill: Boolean = false,     // true = 태블릿: 카드가 받은 높이를 지도로 꽉 채움
+            scan: List<Pair<Float, Float>> = emptyList()) {   // 라이다 점 (LIMO 기준). 지금 자세로 옮겨 옅게 그림
     val cs = MaterialTheme.colorScheme
     val view = remember { View() }                       // 마지막으로 그린 화면 ↔ 세계 변환 (누른 곳 찾기용)
     var picking by remember { mutableStateOf<SceneObject?>(null) }
@@ -178,7 +179,6 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
                 fun add(x: Double, y: Double) { xs += x; ys += y }
                 add(0.0, 0.0)
                 pose?.let { add(it.x, it.y) }
-                trail.forEach { add(it.x, it.y) }
                 scene.objects.forEach { o -> val r = max(o.w, o.h) / 2; add(o.x - r, o.y - r); add(o.x + r, o.y + r) }
                 scene.goal?.let { add(it.x, it.y) }
                 marks.forEach { add(it.x, it.y) }
@@ -289,14 +289,14 @@ fun MapCard(pose: Pose2?, trail: List<Pose2>, scene: Scene, live: Boolean,
                     }
                 }
 
-                // 5) 지나온 길
-                if (trail.size >= 2) {
-                    val path = Path().apply {
-                        val f = P(trail[0].x, trail[0].y); moveTo(f.x, f.y)
-                        trail.drop(1).forEach { val q = P(it.x, it.y); lineTo(q.x, q.y) }
-                    }
-                    drawPath(path, Palette.Running.copy(alpha = 0.55f), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+                // 4.5) 라이다 점 (옅은 회색, 범위 계산에는 안 넣음: 먼 벽 때문에 지도가 작아지지 않게)
+                if (pose != null && scan.isNotEmpty()) {
+                    val c = cos(pose.yaw); val s = sin(pose.yaw)
+                    val r = 1.6.dp.toPx(); val col = cs.onSurface.copy(alpha = 0.35f)
+                    scan.forEach { (lx, ly) -> drawCircle(col, r, P(pose.x + c * lx - s * ly, pose.y + s * lx + c * ly)) }
                 }
+
+                // 5) 지나온 길은 그리지 않는다 (11/25 리드: 선이 지도를 지저분하게 함)
 
                 // 6) 갈 곳 (점선)
                 if (pose != null && scene.goal != null) {

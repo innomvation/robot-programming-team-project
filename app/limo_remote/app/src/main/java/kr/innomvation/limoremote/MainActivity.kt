@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
@@ -48,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -74,6 +76,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val vm: RemoteViewModel by viewModels()
@@ -104,8 +115,10 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val notice by vm.notice.collectAsState()
     val pose by vm.pose.collectAsState()
     val poseAt by vm.poseAt.collectAsState()
-    val trail by vm.trail.collectAsState()
+    val scan by vm.scan.collectAsState()
     val scene by vm.scene.collectAsState()
+    val arm by vm.arm.collectAsState()
+    val armAt by vm.armAt.collectAsState()
     var showSettings by remember { mutableStateOf(vm.host.isBlank()) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); nowMs = System.currentTimeMillis() } }
@@ -125,39 +138,41 @@ fun RemoteScreen(vm: RemoteViewModel) {
             onScan = vm::requestScan, onFetch = vm::requestFetch)
     }
     val map: @Composable (Boolean) -> Unit = { fill ->
-        // 자세·지나온 길은 odom 기준 → 실행기 지도(home 기준)에 맞춰 바꿔 그림
-        MapCard(pose?.let(frame::apply), trail.map(frame::apply), scene, live = connected && nowMs - poseAt < 2000,
+        // 자세는 odom 기준 → 실행기 지도(home 기준)에 맞춰 바꿔 그림
+        MapCard(pose?.let(frame::apply), scene, live = connected && nowMs - poseAt < 2000,
             assign = status?.tableAssign ?: "", canAssign = connected,
             onAssign = vm::assignOne, onAssignAll = vm::assignAll, onAuto = vm::assignAuto,
             marks = (locMarks + marks + armMarks).mapNotNull { mk -> RosMsg.toOdom(mk.frame, mapToOdom, pose)?.let { mk.moved(it).moved(frame) } },
             plan = RosMsg.toOdom(plan.first, mapToOdom, pose)?.let { f -> plan.second.map { frame.apply(f.apply(it)) } } ?: emptyList(),
             goal = goal?.let(frame::apply), hasMapTf = mapToOdom != null, goalEnabled = true,
-            onGoal = vm::sendGoal, onInitialPose = vm::sendInitialPose, onCancelGoal = vm::cancelGoal, fill = fill)
+            onGoal = vm::sendGoal, onInitialPose = vm::sendInitialPose, onCancelGoal = vm::cancelGoal, fill = fill,
+            scan = if (connected && nowMs - poseAt < 2000) scan else emptyList())
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         // 태블릿(가로 720dp 넘음)은 제목·연결 표시를 한 줄로 작게 (리드 11/23: 위쪽이 너무 큼)
-        Header(conn, err, vm.bridge.currentUrl, compact = LocalConfiguration.current.screenWidthDp >= 720) { showSettings = true }
+        Header(conn, err, vm.bridge.currentUrl, compact = LocalConfiguration.current.screenWidthDp >= 720,
+            arm = arm, armFresh = connected && nowMs - armAt < 3000, signalFresh = connected && nowMs - poseAt < 2000) { showSettings = true }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth >= 720.dp     // 갤럭시 탭 가로: 두 칸
             if (wide) {
                 // 태블릿: 왼쪽 = 상태·주문·배달·말 (스크롤), 오른쪽 = 지도 (세로를 꽉 채우고 고정, 스크롤 안 됨)
                 Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Pane(Modifier.weight(0.42f)) {
-                        StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
-                        OrderCard(connected, scene.objects.filter { it.kind == "table" }) { t, p -> vm.sendOrder(t, p) }
+                        StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "), say)
+                        OrderCard(connected, scene.objects.filter { it.kind == "table" }, canHome = connected && (arm?.phase ?: "idle") == "idle",
+                            onHome = vm::returnHome) { t, p, it -> vm.sendOrder(t, p, it) }
                         fetchCard()
-                        SayCard(say)
                     }
                     Column(Modifier.weight(0.58f).fillMaxHeight().padding(top = 4.dp, bottom = 12.dp)) { map(true) }
                 }
             } else {
                 Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                    StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "))
+                    StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "), say)
                     map(false)
-                    OrderCard(connected, scene.objects.filter { it.kind == "table" }) { t, p -> vm.sendOrder(t, p) }
+                    OrderCard(connected, scene.objects.filter { it.kind == "table" }, canHome = connected && (arm?.phase ?: "idle") == "idle",
+                            onHome = vm::returnHome) { t, p, it -> vm.sendOrder(t, p, it) }
                     fetchCard()
-                    SayCard(say)
                 }
             }
         }
@@ -180,7 +195,8 @@ private fun Pane(modifier: Modifier, content: @Composable ColumnScope.() -> Unit
 
 // ───────────────────────── 위: 제목 + 연결 ─────────────────────────
 @Composable
-fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = false, onSettings: () -> Unit) {
+fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = false,
+           arm: ArmStatus? = null, armFresh: Boolean = false, signalFresh: Boolean = false, onSettings: () -> Unit) {
     val (color, text) = when (conn) {
         RosBridge.Conn.CONNECTED -> Palette.Ok to "연결됨"
         RosBridge.Conn.CONNECTING -> Palette.Warn to "연결 중"
@@ -199,6 +215,7 @@ fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = 
                 if (conn != RosBridge.Conn.CONNECTED && err != null)
                     Text("  $err", fontSize = 12.sp, color = Palette.Stop, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.weight(1f))
+                if (conn == RosBridge.Conn.CONNECTED) StatusChips(arm, armFresh, signalFresh)
                 IconButton(onClick = onSettings, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Filled.Settings, "연결 설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -225,14 +242,35 @@ fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = 
                 Icon(Icons.Filled.Settings, "연결 설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (conn == RosBridge.Conn.CONNECTED) Row(Modifier.padding(top = 6.dp)) { StatusChips(arm, armFresh, signalFresh) }
         if (conn != RosBridge.Conn.CONNECTED && err != null)
             Text(err, fontSize = 12.sp, color = Palette.Stop, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
+/** 드론 앱 위쪽 줄처럼 늘 보이는 작은 상태: 위치 신호 · 단계 · 팔 (온도). 색 점 + 글자라 색만으로 구분하지 않음 */
+@Composable
+private fun StatusChips(arm: ArmStatus?, armFresh: Boolean, signalFresh: Boolean) {
+    @Composable fun chip(label: String, value: String, color: Color) {
+        Row(Modifier.padding(end = 8.dp).clip(CircleShape).background(color.copy(alpha = 0.13f)).padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+            Spacer(Modifier.width(6.dp))
+            Text("$label ", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+    chip("위치 신호", if (signalFresh) "좋음" else "끊김", if (signalFresh) Palette.Ok else Palette.Stop)
+    val a = if (armFresh) arm else null
+    chip("단계", a?.phaseKo ?: "모름", when (a?.phase) { "drive" -> Palette.Accent; "arm" -> Palette.Warn; null -> Palette.Idle; else -> Palette.Ok })
+    val armText = a?.let { it.armKo + (it.tempMaxC?.let { t -> " · ${t}°C" } ?: "") } ?: "소식 없음"
+    chip("팔", armText, when { a == null -> Palette.Stop; a.alarm -> Palette.Stop; a.busy -> Palette.Warn; else -> Palette.Ok })
+}
+
 // ───────────────────────── 진행 상태 (작은 카드) ─────────────────────────
 @Composable
-fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay: String?) {
+fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay: String?, history: List<String> = emptyList()) {
+    var open by remember { mutableStateOf(false) }   // 누르면 LIMO 가 한 지난 말을 펼침 (아래 '한 말' 칸 대신, 리드 11/26)
     val state = s?.state ?: ""
     val base = when (state) {
         "running" -> Palette.Running
@@ -259,6 +297,7 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay:
         Modifier.fillMaxWidth().shadow(10.dp, MaterialTheme.shapes.large, spotColor = c1)
             .clip(MaterialTheme.shapes.large)
             .background(Brush.linearGradient(listOf(c1, c1.copy(alpha = 0.78f).compositeOver(Palette.Navy))))
+            .clickable(enabled = history.size > 1) { open = !open }
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         // 작게: 한 줄(상태 + 물건·단계) + 진행 막대 + 물건 칩. 지도가 한 화면에 같이 보이게
@@ -271,7 +310,18 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay:
             ) {
                 Text("💬", fontSize = 16.sp)
                 Spacer(Modifier.width(8.dp))
-                Text(lastSay, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                Text(lastSay, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
+                    modifier = Modifier.weight(1f))
+                if (history.size > 1) Text(if (open) "접기 ▲" else "지난 말 ${history.size - 1} ▼", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+            }
+            if (open) Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(start = 6.dp)) {
+                history.drop(1).take(12).forEach { line ->
+                    Row {
+                        Text(line.substringBefore("  "), color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(line.substringAfter("  "), color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp)
+                    }
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
@@ -312,10 +362,12 @@ private fun Color.compositeOver(bg: Color): Color {
 
 // ───────────────────────── 주문 ─────────────────────────
 @Composable
-fun OrderCard(enabled: Boolean, tables: List<SceneObject>, onSend: (Int, Int) -> Unit) {
+fun OrderCard(enabled: Boolean, tables: List<SceneObject>, canHome: Boolean = false, onHome: () -> Unit = {},
+              onSend: (Int, Int, Set<String>) -> Unit) {
     var table by remember { mutableIntStateOf(1) }
+    // 가져올 물건 (게임 주문표처럼 아이콘 칸을 켜고 끔). 처음엔 네 개 모두
+    var items by remember { mutableStateOf(Topics.ITEMS.map { it.key }.toSet()) }
     var people by remember { mutableIntStateOf(1) }   // 실행기는 지금 1번 식탁 1명만 (다른 주문은 거절하고 이유를 상태로 알림)
-    var confirm by remember { mutableStateOf(false) }
     // 지도(scene)에 번호 붙은 식탁이 오면 그 번호만 고를 수 있다 (두 개를 붙이면 큰 번호가 없어짐).
     // 아직 scene 이 없으면 기본 지도대로 1~2 번 모두.
     val numbered = tables.filter { it.number != null }
@@ -327,7 +379,7 @@ fun OrderCard(enabled: Boolean, tables: List<SceneObject>, onSend: (Int, Int) ->
             (1..Topics.MAX_TABLE).forEach { t ->
                 val merged = numbered.firstOrNull { it.number == t }?.merged == true
                 SelectTile(selected = t == table, modifier = Modifier.weight(1f), enabled = tableOk(t), onClick = { table = t }) { sel ->
-                    Text("$t", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = tileText(sel))
+                    Text("$t", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = tileText(sel))
                     Text(if (!tableOk(t)) "합쳐져 없음" else if (merged) "번 (합쳐짐)" else "번 테이블",
                         fontSize = 12.sp, color = tileText(sel).copy(alpha = 0.8f))
                 }
@@ -342,36 +394,82 @@ fun OrderCard(enabled: Boolean, tables: List<SceneObject>, onSend: (Int, Int) ->
                 }
             }
         }
-        Spacer(Modifier.height(2.dp))
-        Button(
-            onClick = { confirm = true },
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth().height(58.dp),
-            shape = MaterialTheme.shapes.medium,
-            colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent, contentColor = Color.White),
-        ) {
-            Icon(Icons.Filled.Send, null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Text("${Topics.orderText(table, people)} 세팅", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Label("가져올 물건")
+            Spacer(Modifier.weight(1f))
+            val all = items.size == Topics.ITEMS.size
+            TextButton(onClick = { items = if (all) setOf(Topics.ITEMS.first().key) else Topics.ITEMS.map { it.key }.toSet() }) {
+                Text(if (all) "하나만" else "모두", fontSize = 13.sp)
+            }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Topics.ITEMS.forEach { it0 ->
+                val on = it0.key in items
+                SelectTile(selected = on, modifier = Modifier.weight(1f),
+                    // 마지막 하나는 끌 수 없음 (빈 주문 방지)
+                    onClick = { items = if (on) (if (items.size > 1) items - it0.key else items) else items + it0.key }) { sel ->
+                    Text(it0.icon, fontSize = 26.sp, modifier = Modifier.alpha(if (sel) 1f else 0.45f))
+                    Text(it0.ko, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = tileText(sel))
+                }
+            }
+        }
+        Text("왕복 ${items.size * people}번 (자리 ${people}개 × 물건 ${items.size}개)", fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(2.dp))
+        // 드론 이륙처럼 밀어서 출발 (실수로 눌러 움직이지 않게). 확인 창 대신
+        SlideToConfirm(
+            text = "밀어서 ${Topics.orderText(table, people)} 세팅 · ${Topics.itemsKo(items)}",
+            enabled = enabled,
+        ) { onSend(table, people, items) }
         if (!enabled) Text("LIMO 와 연결되면 보낼 수 있어요", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.align(Alignment.CenterHorizontally))
+        // 드론의 '홈으로' 같은 원 터치 복귀. 주문을 하는 중(주행·팔 작업)에는 끔
+        OutlinedButton(onClick = onHome, enabled = canHome, modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = MaterialTheme.shapes.medium) {
+            Icon(Icons.Filled.Home, null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (canHome || !enabled) "출발 자리로 복귀" else "주문 하는 중에는 복귀 못 함", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        }
     }
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text("이 주문을 보낼까요?", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(Topics.orderText(table, people) + " 세팅", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Palette.Accent)
-                Text("보내면 LIMO 가 바로 움직이기 시작합니다. 주변에 사람이나 물건이 없는지 확인해 주세요.")
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onSend(table, people); confirm = false },
-                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent)) { Text("보내기") }
-        },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("취소") } },
-    )
+}
+
+/** 밀어서 확인: 동그라미를 오른쪽 끝(90 %)까지 끌면 onConfirm, 놓으면 제자리로 돌아감 */
+@Composable
+fun SlideToConfirm(text: String, enabled: Boolean, onConfirm: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val x = remember { Animatable(0f) }
+    var width by remember { mutableIntStateOf(0) }
+    val knob = 50.dp
+    val knobPx = with(androidx.compose.ui.platform.LocalDensity.current) { knob.toPx() }
+    val max = (width - knobPx - 8f).coerceAtLeast(1f)
+    Box(
+        Modifier.fillMaxWidth().height(58.dp).clip(CircleShape)
+            .background(if (enabled) Palette.Accent.copy(alpha = 0.18f + 0.5f * (x.value / max)) else MaterialTheme.colorScheme.surfaceVariant)
+            .onSizeChanged { width = it.width }
+            .alpha(if (enabled) 1f else 0.5f),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(text, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(start = knob + 16.dp, end = 12.dp).alpha(1f - 0.7f * (x.value / max)))
+        Box(
+            Modifier.offset { IntOffset((4f + x.value).roundToInt(), 0) }.size(knob).clip(CircleShape)
+                .background(if (enabled) Palette.Accent else MaterialTheme.colorScheme.outline)
+                .pointerInput(enabled, max) {
+                    if (!enabled) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            scope.launch {
+                                if (x.value >= max * 0.9f) { x.snapTo(max); onConfirm() }
+                                x.animateTo(0f)
+                            }
+                        },
+                        onDragCancel = { scope.launch { x.animateTo(0f) } },
+                    ) { change, d -> change.consume(); scope.launch { x.snapTo((x.value + d).coerceIn(0f, max)) } }
+                },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Filled.Send, "밀어서 보내기", tint = Color.White, modifier = Modifier.size(22.dp)) }
+    }
 }
 
 @Composable
@@ -382,7 +480,7 @@ private fun SelectTile(selected: Boolean, modifier: Modifier, enabled: Boolean =
                        content: @Composable ColumnScope.(Boolean) -> Unit) {
     val bg by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, label = "tile")
     Column(
-        modifier.height(84.dp).clip(MaterialTheme.shapes.medium).background(bg)
+        modifier.height(68.dp).clip(MaterialTheme.shapes.medium).background(bg)
             .border(if (selected) 0.dp else 1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
             .alpha(if (enabled) 1f else 0.35f)
             .clickable(enabled = enabled, onClick = onClick),
