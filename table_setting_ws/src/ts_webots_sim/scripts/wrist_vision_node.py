@@ -59,6 +59,7 @@ MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 �
     'cup': (os.environ.get('WV_CUP_MODEL', 'paper_cup_detector_wrist_1119.engine'), int(os.environ.get('WV_CUP_IMGSZ', 640))),
 }
 TEACH_DIR = os.environ.get('WV_TEACH_DIR', os.path.join(HERE, '..', 'config', 'visual_teach'))
+GRASP_DZ = {'plate': -0.03}   # 물건별 쥐는 높이 보정 m (가르친 쥐기 자세가 컵 것이라 접시는 낮춤, 11/26 리드)
 OUT_DIR = os.environ.get('WV_OUT_DIR', '/tmp/ts_vision')
 CONF_MIN = float(os.environ.get('WV_CONF', 0.5))
 # 물체마다 '이 정도면 그 물체' 로 보는 신뢰도 (LIMO ~/ts_models/wy_yolo_backup_1118/README.txt 의 추천값: 숟가락·젓가락은 실제 물체도 0.4~0.55 로 낮게 나온다)
@@ -1094,6 +1095,12 @@ class Vision(Node):
             d = [dxy[0] + dxy_fix[0], dxy[1] + dxy_fix[1]]
             try:
                 gq = vr.shift_by_world(gref, d)
+                # 물건마다 쥐는 높이 보정 (11/26 리드: 접시는 컵의 가르친 자세 높이라 손끝이 위에서 닫힘 → 3 cm 아래).
+                # req 의 grasp_dz 가 먼저, 없으면 GRASP_DZ (접시 -0.03). 손끝만 수직으로 옮기고 숙임·손목은 그대로
+                gdz = float(req['grasp_dz']) if req.get('grasp_dz') is not None else GRASP_DZ.get(obj, 0.0)
+                if gdz:
+                    gq = vr.shift_z(gq, gdz)
+                    info['grasp_dz'] = gdz
                 dn = vr.overview_descend('%s_d%d' % (rid, k), ovq, gq, speed=sp, obj=obj)
             except ValueError as e:
                 out = {'ok': False, 'tries': tries, 'why': '쥐기 길을 못 만듦 (팔이 안 닿음): %s' % e}
