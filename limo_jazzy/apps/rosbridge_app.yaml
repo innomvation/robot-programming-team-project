@@ -17,7 +17,7 @@
     port: 9093
     topics_glob: ""
     topics_pub_glob: "['/ts/order', '/ts/demo/stop', '/ts/demo/assign', '/ts/nav/goal', '/initialpose', '/ts/fetch']"
-    topics_sub_glob: "['/ts/demo/status', '/ts/say', '/ts/demo/scene', '/odometry/filtered', '/scan', '/ts/demo/markers', '/plan', '/ts/arm/object_markers', '/ts/localizer/map_to_odom', '/ts/localizer/furniture_markers', '/ts/arm/objects', '/ts/arm/scan_photo', '/ts/fetch/status', '/ts/nav/goal/status']"
+    topics_sub_glob: "['/ts/demo/status', '/ts/arm/status', '/ts/say', '/ts/demo/scene', '/odometry/filtered', '/scan', '/ts/demo/markers', '/plan', '/ts/arm/object_markers', '/ts/localizer/map_to_odom', '/ts/localizer/furniture_markers', '/ts/arm/objects', '/ts/arm/scan_photo', '/ts/fetch/status', '/ts/nav/goal/status']"
     services_glob: "['/ts/app_denied_all']"
     actions_glob: "['/ts/app_denied_all']"
     params_glob: "['/ts/app_denied_all']"
