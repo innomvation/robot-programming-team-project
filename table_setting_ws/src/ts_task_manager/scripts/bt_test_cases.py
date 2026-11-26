@@ -254,12 +254,12 @@ def suite_safety(ck, only):
             (r.has('포기한 뒤에 goal 응답이 늦게 옴 → 바로 취소'), 'BT 가 늦은 응답을 바로 취소했다는 기록이 없음'),
             (ok and iv[0][4] is not None and iv[0][4] - iv[0][2] < 0.5, f'늦게 시작한 집기가 바로 취소되지 않음: {iv[:1]}'),
             (len(iv) == 1, f'집기를 또 보냄: {len(iv)}번'),
-            (len(r.lines('PickObject 실패')) == 1 and r.has('PickObject 실패: 시간 초과 .*멈춤 확인됨'),
-             f'집기 실패 줄이 정확히 한 번(시간 초과, 멈춤 확인됨)이 아님: {r.lines("PickObject 실패")}'),
+            (len(r.lines('^PickObject 실패:')) == 1 and r.has('^PickObject 실패: 시간 초과 .*멈춤 확인됨'),
+             f'집기 실패 줄이 정확히 한 번(시간 초과, 멈춤 확인됨)이 아님: {r.lines("^PickObject 실패:")}'),
             (not r.has('집음:') and not r.has('PickObject 실패: 액션 상태'), '포기한 goal 의 결과를 해석함 (running 으로 되돌아감)'),
             (ok and (next_start_after(r, iv[0][3], iv[0][1]) or ('', 'carry'))[1] == 'carry', '집기 정지 뒤 첫 동작이 carry 가 아님')]
         ck.case('2 goal 응답 지연 (시간 제한보다 늦음)', r, c,
-                f'시작→취소요청 {iv[0][4] - iv[0][2]:.2f} s, 집기 실패 줄 {len(r.lines("PickObject 실패"))}개' if ok and iv[0][4] else '')
+                f'시작→취소요청 {iv[0][4] - iv[0][2]:.2f} s, 집기 실패 줄 {len(r.lines("^PickObject 실패:"))}개' if ok and iv[0][4] else '')
 
     if want('3_ignore_cancel'):
         # 취소해도 서버가 끝내 멈췄다고 안 함 → 3 s 뒤 중단·잠금, 아무것도 더 움직이지 않음
