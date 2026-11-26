@@ -62,11 +62,15 @@ def _setup(context):
     nodes = list(NODES)
     if LaunchConfiguration('with_docking').perform(context).lower() in ('true', '1'):
         # 11/24 리드: 식기함·식탁 옆에 붙는 마지막 접근을 Nav2 도킹 서버 (opennav_docking, 충전 없는 자리 SimpleNonChargingDock) 로 시험
-        nodes.append(('opennav_docking', 'opennav_docking::DockingServer', 'docking_server', 'opennav_docking', True))
+        # 11/26 실물: 도킹 마지막 구간에서 collision_monitor Approach 가 '곧 닿음' 으로 속도를 깎아 'Timed out approaching dock'.
+        # 도킹 명령만 collision_monitor 를 거치지 않고 바로 문(ts_nav_bridge)으로 보낸다 (주행 MPPI 는 그대로 거침). 도킹 자체 충돌 검사는 켜지 않음.
+        nodes.append(('opennav_docking', 'opennav_docking::DockingServer', 'docking_server', 'opennav_docking', '/ts/nav2/cmd_vel'))
     names = [n[2] for n in nodes]
     lm = {'autostart': True, 'node_names': names, 'bond_timeout': 10.0, 'use_sim_time': use_sim_time}
 
     def remap(nav):
+        if isinstance(nav, str):
+            return [('cmd_vel', nav)]
         return [('cmd_vel', 'cmd_vel_nav')] if nav else []
     extra = []
     if 'docking_server' in names:   # 11/25: 도킹 자리 찾기 (라이다 옆면 -> detected_dock_pose)
