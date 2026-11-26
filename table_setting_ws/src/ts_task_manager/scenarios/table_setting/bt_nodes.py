@@ -94,7 +94,7 @@ DEFAULTS = {
     #   서기 = 대기 자리(주차 자리 뒤 stage_m) 위치까지 Nav2 → 제자리 회전(Spin) → 위치 안정 기다림 → /ts/dock/expected → DockRobot.
     #   빠지기 = 앞으로 곧게 (가구 앞 끝 + 몸 반 + exit_margin_m). 후진 없음 (11/25 리드: LIMO 뒤엔 라이다·카메라가 없다)
     'dock': {
-        'stage_m': 1.0,                    # nav2_params.yaml docking_server nonchg.staging_x_offset 과 같게 (부호만 반대)
+        'stage_m': 1.4,                    # nav2_params.yaml docking_server nonchg.staging_x_offset 과 같게 (부호만 반대)
         'gap_m': 0.03, 'body_half_w_m': 0.11, 'body_half_l_m': 0.161,
         'sizes': {'holder': [0.60, 0.40], 'table': [0.65, 0.61]},   # 기본 크기 (가구 목록에 dims 가 없을 때)
         'start_xy': [0.0, 0.0],            # ①(출발 쪽 긴 면)·③(먼 짧은 면)을 가르는 출발 자리 (map)
