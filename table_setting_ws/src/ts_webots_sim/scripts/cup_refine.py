@@ -26,6 +26,11 @@ MAX_ITERS = 4
 GAIN = 1.8                     # 계산한 이동량에 곱함: 11/26 실물에서 손끝 2.7 cm 이동에 화면은 약 66 px (모델 예상의 약 절반) 움직였다
 CUP_Z = 0.08                   # 컵 몸통 중간 높이 (omx_ik 기준 m). 11/26 오프라인 계산에서 쓴 값 (쥘 자리 높이 5~10 cm)
 GATE_W, GATE_H = 330, 380      # detect 상자가 이보다 작으면 컵 전체가 아님 (11/26: 전체 375x480, 아랫부분만 286x170)
+# 손목 정렬 (11/26 사용자 제안): 그리퍼 벌림 직선이 테이블 가장자리와 평행하도록 손가락 방향 yaw = q1 - q5 를 시범 값으로 맞춘다.
+# 컵 시범 44개 시작 자세에서 q1 - q5 = 1.58 rad (= π/2, 표준편차 0.08, q1 과 q5 상관 0.97): 시범자는 어깨를 돌릴 때 손목을 같이 돌려 방향을 고정했다.
+# 우리 접근은 q5 = 0 이라 컵 방향 (q1 0.88~1.67) 에 따라 최대 0.7 rad 어긋났고, 실물 10번에서 쥔 2번은 어긋남 0.02~0.08, 빈손 8번은 중앙 0.25 였다.
+ALIGN_C = 1.58
+ALIGN_TOL = 0.08               # 이 안이면 맞은 것 (시범 표준편차)
 
 _CAL = None
 
@@ -70,8 +75,17 @@ def pixel_to_world(q, px_und, z):
     return tw + (z - tw[2]) / ray[2] * ray
 
 
-def solve_shift(q0, cup_px, target_px=TARGET_PX, z_cup=CUP_Z):
-    """컵이 화면 cup_px 에 보이는 지금 자세 q0 → 컵이 target_px 에 오는 손끝 (x, y) 이동량 [m] (손끝 높이·숙임·손목 굴림 고정).
+def _ik(x, y, z, q5, pitch, align):
+    """손끝 (x, y, z), 숙임 → 관절 5개. align 이면 손가락 yaw (q1 - q5) 를 ALIGN_C 로 고정 (손목 굴림은 q1 에 따라 정해짐), 아니면 q5 를 그대로."""
+    import omx_ik
+    if align:
+        return omx_ik.check_limits(omx_ik.ik(x, y, z, yaw=ALIGN_C, pitch=pitch))
+    return omx_ik.ik_q5(x, y, z, q5, pitch)
+
+
+def solve_shift(q0, cup_px, target_px=TARGET_PX, z_cup=CUP_Z, align=True):
+    """컵이 화면 cup_px 에 보이는 지금 자세 q0 → 컵이 target_px 에 오는 손끝 (x, y) 이동량 [m] (손끝 높이·숙임 고정).
+    align 이면 새 자세의 손목 굴림도 q1 - q5 = ALIGN_C 로 맞춘 상태에서 푼다 (카메라가 같이 돌아가므로 화면 위치 계산에 반영).
     반환 (dx, dy, 컵 추정 위치 [x, y], 수렴 오차 px). 못 풀면 ValueError."""
     import omx_ik
     pu, tu = und_px(cup_px), und_px(target_px)
@@ -80,7 +94,7 @@ def solve_shift(q0, cup_px, target_px=TARGET_PX, z_cup=CUP_Z):
     tip = np.array([x0, y0], np.float64)
 
     def err_at(t):
-        return project(omx_ik.ik_q5(t[0], t[1], z0, q5, pitch), w) - tu
+        return project(_ik(t[0], t[1], z0, q5, pitch, align), w) - tu
     err = err_at(tip)
     for _ in range(10):
         if np.abs(err).max() < 1.0:
@@ -126,10 +140,10 @@ def best_box(det, gate=True):
     return None
 
 
-def _ik_limited(x, y, z, q5, pitch):
-    """손끝 (x, y, z), 손목 굴림, 숙임 → 관절 5개. 관절 한계 밖이면 (q, 이유 문자열)."""
+def _ik_limited(x, y, z, q5, pitch, align=False):
+    """손끝 (x, y, z), 손목 굴림, 숙임 → 관절 5개. 관절 한계 밖이면 (q, 이유 문자열). align 이면 q1 - q5 = ALIGN_C."""
     import omx_ik
-    q = [float(v) for v in omx_ik.ik_q5(x, y, z, q5, pitch)]
+    q = [float(v) for v in _ik(x, y, z, q5, pitch, align)]
     lim = list(omx_ik.LIMITS.values())
     for j in range(5):
         if not (lim[j][0] + 1e-3 <= q[j] <= lim[j][1] - 1e-3):
@@ -163,9 +177,10 @@ async def settle(br, q_goal, timeout=25.0, rid=None):
     raise RuntimeError('보정 이동이 끝나지 않음 (%.0f s)' % timeout)
 
 
-async def refine(br, out_dir, run, obj='cup', speed=0.5, log=print, target_px=TARGET_PX):
-    """접근 도착 직후 호출. 맞으면 (True, info), 아니면 (False, info). info 는 기록용 dict."""
-    info = {'iters': [], 'target_px': list(target_px)}
+async def refine(br, out_dir, run, obj='cup', speed=0.5, log=print, target_px=TARGET_PX, align=True):
+    """접근 도착 직후 호출. 맞으면 (True, info), 아니면 (False, info). info 는 기록용 dict.
+    align 이면 위치와 함께 손목 정렬 (q1 - q5 = ALIGN_C) 도 허용치 (ALIGN_TOL) 안으로 맞춘다."""
+    info = {'iters': [], 'target_px': list(target_px), 'align': align}
     total = 0.0
     for it in range(MAX_ITERS + 1):
         s = br.status or {}
@@ -192,12 +207,17 @@ async def refine(br, out_dir, run, obj='cup', speed=0.5, log=print, target_px=TA
         info['iters'].append(rec)
         log('보정 %d: 컵 상자 중심 (%.0f, %s) 목표 (%.0f, %.0f) 차이 (%+.0f, %s) px%s' % (it, c[0], '--' if clip_v else '%.0f' % c[1], target_px[0], target_px[1], err[0], '--' if clip_v else '%+.0f' % err[1],
                                                                                  ' (상자가 화면 가장자리에 걸림)' if (clip_v or clip_h) else ''), flush=True)
-        if max(abs(err[0]), abs(err[1])) <= TOL_PX:
-            info['ok'] = True; info['total_cm'] = round(total * 100, 1); return True, info
+        roll_err = q0[0] - q0[4] - ALIGN_C
+        rec['yaw_err'] = round(roll_err, 3)
+        if align:
+            log('   손가락 방향 q1-q5 = %.2f (시범 %.2f 와 차이 %+.2f rad)' % (q0[0] - q0[4], ALIGN_C, roll_err), flush=True)
+        pos_ok = max(abs(err[0]), abs(err[1])) <= TOL_PX
+        if pos_ok and (not align or abs(roll_err) <= ALIGN_TOL):
+            info['ok'] = True; info['total_cm'] = round(total * 100, 1); info['yaw_err'] = round(roll_err, 3); return True, info
         if it == MAX_ITERS:
-            info['why'] = '%d번 보정해도 허용치 (%d px) 안에 못 들어옴' % (MAX_ITERS, TOL_PX); log('보정 중단: ' + info['why']); return False, info
+            info['why'] = '%d번 보정해도 허용치 (위치 %d px, 방향 %.2f rad) 안에 못 들어옴' % (MAX_ITERS, TOL_PX, ALIGN_TOL); log('보정 중단: ' + info['why']); return False, info
         try:
-            dx, dy, cup_w, e = solve_shift(q0, (c[0], c[1]), target_px)
+            dx, dy, cup_w, e = solve_shift(q0, (c[0], c[1]), target_px, align=align)
         except (ValueError, np.linalg.LinAlgError) as ex:
             info['why'] = '이동량 계산 실패: %s' % ex; log('보정 중단: ' + info['why']); return False, info
         dx, dy = dx * GAIN, dy * GAIN
@@ -209,13 +229,13 @@ async def refine(br, out_dir, run, obj='cup', speed=0.5, log=print, target_px=TA
         import omx_ik
         x0, y0, z0 = omx_ik.fk(q0); pitch = q0[1] + q0[2] + q0[3]
         try:
-            q_new, bad = _ik_limited(x0 + dx, y0 + dy, z0, q0[4], pitch)
+            q_new, bad = _ik_limited(x0 + dx, y0 + dy, z0, q0[4], pitch, align)
         except ValueError as ex:
             info['why'] = '새 자세를 못 만듦 (%s)' % ex; log('보정 중단: ' + info['why']); return False, info
         if bad:
             info['why'] = '새 자세가 관절 한계 밖: %s' % bad; log('보정 중단: ' + info['why']); return False, info
-        rec.update({'move_cm': [round(dx * 100, 2), round(dy * 100, 2)], 'cup_world': [round(cup_w[0], 3), round(cup_w[1], 3)]})
-        log('   손끝을 (%+.1f, %+.1f) cm 옮김' % (dx * 100, dy * 100), flush=True)
+        rec.update({'move_cm': [round(dx * 100, 2), round(dy * 100, 2)], 'cup_world': [round(cup_w[0], 3), round(cup_w[1], 3)], 'q_new': [round(v, 3) for v in q_new]})
+        log('   손끝을 (%+.1f, %+.1f) cm 옮김%s' % (dx * 100, dy * 100, ('; 손목 q5 %.2f → %.2f' % (q0[4], q_new[4])) if align else ''), flush=True)
         rid = 'act_ref%d_%s' % (it, run)
         await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': [{'q': [round(v, 4) for v in q_new]}], 'speed_scale': speed, 'end': 'hold', 'hold_s': 8, 'chain': True,
                                      'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': obj})

@@ -183,7 +183,7 @@ async def main(a):
                 if a.refine or a.refine_only:
                     # 11/26: 접근 도착 사진에서 컵을 시범 시작 구도로 맞춘다 (cup_refine.py). 못 맞추면 모델을 시작하지 않는다 (데몬이 hold 뒤 접음)
                     import cup_refine
-                    ok, info = await cup_refine.refine(br, out, RUN, obj=a.obj, speed=a.speed)
+                    ok, info = await cup_refine.refine(br, out, RUN, obj=a.obj, speed=a.speed, align=not a.no_align)
                     log.write(json.dumps({'k': 'refine', 'ok': ok, 'info': info}, ensure_ascii=False) + '\n'); log.flush()
                     if not ok:
                         print('보정 실패 → 모델을 시작하지 않음 (%s)' % info.get('why'), flush=True); return
@@ -328,6 +328,7 @@ if __name__ == '__main__':
     p.add_argument('--wait-timeout', type=int, default=90, help='--wait-approach 가 기다리는 최대 초')
     p.add_argument('--refine', action='store_true', help='--wait-approach 와 함께: 접근 도착 직후 컵을 시범 시작 구도로 맞춘 뒤 모델 시작 (cup_refine.py). 못 맞추면 시작 안 함')
     p.add_argument('--refine-only', action='store_true', help='--wait-approach 와 함께: 보정까지만 하고 모델은 실행하지 않음 (보정 시험)')
+    p.add_argument('--no-align', action='store_true', help='보정에서 손목 정렬 (손가락 방향 q1-q5 = 1.58, 시범값) 을 끈다 (정렬 없음과 비교할 때)')
     a = p.parse_args()
     try:
         asyncio.run(main(a))
