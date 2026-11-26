@@ -128,8 +128,10 @@ def fit_line(Q):
     return c, u, n, t, float(np.sqrt(np.mean(((Q - c) @ n) ** 2)))
 
 
-def extract(a0, inc, ranges, lidar_x=0.103, spec=None):
-    """스캔 -> 특징: 다리 덩어리, 직선 조각. 다른 판별 함수들이 쓴다."""
+def extract(a0, inc, ranges, lidar_x=0.103, spec=None, inten=None):
+    """스캔 -> 특징: 다리 덩어리, 직선 조각. 다른 판별 함수들이 쓴다. inten (라이다 반사 세기, ranges 와 같은 길이) 이 있으면
+    직선마다 반사 세기 가운데값 'refl' 을 단다 (없으면 None)."""
+    I = np.asarray(inten, float) if inten is not None and len(inten) == len(ranges) else None
     spec = spec or DEFAULT_SPEC
     import warnings
     warnings.filterwarnings('ignore', category=RuntimeWarning, module=__name__)
@@ -164,9 +166,15 @@ def extract(a0, inc, ranges, lidar_x=0.103, spec=None):
                 if u @ (q[-1] - q[0]) < 0:
                     u, n, t = -u, -n, -t
                 b0, b1 = int(c[s]), int(c[e])
+                refl = None
+                if I is not None:
+                    v = I[c[s:e + 1]]
+                    v = v[np.isfinite(v) & (v > 0)]
+                    refl = float(np.median(v)) if len(v) >= 3 else None
                 lines.append({'c': cc, 'u': u, 'n': n, 'p0': cc + u * t.min(), 'p1': cc + u * t.max(), 'len': float(np.ptp(t)),
-                              'rms': rms, 'npts': int(e - s + 1), 'beams': (b0, b1), 'cl': (int(c[0]), int(c[-1]))})
+                              'rms': rms, 'npts': int(e - s + 1), 'beams': (b0, b1), 'cl': (int(c[0]), int(c[-1])), 'refl': refl})
     return {'a': a, 'r': r, 'P': P, 'legs': legs, 'lines': lines, 'sensor': sensor, 'inc': inc, 'zero': np.isfinite(raw) & (raw <= 0.05),
+            'inten': I, 'refl_split': float((spec.get('table') or {}).get('refl_split', REFL_SPLIT)),
             'graze_deg': float(spec['table'].get('graze_deg', 45.0)),
             'refl': tuple(float(x) for x in spec['table'].get('refl', (0.45, 0.2, 0.85, 0.1)))}
 
@@ -358,6 +366,10 @@ def find_holders(F, spec=None, kind='holder'):
 
 
 GOOD_END = ('free', 'corner')
+REFL_SPLIT = 25.0       # 라이다 반사 세기 경계 (11/25 실물 scan.json: 검은 식기함 옆면 가운데값 11, 흰 식탁 옆면 42~43, 선반·벽 22~29)
+REFL_DARK = 0.7         #   검정 = 가운데값 <= 경계 x 이것 (17.5), 흰색 = >= 경계 x REFL_WHITE (35). 사이 (선반·벽 회색) 는 반사로 안 가림
+REFL_WHITE = 1.4
+SIDE1_MIN = 0.45        # 끝을 다 모르는 한 변도 이보다 길고 반사 색이 분명하면 그 색 종류의 긴 변으로 본다 (식기함 짧은 변 40 + tol 보다 김)
 AMB_EXTRA = 0.015       # 다른 종류가 tol 보다 이만큼 더 넓게도 맞으면 '애매' (식기함 긴 변 0.60 ↔ 식탁 0.61: 0.575 를 식기함으로 단정하지 않게)
 SP_MAX = 0.035          # (예전) 고정 빔 간격 한계. 지금은 _end_ok / _sp_tol 로 거리에 따라 (11/25 실물 2.6 m 식탁 끝 반 간격 0.0205 > 0.0175 로 버림)
 END_HALF_MAX = 0.03     # 끝 빔 간격의 절반 (= 끝 위치 흔들림, 빔 각 x 거리 / 2) 이 이보다 크면 (약 3.9 m 넘게 멀면) 그 끝은 길이에 안 씀
@@ -455,6 +467,46 @@ def resolvable(f, spec=None):
     return _corner_has_known_side(f, kinds)
 
 
+def refl_kind(F, line_ids):
+    """직선들 점의 반사 세기 가운데값 -> 'holder' (검정) / 'table' (흰색) / None (반사 없음·회색)."""
+    I = F.get('inten')
+    if I is None:
+        return None, None
+    v = []
+    for li in line_ids:
+        b0, b1 = F['lines'][li]['beams']
+        x = I[min(b0, b1):max(b0, b1) + 1]
+        v.extend(x[np.isfinite(x) & (x > 0)].tolist())
+    if len(v) < 5:
+        return None, None
+    med = float(np.median(v))
+    sp = float(F.get('refl_split', REFL_SPLIT))
+    return ('holder' if med <= sp * REFL_DARK else 'table' if med >= sp * REFL_WHITE else None), med
+
+
+def merge_near(cands, d=0.15):
+    """같은 종류 후보 중 가운데가 d 안인 것 (한 변을 식탁 61 변·65 변 둘로 본 것, 2 cm 차) 을 하나로: 가운데 = 평균,
+    방향·치수 = 잰 변 길이에 더 맞는 것 ('fit' 작은 것). 버리지 않는다 (11/25 실물: 둘 다 버려 '다가가 봄' 만 반복)."""
+    out = []
+    for c in cands:
+        for g in out:
+            if g[0]['kind'] == c['kind'] and math.hypot(g[0]['center'][0] - c['center'][0], g[0]['center'][1] - c['center'][1]) < d:
+                g.append(c)
+                break
+        else:
+            out.append([c])
+    res = []
+    for g in out:
+        if len(g) == 1:
+            res.append(g[0])
+            continue
+        best = dict(min(g, key=lambda c: c.get('fit', 0.0)))
+        best['center'] = [float(np.mean([c['center'][0] for c in g])), float(np.mean([c['center'][1] for c in g]))]
+        best['merged_n'] = len(g)
+        res.append(best)
+    return res
+
+
 def find_rects(F, spec=None):
     """곧은 옆면(스커트) 직사각형 윤곽으로 식기함·식탁을 판별한다.
     직선 조각 -> 직각으로 만나는 두 조각(모서리) 또는 두 끝이 진짜 끝인 한 조각 -> 변 길이를 등록 치수(± tol)와 맞춘다.
@@ -517,6 +569,7 @@ def find_rects(F, spec=None):
                         cd['merged'] = '#m' in kind
                         cd['strict'] = ia in sa and ib in sb
                         cd['strict_far'] = ia in sfa and ib in sfb
+                        cd['fit'] = abs(la_ - dims[ia]) * ea + abs(lb_ - dims[ib]) * eb
                         cands.append(cd)
             used.update((i, j))
             feats.append({'how': 'corner', 'sides': sides, 'cands': cands, 'lines': (i, j)})
@@ -545,6 +598,7 @@ def find_rects(F, spec=None):
                     cd['merged'] = '#m' in kind
                     cd['strict'] = k in strict
                     cd['strict_far'] = k in strict_far
+                    cd['fit'] = abs(Lc - dims[k])
                     cands.append(cd)
         how = 'side' if exact else 'partial'
         good = [ln['ends'][k] in GOOD_END and _end_ok(F, ln['beams'][k]) for k in (0, 1)]
@@ -567,6 +621,32 @@ def find_rects(F, spec=None):
                     cd['merged'] = '#m' in kind
                     cd['strict'] = True
                     cands.append(cd)
+        rk, med = refl_kind(F, (i,))
+        if (not exact and rk and Lc >= SIDE1_MIN and 'fov' not in ln['ends'] and 'occluded' not in ln['ends']
+                and rk in kinds):
+            # 한 변 (끝을 다 모름, 11/25 실물 녹화: 비스듬·0 빔으로 끝이 'cont'/'graze'): 반사 색이 분명하면 그 종류 긴 쪽 변으로 본다.
+            # 길이는 '최소 길이' (끝이 잘렸을 수 있음) 로 그 종류 변 + tol 안이어야 함. 한 끝이 진짜 끝이면 그 끝에 맞추고, 아니면 변 가운데에.
+            dims, tol = kinds[rk]
+            n_in = ln['n'] if float(ln['n'] @ (ln['c'] - F['sensor'])) > 0 else -ln['n']
+            k0 = 0 if good[0] else (1 if good[1] else None)
+            fit = [k for k in side_fits(Lc, False, dims, tol + xt) if dims[k] + tol >= SIDE1_MIN]
+            sc = []
+            for k in fit:
+                other = dims[1 - k]
+                if k0 is None:
+                    cen = (ln['p0'] + ln['p1']) / 2 + n_in * other / 2
+                    ua = ln['u']
+                else:
+                    C = ln['p0'] if k0 == 0 else ln['p1']
+                    ua = ln['u'] if k0 == 0 else -ln['u']
+                    cen = C + ua * dims[k] / 2 + n_in * other / 2
+                d = ua if k == 0 else n_in
+                cd = _rect_cand(F, rk, dims, cen, math.atan2(d[1], d[0]), 'side1', sides, spec)
+                cd['merged'], cd['strict'], cd['fit'] = False, True, abs(Lc - dims[k])
+                sc.append(cd)
+            if sc:
+                how, cands = 'side1', sc
+        sides['refl'] = None if med is None else round(med, 1)
         feats.append({'how': how, 'sides': sides, 'cands': cands, 'lines': (i,)})
     for f in feats:
         ok = [c for c in f['cands'] if c['reject'] is None]
@@ -596,6 +676,14 @@ def find_rects(F, spec=None):
                 f['kind'] = ks[0] if ok else None
         else:                        # 두 종류 다 (tol + AMB_EXTRA 안) -> 애매: 기억 위치로 가린다
             f['kind'] = 'ambiguous' if ks else None
+        if f['kind'] == 'ambiguous' and f['how'] in ('side', 'corner'):
+            # 길이로 못 가린 변 (식기함 60 ≈ 식탁 61): 라이다 반사 색으로 가른다 (검은 식기함 / 흰 식탁, 11/25 실물). 반사가 없거나 회색이면 그대로 애매
+            rk, med = refl_kind(F, f['lines'])
+            if rk and any(c['kind'] == rk for c in ok):
+                f['kind'], f['by'] = rk, 'refl %.0f' % med
+                ok = [c for c in ok if c['kind'] == rk]
+        if f['kind'] in ('holder', 'table'):
+            ok = merge_near(ok)
         f['ok'] = ok
     return feats
 
@@ -633,11 +721,43 @@ def leg_feats(F, spec=None):
     return out
 
 
-def detect(a0, inc, ranges, lidar_x=0.103, spec=None):
-    """한 장 판별: {'feats': [...], 'features': F}. feats 의 kind 가 holder/table 이면 그 종류, ambiguous 면 기억 위치로 가린다."""
-    F = extract(a0, inc, ranges, lidar_x, spec)
+def detect(a0, inc, ranges, lidar_x=0.103, spec=None, inten=None):
+    """한 장 판별: {'feats': [...], 'features': F}. feats 의 kind 가 holder/table 이면 그 종류, ambiguous 면 기억 위치로 가린다.
+    inten (반사 세기) 을 주면 길이로 애매한 변을 반사 색으로 가르고, 끝을 모르는 긴 한 변도 색으로 판별한다 (라이다만)."""
+    F = extract(a0, inc, ranges, lidar_x, spec, inten)
     feats = find_rects(F, spec) + leg_feats(F, spec)
     return {'feats': feats, 'features': F}
+
+
+def finder_pick(det, spec=None):
+    """가구 찾기 노드 (nav2/ts_furniture_finder.py) 의 한 장 판별 (ROS 없이 실물 녹화로 다시 돌려 볼 수 있게 여기 둠).
+    반환 (picks, pend): picks = [(kind, 후보)] (LIMO 틀), pend = [(x, y, 반사)] 못 가린 윤곽 자리 (LIMO 틀)."""
+    spec = spec or DEFAULT_SPEC
+    F = det['features']
+    picks, pend = [], []
+    for f in det['feats']:
+        cands = [c for c in f.get('cands') or [] if not c.get('reject')]
+        kind = f.get('kind')
+        if kind in ('holder', 'table'):
+            pick = [c for c in f.get('ok') or [] if c['kind'] == kind]
+            if len(pick) > 1:
+                # 변 하나만 보이면 가운데가 그 변 앞·뒤 두 후보 -> 보이는 변 너머 (LIMO 에서 먼 쪽) 가 가구
+                pick = [max(pick, key=lambda c: math.hypot(c['center'][0], c['center'][1]))]
+            if pick:
+                picks.append((kind, pick[0]))
+                continue
+        rk, med = refl_kind(F, f.get('lines') or ())
+        if cands:
+            c = cands[0]
+            pend.append((float(c['center'][0]), float(c['center'][1]), med))
+            continue
+        # 끝이 잘린 변 (비스듬함·가려짐·시야 끝): 가구 변 길이 (≤ 65 cm + 허용) 안이고 3 m 안이면 다가가 볼 후보
+        for li in f.get('lines') or ():
+            ln = F['lines'][li]
+            mid = (np.asarray(ln['p0']) + np.asarray(ln['p1'])) / 2
+            if 0.25 <= ln['len'] <= 0.70 and float(np.hypot(*mid)) < 3.0:
+                pend.append((float(mid[0]), float(mid[1]), ln.get('refl')))
+    return picks, pend
 
 
 NAME = {'holder': '식기함', 'table': '식탁', 'ambiguous': '애매(식기함/식탁)', None: '아님'}
@@ -661,8 +781,9 @@ def describe(det, show_rejects=True):
         elif f['how'] == 'legs':
             geo = '다리 %d 개, 다리 간격 %s' % (f.get('n_legs', 0), sd)
         else:
-            geo = '한 변 %s m (끝 %s/%s)' % (fmt_side(sd['a']), sd['ends'][0], sd['ends'][1])
-        line = '%s [%s] %s' % (NAME[f['kind']], f['how'], geo)
+            geo = '한 변 %s m (끝 %s/%s%s)' % (fmt_side(sd['a']), sd['ends'][0], sd['ends'][1],
+                                           '' if sd.get('refl') is None else ', 반사 %.0f' % sd['refl'])
+        line = '%s [%s] %s%s' % (NAME[f['kind']], f['how'], geo, (' (%s)' % f['by']) if f.get('by') else '')
         for c in (f['ok'] if not show_rejects else f['cands']):
             line += '\n     -> %s 가정: 가운데 (%.2f, %+.2f), 긴 변 %+.0f°%s' % (NAME[c['kind']], c['center'][0], c['center'][1],
                                                                    math.degrees(c['yaw']), '' if c['reject'] is None else ' (아님: %s)' % c['reject'])

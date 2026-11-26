@@ -78,6 +78,8 @@ class Finder(Node):
         self.look_scans = int(P('look_scans', 10))
         self.hits_min = int(P('hits_min', 4))
         self.refl_split = float(P('refl_split', 25.0))
+        self.spec = {k: dict(v) for k, v in gd.DEFAULT_SPEC.items()}
+        self.spec['table']['refl_split'] = self.refl_split      # geom_detect 가 반사 색으로 가를 때 쓰는 경계
         self.view_m = float(P('view_m', 1.1))
         self.approach_max = int(P('approach_max', 3))
         self.lidar_x = float(P('lidar_x', 0.103))
@@ -171,65 +173,17 @@ class Finder(Node):
             n += 1
             ranges = np.asarray(m.ranges, float)
             inten = np.asarray(m.intensities, float) if len(m.intensities) == len(m.ranges) else None
-            det = gd.detect(m.angle_min, m.angle_increment, ranges, self.lidar_x)
-            Pts = det['features']['P']
-            lines = det['features']['lines']
-            for f in det['feats']:
-                cands = [c for c in f.get('cands') or [] if not c.get('reject')]
-                if not cands:
-                    # 끝이 잘린 변 (비스듬함·가려짐·시야 끝): 가구 변 길이 (≤ 65 cm + 허용) 안이고 3 m 안이면 다가가 볼 후보
-                    for li in f.get('lines') or ():
-                        ln = lines[li]
-                        mid = (np.asarray(ln['p0']) + np.asarray(ln['p1'])) / 2
-                        if 0.25 <= ln['len'] <= 0.70 and float(np.hypot(*mid)) < 3.0:
-                            w = compose(rp, (float(mid[0]), float(mid[1]), 0.0))
-                            pend.append((w[0], w[1], self._line_refl(ln, inten)))
-                    continue
-                kind = f.get('kind')
-                if kind not in ('holder', 'table') and inten is not None and len(Pts) == len(inten):
-                    kind = self._by_refl(cands, Pts, inten)
-                pick = [c for c in cands if c['kind'] == kind] if kind in ('holder', 'table') else []
-                if len(pick) > 1:
-                    # 변 하나만 보이면 가운데가 그 변 앞·뒤 두 후보가 된다 → 보이는 변 너머 (LIMO 에서 먼 쪽) 가 가구
-                    # (11/25 실물 녹화: 식탁 변을 '식탁' 으로 190 번 판별했는데 후보가 둘이라 매번 버렸음)
-                    far = max(pick, key=lambda c: math.hypot(c['center'][0], c['center'][1]))
-                    near = min(pick, key=lambda c: math.hypot(c['center'][0], c['center'][1]))
-                    if math.hypot(far['center'][0] - near['center'][0], far['center'][1] - near['center'][1]) > 0.15:
-                        pick = [far]
-                if len(pick) == 1:
-                    c = pick[0]
-                    w = compose(rp, (c['center'][0], c['center'][1], c['yaw']))
-                    found.setdefault(kind, []).append((w[0], w[1], rect_yaw(w[2]), list(c['dims'])))
-                else:
-                    c = cands[0]
-                    w = compose(rp, (c['center'][0], c['center'][1], 0.0))
-                    lr = [self._line_refl(lines[li], inten) for li in f.get('lines') or ()]
-                    pend.append((w[0], w[1], next((x for x in lr if x is not None), None)))
+            # 판별은 geom_detect.finder_pick (실물 녹화로 다시 돌려 보는 시험과 같은 코드). 반사 세기로 60 ≈ 61 을 가르고,
+            # 끝을 모르는 긴 한 변도 색으로 판별, 61/65 두 후보는 합친다 (11/25 실물: 매번 버려 '다가가 봄' 만 반복)
+            det = gd.detect(m.angle_min, m.angle_increment, ranges, self.lidar_x, self.spec, inten=inten)
+            picks, pq = gd.finder_pick(det, self.spec)
+            for kind, c in picks:
+                w = compose(rp, (c['center'][0], c['center'][1], c['yaw']))
+                found.setdefault(kind, []).append((w[0], w[1], rect_yaw(w[2]), list(c['dims'])))
+            for x, y, refl in pq:
+                w = compose(rp, (x, y, 0.0))
+                pend.append((w[0], w[1], refl))
         return n
-
-    def _line_refl(self, ln, inten):
-        """직선 조각 점들의 반사 세기 가운데값 (없으면 None)."""
-        if inten is None:
-            return None
-        b0, b1 = ln['beams']
-        v = inten[min(b0, b1):max(b0, b1) + 1]
-        v = v[np.isfinite(v) & (v > 0)]
-        return float(np.median(v)) if len(v) >= 3 else None
-
-    def _by_refl(self, cands, Pts, inten):
-        """애매한 윤곽: 후보 직사각형 테두리 4 cm 안 점의 반사 세기 가운데값으로 식기함(검정)·식탁(흰색)을 가른다."""
-        c = cands[0]
-        cx, cy, yw = c['center'][0], c['center'][1], c['yaw']
-        hx, hy = c['dims'][0] / 2, c['dims'][1] / 2
-        d = Pts - np.array([cx, cy])
-        u = d @ np.array([math.cos(yw), math.sin(yw)])
-        v = d @ np.array([-math.sin(yw), math.cos(yw)])
-        edge = (np.abs(np.abs(u) - hx) < 0.04) & (np.abs(v) < hy + 0.04) | (np.abs(np.abs(v) - hy) < 0.04) & (np.abs(u) < hx + 0.04)
-        ok = edge & np.isfinite(inten) & (inten > 0)
-        if ok.sum() < 5:
-            return None
-        med = float(np.median(inten[ok]))
-        return 'table' if med > self.refl_split else 'holder'
 
     def settle(self, found):
         """쌓인 판별을 가구별로 묶어 hits_min 넘는 것만 (가운데값)."""
