@@ -302,7 +302,7 @@ collision_monitor:
     state_topic: "collision_monitor_state"
     transform_tolerance: 0.5
     source_timeout: 2.0            # 11/26 리드: 부하로 scan 이 1 s 넘게 늦는 순간 "invalid source" 로 멈춤
-    base_shift_correction: True
+    base_shift_correction: False   # 11/26 21:4x 실물: 부하에서 odom TF 가 늦어 "laser_link->base_link extrapolation into the future"·invalid source 로 MPPI 가 한 발도 못 감. 라이다->몸은 고정 TF 만으로 바꾼다 (LIMO 는 느려 시각 보정 영향 작음)
     stop_pub_timeout: 2.0
     polygons: ["Approach", "SlowZone"]
     # 11/25: StopZone (몸 둘레 사각형 안에 점이 있으면 무조건 정지) 을 Approach 로 바꿈. StopZone 은 움직이는 방향을 안 봐서,
