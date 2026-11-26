@@ -356,7 +356,7 @@ docking_server:
     dock_plugins: ['nonchg']
     nonchg:
       plugin: 'opennav_docking::SimpleNonChargingDock'
-      docking_threshold: 0.03
+      docking_threshold: 0.03           # 로봇 중심이 주차 자리 3 cm 원 안이면 끝 (isDocked). 부하로 원을 건너뛰는 것은 ts_dock_detector 의 follow_along 이 막음
       staging_x_offset: -1.0            # 11/25: 0.7 이면 가구 끝까지 0.4 m 뿐이라 대기 자리 옆 오차 (최대 5 cm) 를 못 바로잡고 앞 모서리가 가구 끝에 걸림 (재 봄: 0.19 m 에 1.7 cm 줄어듦)
       use_external_detection_pose: true   # 11/25: ts_dock_detector.py 가 라이다 옆면을 odom 틀로 냄 (위치 추정 오차가 빠짐). 예전에 map 틀로 냈을 땐 위치 추정 흔들림이 섞여 실패
       external_detection_timeout: 1.0      # 11/26: 그대로 둠. 도킹 서버는 지금 - 발행 시각 (= 스캔 시각) 으로 잰다. ts_dock_detector 가 매 스캔 (10 Hz) 새 장만 내 나이 0.05 s (데스크탑, CPU 1/3) -> Jetson 부하로 몇 배 늘어도 1.0 s 면 스캔 몇 장을 놓쳐도 남음. 예전 실패는 노드가 TF 를 막혀 기다려 나이가 커진 탓이라 늘리지 않음
@@ -368,8 +368,11 @@ docking_server:
       external_detection_rotation_yaw: 0.0
       use_stall_detection: false
     controller:
-      k_phi: 3.0
-      k_delta: 2.0
+      # 11/26 저녁 실물 'Timed out approaching dock' (자리 찾기는 10 Hz·옆 -5.4 cm 로 멀쩡): 기본 3.0/2.0 은 1 m 접근에서 옆 어긋남을 늦게 지워
+      # 가구 쪽 5.4 cm 가 가구 앞 모서리 (주차 자리 0.5 m 앞) 에서 2.6~3.6 cm 남음 -> collision_monitor Approach (몸 + 1 cm) 가 거기서 세우고 30 s 끝.
+      # 8/4 는 같은 자리에서 0.8 cm. 흉내 (scripts/test_dock_approach.py, 명령 지연 0.3 s·SlowZone·Approach·TF 멈춤): 3/2 성공 159/240 (TF 멈춤 5 % 면 122) -> 8/4 + follow_along 240/240, 끝 방향 1.2° 안 (TF 멈춤 없을 때)
+      k_phi: 8.0                        # 목표 방향 쪽으로 붙는 세기 (클수록 옆 어긋남을 일찍 지움)
+      k_delta: 4.0                      # 조향 세기 (k_phi 에 맞춰 올림, 3 이면 끝 흔들림)
       v_linear_min: 0.05
       v_linear_max: 0.15
       use_collision_detection: false

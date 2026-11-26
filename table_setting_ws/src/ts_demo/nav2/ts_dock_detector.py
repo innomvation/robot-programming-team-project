@@ -178,6 +178,22 @@ class LateralFilter:
         return self.x
 
 
+def follow_along(dx, dy, h, rx, ry, max_m):
+    """주차 자리 (dx, dy, 방향 h) 를 로봇 (rx, ry) 이 앞뒤로 지나쳤으면 그만큼 (max_m 까지) 앞으로 옮긴다 (11/26 저녁).
+
+    Nav2 SimpleNonChargingDock 의 isDocked 는 '로봇 중심이 주차 자리에서 docking_threshold (3 cm) 원 안' 을 10 Hz 로 한 번씩만 본다.
+    부하로 도킹 서버 루프·TF 가 0.5~1.5 s 멈추면 그사이 로봇이 원을 건너뛰고, 도킹 서버는 25 cm 앞 (backward_projection) 을 향해
+    계속 가다 그 자리에서 서서 'Timed out approaching dock' 로 끝난다. 앞뒤로 지나친 만큼 자리를 따라 옮기면 '원 안' 이
+    '줄을 지났고 옆이 3 cm 안' 이 되어 건너뛸 수 없다. max_m 를 넘게 지나치면 예전처럼 둔다 (가구 끝으로 계속 가지 않게).
+    돌려줌: (x, y, 옮긴 거리)."""
+    ux, uy = math.cos(h), math.sin(h)
+    passed = (rx - dx) * ux + (ry - dy) * uy
+    if passed <= 0.0:
+        return dx, dy, 0.0
+    k = min(passed, max_m)
+    return dx + ux * k, dy + uy * k, k
+
+
 class DockDetector(Node):
     def __init__(self):
         super().__init__('ts_dock_detector')
@@ -190,6 +206,8 @@ class DockDetector(Node):
         self.max_dyaw = math.radians(P('max_dyaw_deg', 15.0))
         self.min_pts = P('min_points', 12)
         self.active_s = P('active_s', 120.0)      # 대기 자리를 받은 뒤 이만큼만 냄
+        self.follow_m = P('along_follow_m', 0.10)  # 로봇이 주차 자리를 앞뒤로 지나치면 이만큼까지 자리를 따라 옮김 (follow_along)
+        self.followed = 0.0
         self.frame = P('frame', 'odom')            # 11/25: odom 으로 낸다 (위치 추정을 안 거침 = LIMO 와 옆면 사이 거리만). map 으로 내니 위치 추정 흔들림 (±2 cm·±2°) 이 섞임
         self.expect = None                        # (x, y, yaw, 받은 시각)
         self.pending = None                       # 아직 odom 으로 못 옮긴 주차 자리
@@ -323,13 +341,19 @@ class DockDetector(Node):
         off = self.gap_m + self.half_w
         fx, fy = ex + nx * (off + shift), ey + ny * (off + shift)    # 실제 옆면 위 점 (주차 자리 옆)
         dn = (-math.sin(h), math.cos(h))
-        out = self.publish(m.header.stamp, fx - dn[0] * off, fy - dn[1] * off, h)
+        px_, py_ = fx - dn[0] * off, fy - dn[1] * off
+        try:                                                # 로봇 자리 = 도킹 서버 isDocked 가 보는 것과 같은 최신 TF
+            rb = self.buf.lookup_transform(self.frame, 'base_link', Time()).transform.translation
+            px_, py_, self.followed = follow_along(px_, py_, h, rb.x, rb.y, self.follow_m)
+        except Exception:
+            self.followed = 0.0
+        out = self.publish(m.header.stamp, px_, py_, h)
         if now - self.last_log > 1.0:      # 예상 대비 얼마나 고쳤는지 (옆 = 가구 쪽 +). 로그만 1 초에 한 번, 발행은 매 장
             dl = (out.pose.position.x - ex) * nx + (out.pose.position.y - ey) * ny
             fmt = lambda v: '-' if v is None else '%+.1f' % (100 * v)
-            self.get_logger().info('고친 주차 자리: 옆 %+.1f cm (%s, 옆면 %s·바깥선 %s), 방향 %+.1f°, 바깥선 점 %d 개, 옆면 점 %d 개, 발행 %.1f Hz (최신 TF %d)' % (
+            self.get_logger().info('고친 주차 자리: 옆 %+.1f cm (%s, 옆면 %s·바깥선 %s), 방향 %+.1f°, 바깥선 점 %d 개, 옆면 점 %d 개, 발행 %.1f Hz (최신 TF %d), 지나쳐 따라감 %.1f cm' % (
                 100 * dl, self.lat.mode, fmt(z['z_side']), fmt(z['z_out']), math.degrees(h - eh), z['n_out'], z['n_side'],
-                self.n_pub / max(now - self.last_log, 1e-3) if self.last_log else 0.0, self.n_latest))
+                self.n_pub / max(now - self.last_log, 1e-3) if self.last_log else 0.0, self.n_latest, 100 * self.followed))
             self.last_log, self.n_pub, self.n_latest = now, 0, 0
 
 def main():
