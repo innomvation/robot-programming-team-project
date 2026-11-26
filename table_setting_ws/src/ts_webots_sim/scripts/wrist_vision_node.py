@@ -59,7 +59,10 @@ MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 �
     'cup': (os.environ.get('WV_CUP_MODEL', 'paper_cup_detector_wrist_1119.engine'), int(os.environ.get('WV_CUP_IMGSZ', 640))),
 }
 TEACH_DIR = os.environ.get('WV_TEACH_DIR', os.path.join(HERE, '..', 'config', 'visual_teach'))
-GRASP_DZ = {'plate': -0.03}   # 물건별 쥐는 높이 보정 m (가르친 쥐기 자세가 컵 것이라 접시는 낮춤, 11/26 리드)
+GRASP_DZ = {'plate': -0.03}
+# 물건별 '쥠' 판정 그리퍼 기준 (이보다 크면 쥠). 가르친 자세 파일 값(컵 0.10)보다 먼저. 11/26 실물: 접시를 실제로 쥐었는데 얇아서
+# 그리퍼가 0.10 아래까지 닫혀 '빈손' 으로 보고 접은 뒤 다시 집으러 감. 허공 닫힘은 -0.14 → 접시는 그 사이 -0.11
+GRIP_HELD_MIN = {'plate': -0.11}   # 물건별 쥐는 높이 보정 m (가르친 쥐기 자세가 컵 것이라 접시는 낮춤, 11/26 리드)
 OUT_DIR = os.environ.get('WV_OUT_DIR', '/tmp/ts_vision')
 CONF_MIN = float(os.environ.get('WV_CONF', 0.5))
 # 물체마다 '이 정도면 그 물체' 로 보는 신뢰도 (LIMO ~/ts_models/wy_yolo_backup_1118/README.txt 의 추천값: 숟가락·젓가락은 실제 물체도 0.4~0.55 로 낮게 나온다)
@@ -1084,7 +1087,8 @@ class Vision(Node):
                 tries.append(info)
                 if dxy is None:
                     return dict({'ok': False, 'tries': tries, 'why': info.get('why')}, **({'need_move': info['need_move']} if 'need_move' in info else {}))
-                gmin = float(T.get('grip_held_min', 0.10))
+                gmin = float(GRIP_HELD_MIN.get(obj, T.get('grip_held_min', 0.10)))
+                info['grip_held_min'] = gmin
             else:
                 dxy, info = self.overview_locate(ov, ref_px, obj, rid, k, key='%s_px' % preset.replace('_', ''))
                 tries.append(info)
@@ -1259,10 +1263,14 @@ class Vision(Node):
             good = [b for b in good if not any(math.dist((self.markers.box_world(b) or (9, 9, 0))[:2], p) < om_.PLATE_CUP for p in plates)]
         ws = [self.markers.box_world(b) for b in good]
         cands = sorted((math.dist(w[:2], target['xy']), i) for i, w in enumerate(ws) if w)
+        if len(cands) == 1:
+            # 11/26 실물: 같은 종류가 하나뿐인데 scan 때 자리와 6.9 cm 달라 (scan 확신도 0.50) 못 찾음 → 하나뿐이면 10 cm 까지 그것으로 본다
+            tol = max(tol, 0.10)
         if not cands or cands[0][0] > tol:
             return (None, {'why': '전체 보기에서 %s 를 %s 근처 %.0f cm 안에서 못 찾음 (가장 가까운 것 %s)' % (
                 target['id'], [round(v, 3) for v in target['xy']], tol * 100, cands and '%.1f cm' % (cands[0][0] * 100)), 'boxes': good[:4]})
         i = cands[0][1]; w = ws[i]
+        self.get_logger().info('locate_seen %s: 후보 %d 개, 가장 가까운 것 %.1f cm (허용 %.0f cm)' % (target['id'], len(cands), cands[0][0] * 100, tol * 100))
         near = [round(math.dist(w2[:2], w[:2]) * 100, 1) for j, w2 in enumerate(ws) if w2 and j != i and math.dist(w2[:2], w[:2]) < clear]
         info = {'target': target['id'], 'seen_xy': [round(w[0], 3), round(w[1], 3)], 'box': good[i][:5], 'how': 'target'}
         if near:
