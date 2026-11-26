@@ -10,7 +10,8 @@
 #         voice-up | voice-down | voice-log [줄]
 #         app-bridge-up | app-bridge-down | app-bridge-log [줄]   휴대폰 리모컨 앱 전용 rosbridge 9093 (허용 목록 apps/rosbridge_app.yaml)
 #         loc-up | loc-down | loc-log [줄]    위치 추정 ts_localizer (map->odom, /initialpose) + Nav2 다리 ts_nav_bridge (늘 켬)
-#         bt-up | bt-down | bt-log [줄]   자리 세팅 BT (~/ts_demo/bt, 태블릿 주문을 받아 LIMO 혼자. 팔 흉내 서버는 안 켬, 팔 없이 시험할 때만 MOCK=1)
+#         bt-up | bt-down | bt-log [줄]   자리 세팅 BT (~/ts_demo/bt, 태블릿 주문을 받아 LIMO 혼자. 진짜 팔 다리 ts_arm_bt_bridge 를 같이 켬.
+#                                         ARM_OFF=1 = 팔 끔 (주행만), SKIP_PICK=1 = 집기·놓기 건너뜀 (scan 은 함), MOCK=1 = 흉내 팔 서버 (다리 대신))
 #         nav2-up | nav2-down | nav2-log [줄] Nav2 (~/ts_demo/nav2/nav2_demo.launch.py, /goal_pose·Nav2 패널 표준 입구)
 #         demo <demo.sh 인자...>     예: demo check / demo dry --items plate / demo live --steps holder / demo stop / demo log
 #         move turn <도> | move drive <m> [속도] [self_r]     (safe_move, 닫힌 고리 + 장애물 정지)
@@ -365,15 +366,18 @@ case "${1:-status}" in
     # 자리 세팅 BT (~/ts_demo/bt/run_bt_limo.sh): 태블릿 /ts/order 를 받아 LIMO 혼자 끝까지 (11/25 리드). Nav2 (도킹) 가 먼저 켜져 있어야 함.
     # 팔은 진짜 서버를 쓴다. 흉내 팔 서버는 기본으로 안 켠다 (11/26: 예전 MOCK_ARM 기본값 1 로 실물에서 흉내 서버가 같이 켜졌음).
     # 팔 없이 주행만 시험할 때만 MOCK=1 bash limo_jazzy.sh bt-up (run_bt_limo.sh 가 크게 경고를 찍는다)
+    # 진짜 팔 다리 (ts_arm_bt_bridge.py) 는 MOCK 이 아니면 run_bt_limo.sh 가 같이 켠다 (로그 /tmp/ts_arm_bridge.log).
+    #   ARM_OFF=1 bash limo_jazzy.sh bt-up   팔 끔: 팔에 아무것도 안 보내고 주행만 (흉내 서버 없이)
+    #   SKIP_PICK=1 bash limo_jazzy.sh bt-up 집기·놓기 건너뜀: scan 은 진짜 팔로, 식탁·홈까지 주행
     in_apps "p=\$(cat /tmp/ts_bt.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null" && { say "BT 이미 켜져 있음"; exit 0; }
-    in_apps "MOCK=${MOCK:-0} setsid nohup env --default-signal=INT bash $TS_DEMO_DIR/bt/run_bt_limo.sh > /tmp/ts_bt.log 2>&1 < /dev/null & echo \$! > /tmp/ts_bt.pid
-      for i in \$(seq 30); do grep -qE '주문|Traceback|Error' /tmp/ts_bt.log && break; sleep 1; done; tail -n 5 /tmp/ts_bt.log" ;;
+    in_apps "MOCK=${MOCK:-0} ARM_OFF=${ARM_OFF:-0} SKIP_PICK=${SKIP_PICK:-0} setsid nohup env --default-signal=INT bash $TS_DEMO_DIR/bt/run_bt_limo.sh > /tmp/ts_bt.log 2>&1 < /dev/null & echo \$! > /tmp/ts_bt.pid
+      for i in \$(seq 30); do grep -qE '주문|Traceback|Error' /tmp/ts_bt.log && break; sleep 1; done; grep -m1 '=== BT 팔 모드' /tmp/ts_bt.log; tail -n 5 /tmp/ts_bt.log" ;;
   bt-down)
     in_apps 'p=$(cat /tmp/ts_bt.pid 2>/dev/null); [ -z "$p" ] && { echo "BT 꺼져 있음"; exit 0; }
       kill -INT -- -$p 2>/dev/null; for i in $(seq 20); do kill -0 -- -$p 2>/dev/null || { rm -f /tmp/ts_bt.pid; echo "BT 꺼짐"; exit 0; }; sleep 0.5; done
       kill -TERM -- -$p 2>/dev/null; rm -f /tmp/ts_bt.pid; echo "BT SIGTERM"' ;;
   bt-log)
-    in_apps "tail -n ${2:-40} /tmp/ts_bt.log" ;;
+    in_apps "tail -n ${2:-40} /tmp/ts_bt.log; echo '--- 팔 다리 (/tmp/ts_arm_bridge.log) ---'; tail -n 10 /tmp/ts_arm_bridge.log 2>/dev/null" ;;
   demo)
     shift
     D=$HOME/ts_demo
