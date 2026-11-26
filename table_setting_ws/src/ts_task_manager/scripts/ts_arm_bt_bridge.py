@@ -153,6 +153,10 @@ class Bridge(Node):
         self.relearn = self.create_client(Trigger, cfg['relearn_service'], callback_group=self.cb)
         # 사람 확인 (BT 잠금 해제와 같은 신호): 쥐고 있던 물건을 사람이 받았다고 보고 기억을 지운다 (park_only 뒤)
         self.create_subscription(String, '/ts/human_ok', self._on_human_ok, 10, callback_group=self.cb)
+        # 앱 멈춤: 팔 동작을 바로 멈추고 (/ts/arm/stop), 새 주문 (/ts/order) 이 올 때까지 새 팔 goal 을 거절한다
+        self.stop_req = False
+        self.create_subscription(Empty, '/ts/demo/stop', self._on_demo_stop, 10, callback_group=self.cb)
+        self.create_subscription(String, '/ts/order', lambda _m: setattr(self, 'stop_req', False), 10, callback_group=self.cb)
 
     # ------------------------------------------------------------ 받기
     def _js(self, k, m):
@@ -160,6 +164,11 @@ class Bridge(Node):
             self.d[k] = (time.time(), json.loads(m.data))
         except ValueError:
             pass
+
+    def _on_demo_stop(self, _m):
+        self.stop_req = True
+        if self.stop_pub is not None:
+            self.stop_arm('앱 멈춤 /ts/demo/stop')
 
     def _on_human_ok(self, _m):
         if self.held:
@@ -336,6 +345,8 @@ class Bridge(Node):
             kind, why = None, None
             if gh is not None and gh.is_cancel_requested:
                 kind, why = 'canceled', 'BT 취소'
+            elif self.stop_req:
+                kind, why = 'canceled', '앱 멈춤 (/ts/demo/stop)'
             else:
                 a = self.status()
                 al = (a or {}).get('alarm') if isinstance((a or {}).get('alarm'), dict) else {}
@@ -438,6 +449,9 @@ class Bridge(Node):
 
     # ------------------------------------------------------------ goal 받기 (팔은 하나)
     def accept(self, kind, goal):
+        if self.stop_req:
+            self.log(f'[{kind}] 거절: 앱 멈춤 뒤 새 주문 전', 'warning')
+            return GoalResponse.REJECT
         with self.lock:
             tid = getattr(goal, 'task_id', '')
             if kind in ('pick', 'place') and tid and tid in self.task_results:
