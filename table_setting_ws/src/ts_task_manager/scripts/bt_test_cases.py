@@ -80,7 +80,7 @@ class Run:
         return [e[4].split()[0] for e in self.starts(kind) if e[4]]
 
 
-def run_case(suite, name, env, table=1, seats=2, timeout=150, order_extra=()):
+def run_case(suite, name, env, table=1, seats=2, timeout=150, order_extra=(), later_orders=()):
     d = os.path.join(BASE, suite, name)
     os.makedirs(os.path.join(d, 'runs'), exist_ok=True)
     for f in ('bt.log', 'mock.log', 'runs/runs.jsonl'):
@@ -102,6 +102,9 @@ def run_case(suite, name, env, table=1, seats=2, timeout=150, order_extra=()):
             time.sleep(3)
             subprocess.run([sys.executable, os.path.join(HERE, 'order.py'), str(table), str(seats), *order_extra], env=e,
                            check=True, stdout=subprocess.DEVNULL)
+            for delay, text in later_orders:     # 주문 하는 중에 보내는 주문 (예: 홈 복귀 거절 시험)
+                time.sleep(delay)
+                subprocess.run([sys.executable, os.path.join(HERE, 'order.py'), *text.split()], env=e, stdout=subprocess.DEVNULL)
             t_end = time.monotonic() + timeout
             while time.monotonic() < t_end:
                 txt = open(os.path.join(d, 'bt.log'), encoding='utf-8', errors='replace').read()

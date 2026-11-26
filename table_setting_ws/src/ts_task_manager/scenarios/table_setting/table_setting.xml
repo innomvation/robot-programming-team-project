@@ -15,6 +15,7 @@
           <NoEStop/>
           <BatteryOk/>
           <Fallback label="가구를 앎 (식기함·주문한 식탁)" quiet="true">
+            <GoingHome/>
             <FurnitureKnown/>
             <FindFurniture/>
           </Fallback>

@@ -140,6 +140,8 @@ class Bridge(Node):
         self.create_service(CheckSetting, '/ts/check_setting', self.check, callback_group=self.cb)
         self.create_service(Trigger, '/ts/relocalize', self.relocalize, callback_group=self.cb)
         self.relearn = self.create_client(Trigger, cfg['relearn_service'], callback_group=self.cb)
+        # 사람 확인 (BT 잠금 해제와 같은 신호): 쥐고 있던 물건을 사람이 받았다고 보고 기억을 지운다 (park_only 뒤)
+        self.create_subscription(String, '/ts/human_ok', self._on_human_ok, 10, callback_group=self.cb)
 
     # ------------------------------------------------------------ 받기
     def _js(self, k, m):
@@ -147,6 +149,11 @@ class Bridge(Node):
             self.d[k] = (time.time(), json.loads(m.data))
         except ValueError:
             pass
+
+    def _on_human_ok(self, _m):
+        if self.held:
+            self.log(f'/ts/human_ok → 쥐고 있던 {self.held} 를 사람이 받은 것으로 봄 (기억 지움)')
+        self.held = None
 
     def _on_event(self, m):
         try:
@@ -510,6 +517,12 @@ class Bridge(Node):
             res.error_code, res.message = PickObject.Result.ERR_INTERNAL, '팔 끔 (ARM_OFF): 집기 안 함'
             gh.succeed()
             return res
+        if self.held:
+            res.holding_object, res.held_object_id = True, self.held
+            res.error_code, res.message = PickObject.Result.ERR_INTERNAL, f'이미 {self.held} 를 쥐고 있음 → 집지 않음 (사람이 받은 뒤 /ts/human_ok)'
+            self.log(f'[pick] {res.message}', 'warning')
+            gh.succeed()
+            return res
         oid = self.chosen.pop(g.object, None)
         req = {'id': self.new_id('get'), 'cmd': 'get', 'mode': 'carry'}
         req.update({'object_id': oid} if oid else {'object': g.object})
@@ -626,6 +639,10 @@ class Bridge(Node):
         elif released['v']:
             self.held = None                          # 놓은 뒤 실패: 빈손
             res.error_code, res.message = PlaceObject.Result.ERR_PLACED_WRONG, 'place 실패 (그리퍼는 엶): %s' % out.get('why')
+        elif '안 닿음' in str(out.get('why')) or '방향이 안 맞음' in str(out.get('why')):
+            # 손목 노드 IK 가 거부 (visual_req.table_place ValueError): 움직이지 않음, 아직 쥐고 있음
+            res.holding_object, res.held_object_id = True, g.object
+            res.error_code, res.message = PlaceObject.Result.ERR_UNREACHABLE, 'place 거부 (IK, 그리퍼 안 엶): %s' % out.get('why')
         else:
             res.holding_object, res.held_object_id = True, g.object
             res.error_code, res.message = PlaceObject.Result.ERR_COLLISION, 'place 실패 (그리퍼 안 엶): %s' % out.get('why')

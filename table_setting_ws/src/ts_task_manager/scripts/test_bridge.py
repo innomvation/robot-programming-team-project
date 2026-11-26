@@ -8,6 +8,9 @@
   busy_wait  scan 결과 뒤에도 팔이 3 s busy: 다리가 기다렸다가 get 을 보냄 (일하는 중에 보내지 않음), 컵 성공
   pick_skip  SKIP_PICK=1: scan 은 하고 get·place 는 안 보냄, 식탁 도킹·홈까지 가고 "건너뜀 1개"
   arm_off    ARM_OFF=1: 팔에 아무 요청도 안 감, 식탁 도킹·홈까지
+  place_unreachable  손목 노드 IK 가 놓을 점을 거부: ERR_UNREACHABLE, 그리퍼 안 엶, 쥔 채 다시 집지 않음
+  alarm_place 놓기 중간 경보: /ts/arm/stop, ERR_ARM_ALARM, 안전 잠금, 경보 뒤 동작 없음
+  park_only  PLACE_MODE=park_only (2개 주문): 하나만 집고 자리 옆 주차까지, place 안 보냄, 남은 작업 뺌, 다음 주문은 거절
 사용: test_bridge.py [시나리오 ...]. 로그: $TS_TEST_DIR/bridge/<시나리오>/{bt,mock,arm,bridge}.log (기본 /tmp/ts_bt_tests)
 """
 import os
@@ -30,13 +33,13 @@ def check(name, ok, detail=''):
     print('%s  %s  %s' % ('PASS' if ok else 'FAIL', name, detail), flush=True)
 
 
-def run(name, env, seats=1, timeout=120):
+def run(name, env, seats=1, timeout=120, after=None):
     d = os.path.join(BASE, 'bridge', name)
     os.makedirs(os.path.join(d, 'runs'), exist_ok=True)
     for f in ('bt.log', 'mock.log', 'arm.log', 'bridge.log', 'runs/runs.jsonl'):
         if os.path.exists(os.path.join(d, f)):
             os.remove(os.path.join(d, f))
-    e = {k: v for k, v in os.environ.items() if k not in ('ARM_OFF', 'SKIP_PICK', 'TS_ARM_OFF', 'TS_PICK_SKIP')}
+    e = {k: v for k, v in os.environ.items() if k not in ('ARM_OFF', 'SKIP_PICK', 'TS_ARM_OFF', 'TS_PICK_SKIP', 'PLACE_MODE', 'TS_PLACE_MODE', 'TS_ITEMS')}
     e.update({'ROS_DOMAIN_ID': os.environ.get('ROS_DOMAIN_ID', '78'), 'MOCK_TIME': '0.15', 'FAKE_ARM_TIME': '0.15',
               'TS_LOG_DIR': os.path.join(d, 'runs'), 'PYTHONUNBUFFERED': '1', 'TS_FURNITURE': 'places', 'TS_ITEMS': 'cup',
               'MOCK_ONLY': 'nav,dock,spin,clear', 'FAKE_ARM_ODOM': '/fake_arm/odom',
@@ -58,6 +61,8 @@ def run(name, env, seats=1, timeout=120):
                 break
             time.sleep(0.5)
         time.sleep(1.5)          # 끝난 뒤 더 움직이는지 본다
+        if after is not None:
+            after(e)
         alive = procs[2].poll() is None
     finally:
         for p in procs:
@@ -143,7 +148,41 @@ def t_arm_off():
     check('arm_off: 결과에 건너뜀 1개', '건너뜀 1개 (off)' in r.done_line())
 
 
-CASES = {'one_item': t_one_item, 'alarm_pick': t_alarm_pick, 'busy_wait': t_busy_wait, 'pick_skip': t_pick_skip, 'arm_off': t_arm_off}
+def t_place_unreachable():
+    r = run('place_unreachable', {'FAKE_ARM_PLACE_UNREACHABLE': '1'})
+    common('place_unreachable', r)
+    check('place_unreachable: 놓기 결과 ERR_UNREACHABLE (error_code 3), 쥔 채', r.has(r'놓기 실패, 아직 쥐고 있음.*error_code 3'),
+          r.lines('놓기 실패')[:1])
+    check('place_unreachable: 그리퍼를 연 적 없음 (가짜 팔 place 동작 없음)', not r.starts('place'), len(r.starts('place')))
+    check('place_unreachable: 쥔 채 다시 집지 않음 (get 1번)', r.reqs.count('get') == 1, r.reqs)
+
+
+def t_alarm_place():
+    r = run('alarm_place', {'FAKE_ARM_ALARM_DURING': 'place'})
+    common('alarm_place', r)
+    check('alarm_place: /ts/arm/stop 과 ERR_ARM_ALARM (error_code 7)', '/ts/arm/stop' in r.bridge_raw and r.has(r'놓기 실패.*error_code 7'),
+          r.lines('놓기 실패')[:1])
+    check('alarm_place: 안전 잠금, 중단', r.has('안전 잠금') and '중단' in r.done_line())
+    m = re.search(r'\[(\d+\.\d+)\].*경보 \(가짜\)', r.arm_raw)
+    t_alarm = float(m.group(1)) if m else float('inf')
+    after = [e for e in r.events if e[0] == '시작' and e[3] > t_alarm]
+    check('alarm_place: 경보 뒤 주행·팔 동작 시작 없음', m is not None and not after, [f'{e[1]}#{e[2]}' for e in after][:3])
+
+
+def t_park_only():
+    def second_order(e):
+        subprocess.run([sys.executable, os.path.join(HERE, 'order.py'), '1', '1'], env=e, stdout=subprocess.DEVNULL)
+        time.sleep(1.5)
+    r = run('park_only', {'PLACE_MODE': 'park_only', 'TS_ITEMS': 'plate,cup'}, after=second_order)
+    common('park_only', r)
+    check('park_only: get 1번, place 안 보냄', r.reqs.count('get') == 1 and 'place' not in r.reqs, r.reqs)
+    check('park_only: 식탁 도킹까지 감', len(r.starts('dock')) >= 2, f'도킹 {len(r.starts("dock"))}번')
+    check('park_only: 결과에 주차만 1개, 남은 작업 1개 뺌', '주차만 1개' in r.done_line() and '뺀 작업 1개' in r.done_line(), r.done_line()[:200])
+    check('park_only: 쥔 채 끝나 다음 주문 거절', r.has('주문 거절: 앞 주문 \\(park_only\\)'), r.lines('주문 거절')[:1])
+
+
+CASES = {'one_item': t_one_item, 'alarm_pick': t_alarm_pick, 'busy_wait': t_busy_wait, 'pick_skip': t_pick_skip, 'arm_off': t_arm_off,
+         'place_unreachable': t_place_unreachable, 'alarm_place': t_alarm_place, 'park_only': t_park_only}
 
 if __name__ == '__main__':
     for n in (sys.argv[1:] or list(CASES)):

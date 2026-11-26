@@ -31,8 +31,9 @@ if [ -n "${MOCK_ARM:-}" ]; then
   unset MOCK_ARM
 fi
 # 팔 모드 (11/26 리드): ARM_OFF=1 = 팔 끔 (팔에 아무것도 안 보냄, 주행만), SKIP_PICK=1 = 집기·놓기 건너뜀 (scan 은 함)
-ARM_OFF=${ARM_OFF:-0}; SKIP_PICK=${SKIP_PICK:-0}
-export ARM_OFF SKIP_PICK
+#   PLACE_MODE=park_only = 진짜 팔로 집고 자리 옆 주차까지만 (그리퍼 안 엶, 주문당 1개). 기본 arm (= ik, 손목 노드 IK 놓기)
+ARM_OFF=${ARM_OFF:-0}; SKIP_PICK=${SKIP_PICK:-0}; PLACE_MODE=${PLACE_MODE:-arm}
+export ARM_OFF SKIP_PICK PLACE_MODE
 # 실물 팔 시간 (실행기 demo_runner.yaml: scan 14~17 s + 앞 일 기다림 20 s, get 17 s 이상·다시 잡기 포함 120 s, place 18.6 s)
 export TS_CFG="{\"dock\": {\"start_xy\": $H}, \"timeouts_s\": {\"find\": 70.0, \"pick\": 150.0, \"place\": 120.0, \"fold\": 35.0, \"carry\": 35.0}}"
 if [ "${MOCK:-0}" = 1 ]; then
@@ -51,7 +52,9 @@ else
   trap 'kill -INT $BRIDGE 2>/dev/null || true' EXIT
   if [ "$ARM_OFF" = 1 ]; then MODE="팔 끔 (ARM_OFF=1): 팔에 아무것도 안 보냄, 주행만"
   elif [ "$SKIP_PICK" = 1 ]; then MODE="집기·놓기 건너뜀 (SKIP_PICK=1): scan 은 진짜 팔로 함"
-  else MODE="진짜 팔 (보통)"; fi
+  elif [ "$PLACE_MODE" = park_only ]; then MODE="진짜 팔로 찾기·집기, 놓기 대신 주차만 (PLACE_MODE=park_only, 주문당 1개, 쥔 채 끝)"
+  else MODE="진짜 팔 (찾기·집기·IK 놓기)"; fi
+  [ -n "${TS_ITEMS:-}" ] && MODE="$MODE / 물건 $TS_ITEMS"
   echo "진짜 팔 다리 ts_arm_bt_bridge 켬 (pid $BRIDGE, 로그 /tmp/ts_arm_bridge.log)"
 fi
 echo "================================================================"

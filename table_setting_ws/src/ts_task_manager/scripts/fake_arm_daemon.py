@@ -7,6 +7,7 @@
   FAKE_ARM_STOCK="cup:2"        식기함 위 물체 개수 (기본 물건마다 2). 모두 지금 자리에서 닿음 (reach ok)
   FAKE_ARM_ALARM_DURING=get     그 명령 (scan|get|place) 중간에 경보 (alarm.state=alarm, temp_stop). 경보는 사람 확인 전까지 남음
   FAKE_ARM_BUSY_AFTER_SCAN_S=2  scan 결과를 낸 뒤에도 팔이 N 초 더 busy (11/23 실물: 결과 뒤 접는 동안 busy)
+  FAKE_ARM_PLACE_UNREACHABLE=1  place 를 IK 가 거부 (진짜 visual_req.table_place 의 ValueError '팔이 안 닿음'), 움직이지 않음
   FAKE_ARM_ODOM=/fake_arm/odom  이 이름으로 odom (원점) 을 내고, /ts/localizer/map_to_odom 도 원점으로 낸다 (다리의 map 자리용)
 기록 줄: "MOTION 시작|정지 <find|pick|place|fold>#N t=..." (bt_test_cases 와 같은 꼴), "REQ <cmd>", "STOP", "PROTOCOL <위반>".
 """
@@ -179,6 +180,8 @@ class FakeArm(Node):
                 else:
                     self.q = list(FOLD_Q)        # 데몬: 멈춘 뒤 스스로 접음 (그리퍼 목표는 그대로)
                     out.update(ok=False, held=None, why='traj 멈춤 (경보 또는 stop)')
+        elif cmd == 'place' and os.environ.get('FAKE_ARM_PLACE_UNREACHABLE') == '1':
+            out.update(ok=False, why="ValueError('놓을 점 (%.3f, %.3f, 높이 0.200) 에 팔이 안 닿음')" % (req.get('x', 0), req.get('y', 0)))
         elif cmd == 'place':
             def release():
                 self.g, self.grip_goal = OPEN, OPEN

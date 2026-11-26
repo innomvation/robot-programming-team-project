@@ -59,7 +59,7 @@ BTNodeList.ACTION_NODES.extend([
 ])
 BTNodeList.CONDITION_NODES.extend([
     'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
-    'ReachHere', 'FurnitureKnown',
+    'ReachHere', 'FurnitureKnown', 'GoingHome',
     # 작업 결과 판단 (task_outcome.xml)
     'TaskSucceeded', 'MissionAborted', 'HoldingIs', 'AttemptsLeft', 'RetryAllowed', 'FailedAt', 'SeatBlocked', 'SeatGaveUp',
     'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough', 'CanDefer',
@@ -132,6 +132,12 @@ DEFAULTS = {
     #   환경 변수 SKIP_PICK=1 (TS_PICK_SKIP=1), ARM_OFF=1 (TS_ARM_OFF=1). 둘 다 켜면 arm_off
     'pick_skip': False,
     'arm_off': False,
+    # 놓기 방식 (11/26 리드, 지금 단계). arm (= ik) = 팔로 놓기 (보통): 손목 노드 place 가 IK 로 놓을 점 위 → 내리기 → 그리퍼 열기 → 들기
+    #   (wrist_vision_node place → visual_req.table_place, 안 닿으면 "팔이 안 닿음" 으로 거부). park_only = 진짜 팔로 찾고 집은 뒤, 자리 옆 주차까지만 하고
+    #   팔은 쥔 채 이동 자세 (그리퍼 안 엶). 그 물건은 놓은 것으로 센다. 쥔 채로는 다음 물건을 집을 수 없으므로 주문 하나에 물건 하나만 하고
+    #   남은 작업은 뺀다 (dropped). 홈으로 가서 쥔 채 기다리고, 사람이 물건을 받고 /ts/human_ok 를 보내기 전에는 새 주문을 받지 않는다.
+    #   환경 변수 PLACE_MODE=park_only (TS_PLACE_MODE)
+    'place_mode': 'arm',
     # 식탁 자리 안 놓을 곳 (가구 지도로 계산할 때, 실행기 demo_runner.yaml items.uv·yaw 와 같은 값).
     #   u = 주차한 LIMO 앞(+) 방향으로 옆면 가운데에서, v = 식탁 가장자리에서 안쪽으로, yaw = edge (옆면과 나란히) | inward (식탁 안쪽)
     'place_layout': {'plate': {'u': 0.0, 'v': 0.11, 'yaw': 'edge'}, 'cup': {'u': -0.125, 'v': 0.11, 'yaw': 'edge'},
@@ -212,6 +218,11 @@ def _cfg():
         for e in keys:
             if os.environ.get(e) is not None:
                 c[k] = os.environ[e] not in ('0', 'false', 'False', '')
+    for e in ('PLACE_MODE', 'TS_PLACE_MODE'):
+        if os.environ.get(e):
+            c['place_mode'] = os.environ[e]
+    if c.get('place_mode') == 'ik':           # ik = 손목 노드의 IK 놓기 (arm 과 같은 길)
+        c['place_mode'] = 'arm'
     if not os.path.isabs(c['places_file']):
         c['places_file'] = os.path.join(HERE, c['places_file'])
     return c
@@ -227,6 +238,22 @@ _status_pub = None
 def arm_mode():
     """'off' (팔 끔) | 'skip' (집기·놓기 건너뜀) | 'normal'."""
     return 'off' if CFG.get('arm_off') else ('skip' if CFG.get('pick_skip') else 'normal')
+
+
+MISSION = {'running': False, 'rejected': []}   # 주문 하는 중인가 (홈 복귀 거절용), 거절한 글 (BT tick 에서 로그)
+HOME_WORDS = {'home', 'go home', '홈', '홈 복귀', '홈으로', '출발 자리', '출발자리', '출발 자리 복귀', '출발자리 복귀', '복귀'}
+
+
+def is_home_order(text):
+    """홈 복귀 주문인가: 글 전체 (앞뒤 빈칸·대소문자 무시) 가 HOME_WORDS 중 하나."""
+    return ' '.join((text or '').strip().lower().split()) in HOME_WORDS
+
+
+HELD_LEFT = {'item': None}    # park_only: 주문이 끝났는데 아직 쥐고 있는 물건 (사람 확인 /ts/human_ok 전에는 새 주문을 안 받음)
+
+
+def park_only():
+    return CFG.get('place_mode') == 'park_only' and arm_mode() == 'normal'
 
 
 ARM_MODE_KO = {'off': '팔 끔 (찾기·집기·놓기·팔 정리 안 함, 주행만)', 'skip': '집기·놓기 건너뜀 (찾기 scan 은 함)', 'normal': '보통 (찾기·집기·놓기)'}
@@ -1043,24 +1070,50 @@ class OrderReceived(Node):
         init_phase(agent)          # /ts/phase: 시작 때 idle 한 번
 
     def _on_msg(self, msg):
+        if MISSION['running'] and is_home_order(msg.data):
+            # 주문 하는 중의 홈 복귀는 거절한다 (하던 동작을 이 콜백에서 멈추지 않는다: 멈춤은 BT tick 의 안전 규칙만 한다)
+            MISSION['rejected'].append(msg.data)
+            return
         self._msg = msg
 
     def _on_human_ok(self, _msg):
         self._human_ok = True
 
     async def run(self, agent, bb):
+        while MISSION['rejected']:
+            say(agent, f'홈 복귀 거절: "{MISSION["rejected"].pop(0)}" — 주문을 하는 중 (끝난 뒤 다시 보내 주세요)', 'warn')
         if self._human_ok:
             self._human_ok = False
             if LATCH['reason']:
                 say(agent, f'사람 확인 받음 → 잠금 풂 (이유였던 것: {LATCH["reason"]})')
             LATCH.update(reason=None, kind=None)
             MOTION.clear()
+            if HELD_LEFT['item']:
+                say(agent, f'사람 확인 받음 → 쥐고 있던 {ko_item(HELD_LEFT["item"])} 를 사람이 받은 것으로 봄')
+                HELD_LEFT['item'] = None
         msg = self._msg
         if msg is None or msg is self._handled:
             set_phase('idle')      # 주문 기다림
             self.status = Status.RUNNING
             return self.status
         self._handled = msg
+        if LATCH['reason'] is None and is_home_order(msg.data):
+            # 홈 복귀 (11/26 리드, 태블릿 "출발 자리 복귀"): 팔 정리 → 앞으로 빠지기 → 홈 → 보고. 가구 찾기·작업 없음. 쥔 물건이 있어도 간다
+            bb.clear()
+            bb.update({'order': msg.data, 'go_home': True, 'all_done': True, 'table': None, 'people': 0, 'seats': [], 'queue': [],
+                       'items': [], 'done': [], 'failed': [], 'round': 0, 'abort': None, 'abort_kind': None, 'arm_state': 'ok',
+                       'arm_folded': True, 't0': time.monotonic(), 'records': [], 'stage_fail': {}, 'helps': [], 'drops': 0,
+                       'dropped': [], 'supply': {}, 'seat_state': {}})
+            bb['holding'] = bool(HELD_LEFT['item'])   # park_only 로 쥔 채면 carry (그리퍼 안 엶), 아니면 접기 (다리는 둘 다 그리퍼를 안 엶)
+            MISSION['running'] = True
+            say(agent, f'홈 복귀 주문 "{msg.data}" → 팔 정리 → 홈 ({PLACES["home"]["x"]:.2f}, {PLACES["home"]["y"]:.2f})')
+            self.status = Status.SUCCESS
+            return self.status
+        if HELD_LEFT['item']:
+            say(agent, f'주문 거절: 앞 주문 (park_only) 의 {ko_item(HELD_LEFT["item"])} 를 아직 쥐고 있음. 사람이 받고 '
+                       f'{CFG["names"]["human_ok"]} 를 보내 주세요', 'warn')
+            self.status = Status.RUNNING
+            return self.status
         if LATCH['reason']:
             say(agent, f'주문 거절: 사람 확인 전에는 움직이지 않습니다 ({LATCH["reason"]}). 확인 뒤 {CFG["names"]["human_ok"]} 를 보내 주세요', 'warn')
             self.status = Status.RUNNING
@@ -1078,6 +1131,7 @@ class OrderReceived(Node):
         if unknown:
             say(agent, f'주문 글에서 모르는 낱말 무시: {", ".join(unknown)}', 'warn')
         queue = make_queue(seats, items)
+        MISSION['running'] = True
         bb.clear()
         bb.update({'order': msg.data, 'items': items or list(CFG['items']), 'table': table, 'people': n_seats, 'seats': seats, 'queue': queue, 'done': [], 'failed': [], 'round': 0,
                    'abort': None, 'abort_kind': None, 'arm_state': 'ok', 'arm_folded': True,   # 시작 때 팔은 접혀 있다고 본다 (확인 필요)
@@ -1097,7 +1151,8 @@ class OrderReceived(Node):
         # 스피커 안내: 주문 확인 → 시작. 주문마다 한 번씩 (거절한 주문은 말하지 않는다)
         announce(agent, 'order_ok', table=table, people=n_seats)
         announce(agent, 'start', table=table, people=n_seats)
-        say(agent, f'팔 모드: {ARM_MODE_KO[arm_mode()]}', 'info' if arm_mode() == 'normal' else 'warn')
+        say(agent, f'팔 모드: {ARM_MODE_KO[arm_mode()]}' + (', 놓기 대신 주차만 (park_only, 주문당 물건 1개)' if park_only() else ''),
+            'info' if arm_mode() == 'normal' and not park_only() else 'warn')
         self.status = Status.SUCCESS
         return self.status
 
@@ -1537,6 +1592,13 @@ class Cond(Node):
     async def run(self, agent, bb):
         self.status = Status.SUCCESS if self.check(agent, bb) else Status.FAILURE
         return self.status
+
+
+class GoingHome(Cond):
+    """이번 주문이 "홈 복귀" 인가 (가구 찾기·작업 없이 팔 정리 → 홈 → 보고)."""
+
+    def check(self, agent, bb):
+        return bool(bb.get('go_home'))
 
 
 class AllSeatsDone(Cond):
@@ -3028,6 +3090,17 @@ class PlaceObject(TimedAction):
         super().__init__(name, agent, PlaceObject_, 'place')
 
     def skip_motion(self, agent, bb):
+        if park_only() and bb.get('holding'):
+            # 놓기 대신 주차만 (11/26 리드): 팔은 쥔 채 이동 자세 그대로, 그리퍼를 열지 않는다. 놓은 것으로 세고, 주문은 이 물건 하나로 끝낸다
+            t = bb['task']
+            bb.setdefault('parked_only', []).append({'item': t['item'], 'seat': t['seat']})
+            for q in bb['queue']:
+                bb['dropped'].append(dict(item=q['item'], seat=q['seat'], reason='park_only: 쥔 채라 다음 물건을 집지 않음'))
+            bb['queue'] = []
+            bb['park_only_end'] = True
+            say(agent, f'놓기 대신 주차만 (PLACE_MODE=park_only): {ko_item(t["item"])} 를 쥔 채 {t["seat"]} 옆에 섬 → 놓은 것으로 셈. '
+                       f'쥔 채로는 다음 물건을 못 집어 이 주문은 여기서 끝 (남은 작업 {len(bb["dropped"])}개 뺌)', 'warn')
+            return Status.SUCCESS
         if arm_mode() == 'normal' or bb.get('holding'):
             return None
         t = bb['task']
@@ -3197,7 +3270,7 @@ class CheckAndRequeue(Node):
         self._i, self._future, self._t0, self._missing = 0, None, None, []
 
     async def run(self, agent, bb):
-        if arm_mode() != 'normal' and not bb.get('all_done'):
+        if (arm_mode() != 'normal' or bb.get('park_only_end')) and not bb.get('all_done'):
             say(agent, f'완료 확인 건너뜀 ({ARM_MODE_KO[arm_mode()]}: 놓은 것이 없음)')
             bb['all_done'] = True
             self.status = Status.SUCCESS
@@ -3314,6 +3387,13 @@ class ReportDone(Node):
             self.status = Status.RUNNING
             return self.status
         dt = time.monotonic() - bb.get('t0', time.monotonic())
+        MISSION['running'] = False
+        if bb.get('go_home'):
+            say(agent, f'MISSION_DONE 홈 복귀 "{bb.get("order")}": {dt:.0f} s' + (f', 중단: {bb["abort"]}' if bb.get('abort') else '')
+                + (f' (안전 잠금: {LATCH["reason"]})' if LATCH['reason'] else ''))
+            set_phase('idle')
+            self.status = Status.SUCCESS
+            return self.status
         # 사람에게 요청하지 않는다 (11/19 팀장 결정). 끝날 때 결과만 말한다. 안전 잠금이면 그 사실만 한 번 말한다.
         if LATCH['reason']:
             announce(agent, 'locked', reason=LATCH['reason'])
@@ -3328,7 +3408,13 @@ class ReportDone(Node):
                    f'{dt:.0f} s, 점수 {sc["total"]}, 도움 요청 {len(bb.get("helps", []))}회, 리플랜 {len(bb.get("replans", []))}회'
                    + (f', 뺀 작업 {len(bb["dropped"])}개' if bb.get('dropped') else '')
                    + (f', 집기·놓기 건너뜀 {len(bb["skipped"])}개 ({arm_mode()})' if bb.get('skipped') else '')
+                   + (f', 놓기 대신 주차만 {len(bb["parked_only"])}개 (park_only, 쥔 채)' if bb.get('parked_only') else '')
                    + (f', 중단: {bb["abort"]}' if bb.get('abort') else '') + (f' | 실패: {failed}' if failed else ''))
+        if bb.get('park_only_end') and bb.get('holding') is not False:
+            t = (bb.get('parked_only') or [{}])[-1]
+            HELD_LEFT['item'] = t.get('item') or '?'
+            say(agent, f'park_only: {ko_item(HELD_LEFT["item"])} 를 쥔 채 끝남 → 사람이 받고 {CFG["names"]["human_ok"]} 를 보내기 전에는 '
+                       f'새 주문을 받지 않음 (쥔 채로 다음 물건을 집지 않음)', 'warn')
         self.write_log(agent, bb, dt, sc)
         set_phase('idle')          # 끝 (성공·포기·중단 모두)
         self.status = Status.SUCCESS
@@ -3351,7 +3437,8 @@ class ReportDone(Node):
             # PPA (11/19): 미룬 작업·포기한 작업 (블랙보드에 남긴 그대로), 떨어뜨림, 시간 목표보다 늦었나
             'deferred': bb.get('deferred', []), 'given_up': bb.get('given_up', []), 'behind': bb.get('behind'),
             'supply': bb.get('supply', {}), 'seat_state': bb.get('seat_state', {}),
-            'arm_mode': arm_mode(), 'skipped': bb.get('skipped', []),
+            'arm_mode': arm_mode(), 'skipped': bb.get('skipped', []), 'place_mode': CFG.get('place_mode'),
+            'parked_only': bb.get('parked_only', []),
         }
         try:
             d = os.path.expanduser(CFG['log_dir'])
