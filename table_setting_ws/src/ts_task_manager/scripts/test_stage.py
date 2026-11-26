@@ -65,5 +65,9 @@ nav = r.starts('nav')
 stop = [e[3] for e in r.events if e[1] == 'nav' and e[0] == '정지']
 check('home_arrive_by_map: 지도 자리 0.10 m → 바로 도착 (3 s 안에 취소)', r.has('도착: 지도 자리로 목표까지 0.10 m') and nav and stop
       and stop[0] - nav[0][3] < 3.0 and r.has('MISSION_DONE 홈 복귀'), r.lines('도착: 지도')[:1])
+# 대기 자리 0.25 m 앞에서 Nav2 가 못 들어감 (제자리걸음) → 도착으로 보고 회전 → 도킹 (11/26 실물 6차, 식탁 앞 0.18·0.21 m)
+r = run('stage_stall_near', '-0.45:-0.34:0', env={'MOCK_NAV_STALL': 'holder_s1:1', 'TS_CFG': '{"nav_progress_s": 1.0}'})
+check('stage_stall_near: 0.25 m 에서 멈춤 → 도착으로 보고 도킹', r.has('대기 자리 0.25 m 에서 멈춤 → 도착으로 보고 도킹') and bool(r.starts('dock'))
+      and not r.has('위치 다시 맞추기 \\+'), r.lines('대기 자리 0.')[:1])
 print(f'\n결과: {sum(res)}/{len(res)} 통과')
 sys.exit(0 if all(res) else 1)

@@ -85,6 +85,9 @@ DEFAULTS = {
     # 지도 자리 (map->odom ∘ odom) 로 잰 목표까지 거리가 이 안이면 바로 도착 (11/26 실물 5차: Nav2 feedback 남은 거리가 0.00 으로만 와서
     #   위 규칙이 안 걸리고 제자리걸음까지 섰다). rpt-demo 39d762f staging xy 허용 0.12 와 같게. 제자리걸음 판정도 지도 자리 거리로 본다
     'nav_arrive_now_m': 0.12,
+    # 대기 자리만: 제자리걸음 (Nav2 진행 실패 105 포함) 으로 멈췄을 때 지도 자리로 이 안이면 도착으로 보고 회전 → 도킹 (11/26 실물 6차:
+    #   식탁 앞이 좁아 0.18·0.21 m 에서 못 들어감. 옆 어긋남은 도킹 제어가 고친다)
+    'stage_arrive_m': 0.30,
     'nav_min_progress_m': 0.05,
     'block_wait_s': 10.0,                  # 서기의 "기다렸다 다시" 가지: 길이 막혔으면 이만큼 기다린다 (사람이 지나가는 경우)
     # Nav2 도킹으로 서기 (11/25 Webots 시험 nav2_scenario_test.py 를 옮김). 가구 위치는 위치 추정 노드의 /ts/localizer/furniture_list.
@@ -2381,6 +2384,14 @@ class GoTo(TimedAction):
         return None
 
     def fail(self, agent, bb, reason, code=None, **extra):
+        if self.target.endswith('_stage') and (code == 'NO_PROGRESS' or (code == 'NAV_FAILED' and extra.get('nav_error') == 105)):
+            g, cur = getattr(self, '_goal_xy', None), map_pose(agent)
+            d = math.hypot(g[0] - cur[0], g[1] - cur[1]) if g is not None and cur is not None else None
+            if d is not None and d < float(CFG['stage_arrive_m']):
+                self._arrived = False
+                say(agent, f'{self.name}: 대기 자리 {d:.2f} m 에서 멈춤 → 도착으로 보고 도킹 ({reason})', 'warn')
+                self.status = self.judge(None, agent, bb)
+                return self.status
         if getattr(self, '_arrived', False) and code == 'NO_PROGRESS':
             # 도착 근처에서 멈춘 Nav2 를 취소했고 멈춤도 확인됨 → 도착
             self._arrived = False
