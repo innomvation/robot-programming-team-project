@@ -119,6 +119,8 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val scene by vm.scene.collectAsState()
     val arm by vm.arm.collectAsState()
     val armAt by vm.armAt.collectAsState()
+    val loc by vm.loc.collectAsState()
+    val locAt by vm.locChangedAt.collectAsState()
     var showSettings by remember { mutableStateOf(vm.host.isBlank()) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); nowMs = System.currentTimeMillis() } }
@@ -152,7 +154,8 @@ fun RemoteScreen(vm: RemoteViewModel) {
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         // 태블릿(가로 720dp 넘음)은 제목·연결 표시를 한 줄로 작게 (리드 11/23: 위쪽이 너무 큼)
         Header(conn, err, vm.bridge.currentUrl, compact = LocalConfiguration.current.screenWidthDp >= 720,
-            arm = arm, armFresh = connected && nowMs - armAt < 3000, signalFresh = connected && nowMs - poseAt < 2000) { showSettings = true }
+            arm = arm, armFresh = connected && nowMs - armAt < 3000, signalFresh = connected && nowMs - poseAt < 2000,
+            loc = locSummary(loc, locAt, nowMs)) { showSettings = true }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val wide = maxWidth >= 720.dp     // 갤럭시 탭 가로: 두 칸
             if (wide) {
@@ -179,7 +182,8 @@ fun RemoteScreen(vm: RemoteViewModel) {
         StopArea(notice, connected) { vm.emergencyStop() }
     }
 
-    if (showSettings) SettingsDialog(vm.host, vm.port, onDismiss = { showSettings = false }) { h, p ->
+    if (showSettings) SettingsDialog(vm.host, vm.port, onDismiss = { showSettings = false },
+        onClear = { vm.clearHistory(); showSettings = false }) { h, p ->
         vm.saveAndConnect(h, p); showSettings = false
     }
 }
@@ -196,7 +200,8 @@ private fun Pane(modifier: Modifier, content: @Composable ColumnScope.() -> Unit
 // ───────────────────────── 위: 제목 + 연결 ─────────────────────────
 @Composable
 fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = false,
-           arm: ArmStatus? = null, armFresh: Boolean = false, signalFresh: Boolean = false, onSettings: () -> Unit) {
+           arm: ArmStatus? = null, armFresh: Boolean = false, signalFresh: Boolean = false,
+           loc: Pair<String, Boolean?> = "모름" to null, onSettings: () -> Unit) {
     val (color, text) = when (conn) {
         RosBridge.Conn.CONNECTED -> Palette.Ok to "연결됨"
         RosBridge.Conn.CONNECTING -> Palette.Warn to "연결 중"
@@ -215,7 +220,7 @@ fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = 
                 if (conn != RosBridge.Conn.CONNECTED && err != null)
                     Text("  $err", fontSize = 12.sp, color = Palette.Stop, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.weight(1f))
-                if (conn == RosBridge.Conn.CONNECTED) StatusChips(arm, armFresh, signalFresh)
+                if (conn == RosBridge.Conn.CONNECTED) StatusChips(arm, armFresh, signalFresh, loc)
                 IconButton(onClick = onSettings, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Filled.Settings, "연결 설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -242,7 +247,7 @@ fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = 
                 Icon(Icons.Filled.Settings, "연결 설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (conn == RosBridge.Conn.CONNECTED) Row(Modifier.padding(top = 6.dp)) { StatusChips(arm, armFresh, signalFresh) }
+        if (conn == RosBridge.Conn.CONNECTED) Row(Modifier.padding(top = 6.dp)) { StatusChips(arm, armFresh, signalFresh, loc) }
         if (conn != RosBridge.Conn.CONNECTED && err != null)
             Text(err, fontSize = 12.sp, color = Palette.Stop, modifier = Modifier.padding(top = 4.dp))
     }
@@ -250,7 +255,7 @@ fun Header(conn: RosBridge.Conn, err: String?, url: String?, compact: Boolean = 
 
 /** 드론 앱 위쪽 줄처럼 늘 보이는 작은 상태: 위치 신호 · 단계 · 팔 (온도). 색 점 + 글자라 색만으로 구분하지 않음 */
 @Composable
-private fun StatusChips(arm: ArmStatus?, armFresh: Boolean, signalFresh: Boolean) {
+private fun StatusChips(arm: ArmStatus?, armFresh: Boolean, signalFresh: Boolean, loc: Pair<String, Boolean?>) {
     @Composable fun chip(label: String, value: String, color: Color) {
         Row(Modifier.padding(end = 8.dp).clip(CircleShape).background(color.copy(alpha = 0.13f)).padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -261,6 +266,7 @@ private fun StatusChips(arm: ArmStatus?, armFresh: Boolean, signalFresh: Boolean
         }
     }
     chip("위치 신호", if (signalFresh) "좋음" else "끊김", if (signalFresh) Palette.Ok else Palette.Stop)
+    chip("위치 추정", loc.first, when (loc.second) { true -> Palette.Ok; false -> Palette.Stop; null -> Palette.Idle })
     val a = if (armFresh) arm else null
     chip("단계", a?.phaseKo ?: "모름", when (a?.phase) { "drive" -> Palette.Accent; "arm" -> Palette.Warn; null -> Palette.Idle; else -> Palette.Ok })
     val armText = a?.let { it.armKo + (it.tempMaxC?.let { t -> " · ${t}°C" } ?: "") } ?: "소식 없음"
@@ -581,7 +587,7 @@ fun StopArea(notice: String?, connected: Boolean, onStop: () -> Unit) {
 
 // ───────────────────────── 연결 설정 ─────────────────────────
 @Composable
-fun SettingsDialog(host0: String, port0: Int, onDismiss: () -> Unit, onSave: (String, Int) -> Unit) {
+fun SettingsDialog(host0: String, port0: Int, onDismiss: () -> Unit, onClear: () -> Unit = {}, onSave: (String, Int) -> Unit) {
     var host by remember { mutableStateOf(host0) }
     var port by remember { mutableStateOf(port0.toString()) }
     val p = port.toIntOrNull()
@@ -600,6 +606,9 @@ fun SettingsDialog(host0: String, port0: Int, onDismiss: () -> Unit, onSave: (St
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 val ver = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?" }
+                OutlinedButton(onClick = onClear, modifier = Modifier.fillMaxWidth()) {
+                    Text("기록 지우기 (지난 말·지도 표시·사진)")
+                }
                 Text("앱 판 $ver", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },

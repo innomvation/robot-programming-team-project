@@ -22,6 +22,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val status: StateFlow<DemoStatus?> = _status
     private val _statusAt = MutableStateFlow(0L)           // 마지막 상태를 받은 시각 (ms)
     val statusAt: StateFlow<Long> = _statusAt
+    private val _loc = MutableStateFlow<LocState?>(null)
+    val loc: StateFlow<LocState?> = _loc
+    private val _locChangedAt = MutableStateFlow(0L)   // seq 가 바뀐 (= 위치를 새로 고친) 마지막 때
+    val locChangedAt: StateFlow<Long> = _locChangedAt
     private val _arm = MutableStateFlow<ArmStatus?>(null)
     val arm: StateFlow<ArmStatus?> = _arm
     private val _armAt = MutableStateFlow(0L)
@@ -85,6 +89,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (st.seq < 0 || prev == null || st.seq != prev.seq) _statusAt.value = System.currentTimeMillis()
             _status.value = st
         }
+        bridge.subscribe(Topics.LOC_STATE, Topics.STRING, throttleMs = 500) { m ->
+            LocState.parse(m.optString("data"))?.let {
+                if (it.seq != _loc.value?.seq || it.source != _loc.value?.source) _locChangedAt.value = System.currentTimeMillis()
+                _loc.value = it
+            }
+        }
         bridge.subscribe(Topics.ARM_STATUS, Topics.STRING, throttleMs = 500) { m ->
             ArmStatus.parse(m.optString("data"))?.let { _arm.value = it; _armAt.value = System.currentTimeMillis() }
         }
@@ -126,8 +136,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
         // RViz 와 같은 그림: 표시용 도형(실행기 2 Hz)·이동 경로. 둘 다 0.5 초에 한 번만 받는다
         bridge.subscribe(Topics.MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _marks.value = hold("run", RosMsg.markers(m)) }
-        bridge.subscribe(Topics.ARM_OBJECTS, Topics.STRING, throttleMs = 500) { m -> ArmObjects.parse(m.optString("data"))?.let { _objects.value = it } }
-        bridge.subscribe(Topics.SCAN_PHOTO, Topics.COMPRESSED, throttleMs = 1000) { m -> Photo.bytes(m)?.let { _photo.value = it } }
+        bridge.subscribe(Topics.ARM_OBJECTS, Topics.STRING, throttleMs = 500) { m ->
+            ArmObjects.parse(m.optString("data"))?.let { if (it.photo !in cleared) _objects.value = it }   // 지운 사진의 목록은 다시 안 보임
+        }
+        bridge.subscribe(Topics.SCAN_PHOTO, Topics.COMPRESSED, throttleMs = 1000) { m ->
+            Photo.bytes(m)?.let { if (it.first !in cleared) _photo.value = it }   // latched 라 다시 붙으면 같은 사진이 또 옴 → 지운 것은 무시
+        }
         bridge.subscribe(Topics.FETCH_STATUS, Topics.STRING) { m ->
             val st = FetchStatus.parse(m.optString("data")) ?: return@subscribe
             // 내 요청 상태만 (다시 붙은 뒤 myReq 가 비어 있으면 일하는 중인 것은 보여 줌)
@@ -136,7 +150,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             else if (myReq.isEmpty() && st.busy) _fetch.value = st
         }
         bridge.subscribe(Topics.FURNITURE_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _locMarks.value = hold("loc", RosMsg.markers(m)) }
-        bridge.subscribe(Topics.ARM_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m -> _armMarks.value = hold("arm", RosMsg.markers(m)) }
+        bridge.subscribe(Topics.ARM_MARKERS, Topics.MARKER_ARRAY, throttleMs = 500) { m ->
+            val mk = RosMsg.markers(m); lastArmRaw = mk
+            // 손목 노드는 식기 목록을 10 분 동안 계속 보냄 → 지운 때와 같은 도형이면 안 그림 (새 scan 으로 바뀌면 다시 보임)
+            if (clearedArmSig != null && mk.toString().hashCode() == clearedArmSig) _armMarks.value = emptyList()
+            else { clearedArmSig = null; _armMarks.value = hold("arm", mk) }
+        }
         bridge.subscribe(Topics.MAP_TO_ODOM, Topics.POSE_STAMPED, throttleMs = 200) { m ->
             RosMsg.poseStamped(m)?.let { _mapToOdom.value = Frame2(it.x, it.y, it.yaw) }
         }
@@ -147,6 +166,24 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun saveAndConnect(h: String, p: Int) {
         host = h.trim(); port = p
         bridge.connect(host, port)
+    }
+
+    /** 기록 지우기 (리드 11/26): 지난 말·알림·지도 도형·경로·목표·식기함 사진과 목록. 연결 설정과 지금 자세는 그대로 (곧 다시 옴) */
+    private val cleared = java.util.Collections.synchronizedSet(HashSet<String>())   // 지운 사진 이름들
+    @Volatile private var clearedArmSig: Int? = null
+    @Volatile private var lastArmRaw: List<Mark> = emptyList()
+
+    fun clearHistory() {
+        _photo.value?.first?.let { cleared.add(it) }
+        _objects.value.photo.takeIf { it.isNotEmpty() }?.let { cleared.add(it) }
+        clearedArmSig = lastArmRaw.toString().hashCode()
+        _say.value = emptyList(); _notice.value = null
+        synchronized(held) { held.clear() }
+        _marks.value = emptyList(); _locMarks.value = emptyList(); _armMarks.value = emptyList()
+        _plan.value = _plan.value.first to emptyList(); _goal.value = null
+        _photo.value = null; _objects.value = ArmObjects(); _fetch.value = null
+        _status.value = null; _statusAt.value = 0L
+        _notice.value = "${now()} 기록을 지웠어요"
     }
 
     fun sendOrder(table: Int, people: Int, items: Set<String>) {

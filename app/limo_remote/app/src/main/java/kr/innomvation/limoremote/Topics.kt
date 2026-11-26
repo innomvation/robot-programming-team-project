@@ -27,6 +27,7 @@ object Topics {
     const val FETCH_STATUS = "/ts/fetch/status"     // String JSON  요청 진행 (실행기 → 앱)
     const val COMPRESSED = "sensor_msgs/CompressedImage"
     const val MAP_TO_ODOM = "/ts/localizer/map_to_odom"   // geometry_msgs/PoseStamped (frame map) = TF map→odom, 2 Hz. map 틀 경로를 odom 으로
+    const val LOC_STATE = "/ts/localizer/state"   // String JSON  위치 추정 상태 (source: furniture|restore|start|initialpose, seq, lost …)
     const val ARM_STATUS = "/ts/arm/status"     // String JSON  팔 데몬 상태 (alive, busy, locked, alarm, phase, g …), 1~5 Hz
     const val PLAN = "/plan"                    // nav_msgs/Path  RViz 와 같은 이동 경로
 
