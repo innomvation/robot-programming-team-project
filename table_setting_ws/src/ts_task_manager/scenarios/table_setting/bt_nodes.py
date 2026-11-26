@@ -982,6 +982,17 @@ def apply_furniture(agent, lst):
     say(agent, '가구 지도로 서는 자리 계산: ' + ', '.join(msg))
 
 
+def holder_center():
+    """식기함 가운데 (map x, y). 가구 지도(FURN)에 있으면 그것, 없으면 places 의 holder, 둘 다 없으면 None."""
+    for f in FURN['list'] or []:
+        if f.get('kind') == 'holder' and f.get('center') is not None:
+            return float(f['center'][0]), float(f['center'][1])
+    h = PLACES.get('holder')
+    if h and 'x' in h and 'y' in h:
+        return float(h['x']), float(h['y'])
+    return None
+
+
 ROBOT = {'node': None}
 
 
@@ -2453,6 +2464,12 @@ class Turn(TimedAction):
         if self.target == 'home':           # toward=home: 홈이 가까울 때만 홈 방향으로 돈다 (먼 홈은 Nav2 가 돎, 큰 회전 먼저 하기는 미룸). home_final = 도착 뒤
             hp = PLACES['home']
             gx, gy, gh = float(hp['x']), float(hp['y']), math.radians(float(hp.get('yaw_deg', 0.0)))
+            if self.toward == 'home_final':
+                # 11/26 리드: 홈에 도착하면 식기함을 바라보게 (다음 주문이 식기함 쪽으로 곧게 출발). 식기함을 모르면 저장 방향
+                hc = holder_center()
+                if hc is not None and math.hypot(hc[0] - cur[0], hc[1] - cur[1]) > 0.3:
+                    return wrap(math.atan2(hc[1] - cur[1], hc[0] - cur[0]) - cur[2])
+                return wrap(gh - cur[2])
             if math.hypot(gx - cur[0], gy - cur[1]) >= float(D['short_goal_m']):
                 return 0.0
             return wrap(gh - cur[2])
@@ -2856,6 +2873,7 @@ class Relocalize(Node):
         self.type = 'Action'
         self.client = agent.ros_bridge.node.create_client(Trigger, CFG['names']['relocalize'])
         self._future, self._t0, self._token = None, None, None
+        self._absent_t = None   # 서버나 그 뒤 서비스가 '없음' 으로 답한 때. absent_retry_s 동안은 부르지 않고 바로 건너뜀 (11/26 리드: 가만히 있는 시간 없게)
 
     def _reset(self):
         if self._token is not None:
@@ -2869,6 +2887,13 @@ class Relocalize(Node):
             if blocked_reason(bb):
                 self.status = Status.FAILURE
                 return self.status
+            if self._absent_t is not None and now - self._absent_t < float(CFG.get('relocalize_absent_retry_s', 120.0)):
+                self.status = Status.FAILURE       # 없는 기능: 기다리지 않고 다음 가지 (말도 한 번만 했음)
+                return self.status
+            if not self.client.service_is_ready() and self._t0 is None and self._absent_t is not None:
+                self._absent_t = now
+                self.status = Status.FAILURE
+                return self.status
             if not wait_for_motion_slot(self, agent, bb):
                 self.status = Status.RUNNING
                 return self.status
@@ -2876,7 +2901,8 @@ class Relocalize(Node):
                 self._t0 = now
             if not self.client.service_is_ready():
                 if now - self._t0 > CFG['server_wait_s']:
-                    say(agent, f'위치 다시 맞추기 서버 {CFG["names"]["relocalize"]} 없음 → 이 방법 건너뜀', 'warn')
+                    say(agent, f'위치 다시 맞추기 서버 {CFG["names"]["relocalize"]} 없음 → 이 방법 건너뜀 (한동안 다시 안 부름)', 'warn')
+                    self._absent_t = now
                     self._reset()
                     self.status = Status.FAILURE
                     return self.status
@@ -2892,7 +2918,12 @@ class Relocalize(Node):
             res = self._future.result()
             ok = res is not None and res.success
             if not ok:
-                say(agent, f'위치 다시 맞추기 실패 ({getattr(res, "message", "")})', 'warn')
+                msg = getattr(res, "message", "")
+                if '없음' in msg:                   # 다리가 '가구 다시 배우기 서비스 없음' 이라 답함 → 한동안 바로 건너뜀
+                    self._absent_t = now
+                    say(agent, f'위치 다시 맞추기 없음 ({msg}) → 한동안 이 방법은 바로 건너뜀', 'warn')
+                else:
+                    say(agent, f'위치 다시 맞추기 실패 ({msg})', 'warn')
             self._reset()
             self.status = Status.SUCCESS if ok else Status.FAILURE
             return self.status

@@ -817,7 +817,8 @@ class Bridge(Node):
     def relocalize(self, req, res):
         """위치 다시 맞추기 = 가구 찾기 노드의 다시 배우기 (relearn_service). 서비스가 없으면 '없음' 으로 실패만 (가구 찾기 노드는 안 고침)."""
         name = self.c['relearn_service']
-        if not self.relearn.wait_for_service(timeout_sec=float(self.c['relearn_wait_s'])):
+        # 11/26: 없는 서비스를 2 s 기다리던 것 → 이미 발견돼 있지 않으면 바로 '없음' (BT 가 그 동안 가만히 서 있었음)
+        if not self.relearn.service_is_ready():
             res.success, res.message = False, f'{name} 없음 (가구 다시 배우기 서비스가 아직 없음)'
             self.log(f'[relocalize] {res.message}', 'warning')
             return res
