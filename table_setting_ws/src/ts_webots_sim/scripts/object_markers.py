@@ -374,7 +374,7 @@ class ObjectMarkers:
             n = self.n
             try:
                 a = n.arm or {}
-                if n.busy or n.model is None or a.get('busy') or not self.at_overview(a.get('q')):
+                if n.busy or n.model is None or a.get('busy') or getattr(n, 'phase', 'arm') == 'drive' or not self.at_overview(a.get('q')):
                     continue
                 with n.qlock:
                     if n.busy:

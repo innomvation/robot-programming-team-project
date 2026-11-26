@@ -56,6 +56,10 @@ DEFAULTS = {
     'ros_traj_topic': '/ts/arm/traj', 'traj_timeout_max_s': 120.0, 'traj_fold_pause_s': 0.5, 'traj_judge_settle_s': 0.3,
     'rec_dir': '/tmp/armd_rec', 'rec_mjpeg_url': 'http://127.0.0.1:8090/stream.mjpg', 'rec_fps': 30.0,
     'rec_task': 'pick up the object', 'rec_max_s': 150.0,
+    # 11/26 리드: LIMO 부하 때문에 주행과 팔을 번갈아 쓴다. BT 가 /ts/phase (drive|arm|idle) 를 낸다.
+    # drive 이고 실행 중이 아니면 joint_states 구독을 끄고(controller_state 로 충분) 경보는 drive_alarm_period_s 마다 한 번씩만 받고,
+    # status 는 drive_status_hz 로 줄인다. 팔 드라이버·그립 유지·경보 판정 규칙은 그대로.
+    'phase_topic': '/ts/phase', 'drive_status_hz': 1.0, 'drive_alarm_period_s': 1.0,
 }
 DEFAULTS.update(arm_traj.DEFAULTS)   # traj_* 검사 한계 (출처는 arm_traj.py). yaml·ARMD_<키> 로 덮어씀
 
@@ -213,7 +217,8 @@ class ArmDaemon:
         rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
         self.node = rclpy.create_node(os.environ.get('ARMD_NODE_NAME', 'arm_daemon'))
         self.node.create_subscription(JointTrajectoryControllerState, self.d['state_topic'], self._on_cs, 10)
-        self.node.create_subscription(JointState, self.d['joint_states_topic'], self._on_js, 10)
+        self.JointState = JointState
+        self.js_sub = self.node.create_subscription(JointState, self.d['joint_states_topic'], self._on_js, 10)
         self.pub = self.grip_pub = self.grip_client = None
         if not self.dry:   # DRY_RUN: 퍼블리셔도 만들지 않는다 (그래프에도 안 보임)
             self.pub = self.node.create_publisher(JointTrajectory, self.arm_topic, 10)
@@ -232,7 +237,18 @@ class ArmDaemon:
         self.hw_bad = {}
         if self.d['alarm_topic']:
             from control_msgs.msg import DynamicJointState
-            self.node.create_subscription(DynamicJointState, self.d['alarm_topic'], self._on_djs, 10)
+            self.DynamicJointState = DynamicJointState
+            self.djs_sub = self.node.create_subscription(DynamicJointState, self.d['alarm_topic'], self._on_djs, 10)
+        # 주행 중 가볍게 (/ts/phase). 구독 만들기·지우기는 모두 executor 스레드(타이머·콜백)에서만 한다
+        self.phase = 'arm'; self.lean = False; self.djs_got = False; self.alarm_next = 0.0; self.status_last = 0.0
+        if not self.d['alarm_topic']:
+            self.djs_sub = None
+        if self.d.get('phase_topic'):
+            from std_msgs.msg import String as _PS
+            from rclpy.qos import DurabilityPolicy as _D, QoSProfile as _Q, ReliabilityPolicy as _R
+            self.node.create_subscription(_PS, self.d['phase_topic'], self._on_phase,
+                                          _Q(depth=1, durability=_D.TRANSIENT_LOCAL, reliability=_R.RELIABLE))
+            self.node.create_timer(0.2, self._power_tick)
         self.ros_run_id = None
         self.chain_open = False     # traj 의 hold 동안 다음 traj 를 이어 받는 창이 열렸나 (요청에 "chain": true)
         self.chain_data = None      # 그 창에 들어온 다음 traj (JSON 문자열)
@@ -256,6 +272,50 @@ class ArmDaemon:
         self.ex.add_node(self.node)
         self.spin_thread = threading.Thread(target=self._spin, daemon=True)
         self.spin_thread.start()
+
+    # ------------------------------------------------------------------ 주행 중 가볍게 (/ts/phase)
+    def _on_phase(self, msg):
+        ph = (msg.data or '').strip().lower()
+        if ph in ('drive', 'arm', 'idle') and ph != self.phase:
+            self.log('phase %s -> %s' % (self.phase, ph))
+            self.phase = ph
+        self._power_tick()
+
+    def _power_tick(self):
+        """drive 이고 놀 때만 가볍게. run·traj 가 오면(바쁨) 바로 원래대로 (다음 틱 0.2 s 안)."""
+        lean = self.phase == 'drive' and not self.running and not self.busy.locked()
+        if lean != self.lean:
+            self.lean = lean
+            if lean:
+                if self.js_sub is not None:
+                    self.node.destroy_subscription(self.js_sub); self.js_sub = None
+                if self.djs_sub is not None:
+                    self.node.destroy_subscription(self.djs_sub); self.djs_sub = None
+                self.alarm_next = 0.0
+                self.log('가볍게: joint_states 끔, 경보는 %.1f s 마다 한 번' % float(self.d['drive_alarm_period_s']))
+            else:
+                if self.js_sub is None:
+                    self.js_sub = self.node.create_subscription(self.JointState, self.d['joint_states_topic'], self._on_js, 10)
+                if self.djs_sub is not None:        # 표본용(한 개만 받는) 구독이 열려 있으면 바꾼다
+                    self.node.destroy_subscription(self.djs_sub); self.djs_sub = None
+                if self.d['alarm_topic']:
+                    self.djs_sub = self.node.create_subscription(self.DynamicJointState, self.d['alarm_topic'], self._on_djs, 10)
+                self.log('원래대로: 모든 구독 켬')
+            return
+        if lean and self.d['alarm_topic']:
+            # 경보 표본: 구독을 켜서 한 개 받으면 끈다 (DynamicJointState 를 100 Hz 로 파이썬에서 푸는 것이 대기 중 부하의 큰 몫)
+            now = time.monotonic()
+            if self.djs_sub is not None and self.djs_got:
+                self.node.destroy_subscription(self.djs_sub); self.djs_sub = None
+                self.alarm_next = now + float(self.d['drive_alarm_period_s'])
+            elif self.djs_sub is None and now >= self.alarm_next:
+                self.djs_got = False
+                self.djs_sub = self.node.create_subscription(self.DynamicJointState, self.d['alarm_topic'], self._on_djs_sample, 10)
+
+    def _on_djs_sample(self, m):
+        if not self.djs_got:
+            self.djs_got = True
+            self._on_djs(m)
 
     def _spin(self):
         try:
@@ -1181,6 +1241,7 @@ class ArmDaemon:
                 'age_controller_state_s': ages['cs'], 'age_joint_states_s': ages['js'],
                 'q': None if q is None else [round(v, 4) for v in q], 'g': None if g is None else round(g, 4),
                 'grip_goal': self.grip_goal, 'zero_msgs_dropped': zd, 'enabled': self.enabled, 'busy': self.busy.locked(),
+            'phase': getattr(self, 'phase', 'arm'), 'lean': getattr(self, 'lean', False),
                 'locked': bool(locks), 'lock_reasons': locks,
                 'ros_entry': bool(self.d['ros_entry']), 'ros_run_id': self.ros_run_id, 'alarm': self.alarm_state(),
                 'chain_open': self.chain_open, 'chain_queued': self._chain_id(),
@@ -1302,6 +1363,11 @@ class ArmDaemon:
             self.log('ROS 발행 실패: %r' % e)
 
     def _pub_status(self):
+        if self.lean:
+            now = time.monotonic()
+            if now - self.status_last < 1.0 / max(0.1, float(self.d['drive_status_hz'])):
+                return
+            self.status_last = now
         try:
             st = self.status()
         except Exception as e:

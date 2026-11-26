@@ -74,6 +74,12 @@ class Vision(Node):
         self.pub = self.create_publisher(String, '/ts/arm/vision', 10)
         self.create_subscription(String, '/ts/arm/vision_req', self.on_req, 10)
         self.create_timer(0.2, self.repub)
+        # 11/26 리드: LIMO 부하 때문에 주행과 팔을 번갈아 쓴다. BT 의 /ts/phase 가 drive 면 놀 때 YOLO(식기 자동 찍기)를 쉬고
+        # 카메라는 연 채 천천히(5 장/초) 읽는다. 요청이 오면 phase 와 상관없이 바로 원래대로 처리한다
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+        self.phase = 'arm'
+        self.create_subscription(String, os.environ.get('WV_PHASE_TOPIC', '/ts/phase'), self.on_phase,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
         self.traj_pub = self.create_publisher(String, '/ts/arm/traj', 10)       # pick 때만 쓴다 (데몬의 검사를 거치는 입구)
         # 저장한 손목 사진을 같은 이름으로 토픽에도 낸다 (header.frame_id = 파일 이름). 실행기(ts_apps 컨테이너)는 docker cp 를 못 쓰고,
         # 이 컨테이너(ROBOTIS physical_ai_server)에 공유 폴더를 붙이려면 컨테이너를 새로 만들어야 해서, Jazzy 한 그래프 위의 토픽으로 넘긴다 (11/19).
@@ -106,6 +112,16 @@ class Vision(Node):
         except Exception as e:
             self.markers = None; self.get_logger().warn('식기 마커 끔: %r' % e)
 
+    def on_phase(self, msg):
+        ph = (msg.data or '').strip().lower()
+        if ph in ('drive', 'arm', 'idle') and ph != self.phase:
+            self.get_logger().info('phase %s -> %s' % (self.phase, ph))
+            self.phase = ph
+
+    def lean(self):
+        """주행 중이고 요청을 처리하지 않을 때만 가볍게."""
+        return self.phase == 'drive' and not self.busy
+
     # ---- 카메라: 계속 읽으며 마지막 사진과 '멈춘 지 얼마나 됐나' 를 갖고 있다
     def cam_loop(self):
         # WV_DEV: 번호(0) 또는 경로. 경로는 /dev/v4l/by-id/... 를 권장 — 번호는 꽂는 순서·Orbbec 드라이버에 따라 바뀐다 (11/18 video2 → video0, Jazzy 포팅 뒤에도 바뀔 수 있음)
@@ -121,7 +137,7 @@ class Vision(Node):
             d = 0.0 if prev is None else float(np.abs(g - prev).mean()); prev = g; now = time.time()
             # 블랙박스: 최근 CLIP_S 초를 4 장/초, 320x240 JPEG 로 메모리에 담아 둔다 → 실패하면 그 직전을 GIF 로 (11/19 리드:
             # "실패하기 직전을 GIF 로 찍어 판별"). 팔 관절·그리퍼 값도 같이 적어 어느 구간에서 부딪혔는지 본다
-            if now - getattr(self, 'clip_last', 0.0) >= 0.25:
+            if now - getattr(self, 'clip_last', 0.0) >= (1.0 if self.lean() else 0.25):
                 self.clip_last = now
                 okj, buf = cv2.imencode('.jpg', cv2.resize(f, (320, 240)), [int(cv2.IMWRITE_JPEG_QUALITY), 70])
                 if okj:
@@ -134,7 +150,7 @@ class Vision(Node):
                     self.last_motion = now; self.still_since = None
                 elif d < 1.5 and self.still_since is None:
                     self.still_since = now
-            time.sleep(0.01)
+            time.sleep(0.2 if self.lean() else 0.01)
 
     def on_arm(self, msg):
         try:
