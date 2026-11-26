@@ -515,8 +515,8 @@ def suite_ppa(ck, only):
         show(r)
 
     if want('p3a_park_defer'):
-        # 식기함 도킹이 한동안 계속 실패 → 위치 다시 맞추고 다시 → 기다렸다 다시 → 미룸
-        # → 다른 작업 먼저 → 미룬 작업을 나중에 한 번 더 해서 성공 (사람 개입 없음)
+        # 식기함 도킹이 한동안 계속 실패 → 위치 다시 맞추고 다시 → 기다렸다 다시 → 모두 실패 (StationFailed)
+        # → 시도가 남았으므로 처음부터 다시 서기 (2/3) → 성공 (11/26 실물: 도킹 한 번의 StationFailed 로 1/3 에서 포기했음)
         r = run_case(S, 'p3a_park_defer', {'TS_ITEMS': 'cup', 'MOCK_PARK_FAIL': 'holder_s1:3',
                                            'TS_CFG': json.dumps({'block_wait_s': 0.5})})
         rec = r.record or {}
@@ -524,12 +524,12 @@ def suite_ppa(ck, only):
         c = common(r) + [
             (r.has(r'가지\[식기함 옆에 서기 방법\] 빠지기 → 대기 자리 → 도킹 실패 → 위치 다시 맞추고 다시'), '위치 다시 맞추기 가지 로그 없음'),
             (r.has(r'가지\[식기함 옆에 서기 방법\] 위치 다시 맞추고 다시 실패 → 기다렸다 다시'), '기다렸다 다시 가지 로그 없음'),
-            (r.has(r'작업 결과: cup@table1_seat1 → defer'), '미룸 결정 로그 없음'),
+            (r.has(r'작업 결과: cup@table1_seat1 → retry'), '다시 시도 결정 로그 없음 (StationFailed 뒤 2/3)'),
+            (not r.has(r'작업 포기: cup@table1_seat1'), '포기함'),
             (bool(r.starts('reloc')), '위치 다시 맞추기 서비스를 안 부름'),
-            (seats == ['table1_seat2', 'table1_seat1'], f'다른 자리를 먼저 하고 미룬 작업을 나중에 해야 함: {seats}'),
-            (len(rec.get('deferred', [])) == 1, f'미룸 기록 1개 아님: {rec.get("deferred")}'),
+            (seats == ['table1_seat1', 'table1_seat2'], f'다시 서서 순서대로 해야 함: {seats}'),
             (rec.get('done') == 2 and rec.get('complete'), f'2/2 아님: {r.done_line()}')] + voice(r, True) + no_human(r)
-        ck.case('P3a 도킹 실패 → 다른 방법 → 미룸 → 나중에 성공', r, c, f'성공 순서 {[x[-1] for x in seats]}')
+        ck.case('P3a 도킹이 모든 방법에서 실패 → 처음부터 다시 서기 (2/3) → 성공', r, c, f'성공 순서 {[x[-1] for x in seats]}')
         show(r)
 
     if want('p3b_park_giveup'):

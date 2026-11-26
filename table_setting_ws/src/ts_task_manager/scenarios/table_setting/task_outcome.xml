@@ -69,9 +69,13 @@
             </Sequence>
           </Fallback>
         </Sequence>
-        <Sequence label="식기함 옆에 못 섬 → 미룸 또는 포기">
+        <Sequence label="식기함 옆에 못 섬 → 다시, 미룸 또는 포기">
           <FailedAt stage="station_holder"/>
           <Fallback label="못 선 작업" quiet="true">
+            <Sequence label="시도 남음 → 처음부터 다시 서기 (11/26 실물: 도킹 한 번 실패로 1/3 에서 포기했음)">
+              <AttemptsLeft/>
+              <Decide do="retry"/>
+            </Sequence>
             <Sequence label="다른 작업 먼저 (나중에 한 번 더)">
               <CanDefer/>
               <Decide do="defer"/>
