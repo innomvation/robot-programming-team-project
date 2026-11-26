@@ -8,13 +8,22 @@
 usage (lerobot-venv, 데스크탑):
   ~/lerobot-venv/bin/python act_try.py --obj cup --dry          팔 안 움직임: 지금 사진으로 예측만 찍음
   ~/lerobot-venv/bin/python act_try.py --obj cup --cycles 8     시작 자세로 간 뒤 정책 실행
+
+11/25 정후: 접근 자세에서 시작하는 모델 (omx_f_close_plate 학습, 입력 키 observation.images.camera1) 을 '접근 → 모델' 로 이어 시험하려고 추가.
+  --model-dir DIR      모델 폴더 (DIR/<물건>/pretrained_model). 환경 변수 ACT_MODELS 도 됨. 기본은 예전 11/14 결과 폴더
+  --no-start           고정 시작 자세로 가지 않고 지금 자세에서 바로 시작 (접근 도착 자세). 접힌 자세·받침 자세면 거부
+  --wait-approach      모델을 올리고 연결한 뒤 접근 도착 (이어받기 창 chain_open) 을 기다렸다가 바로 시작. --no-start 를 겸한다
+  입력 이미지 키는 모델 설정 (config.image_features) 에서 읽는다 (예전 모델은 wrist, 새 모델은 camera1).
+  접근 쪽은 hold 를 늘려 줘야 모델이 이어받을 시간이 생긴다: scan 요청 "approach": {..., "hold_s": 8} 또는 approach 의 hold_s.
+  쥐기까지 가면 데몬은 쥔 채로는 접지 않고 그 자리를 유지한다 (놓는 동작 없음) → 첫 시험은 --cycles 작게, --dz 0, 팀장 입회.
 """
 import argparse, asyncio, base64, json, os, sys, time
 import numpy as np, cv2, torch, websockets
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import omx_ik  # noqa: E402
 
-MODELS = os.path.expanduser('~/Downloads/gdrive_1116/act_results/ACT_training_results_2026-11-14/models')
+MODELS = os.path.expanduser(os.environ.get('ACT_MODELS', '~/Downloads/gdrive_1116/act_results/ACT_training_results_2026-11-14/models'))
+FOLD_Q = [0.0, -0.7823, 0.9971, 0.9618, 0.0015]   # 접힌 기본 자세 (데몬의 접기와 같은 값). --no-start 가 이 자세에서 시작하는 것을 막는 데 씀
 URL = os.environ.get('ACT_WS', 'ws://100.74.196.60:9092')
 START = [0.0, -1.68, 1.67, 1.25, 0.0]          # 11/13 시범 시작 자세 평균 [0, −1.69, 1.67, 1.25, 0] 에서 12번만 한계 안쪽
 J2_MIN = -1.684
@@ -82,18 +91,25 @@ class Bridge:
         raise RuntimeError('%s 도착 시간 초과' % rid)
 
 
-def load(obj):
+def load(obj, models=None):
     from lerobot.policies.act.modeling_act import ACTPolicy
     from lerobot.policies.factory import make_pre_post_processors
-    path = os.path.join(MODELS, obj, 'pretrained_model')
+    path = os.path.join(models or MODELS, obj, 'pretrained_model')
     pol = ACTPolicy.from_pretrained(path).to('cuda').eval()
     pre, post = make_pre_post_processors(pol.config, pretrained_path=path)
     return pol, pre, post
 
 
+def image_key(pol):
+    """모델이 기대하는 이미지 입력 이름 (11/14 모델은 observation.images.wrist, 11/24 접시 모델은 observation.images.camera1).
+    하드코딩하면 이름이 다른 모델에서 입력이 안 맞는다."""
+    keys = list(getattr(pol.config, 'image_features', {}) or {})
+    return keys[0] if keys else 'observation.images.wrist'
+
+
 def predict(pol, pre, post, img_bgr, state):
     im = torch.from_numpy(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)).permute(2, 0, 1).float() / 255.0
-    b = {'observation.images.wrist': im[None].cuda(), 'observation.state': torch.tensor([state], dtype=torch.float32).cuda(), 'task': ['']}
+    b = {image_key(pol): im[None].cuda(), 'observation.state': torch.tensor([state], dtype=torch.float32).cuda(), 'task': ['']}
     with torch.no_grad():
         ch = post(pol.predict_action_chunk(pre(b)))
     ch = ch[0] if ch.ndim == 3 else ch
@@ -101,7 +117,8 @@ def predict(pol, pre, post, img_bgr, state):
 
 
 async def main(a):
-    pol, pre, post = load(a.obj)
+    pol, pre, post = load(a.obj, os.path.expanduser(a.model_dir) if a.model_dir else None)
+    print('모델 입력 이미지 키:', image_key(pol), '| chunk', pol.config.chunk_size, flush=True)
     out = os.path.expanduser('~/lerobot_runs/act_real/%s_%s' % (time.strftime('%m%d_%H%M%S'), a.obj)); os.makedirs(out, exist_ok=True)
     log = open(os.path.join(out, 'log.jsonl'), 'a')
     print('사진·기록:', out, flush=True)
@@ -113,7 +130,44 @@ async def main(a):
         if br.status is None:
             print('/ts/arm/status 안 옴'); return
         try:
-            if not a.dry:
+            if a.wait_approach:
+                # 11/25: 모델은 이미 올라가 있고 연결도 됐다. 접근 (scan 의 approach 또는 approach 명령) 이 도착해 이어받기 창 (chain_open) 이 열리면
+                # 그 hold 안에 바로 시작한다. 시작 자세로 가지 않는다.
+                print('접근 도착 대기 중 (최대 %d s). 다른 터미널에서 scan+approach 를 보내세요 (hold_s 를 8 정도로).' % a.wait_timeout, flush=True)
+                # 11/25 수정: 접근 궤적 id 가 보이는 순간은 접근이 '시작'된 때다 (그때 팔은 아직 전체 보기에 있었다). '도착' 은 그 궤적이 실행되는 동안
+                # 팔이 실제로 움직였다가 (>0.1 rad) 연속 3번의 상태 갱신 (5 Hz) 에서 거의 안 변할 때 (<0.01 rad) 로 본다.
+                t1 = time.time(); got = False
+                cur_id = None; q_first = None; moved = False; calm = 0; q_prev = None; last_obj = None
+                while time.time() - t1 < a.wait_timeout:
+                    s = br.status or {}
+                    rid_run = str(s.get('ros_run_id') or '')
+                    is_ap = bool(s.get('chain_open') and s.get('q') and ('approa' in rid_run or '_ap_' in rid_run) and rid_run.endswith('_s'))
+                    if not is_ap:
+                        cur_id = None; moved = False; calm = 0; q_prev = None; q_first = None
+                    else:
+                        if cur_id != rid_run:
+                            cur_id, q_first, moved, calm, q_prev = rid_run, list(s['q']), False, 0, None
+                            print('접근 궤적 감지 (%s) → 도착 (움직였다가 멈춤) 대기' % rid_run, flush=True)
+                        if id(s) != last_obj:                       # 새 상태 메시지일 때만 (5 Hz)
+                            last_obj = id(s); q = list(s['q'])
+                            if max(abs(x - y) for x, y in zip(q, q_first)) > 0.1:
+                                moved = True
+                            if q_prev is not None and max(abs(x - y) for x, y in zip(q, q_prev)) < 0.01:
+                                calm += 1
+                            else:
+                                calm = 0
+                            q_prev = q
+                            if moved and calm >= 3:
+                                got = True; break
+                    await asyncio.sleep(0.05)
+                if not got:
+                    print('접근 도착을 못 봄 (시간 초과) → 아무것도 안 함'); return
+                print('접근 도착 감지 (%s, 멈춤 확인) → 바로 시작' % rid_run, flush=True)
+            elif a.no_start:
+                s = br.status or {}
+                if not s.get('q') or max(abs(x - y) for x, y in zip(s['q'], FOLD_Q)) < 0.25:
+                    print('--no-start: 팔이 접힌 자세 (또는 상태 없음) → 접근 자세에서 시작하는 모델을 접힌 자세에서 돌리지 않음. 먼저 접근하세요'); return
+            if not a.dry and not (a.no_start or a.wait_approach):
                 rid = 'act_start_%s' % RUN
                 import arm_traj
                 path = arm_traj.fold_points(br.status['q'], START, max_step=0.9)    # 그 자리에서 들기 → 시작 모양 → 돌기 (낮은 곳에서 돌지 않음)
@@ -129,14 +183,39 @@ async def main(a):
                 img = await br.snap('act_%d_%s' % (k, RUN))
                 cv2.imwrite(os.path.join(out, '%02d.jpg' % k), img)
                 ch = predict(pol, pre, post, img, state)
-                log.write(json.dumps({'k': k, 't': time.time(), 'q': s['q'], 'g': s['g'], 'cmd_1s': [round(float(v), 4) for v in ch[29]]}) + '\n'); log.flush()
-                cmd = ch[:30]
+                H = max(10, min(int(a.horizon), len(ch)))      # 11/25: 한 사이클에 보내는 스텝 수 (30 = 1 s, 최대 chunk 100 = 3.3 s). 궤적은 처음·끝에서 멈추니 길수록 멈춤이 줄어든다
+                log.write(json.dumps({'k': k, 't': time.time(), 'q': s['q'], 'g': s['g'], 'cmd_1s': [round(float(v), 4) for v in ch[29]],
+                                      'horizon': H, 'cmd_end': [round(float(v), 4) for v in ch[H - 1]]}) + '\n'); log.flush()
+                cmd = ch[:H]
                 wps = []
-                for i in (9, 19, 29):
-                    wps.append({'q': [round(v, 4) for v in clamp(cmd[i])]})   # 시간은 데몬이 속도·가속 한계에 맞춰 정함 (11/19: 0.333 고정이면 들어 올릴 때 joint2 1.44 > 1.2 로 거부)
-                g_end = float(cmd[29][5])
-                print('%d: 지금 %s g %.2f → 1 s 뒤 %s g %.2f%s' % (k, np.round(s['q'], 2).tolist(), s['g'], np.round(cmd[29][:5], 2).tolist(), g_end,
-                                                              '  (12번 자름 %.2f)' % cmd[29][1] if cmd[29][1] < J2_MIN else ''), flush=True)
+                # 10 스텝 (0.33 s) 마다 경유점. 한 궤적 안에서는 데몬이 매끄럽게 이어 감. 데몬 웨이포인트 한도 60 (traj_max_waypoints) 을 넘지 않게
+                # H > 500 이면 간격을 늘려 최대 50 개로 (H 600 → 12 스텝 간격)
+                step = 10 if H <= 500 else int(np.ceil(H / 50.0))
+                idx = list(range(step - 1, H, step))
+                if not idx or idx[-1] != H - 1:
+                    idx.append(H - 1)
+                # 도착 대기: 보낸 길이 / 속도 (데몬이 속도 a.speed 에서 늘림) 의 1.6 배 + 10 s, 최소 25 s. 데몬 상한은 traj_timeout_max_s 120 s
+                reach_t = max(25.0, 10.0 + 1.6 * (H / 30.0) / max(a.speed, 0.1))
+                # 11/25 실물 (horizon 420): 그리퍼 명령을 마지막 웨이포인트에만 붙였더니 접시 위에서 안 닫고 쭉 들어 올린 뒤 끝에서 닫았다.
+                # 모델이 닫으려는 스텝 (지금 그리퍼보다 0.15 넘게 내려간 첫 스텝) 의 웨이포인트에 닫기를 붙인다 → 데몬이 거기서 팔을 세우고 닫은 뒤 이어 간다.
+                grasp_idx = None
+                mid_closed = False
+                if H > 30 and not gripped and not a.stop_at_grasp and s['g'] > 0.45:
+                    cl = np.where(cmd[:, 5] < s['g'] - 0.15)[0]
+                    if len(cl):
+                        grasp_idx = int(cl[0])
+                        idx = sorted(set(idx) | {grasp_idx})
+                for i in idx:
+                    w = {'q': [round(v, 4) for v in clamp(cmd[i])]}   # 시간은 데몬이 속도·가속 한계에 맞춰 정함 (11/19: 0.333 고정이면 들어 올릴 때 joint2 1.44 > 1.2 로 거부)
+                    if i == grasp_idx:
+                        w['g'] = -0.14; w['tag'] = 'act_grasp'; mid_closed = True
+                    wps.append(w)
+                if mid_closed:
+                    gripped = True; lowered_done_close = True
+                    print('   모델이 스텝 %d (%.1f s) 에서 닫으려 함 → 그 웨이포인트에서 그리퍼 닫기 (끝 %.1f s 뒤까지 이어 감)' % (grasp_idx, grasp_idx / 30.0, H / 30.0), flush=True)
+                g_end = float(cmd[H - 1][5])
+                print('%d: 지금 %s g %.2f → %.1f s 뒤 %s g %.2f%s' % (k, np.round(s['q'], 2).tolist(), s['g'], H / 30.0, np.round(cmd[H - 1][:5], 2).tolist(), g_end,
+                                                                  '  (12번 자름 %.2f)' % cmd[H - 1][1] if cmd[H - 1][1] < J2_MIN else ''), flush=True)
                 if a.dry:
                     break
                 # 그리퍼는 열기/닫기 두 가지로 (11/19 실물: 정책 닫기 명령이 0.53 → 0.11 → 0.35~0.40 으로 덜 닫혀 컵을 못 쥠.
@@ -147,7 +226,7 @@ async def main(a):
                     rid = 'act_pre_grasp_%s' % RUN
                     await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 10, 'chain': True,
                                                  'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
-                    await br.wait_reach(rid, wps[-1]['q'], 25)
+                    await br.wait_reach(rid, wps[-1]['q'], reach_t)
                     for _ in range(2):
                         await br.send({'op': 'publish', 'topic': '/ts/arm/stop', 'msg': {}}); await asyncio.sleep(0.15)
                     await asyncio.sleep(1.0)
@@ -156,7 +235,7 @@ async def main(a):
                     return
                 if gripped:
                     g_end = -0.14
-                if abs(g_end - s['g']) > 0.05 or (gripped and s['g'] > 0.0 and not lowered_done_close):
+                if not mid_closed and (abs(g_end - s['g']) > 0.05 or (gripped and s['g'] > 0.0 and not lowered_done_close)):
                     closing = g_end < s['g'] - 0.15
                     if closing and a.dz > 0 and s['g'] > 0.45 and not lowered:   # 그리퍼가 아직 열려 있을 때 한 번만 (11/19: 닫기 명령이 세 번 연달아 와서 4.5 cm 내려감)
                         lowered = True
@@ -181,7 +260,7 @@ async def main(a):
                 rid = 'act_c%d_%s' % (k, RUN)
                 await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 10, 'chain': True,
                                              'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
-                await br.wait_reach(rid, wps[-1]['q'], 25)
+                await br.wait_reach(rid, wps[-1]['q'], reach_t)
         except (KeyboardInterrupt, asyncio.CancelledError):
             await br.send({'op': 'publish', 'topic': '/ts/arm/stop', 'msg': {}}); print('Ctrl+C → 팔 멈춤 보냄'); raise
         except RuntimeError as e:
@@ -202,6 +281,11 @@ if __name__ == '__main__':
     p.add_argument('--fix-q5', type=float, default=0.0, help='쥐기 직전 손목 굴림 보정 rad')
     p.add_argument('--stop-at-grasp', action='store_true', help='정책이 처음 닫으려 할 때 닫지 않고 그 자리에서 멈춤 (손으로 고쳐 보정 구하기)')
     p.add_argument('--cycles', type=int, default=8); p.add_argument('--speed', type=float, default=0.5); p.add_argument('--dry', action='store_true')
+    p.add_argument('--horizon', type=int, default=30, help='한 사이클에 팔로 보낼 모델 예측 스텝 수 (30 = 1 s, 최대 100 = 3.3 s). 늘리면 멈춤 횟수는 줄지만 그 동안 새 사진으로 고치지 못함')
+    p.add_argument('--model-dir', default=None, help='모델 폴더 (이 아래 <물건>/pretrained_model). 환경 변수 ACT_MODELS 도 됨')
+    p.add_argument('--no-start', action='store_true', help='고정 시작 자세로 가지 않고 지금 자세에서 바로 시작 (접근 도착 자세). 접힌 자세면 거부')
+    p.add_argument('--wait-approach', action='store_true', help='접근 도착 (chain_open) 을 기다렸다가 바로 시작. --no-start 를 겸함')
+    p.add_argument('--wait-timeout', type=int, default=90, help='--wait-approach 가 기다리는 최대 초')
     a = p.parse_args()
     try:
         asyncio.run(main(a))
