@@ -11,6 +11,7 @@
   FAKE_ARM_NEED_MOVE="0.30:0.13:1"  처음 N 번의 get 은 안 닿음 (need_move, target_base_xy = [x, y]). 이때 scan 은 실물 접시처럼
                                 물체 xyz·reach 를 안 준다 (11/26 실물 2차: 접시는 reach 를 안 셈, 목록 위치 없음)
   FAKE_ARM_OBJ_XYZ="0.30:0.0"   scan 이 내는 물체 위치 (odom, 기본 0.2:0.3+…). 예측은 안 닿는 자리지만 get 은 성공 (예측으로 떠나지 않는지 시험)
+  FAKE_ARM_GET_NOT_FOUND=1      get 이 내려가기 전에 실패 (11/26 실물: "전체 보기에서 plate#1 를 … 못 찾음", error 9). 그리퍼 목표는 닫힘 (-0.14) 그대로
   FAKE_ARM_G0=0.35              처음 그리퍼 값 (반쯤 열림이면 scan 이 진짜처럼 거부). /ts/arm/run "G g ramp" 로 바뀜
   FAKE_ARM_ODOM=/fake_arm/odom  이 이름으로 odom (원점) 을 내고, /ts/localizer/map_to_odom 도 원점으로 낸다 (다리의 map 자리용)
 기록 줄: "MOTION 시작|정지 <find|pick|place|fold>#N t=..." (bt_test_cases 와 같은 꼴), "REQ <cmd>", "STOP", "PROTOCOL <위반>".
@@ -179,6 +180,11 @@ class FakeArm(Node):
             o = self.objects.get(oid) if oid else None
             if oid and (o is None or o['state'] != 'seen'):
                 out.update(ok=False, held=False, why='모르는 물체 id %s' % oid)
+            elif os.environ.get('FAKE_ARM_GET_NOT_FOUND') == '1' and not getattr(self, 'nf_done', False):
+                self.nf_done = True
+                self.grip_goal = -0.14                 # 실물처럼 앞 일에서 닫힌 그리퍼 목표가 남아 있음
+                time.sleep(0.3)
+                out.update(ok=False, held=None, why='전체 보기에서 %s 를 지난 자리 6 cm 안에서 못 찾음 (가짜)' % oid)
             elif NEED_MOVE and NEED_MOVE['left'] > 0:
                 NEED_MOVE['left'] -= 1
                 time.sleep(0.3)

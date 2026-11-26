@@ -114,6 +114,8 @@ class Bridge(Node):
         self.create_subscription(String, '/ts/arm/vision', js('vision'), 10, callback_group=self.cb)
         self.create_subscription(String, '/ts/arm/objects', js('objects'), 10, callback_group=self.cb)
         self.create_subscription(String, '/ts/arm/vision_events', self._on_event, 50, callback_group=self.cb)
+        self.arm_closes = []                  # 팔 데몬 단계 알림 중 그리퍼 닫기 (traj id). get 동안 닫기가 실제로 있었나 보려고
+        self.create_subscription(String, '/ts/arm/events', self._on_arm_event, 50, callback_group=self.cb)
         self.t_pose = {'odom': None, 'm2o': None}      # 받은 시각 (기록용: 물체 map 자리를 어느 자세로 바꿨나)
 
         def on_odom(m):
@@ -163,6 +165,21 @@ class Bridge(Node):
         if self.held:
             self.log(f'/ts/human_ok → 쥐고 있던 {self.held} 를 사람이 받은 것으로 봄 (기억 지움)')
         self.held = None
+
+    def _on_arm_event(self, m):
+        try:
+            e = json.loads(m.data)
+        except ValueError:
+            return
+        if e.get('op') == 'G' and e.get('closing'):
+            self.arm_closes.append(str(e.get('id')))
+            del self.arm_closes[:-100]
+
+    def close_ran(self, rid, phases, out=None):
+        """이 get 에서 그리퍼 닫기가 실제로 있었나: 손목 노드 순간 알림 held·grasped, 결과의 held (닫은 뒤 판단), 또는 팔 데몬의
+        G 닫기 단계 (traj id 가 이 요청 id 로 시작). 없으면 쥘 수 없다 (11/26 실물: 내려가지도 않고 실패했는데 grip_goal 로 '쥐고 있음')."""
+        return bool({'held', 'grasped'} & set(phases)) or (out is not None and out.get('held') is not None) \
+            or any(i.startswith(rid) for i in self.arm_closes)
 
     def _on_event(self, m):
         try:
@@ -590,7 +607,10 @@ class Bridge(Node):
             f.stage, f.state = stage, text
             gh.publish_feedback(f)
 
+        phases = []
+
         def on_event(e):
+            phases.append(e.get('phase'))
             st = {'queued': (0, '손목 노드 대기열'), 'held': (3, '쥔 채 들어 올림'), 'grasped': (4, '쥔 채 운반 자세'),
                   'clear': (5, '팔이 식기함에서 빠짐')}.get(e.get('phase'))
             if st:
@@ -615,13 +635,14 @@ class Bridge(Node):
             fb(PickObject.Feedback.STAGE_APPROACH, '다가가기 (손목 노드 get)')
             out = self.vision_call(req, float(self.c['get_timeout_s']), gh, on_event)
         except Stopped as e:
-            return self._stopped(gh, res, e, PickObject, g.object)
+            return self._stopped(gh, res, e, PickObject, g.object, closed=self.close_ran(req['id'], phases))
         held = out.get('held')
+        closed = self.close_ran(req['id'], phases, out)
         if isinstance(out.get('grip_pos'), (int, float)):
             res.gripper_position = float(out['grip_pos'])
         alarm = None if out.get('ok') else self.alarm_after_fail(out.get('why'))
         if alarm:
-            return self._stopped(gh, res, Stopped('alarm', alarm), PickObject, g.object)
+            return self._stopped(gh, res, Stopped('alarm', alarm), PickObject, g.object, closed=closed)
         if out.get('ok') and held is not False:
             fb(PickObject.Feedback.STAGE_VERIFY, '쥠 확인 (손목 노드 held)')
             self.held = g.object
@@ -637,6 +658,10 @@ class Bridge(Node):
             # 맨 앞 target_map=(x, y): 팔이 본 물체 자리 (map). BT 가 그 자리에 닿는 다른 옆면을 고른다 (ChooseSide)
             res.message = ('target_map=(%.3f, %.3f) ' % w if w else 'target_map=없음 ') + \
                 '팔이 닿지 않음: need_move %s (%s)' % (json.dumps(nm, ensure_ascii=False), out.get('why'))
+        elif not closed:
+            # 그리퍼 닫기가 한 번도 없었다 (찾기·접근 단계에서 실패, 예: "전체 보기에서 … 못 찾음") → 그리퍼 값과 상관없이 빈손
+            res.error_code = PickObject.Result.ERR_NOT_FOUND if '못 찾' in str(out.get('why')) else PickObject.Result.ERR_INTERNAL
+            res.message = 'get 실패 (그리퍼 닫기 전, 빈손): %s' % out.get('why')
         else:
             if held is None:                          # 손목 노드가 판단 못 함 → status 로 (그리퍼를 열지 않는 쪽으로)
                 try:
@@ -657,11 +682,12 @@ class Bridge(Node):
         gh.succeed()
         return res
 
-    def _stopped(self, gh, res, e, typ, obj):
-        """집기·놓기가 끝나기 전에 멈춤 → 오류 코드 + 지금 쥐었는지 (status 로). 취소면 canceled (멈춤을 본 뒤)."""
+    def _stopped(self, gh, res, e, typ, obj, closed=True):
+        """집기·놓기가 끝나기 전에 멈춤 → 오류 코드 + 지금 쥐었는지 (status 로). 취소면 canceled (멈춤을 본 뒤).
+        closed=False (집기에서 그리퍼 닫기가 없었음) 면 빈손."""
         code = {'canceled': typ.Result.ERR_CANCELED, 'alarm': typ.Result.ERR_ARM_ALARM, 'ready': typ.Result.ERR_ARM_ALARM,
                 'timeout': typ.Result.ERR_TIMEOUT, 'refused': typ.Result.ERR_INTERNAL}[e.kind]
-        ev = self.holding_evidence(self.status())
+        ev = self.holding_evidence(self.status()) if closed else ''
         res.holding_object = bool(ev)
         res.held_object_id = obj if ev else ''
         res.error_code, res.message = code, e.why + (f' (쥠 판정: {ev})' if ev else '')

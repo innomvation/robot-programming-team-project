@@ -206,9 +206,18 @@ def t_no_leave_on_prediction():
     check('no_leave: 성공 1개', '성공 1개' in r.done_line())
 
 
+def t_get_not_found():
+    # 11/26 실물: get 이 내려가기·닫기 전에 "못 찾음" (error 9) 으로 실패했는데 grip_goal 로 '쥐고 있음' 이라 다시 시도를 못 했다
+    r = run('get_not_found', {'FAKE_ARM_GET_NOT_FOUND': '1'})
+    common('get_not_found', r)
+    check('get_not_found: 닫기 전 실패 → 빈손 (error_code 8)', r.has(r'집기 실패 \(get 실패 \(그리퍼 닫기 전, 빈손\).*쥐고 있음=False.*error_code 8'),
+          r.lines('집기 실패')[:1])
+    check('get_not_found: 다른 방법으로 다시 get → 성공', r.reqs.count('get') >= 2 and '성공 1개' in r.done_line(), r.reqs)
+
+
 CASES = {'one_item': t_one_item, 'alarm_pick': t_alarm_pick, 'busy_wait': t_busy_wait, 'pick_skip': t_pick_skip, 'arm_off': t_arm_off,
          'place_unreachable': t_place_unreachable, 'alarm_place': t_alarm_place, 'park_only': t_park_only, 'need_move_side': t_need_move_side,
-         'no_leave_on_prediction': t_no_leave_on_prediction}
+         'no_leave_on_prediction': t_no_leave_on_prediction, 'get_not_found': t_get_not_found}
 
 if __name__ == '__main__':
     for n in (sys.argv[1:] or list(CASES)):
