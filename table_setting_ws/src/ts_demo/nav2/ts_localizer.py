@@ -12,7 +12,7 @@ REP-105: map->odom 은 위치 추정 부품이 낸다 (AMCL 과 같은 자리). 
   /initialpose              PoseWithCovarianceStamped (RViz '2D Pose Estimate', frame map). 사람이 위치를 맞춤 -> 바로 그 값
   /ts/localizer/correction  std_msgs/String JSON {x, y, yaw} = 실행기가 가구로 고친 map->odom (실행기가 돌 때)
   /ts/localizer/furniture   std_msgs/String JSON [{key, kind, center, yaw, dims, verified}] 실행기 등록 가구 (transient local)
-  /ts/nav2/self_mask        std_msgs/String JSON 실행기 생존·상태 (active: 실행기가 주행 중이면 이 노드는 스스로 고치지 않음)
+  /ts/nav2/self_mask        std_msgs/String JSON 예전 실행기 생존·상태 (state 의 runner_active 표시만. 고치기는 늘 함)
 나가는 것
   /tf map->odom             20 Hz, AMCL 처럼 transform_tolerance 만큼 미래 시각 (Nav2 AMCL 문서 transform_tolerance)
   /ts/localizer/map_to_odom PoseStamped (frame map, pose = odom 원점의 map 좌표), 2 Hz + 바뀌면 바로 (앱용 작은 토픽, /tf 대신)
@@ -653,7 +653,7 @@ def main():
             self.runner = d
 
         def runner_active(self):
-            """실행기가 주행 중(또는 방금 자세를 고침)이면 이 노드는 스스로 고치지 않는다 (쓰는 쪽을 하나로)."""
+            """예전 실행기(demo_runner)가 주행 중(또는 방금 자세를 고침)인가. 상태 표시용 (11/26 부터 고치기를 멈추지 않음)."""
             r = self.runner
             alive = time.time() - r.get('t', 0.0) < 1.5
             return (alive and (r.get('active') or r.get('nav2_drive'))) or time.time() - self.last_corr_t < 5.0
@@ -754,11 +754,13 @@ def main():
                                               'source': self.source, 'confirm_t': self.confirm_t, 'odom_stamp': self._odom_stamp})
                 except OSError as e:
                     self.get_logger().warn('상태 저장 실패: %s' % e, throttle_duration_sec=60.0)
-            if not self.runner_active():
-                try:
-                    self._track()
-                except Exception as e:  # noqa: BLE001  (판별 하나 실패는 노드를 안 멈춤)
-                    self.get_logger().warn('가구 위치 맞추기 오류: %s' % e, throttle_duration_sec=30.0)
+            # 11/26: 예전엔 실행기(demo_runner)가 주행 중이면 (self_mask active·nav2_drive, 또는 5 s 안 /ts/localizer/correction)
+            #   여기서 스스로 고치지 않았다. 실행기는 빠졌고 주문은 BT 가 돌린다 -> 주문 중에도 늘 가구로 고친다 (실행기가 다시 돌아
+            #   /ts/localizer/correction 을 내도 그 값은 받고, 이 노드 고침도 계속: 둘 다 같은 등록 가구 기준)
+            try:
+                self._track()
+            except Exception as e:  # noqa: BLE001  (판별 하나 실패는 노드를 안 멈춤)
+                self.get_logger().warn('가구 위치 맞추기 오류: %s' % e, throttle_duration_sec=30.0)
 
         # ---- 가구로 위치 고치기 (Runner.motion_track 과 같은 규칙: 길이를 그대로 잰 변·모서리·다리, 등록 위치 0.3 m·15° 안)
         def _track(self):
