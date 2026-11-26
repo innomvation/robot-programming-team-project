@@ -11,6 +11,7 @@
   E. 식탁 하나만 보임, 2 m · 10° 틀림, 잃음 -> 안 튐 (가구 하나는 0.3 m·10° 안만)
   F. 식기함 하나만, 2 m · 10° 틀림, 잃음 -> 안 고침 (범위 밖)
   G. 식기함 하나만, 15 cm · 3° 틀림, 잃음 -> 5 cm · 2° 안으로 고침 (11/26 20:32 실물 도킹 시작 장면)
+  I. 180° 틀림: 움직이는 동안은 안 돌리고, 멈춘 뒤 연속 3 장이면 고침 (11/26 20:40 실물 2.5 m·180°)
 
   python3 test_localizer_reloc.py bag 녹화폴더 [시작 HH:MM:SS] [끝 HH:MM:SS]
       실물 rosbag (mcap: /scan, /odometry/filtered, /ts/localizer/state, /ts/localizer/furniture_list) 을 LocCore 로 다시 돌린다.
@@ -54,7 +55,7 @@ def path(n=60):
     return out
 
 
-def run(name, start_err, W, lost=False, n=60, seed=0):
+def run(name, start_err, W, lost=False, n=60, seed=0, moving_until=0):
     rng = np.random.default_rng(seed)
     M_true = (0.4, -0.3, math.radians(20))         # 참 map->odom (아무 값)
     target = compose(M_true, start_err) if start_err is not None else M_true
@@ -62,7 +63,9 @@ def run(name, start_err, W, lost=False, n=60, seed=0):
     if lost:
         core.move_s = 99.0                         # 이미 오래 움직였는데 못 고침
     now, logs, srcs, errs = 1000.0, [], [], []
-    for T in path(n):
+    for k, T in enumerate(path(n)):
+        if k < moving_until:
+            core.note_motion(now, 0.1, 0.0, 0.5)     # 이 장까지 움직이는 중
         o = compose(inv(M_true), T)
         r = np.asarray(tdf.ray_scan(W, T, rng=rng), float)
         det = gd.detect(-math.radians(tdf.FOV), math.radians(tdf.INC), r, 0.103)
@@ -189,6 +192,10 @@ def main():
     s, e = run('G 식기함 하나만, 15 cm·3° 틀림, 잃음 -> 고침 (11/26 20:32 실물 도킹 시작)', (0.12, -0.09, math.radians(3)), world(table=False), lost=True)
     if e[-1][0] > 0.05 or e[-1][1] > 2:
         bad.append('G')
+    s, e = run('I 180° 틀림, 움직이는 동안 -> 안 돌림, 멈춘 뒤 3 장 -> 고침', (2.0, 1.0, math.radians(180)), world(), moving_until=40)
+    gi = [i for i, x in enumerate(e) if x[1] < 3]
+    if 'global' not in s or e[-1][0] > 0.10 or e[-1][1] > 3 or not gi or gi[0] < 40:
+        bad.append('I')
     print('실패: %s' % ', '.join(bad) if bad else '모두 통과')
     return 1 if bad else 0
 

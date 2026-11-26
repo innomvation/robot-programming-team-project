@@ -92,8 +92,10 @@ class LocCore:
     잃음 (lost): 마지막으로 고친 뒤 lost_s 넘게 움직였거나, 가구가 보이는데 lost_s 넘게 계속 못 고침.
     """
 
-    def __init__(self, L=None):
+    def __init__(self, L=None, spec=None):
         L = L or {}
+        sp = spec or {'holder': {'size': [0.60, 0.40], 'tol_m': 0.03}, 'table': {'size': [0.65, 0.61], 'tol_m': 0.03}}
+        self.kdims = {k: ([float(x) for x in sp[k]['size']], float(sp[k].get('tol_m', 0.03))) for k in ('holder', 'table')}
         g = lambda k, v: float(L.get(k, v))
         self.trk_m, self.trk_w = g('track_match_m', 0.3), math.radians(g('track_yaw_deg', 15.0))
         self.cor_m, self.cor_w = g('track_corr_m', 0.3), math.radians(g('track_corr_deg', 15.0))
@@ -108,6 +110,10 @@ class LocCore:
         self.single_w = math.radians(g('glob_single_deg', 10.0))
         self.single_fit = g('glob_single_fit_m', 0.05)  # 잰 변 길이 vs 등록 치수
         self.lost_s = g('lost_s', 10.0)
+        self.second_m = g('glob_second_margin_m', 0.05)   # 둘째 해 잔차가 첫째보다 이만큼 넘게 나빠야 (같은 표 수일 때)
+        self.big_w = math.radians(g('glob_big_deg', 45.0))  # 이보다 크게 도는 전역 재위치는 멈춰 있을 때 + 연속 3 장만
+        self.n_big = int(g('glob_scans_big', 3))
+        self.last_move_t = None
         self.hist = []                     # [(t, map->odom, 'pair'|'single')] 전역 해 (연속 확인용)
         self.last_accept_t = None
         self.start_t = None
@@ -126,6 +132,7 @@ class LocCore:
         if self.start_t is None:
             self.start_t = now
         if abs(v) > 0.03 or abs(w) > 0.08:
+            self.last_move_t = now
             self.move_s += max(0.0, min(dt, 0.5))
 
     def _note_reject(self, now, why, **vals):
@@ -246,8 +253,13 @@ class LocCore:
         """반환 (LIMO map 자세, 'pair'|'single', 정보) 또는 (None, None, 거절 이유)."""
         if not obs:
             return None, None, None
+        self._why = {}
         hyps = []
+        n_all = len({gi for gi, _, _ in obs})
+        obs_all, obs = obs, [x for x in obs if self._class_sure(x[1], x[2])]
         n_obj = len({gi for gi, _, _ in obs})
+        if n_all >= 2 and n_obj < 2:
+            return None, None, ('global_class_unsure', {'objects': n_all, 'sure': n_obj})
         if n_obj >= 2:
             for a in range(len(obs)):
                 for b in range(len(obs)):
@@ -277,6 +289,10 @@ class LocCore:
                                 sup, res = self._support(Q, obs)
                                 if sup >= 2 and res <= self.res_m:
                                     hyps.append((sup, res, Q))
+                                    self._why[Q] = '%s %s+%s %s (방향 차 %.0f°·%.0f°)' % (
+                                        ri.get('key') or ri['kind'], ca['kind'], rj.get('key') or rj['kind'], cb['kind'],
+                                        *[math.degrees(abs(wrap(yaw_near(wrap(th + cd['yaw']), rg['yaw'], SYM[cd['kind']]) - rg['yaw'])))
+                                          for cd, rg in ((ca, ri), (cb, rj))])
             if hyps:
                 return self._pick(hyps, 'pair')
             if n_obj >= 2:
@@ -316,9 +332,36 @@ class LocCore:
             return None, None, ('global_single_ambiguous', {'hyps': len(distinct)})
         return distinct[0][2], 'single', {'support': 1, 'res_m': distinct[0][1]}
 
+    def _class_sure(self, f, cd):
+        """종류 (식기함/식탁) 가 확실한가: 반사 색으로 정해짐, 또는 두 끝을 다 본 변 길이가 그 종류에만 맞음, 또는 다리.
+        두 가구로 푼 해와 180° 뒤집힌 해는 '두 가구 종류를 맞바꾼' 짝일 뿐이고, 가운데 잔차 (두 점 정합이라 늘 거의 0)·
+        방향 (식기함 180°·식탁 90° 대칭) 으로는 못 가린다. 그래서 종류가 확실한 가구만 전역 재위치에 쓴다."""
+        kind = cd['kind']
+        other = 'table' if kind == 'holder' else 'holder'
+        if f['how'] == 'legs':
+            return not f.get('check')
+        refl = (f.get('sides') or {}).get('refl')
+        if refl is not None and refl > 0:            # 반사가 다른 종류 색이면 안 됨 (검은 식기함 <= 17.5 < 회색 < 35 <= 흰 식탁)
+            if (kind == 'holder' and refl >= 35.0) or (kind == 'table' and refl <= 17.5):
+                return False
+        if str(f.get('by') or '').startswith('refl'):
+            return True
+        (dk, tk), (do, to) = self.kdims[kind], self.kdims[other]
+        sd = f.get('sides') or {}
+        for key in ('a', 'b'):
+            v = sd.get(key)
+            if not v or not v[1]:
+                continue
+            L = float(v[0])
+            if any(abs(L - d) <= tk for d in dk) and not any(abs(L - d) <= to + 0.015 for d in do):   # 0.015 = geom_detect AMB_EXTRA
+                return True
+        return False
+
     def _strong(self, f, cd):
         """가구 하나로 자세를 정할 만큼 윤곽이 분명한가."""
         fit_ok = float(cd.get('fit') or 0.0) <= self.single_fit
+        if not self._class_sure(f, cd):
+            return False
         known = cd.get('strict') or str(f.get('by') or '').startswith('refl')      # 길이 또는 반사 색으로 종류가 정해짐
         if f['how'] == 'legs':
             return int(f.get('n_legs') or 0) >= 3 and not f.get('check')
@@ -337,11 +380,19 @@ class LocCore:
         return out
 
     def _pick(self, hyps, kind):
+        """가장 많은 가구가 맞고 잔차가 작은 해. 둘째 해가 같은 표 수면 잔차가 second_m 넘게 나빠야 받음."""
         cl = self._clusters(hyps)
         best = cl[0]
-        if len(cl) > 1 and cl[1][0] >= best[0]:
-            return None, None, ('global_ambiguous', {'hyps': len(cl), 'support': best[0]})
-        return best[2], kind, {'support': best[0], 'res_m': best[1]}
+        b = 'best: 맞는 가구 %d, 잔차 %.3f m, %s' % (best[0], best[1], self._why.get(best[2], ''))
+        if len(cl) > 1:
+            sec = cl[1]
+            d2 = (math.hypot(sec[2][0] - best[2][0], sec[2][1] - best[2][1]), math.degrees(wrap(sec[2][2] - best[2][2])))
+            s2 = 'second: 맞는 가구 %d, 잔차 %.3f m, best 에서 %.2f m·%+.0f°, %s' % (sec[0], sec[1], d2[0], d2[1], self._why.get(sec[2], ''))
+            if sec[0] >= best[0] and sec[1] < best[1] + self.second_m:
+                return None, None, ('global_ambiguous', {'hyps': len(cl), 'best': b, 'second': s2})
+        else:
+            s2 = 'second: 없음'
+        return best[2], kind, {'support': best[0], 'res_m': best[1], 'best': b, 'second': s2}
 
     # ---- 한 장 처리: 반환 {'map_odom', 'source', 'jump', 'log'} 또는 None
     def update(self, now, target, o, det, furn):
@@ -358,12 +409,19 @@ class LocCore:
                 self.hist = []                     # 앞 장과 다른 해 -> 처음부터
             self.hist.append((now, M, gk))
             need = self.n_pair if gk == 'pair' else self.n_single
+            big = abs(wrap(M[2] - target[2])) > self.big_w
+            if big:
+                # 크게 도는 해 (예: 180°): 멈춰 있을 때만 + 연속 n_big 장 (11/26 20:40 실물: 2.5 m·180° 틀림)
+                need = max(need, self.n_big)
+                if self.last_move_t is not None and now - self.last_move_t < 1.0:
+                    need = 10 ** 6
+                    ginfo = dict(ginfo, wait_big='움직이는 중이라 %.0f° 재위치 미룸' % math.degrees(abs(wrap(M[2] - target[2]))))
             if len(self.hist) >= need:
                 Ms = [h[1] for h in self.hist[-need:]]
                 glob = (float(np.mean([m[0] for m in Ms])), float(np.mean([m[1] for m in Ms])),
                         math.atan2(sum(math.sin(m[2]) for m in Ms), sum(math.cos(m[2]) for m in Ms)))
             else:
-                ginfo = dict(ginfo, wait='%d/%d' % (len(self.hist), need))
+                ginfo = dict(ginfo, wait='%d/%s' % (len(self.hist), need if need < 10 ** 6 else '멈춤 기다림'))
         if glob is not None:
             dp, dw = math.hypot(glob[0] - target[0], glob[1] - target[1]), abs(wrap(glob[2] - target[2]))
             # map->odom 차이 = LIMO 자세 차이 (odom 이 같으므로). 추적 문 안이면 추적에 맡김 (튀지 않게)
@@ -372,10 +430,9 @@ class LocCore:
             if gk == 'pair' and (dpr > self.cor_m or dw > self.cor_w):
                 self.hist = []
                 return {'map_odom': glob, 'source': 'global', 'jump': True,
-                        'log': '전역 재위치: 가구 %s (%s, %d 장, 맞는 가구 %d, 잔차 %.3f m) LIMO (%.2f, %.2f, %.0f°) -> (%.2f, %.2f, %.0f°), %.2f m, %.0f°' % (
-                            '두 개 이상' if gk == 'pair' else '하나', gk, self.n_pair if gk == 'pair' else self.n_single,
-                            ginfo.get('support', 0), ginfo.get('res_m', 0.0), Pn[0], Pn[1], math.degrees(Pn[2]),
-                            Pg[0], Pg[1], math.degrees(Pg[2]), dpr, math.degrees(dw))}
+                        'log': '전역 재위치: 가구 두 개 이상 (%d 장 일치) LIMO (%.2f, %.2f, %.0f°) -> (%.2f, %.2f, %.0f°), %.2f m, %.0f° | %s | %s' % (
+                            len(self.hist) if self.hist else need, Pn[0], Pn[1], math.degrees(Pn[2]),
+                            Pg[0], Pg[1], math.degrees(Pg[2]), dpr, math.degrees(dw), ginfo.get('best', ''), ginfo.get('second', ''))}
         if tr is not None:
             return tr
         if glob is not None and gk == 'single':
@@ -438,7 +495,7 @@ def main():
             self.max_w = math.radians(float(L.get('max_rate_deg', 6.0)))
             self.jump_m, self.jump_w = float(L.get('jump_m', 0.30)), math.radians(float(L.get('jump_deg', 15.0)))
             self.lock = threading.Lock()
-            self.core = LocCore(L)             # 가구로 고치기·전역 재위치·잃음 판단 (ROS 없는 부분)
+            self.core = LocCore(L, spec)             # 가구로 고치기·전역 재위치·잃음 판단 (ROS 없는 부분)
             self.confirm_t = 0.0                  # 마지막으로 위치가 확인된 (가구·사람·실행기가 고친) 벽시계 시각 -> 상태 파일
             self._odom_stamp = None
             self.odom = None                      # (x, y, yaw) odom->base_link
