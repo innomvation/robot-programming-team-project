@@ -313,7 +313,7 @@ collision_monitor:
       type: "polygon"
       points: "[[0.171, 0.12], [0.171, -0.12], [-0.171, -0.12], [-0.171, 0.12]]"   # LIMO 322 x 220 mm + 1 cm
       action_type: "approach"
-      time_before_collision: 0.3   # 11/26 실물: 1.0 이면 도킹이 판 쪽으로 옆을 고치는 순간 1 s 안 닿음으로 보고 속도를 0 가까이 깎아 'Timed out approaching dock'. 도킹 속도(<=0.15 m/s)에서 0.3 s = 4.5 cm 앞에서 섬
+      time_before_collision: 1.0   # 11/26: 도킹은 collision_monitor 를 거치지 않게 바꿔서 (nav2_demo.launch.py) 주행용 원래 값 1.0 으로 되돌림
       simulation_time_step: 0.05
       min_points: 3
       visualize: False
@@ -375,10 +375,10 @@ docking_server:
       k_delta: 4.0                      # 조향 세기 (k_phi 에 맞춰 올림, 3 이면 끝 흔들림)
       v_linear_min: 0.05
       v_linear_max: 0.15
-      use_collision_detection: false
+      use_collision_detection: true     # 11/26: 도킹 명령은 collision_monitor 를 안 거침 -> 도킹 자리 0.3 m 밖은 여기서 검사
       costmap_topic: "local_costmap/costmap_raw"
       footprint_topic: "local_costmap/published_footprint"
       transform_tolerance: 0.2
-      projection_time: 3.0
+      projection_time: 1.0
       simulation_step: 0.1
       dock_collision_threshold: 0.3
