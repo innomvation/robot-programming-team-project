@@ -61,5 +61,54 @@ check('-15.7° 판 반대쪽 (처음 5 cm 넘음): 5 cm 밑으로 안 감, 나�
       f'{r}, 처음 {c0 * 100:.1f} cm, 가장 가까움 {cmin * 100:.1f} cm, 단계 {ph}')
 r, c0, cmin, p, ph = sim(0.0, 0.0, 0.0)
 check('나란히 3 cm: 그대로 앞으로 끝까지 (회전·후진 없음)', r == 'ok' and ph == ['forward'], f'{r}, 단계 {ph}')
+
+# 라이다로 본 판 (11/26 실물 10차: 등록 가구가 실제와 ~12 cm·몇 도 어긋나 몇 cm 가고 멈추기를 되풀이)
+class Scan:
+    def __init__(self, pose, wall_y, x0=-0.30, x1=0.30):
+        # 실제 판 옆면 = y = wall_y, x0~x1 (world). 라이다 (몸 앞 lidar_x) 에서 360° 0.5° 간격
+        self.angle_min, self.angle_increment = -math.pi, math.radians(0.5)
+        lx = pose[0] + D['lidar_x_m'] * math.cos(pose[2])
+        ly = pose[1] + D['lidar_x_m'] * math.sin(pose[2])
+        self.ranges = []
+        for k in range(720):
+            a = pose[2] + self.angle_min + k * self.angle_increment
+            dy = math.sin(a)
+            r = float('inf')
+            if abs(dy) > 1e-6:
+                t = (wall_y - ly) / dy
+                if t > 0 and x0 <= lx + t * math.cos(a) <= x1:
+                    r = t
+            self.ranges.append(r)
+
+
+def sim2(p0, lo, use_lidar, t_max=30.0, dt=0.05):
+    st, p = {}, list(p0)
+    for _ in range(int(t_max / dt)):
+        if p[0] >= GOAL:
+            return 'ok', p
+        ref = lo
+        if use_lidar:
+            sc = Scan(p, EDGE)
+            clr = B.lidar_clearance_fn(sc, tuple(p), D['lidar_x_m'])
+            phi = B.lidar_side_dir(sc, tuple(p), D['lidar_x_m'], 1.0, lo[2])
+            if phi is not None:
+                st['phi'] = phi
+            ref = (lo[0], lo[1], st.get('phi', lo[2]))
+        else:
+            clr = None
+        v, w, ph = B.leave_cmd(tuple(p), ref, FAR, 1.0, 0.14, st, clr=clr)
+        if ph == 'clearance':
+            return 'clearance', p
+        p[0] += v * math.cos(p[2]) * dt
+        p[1] += v * math.sin(p[2]) * dt
+        p[2] += w * dt
+    return 'timeout', p
+
+
+bad = (0.0, 0.12, math.radians(2.0))     # 등록 줄: 실제보다 판 쪽으로 12 cm, 2° 틀어짐 (등록으로는 몸이 판 안)
+r1, p1 = sim2((0.0, 0.0, 0.0), bad, False)
+r2, p2 = sim2((0.0, 0.0, 0.0), bad, True)
+check('등록 가구가 2° 판 쪽으로 틀어짐: 등록 방향만 따르면 실제 판으로 모임 (끝 옆 위치가 판 쪽으로 감)', p1[1] > 0.015, f'{r1} 옆 {p1[1] * 100:+.1f} cm')
+check('같은 경우 라이다로 옆면 방향·거리: 실제 판과 나란히 끝까지 빠짐', r2 == 'ok' and abs(p2[1]) < 0.01, f'{r2} {p2[0]:.2f} m, 옆 {p2[1] * 100:+.1f} cm')
 print(f'\n결과: {sum(res)}/{len(res)} 통과')
 sys.exit(0 if all(res) else 1)

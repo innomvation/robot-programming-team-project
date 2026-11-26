@@ -85,5 +85,11 @@ check('home_from_board_side: 판 옆이면 Nav2 전에 먼저 빠짐', r.has('�
 r = run('dock_fail_at_stage', '-0.70:-0.34:0', env={'MOCK_PARK_FAIL': 'holder_s1:1'})
 check('dock_fail_at_stage: 도킹 실패 뒤 빠지기 안 함 (아직 가구 옆이 아님)', r.has('holder_s1 에서 빠질 필요 없음 \\(아직 가구 옆이 아님')
       and not r.has('앞으로 곧게 빠짐') and len(r.starts('dock')) >= 2, r.lines('빠질 필요|곧게 빠짐')[:2])
+# 빠지기가 계속 못 나감 (자세 고정 = 몸이 안 움직임) → 같은 빠지기 되풀이 없이 앞 → 뒤 → 비스듬히 → 도움 필요로 멈춤 (11/26 실물 10차)
+r = run('leave_no_loop', '0.30:-0.34:0', order='home', env={'TS_CFG': '{"dock": {"exit_stall_s": 1.0}}'},
+        fake_env={'FAKE_FURN': '[{"kind": "holder", "center": [0.30, 0.0], "yaw": 0.0, "dims": [0.6, 0.4]}]'})
+n_fwd, n_back, n_lat = len(r.lines('앞으로 곧게 빠짐')), len(r.lines('옆면 따라 뒤로 빠짐')), len(r.lines('비스듬히 0.12 m 멀어짐'))
+check('leave_no_loop: 앞·뒤·비스듬히 한 번씩, 그다음 도움 필요로 멈춤', (n_fwd, n_back, n_lat) == (1, 1, 1)
+      and r.has('도움 필요: .* 옆에서 빠지지 못함') and not r.starts('nav'), f'앞 {n_fwd} 뒤 {n_back} 비스듬 {n_lat}, {r.lines("도움 필요")[:1]}')
 print(f'\n결과: {sum(res)}/{len(res)} 통과')
 sys.exit(0 if all(res) else 1)

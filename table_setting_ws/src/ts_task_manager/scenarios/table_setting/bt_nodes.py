@@ -32,6 +32,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from nav2_msgs.action import DockRobot, NavigateToPose, Spin
 from nav2_msgs.srv import ClearEntireCostmap
 from std_msgs.msg import Bool, Empty, Float32, String
+from sensor_msgs.msg import LaserScan
 from std_srvs.srv import Trigger
 from ts_interfaces.action import AlignToStation, ParkAlongSide
 # 액션 타입 이름이 BT 노드 이름(FindObject 등)과 겹쳐서 끝에 _ 를 붙여 가져온다
@@ -114,7 +115,10 @@ DEFAULTS = {
         #   (11/26 실물: 식기함 도킹 실패 뒤 홈 주문 → 판 옆에서 바로 Nav2 → MPPI 길이 모두 판·비용에 닿아 12 s 제자리걸음)
         'near_board_m': 0.35,
         # 빠지기 안전 (11/26 실물 9차): 판과 이 거리 밑으로는 안 감, 나란함 기준, 나란하게 못 돌 때 후진 최대
-        'leave_min_clear_m': 0.05, 'leave_align_deg': 3.0, 'leave_reverse_max_m': 0.15,               # 빠진 직후 GoTo 가 Nav2 오류 102 면 이만큼 더 빠지고 한 번 다시 (BackOutMore)
+        'leave_min_clear_m': 0.05, 'leave_align_deg': 3.0, 'leave_reverse_max_m': 0.15,
+        # 빠지기가 5 cm 도 못 가고 멈추면 같은 방법을 되풀이하지 않고 다음 방법: 앞으로 → 옆면 따라 뒤로 → 판에서 비스듬히 멀어지기 → 도움 필요
+        'leave_progress_m': 0.05, 'leave_back_v': 0.05, 'leave_lateral_deg': 25.0, 'leave_lateral_m': 0.12,
+        'lidar_x_m': 0.103,                # base_link → 라이다 앞 (URDF laser_joint xyz 0.103 0 0.015)               # 빠진 직후 GoTo 가 Nav2 오류 102 면 이만큼 더 빠지고 한 번 다시 (BackOutMore)
         # 대기 자리용 Nav2 트리 (도착 기준 staging_goal_checker 5 cm). Nav2 가 도는 컴퓨터의 경로. TS_STAGE_BT 가 있으면 그것.
         #   빈 값이면 기본 트리 (도착 기준 25 cm) 라 도킹 시작 자리가 틀어진다. 실물 LIMO 경로는 확인 필요
         'stage_bt': '~/rpt-demo/table_setting_ws/src/ts_demo/nav2/bt/navigate_staging.xml',
@@ -184,6 +188,7 @@ DEFAULTS = {
         'say': '/ts/say',                  # 스피커로 말할 문장 (std_msgs/String). ts_voice 의 say_node 가 받아 소리로 낸다
         'human_ok': '/ts/human_ok',        # 사람이 로봇을 확인했다는 신호 (std_msgs/String, 내용 상관없음). 중단 잠금을 푼다
         'phase': '/ts/phase',
+        'scan': '/ts/nav2/scan',           # 빠지기 거리 판단용 라이다 (ts_nav_bridge 중계, 쥔 물체 가림 뺀 것)
         'stop': '/ts/demo/stop',           # 앱 멈춤 (std_msgs/Empty). 하던 동작을 모두 취소하고 주문을 끝냄 (다시 시도 없음, 새 주문까지)              # BT 단계 drive | arm | idle (std_msgs/String, transient_local). Nav2·팔 쪽이 쉬는 때를 고른다
     },
     # 스피커 안내 문장 (docs/design/speaker.md 표). /ts/say 로 한 번씩 보낸다. 빈 문자열이면 그 안내는 말하지 않는다.
@@ -1038,6 +1043,10 @@ def robot_io(agent):
             pass
     node.create_subscription(String, CFG['names']['furniture'], on_furn, latched)
     node.create_subscription(Odometry, CFG['names']['odom'], lambda m: ROBOT.__setitem__('odom', m), 20)
+    # 빠지기의 판과 거리 (등록 가구 대신 실제 라이다). 쥔 물체·팔 자기 몸은 몸 안 점이라 뺀다
+    ROBOT['scan'] = None
+    from rclpy.qos import qos_profile_sensor_data
+    node.create_subscription(LaserScan, CFG['names']['scan'], lambda m: ROBOT.__setitem__('scan', m), qos_profile_sensor_data)
     node.create_subscription(PoseStamped, CFG['names']['map_to_odom'], lambda m: ROBOT.__setitem__(
         'm2o', (m.pose.position.x, m.pose.position.y, tf_yaw(m.pose.orientation))), 10)
     return ROBOT
@@ -2724,41 +2733,109 @@ def board_clearance(pose, lo, far, board, edge):
     return best
 
 
-def leave_cmd(pose, lo, far, board, edge, st):
-    """빠지기 한 걸음 (11/26 실물 9차: 도킹 실패 뒤 판 쪽으로 15.7° 틀어진 채 지금 방향으로 곧게 가 판 1.6 cm 까지 다가감).
-    방향은 지금 몸 방향이 아니라 옆면 방향 (lo h) 이다. 순서: ① 옆면과 나란하게 제자리 회전 (회전 중 판과 거리가 안 줄 때)
-    ② 안 되면 옆면에서 멀어지는 쪽으로 천천히 후진 (최대 leave_reverse_max_m) ③ 나란하면 옆면 방향으로 앞으로.
-    어느 단계든 판과 거리가 leave_min_clear_m (처음부터 그보다 가까우면 처음 거리 - 5 mm) 밑으로 가면 멈추고 'clearance'.
-    st = 상태 dict (처음 거리 c0, 후진한 거리 rev, 후진 시작 자리). 돌려줌 (v, w, 단계 또는 'clearance')."""
+def lidar_clearance_fn(scan, pose, lidar_x):
+    """라이다 한 장 (지금 자세 pose, odom 틀) → 가상 자세 p 에서 몸 둘레 (사각형) 와 가장 가까운 점까지 거리 함수.
+    지금 몸 안에 든 점 (자기 몸·팔·쥔 물체) 과 0.7 m 밖은 뺀다. 점이 3 개보다 적으면 None (등록 가구로 판단)."""
+    if scan is None:
+        return None
     D = CFG['dock']
-    cl = board_clearance(pose, lo, far, board, edge)
+    L, W = float(D['body_half_l_m']), float(D['body_half_w_m'])
+    c, s_ = math.cos(pose[2]), math.sin(pose[2])
+    pts = []
+    for k, r in enumerate(scan.ranges):
+        if not (0.03 < r < 0.7) or math.isinf(r) or math.isnan(r):
+            continue
+        a = scan.angle_min + k * scan.angle_increment
+        bx, by = lidar_x + r * math.cos(a), r * math.sin(a)
+        if abs(bx) <= L + 0.005 and abs(by) <= W + 0.005:
+            continue                                         # 몸 안 = 자기 몸
+        pts.append((pose[0] + c * bx - s_ * by, pose[1] + s_ * bx + c * by))
+    if len(pts) < 3:
+        return None
+
+    def clr(p):
+        cp, sp = math.cos(p[2]), math.sin(p[2])
+        best = float('inf')
+        for wx, wy in pts:
+            dx, dy = wx - p[0], wy - p[1]
+            x, y = cp * dx + sp * dy, -sp * dx + cp * dy
+            best = min(best, math.hypot(max(0.0, abs(x) - L), max(0.0, abs(y) - W)))
+        return best
+    return clr
+
+
+def lidar_side_dir(scan, pose, lidar_x, board, ref_yaw):
+    """라이다로 본 판 옆면 방향 (odom rad). 몸 옆 board 쪽 (몸 반폭 ~ 0.35 m, 앞뒤 ±0.40 m) 점에 직선을 맞춘다 (주성분).
+    ref_yaw 에 가까운 쪽 방향으로 돌려준다. 점이 8 개 밑이거나 직선에서 2 cm 넘게 흩어지면 None (등록 방향을 씀)."""
+    if scan is None:
+        return None
+    W = float(CFG['dock']['body_half_w_m'])
+    c, s_ = math.cos(pose[2]), math.sin(pose[2])
+    pts = []
+    for k, r in enumerate(scan.ranges):
+        if not (0.03 < r < 0.7) or math.isinf(r) or math.isnan(r):
+            continue
+        a = scan.angle_min + k * scan.angle_increment
+        bx, by = lidar_x + r * math.cos(a), r * math.sin(a)
+        if abs(bx) <= 0.40 and W < board * by <= 0.35:
+            pts.append((pose[0] + c * bx - s_ * by, pose[1] + s_ * bx + c * by))
+    if len(pts) < 8:
+        return None
+    mx = sum(x for x, _ in pts) / len(pts)
+    my = sum(y for _, y in pts) / len(pts)
+    sxx = sum((x - mx) ** 2 for x, _ in pts)
+    syy = sum((y - my) ** 2 for _, y in pts)
+    sxy = sum((x - mx) * (y - my) for x, y in pts)
+    phi = 0.5 * math.atan2(2 * sxy, sxx - syy)
+    res = math.sqrt(max(0.0, sum(((-(x - mx) * math.sin(phi) + (y - my) * math.cos(phi)) ** 2) for x, y in pts) / len(pts)))
+    if res > 0.02:
+        return None
+    if abs(wrap(phi - ref_yaw)) > math.pi / 2:
+        phi = wrap(phi + math.pi)
+    if abs(wrap(phi - ref_yaw)) > math.radians(25):
+        return None                                        # 등록 방향과 너무 다름 = 판이 아닌 것을 봤을 수 있음
+    return phi
+
+
+def leave_cmd(pose, lo, far, board, edge, st, clr=None, dirn=1, yaw_off=0.0):
+    """빠지기 한 걸음 (11/26 실물 9차: 도킹 실패 뒤 판 쪽으로 15.7° 틀어진 채 지금 방향으로 곧게 가 판 1.6 cm 까지 다가감).
+    방향은 지금 몸 방향이 아니라 옆면 방향 (lo h, + yaw_off) 이다. 순서: ① 그 방향과 나란하게 제자리 회전 (회전 중 거리가 안 줄 때)
+    ② 안 되면 (앞으로 빠질 때만) 멀어지는 쪽으로 천천히 후진 (최대 leave_reverse_max_m) ③ 그 방향으로 dirn (+1 앞, -1 뒤) 으로 간다.
+    거리 = clr(자세) (라이다, 11/26 실물 10차: 등록 가구가 실제와 ~12 cm 어긋남) 또는 없으면 등록 가구 board_clearance.
+    어느 단계든 거리가 leave_min_clear_m (처음부터 그보다 가까우면 처음 거리 - 5 mm) 밑으로 가면 멈추고 'clearance'.
+    st = 상태 dict (처음 거리 c0, 후진 거리 rev, 마지막 판단 숫자 last). 돌려줌 (v, w, 단계 또는 'clearance')."""
+    D = CFG['dock']
+    f = clr if clr is not None else (lambda p: board_clearance(p, lo, far, board, edge))
+    cl = f(pose)
     if 'c0' not in st:
         st['c0'] = cl
     lim = min(float(D['leave_min_clear_m']), st['c0']) - 0.005
-    err = wrap(lo[2] - pose[2])
+    th = wrap(lo[2] + yaw_off)
+    err = wrap(th - pose[2])
     tol = math.radians(float(D['leave_align_deg']))
-    if abs(err) > tol and st.get('phase') != 'forward':
-        # 회전해서 나란해지는 동안 판과 거리 (지금 자리에서 돌린 몸을 몇 단계로 봄)
+    st['last'] = {'now': cl, 'lim': lim, 'src': '라이다' if clr is not None else '등록 가구', 'err_deg': math.degrees(err)}
+    if abs(err) > tol and st.get('phase') != 'go':
         steps = [pose[2] + err * k / 6.0 for k in range(1, 7)]
-        ok_spin = all(board_clearance((pose[0], pose[1], y), lo, far, board, edge) >= lim for y in steps)
-        if ok_spin:
+        worst = min(f((pose[0], pose[1], y)) for y in steps)
+        st['last']['spin_min'] = worst
+        if worst >= lim:
             st['phase'] = 'align'
             return 0.0, max(-0.4, min(0.4, 1.5 * err)), 'align'
-        if st.get('rev', 0.0) >= float(D['leave_reverse_max_m']):
+        if dirn < 0 or st.get('rev', 0.0) >= float(D['leave_reverse_max_m']):
             return 0.0, 0.0, 'clearance'
-        # 후진: 몸 방향 반대로. 판 쪽으로 틀어져 있으면 후진은 판에서 멀어진다 (다음 자리에서 판과 거리가 줄면 멈춤)
         nxt = (pose[0] - 0.01 * math.cos(pose[2]), pose[1] - 0.01 * math.sin(pose[2]), pose[2])
-        if board_clearance(nxt, lo, far, board, edge) < min(cl, lim + 0.005) - 1e-4:
+        st['last']['next'] = f(nxt)
+        if f(nxt) < min(cl, lim + 0.005) - 1e-4:
             return 0.0, 0.0, 'clearance'
         st['phase'] = 'reverse'
         return -0.05, 0.0, 'reverse'
-    st['phase'] = 'forward'
-    v = float(D['exit_v'])
-    # 0.5 s 앞 자리에서도 판과 거리가 기준 밑이면 멈춤 (판 쪽으로 모이는 직선은 가지 않는다)
+    st['phase'] = 'go'
+    v = float(D['exit_v']) if dirn > 0 else -float(D['leave_back_v'])
     nxt = (pose[0] + 0.5 * v * math.cos(pose[2]), pose[1] + 0.5 * v * math.sin(pose[2]), pose[2])
-    if cl < lim or board_clearance(nxt, lo, far, board, edge) < lim:
+    st['last']['next'] = f(nxt)
+    if cl < lim or st['last']['next'] < lim:
         return 0.0, 0.0, 'clearance'
-    return v, max(-0.2, min(0.2, 1.5 * err)), 'forward'
+    return v, max(-0.2, min(0.2, 1.5 * err)), ('forward' if dirn > 0 else 'back')
 
 
 class LeaveStation(Node):
@@ -2794,24 +2871,47 @@ class LeaveStation(Node):
         if p is None:
             return
         now = time.monotonic()
-        lo = d['lo']
+        lo, D = d['lo'], CFG['dock']
         s = (p[0] - lo[0]) * math.cos(lo[2]) + (p[1] - lo[1]) * math.sin(lo[2])     # 옆면 방향으로 간 거리 (주차 자리 기준)
-        if s >= d['s_goal']:
+        lat = -(p[0] - lo[0]) * math.sin(lo[2]) + (p[1] - lo[1]) * math.cos(lo[2])
+        mode = d['mode']
+        prog = (s - d['s0']) if mode == 'forward' else (d['s0'] - s) if mode == 'back' else d['board'] * (d['lat0'] - lat)
+        d['prog'] = prog
+        done = (s >= d['s_goal'] if mode == 'forward' else s <= d['s_goal'] if mode == 'back'
+                else prog >= float(D['leave_lateral_m']) or s >= d['s_goal'])
+        v = w = 0.0
+        if done:
             d['result'] = 'ok'
         else:
-            v, w, ph = leave_cmd(p, lo, d['far'], d['board'], d['edge'], d['st'])
+            scan = self.io.get('scan')
+            clr = lidar_clearance_fn(scan, p, float(D['lidar_x_m']))
+            # 옆면 방향도 라이다로 본 실제 판에 맞춘다 (등록 가구는 실제와 몇 cm·몇 도 어긋남). 판이 안 보이면 등록 방향
+            phi = lidar_side_dir(scan, p, float(D['lidar_x_m']), d['board'], lo[2])
+            if phi is not None:
+                d['phi'] = phi
+            ref = (lo[0], lo[1], d.get('phi', lo[2]))
+            v, w, ph = leave_cmd(p, ref, d['far'], d['board'], d['edge'], d['st'], clr=clr, dirn=-1 if mode == 'back' else 1,
+                                 yaw_off=-d['board'] * math.radians(float(D['leave_lateral_deg'])) if mode == 'lateral' else 0.0)
             if ph == 'clearance':
+                L = d['st'].get('last') or {}
                 d['result'] = 'clearance'
-                d['why'] = f'판과 거리 {board_clearance(p, lo, d["far"], d["board"], d["edge"]) * 100:.1f} cm → 더 가면 닿음'
+                d['why'] = (f'가까운 것과 거리 ({L.get("src")}) 지금 {L.get("now", 0) * 100:.1f} cm, 0.5 s 뒤 '
+                            f'{(L.get("next") if L.get("next") is not None else L.get("spin_min", 0)) * 100:.1f} cm < 기준 '
+                            f'{L.get("lim", 0) * 100:.1f} cm (방향 차 {L.get("err_deg", 0):+.0f}°)')
             elif ph == 'reverse':
                 d['st']['rev'] = math.hypot(p[0] - d['st'].setdefault('rev0', p)[0], p[1] - d['st']['rev0'][1])
             if ph != d.get('ph'):
-                d['ph'], d['t_best'], d['best'] = ph, now, s
-            elif ph == 'forward':
-                if s > d['best'] + 0.01:
-                    d['best'], d['t_best'] = s, now
-                elif now - d['t_best'] > float(CFG['dock']['exit_stall_s']):
+                d['ph'], d['t_best'], d['best'] = ph, now, prog
+            elif ph in ('align', 'reverse') and now - d['t_best'] > 2.0 * float(D['exit_stall_s']):
+                d['result'] = 'stall'
+                d['why'] = f'{ph} 단계가 {2 * D["exit_stall_s"]:g} s 동안 안 끝남 (몸이 안 돎·안 움직임)'
+            elif ph in ('forward', 'back'):
+                if prog > d['best'] + 0.01:
+                    d['best'], d['t_best'] = prog, now
+                elif now - d['t_best'] > float(D['exit_stall_s']):
                     d['result'] = 'stall'
+                    d['why'] = (f'{D["exit_stall_s"]:g} s 동안 1 cm 도 못 감 (명령 v {v:+.2f} m/s 를 보냈는데 몸이 안 움직임: '
+                                f'collision_monitor·nav_bridge 가 막았을 수 있음)')
         if d['result'] is not None:
             self.io['cmd'].publish(Twist())
             return
@@ -2875,18 +2975,37 @@ class LeaveStation(Node):
                 bb['line'] = None
                 self.status = Status.SUCCESS
                 return self.status
+            # 같은 줄에서 앞 방법이 5 cm 도 못 갔으면 다음 방법 (같은 빠지기를 되풀이하지 않음, 11/26 실물 10차: 0.62→0.54→…→0.51 m)
+            key = f'{line.get("station")}@{line["x"]:.2f},{line["y"]:.2f}'
+            modes = bb.setdefault('leave_mode', {})
+            mi = int(modes.get(key, 0))
+            MODES = ('forward', 'back', 'lateral')
+            if mi >= len(MODES):
+                msg = f'도움 필요: {line.get("station")} 옆에서 빠지지 못함 (앞으로·뒤로·비스듬히 모두 5 cm 도 못 감)'
+                safety_lock(agent, bb, 'leave', msg)
+                say(agent, f'{msg} → 이 주문을 멈춤', 'error')
+                bb['last_fail'] = {'stage': 'leave', 'reason': msg, 'code': 'LEAVE_HELP'}
+                self.status = Status.FAILURE
+                return self.status
+            mode = MODES[mi]
             # 빠질 줄을 odom 틀로 (map->odom = map 자리 ∘ odom⁻¹). 방향은 옆면 방향, 몸 방향이 아니다 (11/26 실물 9차)
             m2o = compose(cur, inv(odom))
             lo = compose(inv(m2o), (line['x'], line['y'], line['h']))
             edge = float(D['body_half_w_m']) + float(D['gap_m'])
-            self._drv = {'lo': lo, 'far': float(line['far']), 'board': float(line.get('board', 1.0)), 'edge': edge,
-                         's_goal': s + dist, 'dist': dist, 'best': s, 't_best': time.monotonic(), 'st': {},
-                         't0': time.monotonic(), 'result': None, 's': s}
+            s_goal = s + dist if mode != 'back' else -float(line['far']) - past
+            self._drv = {'lo': lo, 'far': float(line['far']), 'board': board, 'edge': edge, 'mode': mode, 'key': key,
+                         's_goal': s_goal, 's0': s, 'lat0': lat, 'dist': dist, 'best': 0.0, 'prog': 0.0, 't_best': time.monotonic(),
+                         'st': {}, 't0': time.monotonic(), 'result': None, 's': s}
             bb['parked'], bb['near'] = None, None
             self.io['leave_active'] = self
             set_phase('drive')     # MOTION 을 안 거치는 주행 (cmd_vel)
-            say(agent, f'앞으로 곧게 빠짐: {line["station"]} 에서 {dist:.2f} m (가구 끝까지 {line["far"] - s:.2f} m + 회전 반지름 '
-                       f'{spin_r:.3f} + 여유 {D["spin_clear_m"]:g} → 끝에서 {past:.2f} m 지나 섬)')
+            if mode == 'forward':
+                say(agent, f'앞으로 곧게 빠짐: {line["station"]} 에서 {dist:.2f} m (가구 끝까지 {line["far"] - s:.2f} m + 회전 반지름 '
+                           f'{spin_r:.3f} + 여유 {D["spin_clear_m"]:g} → 끝에서 {past:.2f} m 지나 섬)')
+            elif mode == 'back':
+                say(agent, f'앞으로 못 빠져 옆면 따라 뒤로 빠짐: {line["station"]} 에서 {s - s_goal:.2f} m', 'warn')
+            else:
+                say(agent, f'앞뒤로 못 빠져 판에서 {D["leave_lateral_deg"]:g}° 비스듬히 {D["leave_lateral_m"]:g} m 멀어짐', 'warn')
             self.status = Status.RUNNING
             return self.status
         d = self._drv
@@ -2899,14 +3018,29 @@ class LeaveStation(Node):
         self._drv = None
         if self.io.get('leave_active') is self:
             self.io['leave_active'] = None
+        modes = bb.setdefault('leave_mode', {})
         if d['result'] == 'ok':
-            say(agent, f'빠짐 완료 ({d["dist"]:.2f} m)')
-            bb['last_line'] = dict(bb['line'])      # 바로 다음 GoTo 가 Nav2 오류 102 면 더 빠지고 다시 (BackOutMore)
+            say(agent, f'빠짐 완료 ({d["mode"]}, {d["prog"]:.2f} m)')
+            modes.pop(d['key'], None)
+            if d['mode'] == 'forward' and bb.get('line'):
+                bb['last_line'] = dict(bb['line'])  # 바로 다음 GoTo 가 Nav2 오류 102 면 더 빠지고 다시 (BackOutMore)
+            # 뒤로·비스듬히 빠진 뒤에는 판 옆이 아닐 수 있으니 줄을 지운다. 아직 판 가까우면 다음 LeaveStation 이 가구 지도로 다시 본다
             bb['line'] = None
             self.status = Status.SUCCESS
             return self.status
-        why = (f'빠지기 멈춤: {d.get("why")}' if d['result'] == 'clearance' else
-               f'앞으로 빠지기 {"막힘" if d["result"] == "stall" else "시간 초과"} ({d["s"]:.2f} m, 멈춘 채)')
+        if d['prog'] < float(CFG['dock']['leave_progress_m']):
+            modes[d['key']] = int(modes.get(d['key'], 0)) + 1   # 다음에는 다른 방법
+        else:
+            modes[d['key']] = int(modes.get(d['key'], 0))       # 가긴 갔음: 같은 방법 한 번 더 (남은 거리만)
+        why = (f'빠지기 ({d["mode"]}) 멈춤: {d.get("why") or d["result"]} — {d["prog"] * 100:.1f} cm 감'
+               + (', 다음엔 다른 방법' if d['prog'] < float(CFG['dock']['leave_progress_m']) else ''))
+        tries = bb.setdefault('leave_tries', {})
+        tries[d['key']] = int(tries.get(d['key'], 0)) + 1
+        if d['result'] in ('clearance', 'stall') and tries[d['key']] < 5 and bb.get('line'):
+            # 실패로 올리지 않고 바로 다음 방법 (같은 노드 안에서): 서기 Fallback 이 같은 빠지기를 되풀이하지 않게
+            say(agent, why, 'warn')
+            self.status = Status.RUNNING
+            return self.status
         bb['last_error'] = f'LeaveStation: {why}'
         bb['last_fail'] = {'stage': 'leave', 'reason': why, 'code': 'LEAVE_BLOCKED'}
         say(agent, why, 'warn')
