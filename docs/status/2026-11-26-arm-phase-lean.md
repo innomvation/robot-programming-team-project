@@ -20,3 +20,11 @@
 - 노트북에서 데몬의 phase 전환 로직만 가짜 노드로 시험: drive → 구독 끔·경보 표본, 바쁨 → 원래대로, arm → 원래대로, 실행 중 drive → 그대로 (모두 기대대로).
 - **실물 미확인**: LIMO 에서 drive 일 때 CPU 가 실제로 얼마나 주는지, 경보 표본이 1~2 s 마다 잘 들어오는지 (`/ts/arm/status` 의 `alarm.age_s`), 쥔 채 주행할 때 그립이 유지되는지 확인 필요.
 - 손목 노드의 대기 CPU 48 % 가 카메라 읽기 때문인지 자동 식기 찍기 때문인지는 아직 안 쟀다 (확인 필요).
+
+## 보완 (feature/arm-phase-lean-fix): 쥔 채 주행하면 가볍게 하지 않는다
+
+- 쥔 채 주행 중에도 떨굼을 바로 알아야 하므로, 가볍게는 **빈손일 때만** (`maybe_holding` 이 아니고 직전 결과가 `holding_object: true` 가 아닐 때). 쥐고 있으면 `drive` 라도 구독·status(5 Hz) 그대로.
+- `g` 는 `controller_state` 가 새것이고 거기 `gripper_joint_1` 이 있으면 그것, 없으면 `joint_states` (`grip_sample`). `RIO_GRIPPER=arm_joint` 는 `gripper_joint_1` 이 arm_controller 안에 있어 controller_state 에 들어 있을 것으로 보지만 **실물에서 확인 안 함**. action/forward 방식은 `joint_states` 에만 있다.
+- 그래서 `joint_states` 는 빈손 + `arm_joint` 일 때만 끄고, 그 밖에는 유지한다. 경보(`/dynamic_joint_states`) 파싱 줄이기는 그대로.
+- 빈손 가볍게 때의 status 는 `drive_status_hz` (기본 1.0, 설정 가능).
+- 시험: `python3 scripts/check_arm_phase_lean.py` (가짜 상태, ROS 불필요).

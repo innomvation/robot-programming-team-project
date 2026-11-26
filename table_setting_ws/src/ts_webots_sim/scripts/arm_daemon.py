@@ -57,7 +57,7 @@ DEFAULTS = {
     'rec_dir': '/tmp/armd_rec', 'rec_mjpeg_url': 'http://127.0.0.1:8090/stream.mjpg', 'rec_fps': 30.0,
     'rec_task': 'pick up the object', 'rec_max_s': 150.0,
     # 11/26 리드: LIMO 부하 때문에 주행과 팔을 번갈아 쓴다. BT 가 /ts/phase (drive|arm|idle) 를 낸다.
-    # drive 이고 실행 중이 아니면 joint_states 구독을 끄고(controller_state 로 충분) 경보는 drive_alarm_period_s 마다 한 번씩만 받고,
+    # drive 이고 실행 중이 아니고 빈손이면(쥐고 있으면 풀 속도 유지) 경보는 drive_alarm_period_s 마다 한 번씩만 받고,
     # status 는 drive_status_hz 로 줄인다. 팔 드라이버·그립 유지·경보 판정 규칙은 그대로.
     'phase_topic': '/ts/phase', 'drive_status_hz': 1.0, 'drive_alarm_period_s': 1.0,
 }
@@ -281,18 +281,29 @@ class ArmDaemon:
             self.phase = ph
         self._power_tick()
 
+    def holding_now(self):
+        """쥐고 있을 수 있나 (모름 = 쥐고 있음). 쥔 채 주행하는 동안은 떨굼을 바로 알아야 하므로 가볍게 하지 않는다."""
+        lr = self.last_result
+        return bool(self.maybe_holding or (lr is not None and lr.get('holding_object') is True))
+
+    def want_lean(self):
+        """빈손으로 drive 이고, 실행 중·바쁨이 아닐 때만 가볍게."""
+        return (self.phase == 'drive' and not self.running and not self.busy.locked() and not self.holding_now())
+
     def _power_tick(self):
         """drive 이고 놀 때만 가볍게. run·traj 가 오면(바쁨) 바로 원래대로 (다음 틱 0.2 s 안)."""
-        lean = self.phase == 'drive' and not self.running and not self.busy.locked()
+        lean = self.want_lean()
         if lean != self.lean:
             self.lean = lean
             if lean:
-                if self.js_sub is not None:
+                # joint_states 는 그리퍼 값(g)이 controller_state 에 있는 arm_joint 방식일 때만 끈다.
+                # action/forward 방식은 g 가 joint_states 에만 있으므로 구독을 유지 (CPU 를 크게 쓰는 건 경보 파싱)
+                if self.js_sub is not None and self.grip_kind == 'arm_joint':
                     self.node.destroy_subscription(self.js_sub); self.js_sub = None
                 if self.djs_sub is not None:
                     self.node.destroy_subscription(self.djs_sub); self.djs_sub = None
                 self.alarm_next = 0.0
-                self.log('가볍게: joint_states 끔, 경보는 %.1f s 마다 한 번' % float(self.d['drive_alarm_period_s']))
+                self.log('가볍게(빈손): joint_states %s, 경보는 %.1f s 마다 한 번' % ('끔' if self.js_sub is None else '유지', float(self.d['drive_alarm_period_s'])))
             else:
                 if self.js_sub is None:
                     self.js_sub = self.node.create_subscription(self.JointState, self.d['joint_states_topic'], self._on_js, 10)
