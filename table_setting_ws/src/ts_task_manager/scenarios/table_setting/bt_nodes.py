@@ -601,7 +601,7 @@ def josa(word, pair):
 
 def init_world(bb):
     bb['supply'] = {it: {'status': 'unknown', 'not_found_count': 0, 'bad_candidates': [], 'candidates_total': 0,
-                         'gave_up': False, 'told': False} for it in CFG['items']}
+                         'gave_up': False, 'told': False} for it in order_items(bb)}
     bb['seat_state'] = {s: {'nav_fail_count': 0, 'blocked': False, 'final_try': False, 'gave_up': False} for s in bb['seats']}
     bb['history'] = {}
     bb['replans'] = []
@@ -689,11 +689,49 @@ def sort_queue(bb):
     bb['queue'].sort(key=key)
 
 
-def make_queue(seats):
+def make_queue(seats, items=None):
+    items = list(items or CFG['items'])
     if replan_on() and RP().get('order') == 'seat_first':
-        return [{'item': it, 'seat': s} for s in seats for it in CFG['items']]
+        return [{'item': it, 'seat': s} for s in seats for it in items]
     # 물건 우선순위가 바깥 반복: 접시를 자리마다 다 놓고 → 컵 → 수저 (세팅 순서는 상관없어 우선순위 방식, 피드백 11)
-    return [{'item': it, 'seat': s} for it in CFG['items'] for s in seats]
+    return [{'item': it, 'seat': s} for it in items for s in seats]
+
+
+def order_items(bb):
+    """이번 주문의 물건 (주문에 이름이 있으면 그것, 없으면 CFG items). 순서는 CFG items 우선순위."""
+    return list(bb.get('items') or CFG['items'])
+
+
+# 주문 글의 물건 이름 (11/26 리드): item_names (접시·컵·숟가락·젓가락) + 영어 키 + 아래 묶음 이름
+ORDER_ALIASES = {'수저': ['spoon', 'chopsticks'], '종이컵': ['cup'], '숟갈': ['spoon'], '물컵': ['cup']}
+# 주문 글에 늘 들어가는 말 (물건이 아니지만 모른다고 알리지 않음)
+ORDER_WORDS = {'테이블', '번', '명', '자리', '세팅', '인분', '인', '주문', '해줘', '해', '주세요', 'table', 'seat', 'seats', 'people', 'person'}
+
+
+def parse_order_items(text):
+    """주문 글에서 물건 이름을 찾는다 → (물건 목록 (CFG items 우선순위 순, 중복 없음), 모르는 낱말 목록).
+    이름이 하나도 없으면 물건 목록은 [] (= 예전처럼 CFG items 전부). 나눔: 빈칸·쉼표·가운뎃점 (· ･ ・).
+    예: "1번 테이블 1명 컵 접시" → [plate, cup], "1 1 cup,plate" → [plate, cup], "1 1 수저" → [spoon, chopsticks]."""
+    names = {}
+    for k, v in (CFG.get('item_names') or {}).items():
+        names[str(v)] = [k]
+        names[k.lower()] = [k]
+    for it in CFG['items']:
+        names.setdefault(it.lower(), [it])
+    for k, v in ORDER_ALIASES.items():
+        names.setdefault(k, list(v))
+    want, unknown = set(), []
+    for w in re.split(r'[\s,·･・、/]+', text or ''):
+        w = w.strip()
+        if not w or re.search(r'\d', w) or w.lower() in ORDER_WORDS:
+            continue
+        hit = names.get(w) or names.get(w.lower())
+        if hit:
+            want.update(hit)
+        else:
+            unknown.append(w)
+    prio = list(CFG['items']) + [k for k in (CFG.get('item_names') or {}) if k not in CFG['items']]
+    return [it for it in prio if it in want], unknown
 
 
 def time_limit_s(bb):
@@ -1036,9 +1074,12 @@ class OrderReceived(Node):
             self.status = Status.RUNNING
             return self.status
         seats = [f'table{table}_seat{s}' for s in sorted(seats_cfg)[:n_seats]]
-        queue = make_queue(seats)
+        items, unknown = parse_order_items(msg.data)
+        if unknown:
+            say(agent, f'주문 글에서 모르는 낱말 무시: {", ".join(unknown)}', 'warn')
+        queue = make_queue(seats, items)
         bb.clear()
-        bb.update({'order': msg.data, 'table': table, 'people': n_seats, 'seats': seats, 'queue': queue, 'done': [], 'failed': [], 'round': 0,
+        bb.update({'order': msg.data, 'items': items or list(CFG['items']), 'table': table, 'people': n_seats, 'seats': seats, 'queue': queue, 'done': [], 'failed': [], 'round': 0,
                    'abort': None, 'abort_kind': None, 'arm_state': 'ok', 'arm_folded': True,   # 시작 때 팔은 접혀 있다고 본다 (확인 필요)
                    't0': time.monotonic(), 'records': [], 'stage_fail': {}, 'helps': [], 'drops': 0})
         # 출발 자리·홈 = 주문을 받은 순간의 LIMO map 자리 (11/25 실물: poses.yaml home 은 odom 기록이라 위치 추정의 map 과 5 m 어긋남).
@@ -1050,7 +1091,8 @@ class OrderReceived(Node):
             FURN['sig'] = None            # 출발 자리가 바뀌면 ①~④ 순서를 다시 계산
             say(agent, f'출발 자리 (map): ({here[0]:.2f}, {here[1]:.2f}, {math.degrees(here[2]):.0f}°)')
         init_world(bb)
-        say(agent, f'주문: 테이블 {table}, {n_seats}자리 → 작업 {len(queue)}개 ({", ".join(CFG["items"])}), '
+        say(agent, f'주문: 테이블 {table}, {n_seats}자리 → 작업 {len(queue)}개 ({", ".join(order_items(bb))}'
+                   f'{"" if items else ", 주문에 물건 이름 없음 → 기본"}), '
                    f'리플랜 {"켬 (" + RP()["order"] + ")" if replan_on() else "끔"}')
         # 스피커 안내: 주문 확인 → 시작. 주문마다 한 번씩 (거절한 주문은 말하지 않는다)
         announce(agent, 'order_ok', table=table, people=n_seats)
@@ -3181,7 +3223,7 @@ class CheckAndRequeue(Node):
         if self._future is None:
             req = CheckSetting.Request()
             req.seat = seats[self._i]
-            req.expected = list(CFG['items'])
+            req.expected = order_items(bb)
             self._future = self.client.call_async(req)
             self._t0 = now
         if not self._future.done():
@@ -3259,7 +3301,7 @@ class ReportDone(Node):
         picked = {key(r) for r in bb.get('records', []) if r['picked']}
         skipped = {key(r) for r in bb.get('skipped', [])}
         placed = {key(r) for r in bb.get('done', [])} - skipped
-        expected = len(CFG['items']) * len(bb.get('seats', []))
+        expected = len(order_items(bb)) * len(bb.get('seats', []))
         perfect = expected > 0 and len(placed) == expected and not bb.get('failed') and not bb.get('abort') and not skipped
         total = (w['pick'] * len(picked) + w['place'] * len(placed) + (w['all_bonus'] if perfect else 0)
                  + w['help'] * len(bb.get('helps', [])) + w['drop'] * bb.get('drops', 0))
@@ -3297,7 +3339,7 @@ class ReportDone(Node):
         if not CFG.get('log_dir'):
             return
         row = {
-            'time': datetime.now().isoformat(timespec='seconds'), 'order': bb.get('order'), 'items': list(CFG['items']),
+            'time': datetime.now().isoformat(timespec='seconds'), 'order': bb.get('order'), 'items': order_items(bb),
             'seats': bb.get('seats', []), 'complete': sc['perfect'], 'done': len(bb.get('done', [])),
             'failed': bb.get('failed', []), 'abort': bb.get('abort'), 'total_s': round(dt, 1),
             's_per_seat': round(dt / max(1, len(bb.get('seats', []))), 1), 'helps': bb.get('helps', []),

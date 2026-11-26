@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""주문 보내기: order.py 1 2  → "1번 테이블 2자리 세팅" 을 /ts/order 로 한 번 보낸다 (BT가 받을 때까지 최대 5초 기다림)."""
+"""주문 보내기: order.py 1 2  → "1번 테이블 2자리 세팅" 을 /ts/order 로 한 번 보낸다 (BT가 받을 때까지 최대 5초 기다림).
+물건 이름을 뒤에 붙이면 그것만: order.py 1 1 컵 접시  /  order.py 1 1 cup,plate"""
 import sys
 import time
 
@@ -7,7 +8,7 @@ import rclpy
 from std_msgs.msg import String
 
 if len(sys.argv) < 2:
-    print('usage: order.py TABLE [SEATS]   예: order.py 1 2')
+    print('usage: order.py TABLE [SEATS] [물건 ...]   예: order.py 1 2 / order.py 1 1 컵 접시')
     sys.exit(1)
 rclpy.init()
 node = rclpy.create_node('ts_order')
@@ -18,7 +19,7 @@ while pub.get_subscription_count() == 0 and time.monotonic() < end:
 if pub.get_subscription_count() == 0:
     print('BT가 /ts/order 를 듣고 있지 않습니다 (run_bt.sh 가 켜져 있나요?)')
     sys.exit(2)
-text = ' '.join(sys.argv[1:3])
+text = ' '.join(sys.argv[1:])
 pub.publish(String(data=text))
 time.sleep(0.3)
 print(f'주문 보냄: "{text}"')

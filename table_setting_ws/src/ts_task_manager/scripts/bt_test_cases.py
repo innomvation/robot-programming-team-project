@@ -80,7 +80,7 @@ class Run:
         return [e[4].split()[0] for e in self.starts(kind) if e[4]]
 
 
-def run_case(suite, name, env, table=1, seats=2, timeout=150):
+def run_case(suite, name, env, table=1, seats=2, timeout=150, order_extra=()):
     d = os.path.join(BASE, suite, name)
     os.makedirs(os.path.join(d, 'runs'), exist_ok=True)
     for f in ('bt.log', 'mock.log', 'runs/runs.jsonl'):
@@ -100,7 +100,7 @@ def run_case(suite, name, env, table=1, seats=2, timeout=150):
             bt = subprocess.Popen(['bash', os.path.join(HERE, 'run_bt.sh')], env=e, stdout=bf, stderr=subprocess.STDOUT)
             procs.append(bt)
             time.sleep(3)
-            subprocess.run([sys.executable, os.path.join(HERE, 'order.py'), str(table), str(seats)], env=e,
+            subprocess.run([sys.executable, os.path.join(HERE, 'order.py'), str(table), str(seats), *order_extra], env=e,
                            check=True, stdout=subprocess.DEVNULL)
             t_end = time.monotonic() + timeout
             while time.monotonic() < t_end:
