@@ -3,7 +3,7 @@
 #
 # 구성 (근거는 docs/setup/limo_demo_nav2.md 에 출처와 같이 적음):
 #  - 위치 추정: 정적 지도·AMCL 없음 (벽 없는 강의실). 위치 추정 노드 ts_localizer.py 가 늘 map->odom TF 를 낸다 (REP-105: map->odom 은
-#    위치 추정 부품이 낸다). 20 Hz, AMCL 처럼 transform_tolerance(0.5 s, 11/26 0.2 -> 0.5) 만큼 미래 시각. 가구로 고치고, RViz 2D Pose Estimate(/initialpose)
+#    위치 추정 부품이 낸다). 20 Hz, AMCL 처럼 transform_tolerance(1.0 s = AMCL 기본, 11/26 0.2 -> 1.0) 만큼 미래 시각. 가구로 고치고, RViz 2D Pose Estimate(/initialpose)
 #    도 받는다. 실행기가 돌 때는 실행기가 가구로 고친 값을 넘긴다. odom->base_link 는 LIMO EKF(/odometry/filtered) 가 낸다.
 #  - 전역 costmap: map 틀 rolling window 10 x 10 m, 정적 지도 없음 (Nav2 GPS 튜토리얼 nav2_no_map_params.yaml 과 같은 방식).
 #    등록 가구(검은 스커트는 비스듬하면 라이다에 안 보임)는 ts_localizer 가 낸 OccupancyGrid(/ts/nav2/furniture_map, transient local,
@@ -68,7 +68,7 @@ controller_server:
       wz_max: 1.9
       iteration_count: 1
       prune_distance: 1.7
-      transform_tolerance: 0.5             # 11/26 실물: load 8~9 에서 /scan·odom 지연이 최대 0.30 s (ros2 topic delay) -> 0.1 이면 "extrapolation into the future" 로 첫 계산부터 목표를 버림. 다른 부품(0.3)보다 넉넉히
+      transform_tolerance: 1.0             # 11/26 실물: load 8~9 에서 /scan·odom 지연이 최대 0.30 s (ros2 topic delay) -> 0.1 이면 "extrapolation into the future" 로 첫 계산부터 목표를 버림. 다른 부품(0.3)보다 넉넉히
       temperature: 0.3
       gamma: 0.015
       motion_model: "DiffDrive"
@@ -97,7 +97,7 @@ local_costmap:
       publish_frequency: 1.0
       global_frame: odom
       robot_base_frame: base_link
-      transform_tolerance: 0.5   # 11/26 리드: TF 지연 최대 0.30 s
+      transform_tolerance: 1.0   # 11/26 리드: TF 지연 최대 0.30 s
       initial_transform_timeout: 600.0  # 11/22: 전역과 같게. odom->base_link 를 내는 드라이버를 다시 켜는 동안 Nav2 를 켜면 기본 60 s 안에 안 와 활성화 실패 (Webots)
       rolling_window: true
       width: 3
@@ -113,7 +113,7 @@ local_costmap:
         map_subscribe_transient_local: True
         subscribe_to_updates: False
         footprint_clearing_enabled: False
-        transform_tolerance: 0.5
+        transform_tolerance: 1.0
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True

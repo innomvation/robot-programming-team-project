@@ -95,7 +95,7 @@ def main():
         def __init__(self):
             super().__init__('ts_localizer')
             self.rate_hz = float(self.declare_parameter('tf_rate_hz', float(L.get('tf_rate_hz', 20.0))).value)
-            self.tol = float(self.declare_parameter('transform_tolerance', float(L.get('transform_tolerance', 0.5))).value)
+            self.tol = float(self.declare_parameter('transform_tolerance', float(L.get('transform_tolerance', 1.0))).value)
             self.max_v = float(L.get('max_rate_m', 0.10))
             self.max_w = math.radians(float(L.get('max_rate_deg', 6.0)))
             self.jump_m, self.jump_w = float(L.get('jump_m', 0.30)), math.radians(float(L.get('jump_deg', 15.0)))
