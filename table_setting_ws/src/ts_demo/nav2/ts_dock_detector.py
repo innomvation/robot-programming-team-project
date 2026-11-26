@@ -70,14 +70,40 @@ def fit_line(X, min_pts):
     return c, d, len(X)
 
 
-def measure(wx, wy, expect, gap_m=0.03, half_w=0.11, band_m=0.06, along_m=0.8, min_pts=12, max_dyaw=math.radians(15.0)):
+def find_side(along, lat, min_pts=12, max_dyaw=math.radians(12.0), step=math.radians(1.0), bin_m=0.01, min_len=0.15):
+    """예상과 상관없이 점에서 옆면 줄을 찾는다 (11/26 밤: 등록 가구·위치 추정이 10 cm 넘게 틀리면 예상 줄 ±6 cm 띠에 옆면이 안 들어옴).
+
+    방향을 ±max_dyaw 안에서 1° 씩 돌려 보며, 그 방향과 나란한 줄 (1 cm 칸, 3 칸 묶음) 중 '가장 바깥 (로봇 쪽) 에 있으면서
+    점 min_pts 개·앞뒤 길이 min_len 이상' 인 줄을 고르고, 방향마다 그 줄의 점 수가 가장 많은 (= 가장 곧은) 방향을 쓴다.
+    끝 면 (앞면) 은 옆면과 직각이라 어느 줄에도 몰리지 않고, 의자 다리 같은 작은 것은 길이에서 빠진다.
+    돌려줌: (뽑은 점 표시 배열, 방향 dy) 또는 (None, None)."""
+    if len(lat) < min_pts:
+        return None, None
+    best = (0, None, None)
+    for dy in np.arange(-max_dyaw, max_dyaw + 1e-9, step):
+        q = lat * math.cos(dy) - along * math.sin(dy)       # 방향 dy 줄에 수직인 거리
+        k = np.floor((q - q.min()) / bin_m).astype(int)
+        cnt = np.bincount(k)
+        c3 = cnt + np.r_[cnt[1:], 0] + np.r_[0, cnt[:-1]]
+        for b in np.nonzero(c3 >= min_pts)[0]:            # 바깥부터
+            m = (k >= b - 1) & (k <= b + 1)
+            if along[m].max() - along[m].min() >= min_len:
+                if m.sum() > best[0]:
+                    best = (int(m.sum()), m, float(dy))
+                break
+    return best[1], best[2]
+
+
+def measure(wx, wy, expect, gap_m=0.03, half_w=0.11, band_m=0.06, along_m=0.8, min_pts=12, max_dyaw=math.radians(15.0),
+            search_lat=(-0.25, 0.35), side_min_pts=20, side_min_len=0.25):
     """한 장의 가구 점 (odom 틀 wx, wy) 에서 옆 거리 측정 두 개와 옆면 방향을 잰다 (ROS 없음, 시험에서 바로 부름).
 
     expect = 이번 주차 자리 (x, y, yaw) (odom). 옆 거리 = 예상 옆면 줄 (주차 자리 왼쪽 gap + 반폭) 에서 가구 쪽 + 로 잰 값, 주차 자리 옆 (앞뒤 0) 에서.
-      z_out : 바깥선. 예상 옆면 줄 둘레 (바깥 band_m ~ 안쪽 0.30 m, 앞뒤 -1.0 ~ +along_m) 의 가구 점 중 가장 바깥 (하위 5 %).
-              다가가는 쪽 앞면 끝점 = 옆면 모서리라 옆면이 빛과 나란해 점이 적은 대기 자리에서도 잴 수 있다 (11/25 새벽). 대신 몇 cm 치우침.
-      z_side: 옆면. 예상 옆면 줄 ±band_m, 앞뒤 ±along_m 안 점. 30 개 넘으면 맞춘 직선의 앞뒤 0 자리, 아니면 다듬은 중앙값.
-      dyaw  : 옆면 방향 - 예상 방향 (점 30 개 넘고 max_dyaw 안일 때만). 예상값엔 위치 추정 방향 오차 2~4° 가 들어감.
+    찾는 범위: 예상 옆면 줄에서 로봇 쪽 25 cm ~ 가구 쪽 35 cm, 앞뒤 -1.0 ~ +along_m (11/26 밤: 예전엔 로봇 쪽 band_m 6 cm 에서 잘려,
+    실제 옆면이 그보다 로봇 쪽이면 바깥선이 -6 cm 근처로 묶이고, 옆면 띠 ±6 cm 는 등록 오차 10 cm 에서 늘 0 점이었다).
+      z_side: 옆면. find_side 로 점에서 찾은 줄을 다시 맞춘 직선이 주차 자리 옆 (앞뒤 0) 을 지나는 옆 거리. 예상 줄과 상관없음.
+      z_out : 바깥선. 찾는 범위 가구 점의 하위 5 % (옆면을 못 찾을 때만 쓰는 거친 값, 끝 면 모서리라 몇 cm 치우침).
+      dyaw  : 옆면 방향 - 예상 방향 (옆면을 찾았고 max_dyaw 안일 때).
     """
     ex, ey, eh = expect
     ux, uy = math.cos(eh), math.sin(eh)
@@ -86,27 +112,34 @@ def measure(wx, wy, expect, gap_m=0.03, half_w=0.11, band_m=0.06, along_m=0.8, m
     sx, sy = ex + nx * off, ey + ny * off
     along = (wx - sx) * ux + (wy - sy) * uy
     lat = (wx - sx) * nx + (wy - sy) * ny
-    win = (lat > -band_m) & (lat < 0.30) & (along > -1.0) & (along < along_m)
-    sel = (np.abs(lat) < band_m) & (np.abs(along) < along_m)
-    r = {'n_out': int(win.sum()), 'n_side': int(sel.sum()), 'z_out': None, 'z_side': None, 'dyaw': None}
-    if r['n_out'] >= min_pts:
-        r['z_out'] = float(np.percentile(lat[win], 5))
-    if r['n_side'] >= 30:
-        c, d, _ = fit_line(np.stack([wx[sel], wy[sel]], axis=1), min_pts)
-        du, dn = d[0] * ux + d[1] * uy, d[0] * nx + d[1] * ny
-        if du < 0:
-            du, dn = -du, -dn
-        dy = math.atan2(dn, du)
-        if abs(dy) <= max_dyaw:
-            r['dyaw'] = dy
-            cu, cn = (c[0] - sx) * ux + (c[1] - sy) * uy, (c[0] - sx) * nx + (c[1] - sy) * ny
-            r['z_side'] = float(cn - cu * dn / du)      # 맞춘 직선이 앞뒤 0 (주차 자리 옆) 을 지나는 옆 거리
-    if r['z_side'] is None and r['n_side'] >= min_pts:
-        ls = lat[sel]
-        k = ls[np.abs(ls - np.median(ls)) < 0.02]       # 끝 모서리 앞면 점 거름
-        if len(k) >= min_pts:
-            r['z_side'] = float(np.median(k))
+    win = (lat > search_lat[0]) & (lat < search_lat[1]) & (along > -1.0) & (along < along_m)
+    r = {'n_out': int(win.sum()), 'n_side': 0, 'z_out': None, 'z_side': None, 'dyaw': None}
+    if r['n_out'] < min_pts:
+        return r
+    r['z_out'] = float(np.percentile(lat[win], 5))
+    m, _ = find_side(along[win], lat[win], max(min_pts, side_min_pts), min_len=side_min_len)   # 빛과 거의 나란한 (대기 자리) 옆면 몇 점으로는 방향이 흔들림
+    if m is None:
+        return r
+    X = np.stack([wx[win][m], wy[win][m]], axis=1)
+    c, d, n = fit_line(X, min_pts)
+    du, dn = d[0] * ux + d[1] * uy, d[0] * nx + d[1] * ny
+    if du < 0:
+        du, dn = -du, -dn
+    dy = math.atan2(dn, du)
+    if abs(dy) > max_dyaw:
+        return r
+    cu, cn = (c[0] - sx) * ux + (c[1] - sy) * uy, (c[0] - sx) * nx + (c[1] - sy) * ny
+    r['n_side'], r['dyaw'] = int(n), dy
+    r['z_side'] = float(cn - cu * dn / du)              # 맞춘 직선이 앞뒤 0 (주차 자리 옆) 을 지나는 옆 거리
     return r
+
+
+def points_in_footprint(wx, wy, x, y, h, hx=0.161, hy=0.110):
+    """(x, y, h) 에 LIMO 몸 (322 x 220 mm) 을 놓았을 때 그 안에 든 라이다 점 수 (주차 자리가 실제 가구 안인지)."""
+    c, s = math.cos(h), math.sin(h)
+    lx = c * (wx - x) + s * (wy - y)
+    ly = -s * (wx - x) + c * (wy - y)
+    return int(((np.abs(lx) < hx) & (np.abs(ly) < hy)).sum())
 
 
 class LateralFilter:
@@ -208,6 +241,15 @@ class DockDetector(Node):
         self.active_s = P('active_s', 120.0)      # 대기 자리를 받은 뒤 이만큼만 냄
         self.follow_m = P('along_follow_m', 0.10)  # 로봇이 주차 자리를 앞뒤로 지나치면 이만큼까지 자리를 따라 옮김 (follow_along)
         self.followed = 0.0
+        # 11/26 밤: 옆면 확인 없이 바깥선만으로 크게 고친 채 가구 옆까지 들어가지 않음 (등록이 틀리면 바깥선이 몇 cm 치우침)
+        self.confirm_m = P('confirm_m', 0.60)     # 로봇이 주차 자리 이만큼 앞 (가구 끝 모서리 전) 에 올 때까지 옆면을 confirm_n 번 봐야 함
+        self.confirm_n = P('confirm_n', 3)
+        self.trust_out_m = P('trust_outer_m', 0.04)   # 옆면을 못 봤어도 바깥선 고침이 이 안이면 계속 (등록이 맞는 경우)
+        self.fp_reject_n = P('footprint_points', 5)   # 주차 자리에 놓은 몸 안에 라이다 점이 이만큼 넘으면 그 자리는 가구 안 -> 안 냄
+        self.n_side_seen = 0
+        self.n_fp_bad = 0
+        self.n_zone = 0
+        self.abort = None                         # 이번 자리 도킹을 멈춘 까닭 (새 /ts/dock/expected 가 오면 지움)
         self.frame = P('frame', 'odom')            # 11/25: odom 으로 낸다 (위치 추정을 안 거침 = LIMO 와 옆면 사이 거리만). map 으로 내니 위치 추정 흔들림 (±2 cm·±2°) 이 섞임
         self.expect = None                        # (x, y, yaw, 받은 시각)
         self.pending = None                       # 아직 odom 으로 못 옮긴 주차 자리
@@ -219,6 +261,10 @@ class DockDetector(Node):
         self.laser_base = None                    # 라이다 -> base_link (고정, 한 번만 찾음)
         self.pub = self.create_publisher(PoseStamped, 'detected_dock_pose', 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        self.status_pub = self.create_publisher(String, '/ts/dock/detector_status', latched)   # 멈춘 까닭 (BT·사람이 봄)
+        from action_msgs.srv import CancelGoal
+        self.cancel_cli = self.create_client(CancelGoal, 'dock_robot/_action/cancel_goal')
+        self.CancelGoal = CancelGoal
         self.create_subscription(PoseStamped, '/ts/dock/expected', self.on_expected, latched)   # 늦게 떠도 마지막 값을 받음   # 도킹을 보내는 쪽 (BT·시험) 이 이번 주차 자리를 알림
         # 원래 라이다 (/scan). 11/25: /ts/nav2/scan 은 쥔 물체를 지우려고 라이다 0.24 m 안을 지워, 가구 옆 3 cm (라이다에서 0.14~0.2 m) 의
         # 옆면 점이 사라짐 -> 짧은 면에서 잰 옆 거리가 +5.8 cm 로 틀어짐. 도킹 땐 팔을 접으므로 몸 사각형 안 점만 뺀다
@@ -260,6 +306,9 @@ class DockDetector(Node):
         h = yaw_of(m.pose.orientation)
         self.expect = (m.pose.position.x, m.pose.position.y, h, time.time())
         self.lat.reset()
+        self.n_side_seen = self.n_fp_bad = self.n_zone = 0
+        self.abort = None
+        self.status_pub.publish(String(data='ok'))
         self.yaws = []
         self.get_logger().info('이번 주차 자리 (%s 틀) (%.2f, %.2f, %.0f°)' % (self.frame, m.pose.position.x, m.pose.position.y, math.degrees(h)))
 
@@ -281,6 +330,15 @@ class DockDetector(Node):
             self.get_logger().warn(s)
             self.last_warn = time.time()
 
+    def stop_dock(self, why):
+        """이번 자리 도킹을 멈춤: 더 안 내고, 도킹 서버의 dock_robot 목표를 모두 취소 (서버가 0 속도를 내고 끝냄), 까닭을 알림."""
+        self.abort = why
+        self.get_logger().error('도킹 멈춤: %s' % why)
+        self.status_pub.publish(String(data='abort: ' + why))
+        if self.cancel_cli.service_is_ready():
+            self.cancel_cli.call_async(self.CancelGoal.Request())   # goal_id 0 + 시각 0 = 모든 목표 취소
+        return None
+
     def publish(self, stamp, x, y, h):
         out = PoseStamped()
         out.header.stamp = stamp
@@ -298,6 +356,9 @@ class DockDetector(Node):
         if self.expect is None or time.time() - self.expect[3] > self.active_s:
             return
         ex, ey, eh, _ = self.expect
+        if self.abort:                                   # 멈춘 자리: 안 냄 (도킹 서버는 취소됨, 혹시 남았으면 Lost detection 으로 끝남)
+            self.warn('도킹 멈춤: %s' % self.abort)
+            return
         try:       # TF 는 다른 스레드가 채우므로 이 기다림이 뜻이 있다 (예전엔 같은 스레드라 늘 0.1 s 를 다 버림)
             tf = self.buf.lookup_transform(self.frame, m.header.frame_id, Time.from_msg(m.header.stamp),
                                            timeout=rclpy.duration.Duration(seconds=0.05))
@@ -330,6 +391,19 @@ class DockDetector(Node):
         z = measure(wx, wy, (ex, ey, eh), self.gap_m, self.half_w, self.band_m, self.along_m, self.min_pts, self.max_dyaw)
         now = time.time()
         shift = self.lat.update(now, z['z_side'], z['z_out'])
+        if z['z_side'] is not None:
+            self.n_side_seen += 1
+        try:                                                # 로봇 자리 = 도킹 서버 isDocked 가 보는 것과 같은 최신 TF
+            rb = self.buf.lookup_transform(self.frame, 'base_link', Time()).transform.translation
+            robot = (rb.x, rb.y)
+        except Exception:
+            robot = None
+        if robot is not None and (robot[0] - ex) * math.cos(eh) + (robot[1] - ey) * math.sin(eh) > -self.confirm_m:
+            self.n_zone += 1                               # 가구 끝 앞 구역에서 본 장 수 (이미 구역 안에서 시작해도 몇 장은 기다림)
+        if (shift is not None and self.n_side_seen < self.confirm_n and abs(shift) > self.trust_out_m
+                and self.n_zone > self.confirm_n + 2):
+            return self.stop_dock('옆면을 못 보고 (%d 번) 가구 끝 앞 %.2f m 까지 옴. 바깥선만의 옆 고침 %+.1f cm 는 믿는 한계 %.0f cm 를 넘음 '
+                                  '(등록 가구·위치 추정이 틀렸을 수 있음)' % (self.n_side_seen, self.confirm_m, 100 * shift, 100 * self.trust_out_m))
         if shift is None:
             self.warn('가구 바깥선 점 부족 (%d 개) -> 예상 자리 그대로' % z['n_out'])
             self.publish(m.header.stamp, ex, ey, eh)
@@ -342,11 +416,17 @@ class DockDetector(Node):
         fx, fy = ex + nx * (off + shift), ey + ny * (off + shift)    # 실제 옆면 위 점 (주차 자리 옆)
         dn = (-math.sin(h), math.cos(h))
         px_, py_ = fx - dn[0] * off, fy - dn[1] * off
-        try:                                                # 로봇 자리 = 도킹 서버 isDocked 가 보는 것과 같은 최신 TF
-            rb = self.buf.lookup_transform(self.frame, 'base_link', Time()).transform.translation
-            px_, py_, self.followed = follow_along(px_, py_, h, rb.x, rb.y, self.follow_m)
-        except Exception:
-            self.followed = 0.0
+        n_in = points_in_footprint(wx, wy, px_, py_, h)     # 주차 자리에 몸을 놓으면 실제 가구 점이 몸 안에 드는가
+        if n_in >= self.fp_reject_n:
+            self.n_fp_bad += 1
+            self.warn('주차 자리가 가구 안 (몸 안 라이다 점 %d 개) -> 이 장은 안 냄' % n_in)
+            if self.n_fp_bad >= 5:
+                return self.stop_dock('주차 자리에 놓은 몸 안에 가구 점 %d 개 (5 장 잇달아). 고친 자리가 가구 안' % n_in)
+            return
+        self.n_fp_bad = 0
+        self.followed = 0.0
+        if robot is not None:
+            px_, py_, self.followed = follow_along(px_, py_, h, robot[0], robot[1], self.follow_m)
         out = self.publish(m.header.stamp, px_, py_, h)
         if now - self.last_log > 1.0:      # 예상 대비 얼마나 고쳤는지 (옆 = 가구 쪽 +). 로그만 1 초에 한 번, 발행은 매 장
             dl = (out.pose.position.x - ex) * nx + (out.pose.position.y - ey) * ny

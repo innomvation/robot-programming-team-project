@@ -135,6 +135,55 @@ def test_offline():
     return fails
 
 
+def load_old(rev='624f7b1'):
+    """예전 ts_dock_detector (예상 줄 ±6 cm 띠·바깥선 -6 cm 에서 잘림) 를 git 에서 꺼내 불러옴."""
+    import importlib.util
+    root = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=HERE, capture_output=True, text=True).stdout.strip()
+    src = subprocess.run(['git', 'show', '%s:table_setting_ws/src/ts_demo/nav2/ts_dock_detector.py' % rev], cwd=root,
+                         capture_output=True, text=True).stdout
+    fp = tempfile.NamedTemporaryFile('w', suffix='_old_dd.py', delete=False)
+    fp.write(src)
+    fp.close()
+    spec = importlib.util.spec_from_file_location('old_dd', fp.name)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    os.unlink(fp.name)
+    return mod
+
+
+def test_registration_error():
+    """11/26 밤 실물 (옆면 점 0, 바깥선만 +6.8 / +11 cm): 등록 식기함 (0.6 x 0.4 m, 긴 면 가운데 주차) 이 옆 -15 ~ +15 cm·방향 ±5° 틀림.
+    예상 주차 자리 = 원점 (등록값). 실제 옆면은 예상 옆면 줄에서 err 만큼 가구 쪽 (+), 옆면 가운데를 축으로 dyaw 기욺.
+    로봇은 실제 옆면을 따라 대기 자리 (-1.0 m) 에서 주차 자리까지 오며 잰다. 0.6 m 부터는 옆면을 찾아야 하고, 찾은 값은 옆 1.5 cm·방향 1.5° 안이어야 함."""
+    old = load_old()
+    rng = np.random.default_rng(1)
+    fails = []
+    print('6) 등록 가구가 틀림 (열: 로봇 앞뒤 -1.0, -0.6, -0.3, 0.0 m; 칸: 옆면 점 / 잰 옆 cm, 참 = err)')
+    for err in (-0.15, -0.10, -0.05, 0.0, 0.10, 0.15):
+        for dyaw in (-5.0, 0.0, 5.0):
+            y0 = OFF + err
+            box = (-0.3, 0.3, y0, y0 + 0.4)
+            cells_o, cells_n = [], []
+            for a in (-1.0, -0.6, -0.3, 0.0):
+                h = math.radians(dyaw)
+                rx, ry = a * math.cos(h), err + a * math.sin(h)        # 실제 주차 줄 위
+                wx, wy = world_points(rx + 0.1 * math.cos(h), ry + 0.1 * math.sin(h), h, box=box, yaw_box=h, rng=rng)
+                zo = old.measure(wx, wy, (0.0, 0.0, 0.0))
+                zn = dd.measure(wx, wy, (0.0, 0.0, 0.0))
+                ov = zo['z_side'] if zo['z_side'] is not None else zo['z_out']
+                cells_o.append('%3d/%s' % (zo['n_side'], '  -  ' if ov is None else '%+5.1f' % (100 * ov)))
+                cells_n.append('%3d/%s' % (zn['n_side'], '  -  ' if zn['z_side'] is None else '%+5.1f' % (100 * zn['z_side'])))
+                if zn['z_side'] is None:                   # 대기 자리 (1 m) 에선 옆면이 빛과 거의 나란해 점이 적을 수 있음 -> 0.6 m 부터는 꼭
+                    good = a <= -1.0
+                else:
+                    good = abs(zn['z_side'] - err) < 0.015 and abs(math.degrees(zn['dyaw']) - dyaw) < 1.5
+                if not good:
+                    fails.append('등록 %+.0f cm %+.0f° 앞뒤 %.1f' % (100 * err, dyaw, a))
+            print('   err %+5.1f cm %+3.0f°  예전 %s\n                    지금 %s' % (100 * err, dyaw, '  '.join(cells_o), '  '.join(cells_n)))
+    print('   %s' % ('OK' if not fails else 'FAIL ' + ', '.join(fails[:6])))
+    return fails
+
+
 # ---------------------------------------------------------------- ROS: 발행 빈도
 FEEDER = r'''
 import math, sys, time, threading
@@ -151,6 +200,11 @@ import test_dock_detector as T
 
 DUR = float(sys.argv[2])
 TF_HZ = float(sys.argv[3])
+import os
+SIDE = float(os.environ.get('DOCK_SIDE_ERR', 'nan'))          # 실제 옆면이 예상 줄에서 가구 쪽으로 (등록 오차 흉내)
+DROP = os.environ.get('DOCK_DROP_SIDE') == '1'                # 옆면이 안 보임
+BOX_S = T.BOX if SIDE != SIDE else (-0.3, 0.3, T.OFF + SIDE, T.OFF + SIDE + 0.4)
+status = []
 rclpy.init()
 n = Node('dock_feeder')
 latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
@@ -164,6 +218,7 @@ def on_pose(m):
     now = time.time()
     stamps.append((now, now - (m.header.stamp.sec + m.header.stamp.nanosec * 1e-9), m.pose.position.y))
 n.create_subscription(PoseStamped, '/detected_dock_pose', on_pose, 10)
+n.create_subscription(String, '/ts/dock/detector_status', lambda m: status.append((time.time(), m.data)), latched)
 
 def tf(parent, child, x, y, h, st):
     t = TransformStamped()
@@ -194,7 +249,7 @@ def lidar():                                        # /scan 10 Hz, 시각 = 지�
     k = 0
     while not stop:
         x, y = pose(time.time())
-        r, a = T.raycast(x + 0.10, y, 0.0, rng=np.random.default_rng(k))
+        r, a = T.raycast(x + 0.10, y, 0.0, rng=np.random.default_rng(k), box=BOX_S, drop_side=DROP)
         m = LaserScan()
         m.header.stamp, m.header.frame_id = n.get_clock().now().to_msg(), 'laser_link'
         m.angle_min, m.angle_increment, m.range_min, m.range_max = float(a[0]), float(a[1] - a[0]), 0.05, 12.0
@@ -208,6 +263,10 @@ ex = rclpy.executors.SingleThreadedExecutor(); ex.add_node(n)
 while time.time() - T0 < DUR:
     ex.spin_once(timeout_sec=0.05)
 stop = True
+ab = [x for x in status if x[1].startswith('abort')]
+print('SCENE %.3f %.3f %s' % (pose(stamps[-1][0])[0] if stamps else -9, pose(ab[0][0])[0] if ab else -9,
+                              (ab[0][1] if ab else '-').replace(' ', '_')))
+print('LASTY %.3f' % (stamps[-1][2] if stamps else -9))
 s = [x for x in stamps if x[0] - T0 > 2.0]          # 처음 2 s (뜨는 중) 뺌
 if len(s) < 2:
     print('RESULT 0 0 0 0'); sys.exit()
@@ -217,8 +276,8 @@ print('RESULT %.2f %.3f %.3f %d' % ((len(ts) - 1) / (ts[-1] - ts[0]), max(x[1] f
 '''
 
 
-def run_node(script, dur, load_cpu, hogs_n=2, tf_hz=300):
-    env = dict(os.environ, ROS_DOMAIN_ID=str(random.randint(150, 230)), ROS_LOCALHOST_ONLY='1', PYTHONUNBUFFERED='1')
+def run_node(script, dur, load_cpu, hogs_n=2, tf_hz=300, extra_env=None, want='RESULT'):
+    env = dict(os.environ, ROS_DOMAIN_ID=str(random.randint(150, 230)), ROS_LOCALHOST_ONLY='1', PYTHONUNBUFFERED='1', **(extra_env or {}))
     env.pop('ROS_AUTOMATIC_DISCOVERY_RANGE', None)
     hogs = []
     pin = ['taskset', '-c', str(load_cpu)] if load_cpu is not None else []
@@ -239,6 +298,8 @@ def run_node(script, dur, load_cpu, hogs_n=2, tf_hz=300):
             det.kill()
             log = det.communicate()[0]
         os.unlink(fp.name)
+    if want != 'RESULT':
+        return out, log
     line = [l for l in out.splitlines() if l.startswith('RESULT')]
     if not line:
         print(out[-2000:])
@@ -272,9 +333,35 @@ def test_ros(dur=20.0):
     return fails
 
 
+def test_ros_scenes(dur=14.0):
+    """노드: 등록이 +11 cm 틀려도 옆면을 찾아 끝까지 내고, 옆면이 안 보이고 바깥선만 +11 cm 면 판 끝 0.6 m 앞에서 멈춘다."""
+    fails = []
+    script = os.path.join(NAV2, 'ts_dock_detector.py')
+    out, log = run_node(script, dur, None, extra_env={'DOCK_SIDE_ERR': '0.11'}, want='SCENE')
+    sc = [l.split() for l in out.splitlines() if l.startswith('SCENE')][0]
+    ly = float([l.split()[1] for l in out.splitlines() if l.startswith('LASTY')][0])
+    ok = sc[3] == '-' and float(sc[1]) > 0.2 and abs(ly - 0.11) < 0.015
+    print('노드 등록 +11 cm (옆면 보임): 마지막 발행 때 로봇 앞뒤 %+.2f m, 낸 옆 %+.1f cm (참 +11), 멈춤 %s  %s' % (
+        float(sc[1]), 100 * ly, sc[3], 'OK' if ok else 'FAIL'))
+    if not ok:
+        fails.append('ros 등록 +11')
+        print(log[-1500:])
+    out, log = run_node(script, dur, None, extra_env={'DOCK_SIDE_ERR': '0.11', 'DOCK_DROP_SIDE': '1'}, want='SCENE')
+    sc = [l.split() for l in out.splitlines() if l.startswith('SCENE')][0]
+    ok = sc[3].startswith('abort') and -0.62 < float(sc[2]) < -0.40
+    print('노드 등록 +11 cm (옆면 안 보임): 멈춘 때 로봇 앞뒤 %+.2f m (판 끝 -0.30, 몸 앞 +0.17), 까닭 %s  %s' % (
+        float(sc[2]), sc[3][:60].replace('_', ' '), 'OK' if ok else 'FAIL'))
+    if not ok:
+        fails.append('ros 옆면 없음 멈춤')
+        print(log[-1500:])
+    return fails
+
+
 if __name__ == '__main__':
     fails = test_offline()
+    fails += test_registration_error()
     if len(sys.argv) > 1 and sys.argv[1] == 'ros':
         fails += test_ros()
+        fails += test_ros_scenes()
     print('\n결과: %s' % ('모두 통과' if not fails else '실패 ' + ', '.join(fails)))
     sys.exit(1 if fails else 0)

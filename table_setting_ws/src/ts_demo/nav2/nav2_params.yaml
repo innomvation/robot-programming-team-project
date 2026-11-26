@@ -381,4 +381,10 @@ docking_server:
       transform_tolerance: 0.2
       projection_time: 1.0
       simulation_step: 0.1
-      dock_collision_threshold: 0.3
+      # 11/26 밤: 0.3 -> 0.8. 검사를 빼는 원의 가운데는 주차 자리가 아니라 목표 (= 주차 자리 + 앞 0.25 m, backward_projection) 라서 0.3 이면
+      # 주차 자리 5 cm 앞까지만 빠지고, 판 옆 3 cm 로 붙어 가는 구간 (로봇 중심이 주차 자리 -0.55 m ~ 0: 판 반길이 0.33 + 몸 앞 0.17 + 5 cm) 을
+      # costmap 으로 검사한다. 그 costmap 의 판은 furniture_layer 가 '등록 가구 + 위치 추정' 자리에 그린 것이라, 등록이 10 cm 틀리면 라이다로 잰
+      # 맞는 주차 자리가 costmap 판 안이 되어 'Collision detected ... Failed to get control' (20:3x, 옆 +11 cm). 0.25 + 0.55 = 0.8 로 그 구간을 뺀다.
+      # 그 구간의 안전은 실제 라이다로 지킨다: ts_dock_detector 가 옆면을 직접 찾아 자리를 내고, 옆면 확인 없이 바깥선만 4 cm 넘게 고친 채 판 끝 0.6 m 앞에
+      # 오거나 주차 자리 몸 안에 라이다 점이 들면 도킹을 취소한다. 대기 자리에서 판 끝 앞까지 (목표에서 0.8 m 밖) 는 그대로 검사.
+      dock_collision_threshold: 0.8
