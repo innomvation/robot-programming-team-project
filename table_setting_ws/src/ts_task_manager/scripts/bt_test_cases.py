@@ -88,7 +88,8 @@ def run_case(suite, name, env, table=1, seats=2, timeout=150):
             os.remove(os.path.join(d, f))
     e = dict(os.environ)
     e.update({'ROS_DOMAIN_ID': os.environ.get('ROS_DOMAIN_ID', '77'), 'MOCK_TIME': os.environ.get('MOCK_TIME', '0.15'),
-              'TS_LOG_DIR': os.path.join(d, 'runs'), 'PYTHONUNBUFFERED': '1'})
+              'TS_LOG_DIR': os.path.join(d, 'runs'), 'PYTHONUNBUFFERED': '1',
+              'TS_FURNITURE': 'places'})   # 가구 지도·가구 찾기 서버 없이 places.yaml 서는 자리 (흉내 서버 시험)
     e.update({k: str(v) for k, v in env.items()})
     procs = []
     try:

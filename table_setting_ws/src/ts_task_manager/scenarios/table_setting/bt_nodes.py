@@ -124,6 +124,9 @@ DEFAULTS = {
         'rules': {'empty': True, 'seat': True, 'budget': True, 'requeue': True, 'defer': True},   # 규칙별 켜기/끄기
         'max_defers': 1,                   # (R-defer) 방법을 다 써도 안 된 작업을 뒤로 미루는 횟수. 다른 작업을 끝낸 뒤 한 번 더 하고, 또 안 되면 포기
     },
+    # 서는 자리를 어디서 얻나. map = 가구 지도 (/ts/localizer/furniture_list, 없으면 FindFurniture 가 찾음, 실물 기본).
+    #   places = places.yaml 값 그대로, 가구 찾기 안 함 (흉내 서버 시험 전용, TS_FURNITURE=places. 실물 실행 스크립트는 켜지 않는다)
+    'furniture_source': 'map',
     'battery_topic': None,                 # 예: /battery_voltage (std_msgs/Float32). None 이면 확인 안 함 (토픽 확인 필요)
     'battery_min_v': 10.0,                 # LIMO는 9.4 V 에서 꺼진다
     'server_wait_s': 5.0,                  # 서버가 이 시간 안에 안 뜨면 실패
@@ -143,6 +146,7 @@ DEFAULTS = {
         'relocalize': '/ts/relocalize',    # 위치 다시 맞추기 + 가구(식기함·식탁 옆면) 다시 찾기 (std_srvs/Trigger, 실행기 담당)
         'say': '/ts/say',                  # 스피커로 말할 문장 (std_msgs/String). ts_voice 의 say_node 가 받아 소리로 낸다
         'human_ok': '/ts/human_ok',        # 사람이 로봇을 확인했다는 신호 (std_msgs/String, 내용 상관없음). 중단 잠금을 푼다
+        'phase': '/ts/phase',              # BT 단계 drive | arm | idle (std_msgs/String, transient_local). Nav2·팔 쪽이 쉬는 때를 고른다
     },
     # 스피커 안내 문장 (docs/design/speaker.md 표). /ts/say 로 한 번씩 보낸다. 빈 문자열이면 그 안내는 말하지 않는다.
     # {table} = 테이블 번호, {people} = 인원. 인원은 주문의 자리 수와 같다 ("1 2" = 1번 테이블 2자리 = 2명)
@@ -189,6 +193,8 @@ def _cfg():
         _merge(c, json.loads(os.environ['TS_CFG']))
     if os.environ.get('TS_ITEMS'):             # 시험용: TS_ITEMS=plate,cup
         c['items'] = [x for x in os.environ['TS_ITEMS'].split(',') if x]
+    if os.environ.get('TS_FURNITURE'):         # 시험용: TS_FURNITURE=places 면 가구 지도 없이 places.yaml 서는 자리 그대로 (흉내 서버 시험)
+        c['furniture_source'] = os.environ['TS_FURNITURE']
     if os.environ.get('TS_LOG_DIR'):           # 시험용: 결과 기록 폴더
         c['log_dir'] = os.environ['TS_LOG_DIR']
     if os.environ.get('TS_REPLAN') is not None:   # A/B 시험용: TS_REPLAN=0 이면 리플랜 끔
@@ -335,6 +341,42 @@ def blocked_reason(bb):
     return None
 
 
+# ---------------------------------------------------------------- BT 단계 /ts/phase (11/26 리드) ------------------------------------
+# 결론: 지금 로봇이 주행 중인지 (drive), 팔이 일하는지 (arm), 쉬는지 (idle) 를 /ts/phase (std_msgs/String, transient_local) 로 한 줄 낸다.
+#       Nav2 쪽 (ts_dock_detector) 은 arm 동안 라이다 계산을 쉬고, 팔 쪽은 drive 동안 YOLO·확인을 쉰다 → Jetson CPU 를 나눠 쓴다.
+# 한 곳에서만 정한다: 움직이는 명령은 모두 MOTION.begin(이름, key) 를 거치므로 거기서 key 로 단계를 고른다.
+#   arm   = find, pick, place, fold, carry (찾기·집기·놓기·팔 접기·쥔 채 자세)
+#   drive = 그 밖 (nav, spin, dock, park, align, relocalize). MOTION 을 안 쓰는 LeaveStation (cmd_vel)·FindFurniture 는 시작할 때 직접 부른다.
+#   idle  = 시작 때 한 번, 주문을 기다리는 동안, 결과 보고 (끝·포기·중단) 뒤.
+# 바뀔 때만 낸다. 동작이 끝나도 다음 동작이 시작될 때까지 앞 단계를 유지한다 (예: 도킹이 끝난 뒤 찾기 전까지 drive).
+ARM_KEYS = ('find', 'pick', 'place', 'fold', 'carry')
+PHASE = {'pub': None, 'cur': None, 'log': None, 'history': []}
+
+
+def phase_of(key):
+    return 'arm' if key in ARM_KEYS else 'drive'
+
+
+def init_phase(agent):
+    """/ts/phase 발행자를 만들고 idle 을 한 번 낸다 (늦게 뜬 구독자도 transient_local 로 마지막 값을 받는다)."""
+    if PHASE['pub'] is None:
+        node = agent.ros_bridge.node
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        PHASE['pub'], PHASE['log'] = node.create_publisher(String, CFG['names']['phase'], latched), node.get_logger()
+        set_phase('idle', force=True)
+
+
+def set_phase(phase, force=False):
+    if phase == PHASE['cur'] and not force:
+        return
+    PHASE['cur'] = phase
+    if PHASE['pub'] is None:
+        return
+    PHASE['pub'].publish(String(data=phase))
+    PHASE['history'].append(phase)
+    PHASE['log'].info(f'단계 {CFG["names"]["phase"]}: {phase}')
+
+
 class MotionLock:
     def __init__(self):
         self._lock = threading.RLock()
@@ -343,6 +385,7 @@ class MotionLock:
         self._events = []        # 콜백 스레드에서 생긴 일. BT tick 에서 say() 로 내보낸다 (로그 함수를 한 곳에서만 부르려고)
 
     def begin(self, name, key, kind='action'):
+        set_phase(phase_of(key))     # 움직이는 명령은 모두 여기를 지난다 → /ts/phase 를 한 곳에서 정한다
         with self._lock:
             self._next += 1
             tk = self._next
@@ -921,6 +964,7 @@ class OrderReceived(Node):
         agent.ros_bridge.node.create_subscription(String, CFG['names']['order'], self._on_msg, 10)
         agent.ros_bridge.node.create_subscription(String, CFG['names']['human_ok'], self._on_human_ok, 10)
         watch_person_near(agent)   # 사람 가까이 안내 (기본 꺼짐)
+        init_phase(agent)          # /ts/phase: 시작 때 idle 한 번
 
     def _on_msg(self, msg):
         self._msg = msg
@@ -937,6 +981,7 @@ class OrderReceived(Node):
             MOTION.clear()
         msg = self._msg
         if msg is None or msg is self._handled:
+            set_phase('idle')      # 주문 기다림
             self.status = Status.RUNNING
             return self.status
         self._handled = msg
@@ -2426,6 +2471,7 @@ class LeaveStation(Node):
                          't0': time.monotonic(), 'result': None, 's': 0.0}
             bb['parked'], bb['near'] = None, None
             self.io['leave_active'] = self
+            set_phase('drive')     # MOTION 을 안 거치는 주행 (cmd_vel)
             say(agent, f'앞으로 곧게 빠짐: {line["station"]} 에서 {dist:.2f} m')
             self.status = Status.RUNNING
             return self.status
@@ -2513,6 +2559,8 @@ class FurnitureKnown(Cond):
     """가구 지도에 식기함과 주문한 번호의 식탁이 있나 (/ts/localizer/furniture_list). 없으면 FindFurniture 가 LIMO 혼자 찾는다."""
 
     def check(self, agent, bb):
+        if CFG.get('furniture_source') == 'places':     # 흉내 서버 시험: 가구 지도·가구 찾기 서버가 없다 → places.yaml 그대로
+            return True
         refresh_places(agent)
         lst = FURN.get('list') or []
         t = bb.get('table')
@@ -2558,6 +2606,7 @@ class FindFurniture(Node):
                     return self.status
                 self.status = Status.RUNNING
                 return self.status
+            set_phase('drive')     # 가구 찾기 = Nav2 Spin·NavigateToPose (MOTION 을 안 거침)
             say(agent, '가구 지도에 식기함·식탁이 없어 LIMO 가 직접 찾습니다')
             self._fut, self._t0 = self.client.call_async(Trigger.Request()), now
             bb['parked'], bb['near'], bb['line'] = None, None, None
@@ -3144,6 +3193,7 @@ class ReportDone(Node):
                    + (f', 뺀 작업 {len(bb["dropped"])}개' if bb.get('dropped') else '')
                    + (f', 중단: {bb["abort"]}' if bb.get('abort') else '') + (f' | 실패: {failed}' if failed else ''))
         self.write_log(agent, bb, dt, sc)
+        set_phase('idle')          # 끝 (성공·포기·중단 모두)
         self.status = Status.SUCCESS
         return self.status
 

@@ -559,6 +559,8 @@ class Mock(Node):
 def main():
     rclpy.init()
     node = Mock()
+    # 실물에서 켜져 있는 것을 바로 알아보게 크게 남긴다 (11/26: 실물 LIMO 에서 흉내 팔 서버가 같이 켜졌음)
+    node.get_logger().warning('##### 흉내 서버 (mock_servers.py) 켜짐: %s — 진짜 로봇·팔이 아님 #####' % (','.join(sorted(ONLY)) if ONLY else '전부'))
     ex = MultiThreadedExecutor(num_threads=8)
     ex.add_node(node)
     try:

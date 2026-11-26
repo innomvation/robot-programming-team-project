@@ -178,6 +178,21 @@ Fallback(                      ← "이 사후조건을 만족시켜라"
 6. 그리퍼 쥠 판정을 `holding_topic`(std_msgs/Bool)으로 내보내면 떨어뜨림 감지가 켜진다. 배터리 토픽(`battery_topic`)과 비상 정지(`estop_topic`)도 실물 이름을 확인해 넣는다.
 7. 가짜 서버 대신 실행기 서버를 하나씩 붙여(`MOCK_ONLY`) 같은 시험을 다시 돌린다.
 
+## 8-1. BT 단계 `/ts/phase` (11/26 리드)
+
+결론: BT 가 지금 주행 중인지, 팔이 일하는지, 쉬는지를 `/ts/phase` (`std_msgs/String`, transient_local = 늦게 붙은 구독자도 마지막 값을 받음) 로 낸다. 그래서 Jetson CPU 를 많이 쓰는 노드가 자기 차례가 아닐 때 쉴 수 있다.
+
+| 값 | 언제 |
+|---|---|
+| `drive` | 주행 (`GoTo`, `Turn`, `Dock`, `Park`, `Align`, `Relocalize`, `LeaveStation`, `FindFurniture`) |
+| `arm` | 팔 (`FindObject`, `PickObject`, `PlaceObject`, `SafeArm` 접기·쥔 채 자세) |
+| `idle` | 시작 때 한 번, 주문 기다림, 결과 보고 뒤 (끝·포기·중단) |
+
+- 한 곳에서 정한다: 움직이는 명령은 모두 `MOTION.begin(이름, key)` 를 지나므로 거기서 key 로 고른다. 동작 잠금을 안 쓰는 `LeaveStation`(cmd_vel)·`FindFurniture` 만 시작할 때 직접 부른다.
+- 바뀔 때만 낸다. 동작이 끝나도 다음 동작이 시작될 때까지 앞 값을 유지한다.
+- 쉬는 쪽: Nav2 쪽 `ts_dock_detector` 는 `arm` 동안 라이다 계산을 건너뛴다 (구독은 유지, `drive` 가 오면 다음 장부터 바로). 팔 쪽 (손목 카메라 YOLO·arm_daemon) 은 담당자가 `drive` 동안 쉬게 한다.
+- 시험: `scripts/test_phase.sh` (1자리 컵 1개: `idle → drive → arm → drive → arm → drive → idle`, 실물 실행 스크립트가 흉내 서버를 안 켜는지).
+
 ## 9. 시험 (가짜 서버, 11/19)
 
 | 묶음 | 실행 | 결과 |
@@ -186,6 +201,7 @@ Fallback(                      ← "이 사후조건을 만족시켜라"
 | 리플랜 (기존) | `scripts/test_replan.sh` | 10/10 통과 |
 | PPA (새로) | `scripts/test_ppa.sh` | 9/9 통과 |
 | 집기·놓기 서버 규칙 (기존) | `scripts/test_contract.sh` | 6/6 통과 |
+| 단계 `/ts/phase`·실물 흉내 서버 안 켬 (11/26) | `scripts/test_phase.sh` | 9/9 통과 |
 
 새 시험 (`bt_test_cases.py ppa`). 시나리오마다 실행된 가지가 "· 가지[…]" 줄로 출력된다.
 

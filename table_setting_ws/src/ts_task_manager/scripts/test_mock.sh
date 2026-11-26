@@ -5,6 +5,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 WS=$(cd "$HERE/../../.." && pwd)
 LOG_DIR=${LOG_DIR:-/tmp/ts_bt_test}; mkdir -p "$LOG_DIR"
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-77} MOCK_TIME=${MOCK_TIME:-0.15} TS_LOG_DIR=${TS_LOG_DIR:-$LOG_DIR/runs}   # 결과 기록도 시험 폴더에
+export TS_FURNITURE=places   # 가구 지도·가구 찾기 서버 없이 places.yaml 서는 자리 (흉내 서버 시험)
 set +u; source /opt/ros/${ROS_DISTRO:-jazzy}/setup.bash; source "$WS/install/setup.bash"
 python3 -u "$HERE/mock_servers.py" > "$LOG_DIR/mock.log" 2>&1 & MOCK=$!
 bash "$HERE/run_bt.sh" > "$LOG_DIR/bt.log" 2>&1 & BT=$!
