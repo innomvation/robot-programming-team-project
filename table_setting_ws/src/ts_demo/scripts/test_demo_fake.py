@@ -1052,6 +1052,10 @@ class FakeIO:
     def judge(self, det):
         self.J.judge(self.W, self.last_scan_pose, det, getattr(self, 'last_scan_t', None))
 
+    @property
+    def no_depth(self):
+        return not os.environ.get('FAKE_DEPTH', '')     # 깊이를 안 그리는 가짜 세상: 실행기의 '깊이로 아래 확인' 조건을 건너뜀
+
     def depth_frame(self):
         # FAKE_DEPTH 없으면 장애물 없는 먼 벽 (예전 회귀 시험과 같음). normal / bright 면 바닥·가구·다리를 그린다
         # (bright = 0.8~2.6 m 밝은 바닥 깊이 0, 11/19 실물). 장면별 판단 시험은 test_demo_fake.py depth
@@ -1725,7 +1729,8 @@ HOLDER4 = [
     ('zone_far', '0.0:0.48', {}, 'cup', ['near', 'far'], [('paper_cup', 'far')]),
     ('zone_front', '0.25:0.335', {}, 'cup', ['near', 'front'], [('paper_cup', 'front')]),
     ('zone_back', '-0.25:0.335', {}, 'cup', ['near', 'back'], [('paper_cup', 'back')]),
-    # 짧은 옆면(front) 구역이지만 처음 긴 옆면에서 옆면 따라 옮겨 서면 닿음 -> 다른 옆면으로 안 가고 그 자리에서 집음
+    # 짧은 옆면(front) 구역이지만 처음 긴 옆면에서 옆면 따라 옮겨 서면 닿음 -> 다른 옆면으로 안 가고 그 자리에서 집음.
+    #   닿는 경계라 옮긴 양이 작으면 (11/24 가짜 4 판 중 1 판, s +0.15) 안 닿음 -> 간격 다시 줄이기는 뺐으므로 (11/24 리드) 짧은 옆면으로 감
     ('current_side_reach', '0.18:0.27', {}, 'cup', ['near'], [('paper_cup', 'near')]),
     # front 구역 (반대 긴 옆면 가까이, 모서리): 짧은 옆면 양쪽에 의자 -> 다음으로 가까운 far 긴 옆면. 의자 없으면 front.
     #   모서리 물체는 긴 옆면에서 앞뒤 s 한계를 2~3 cm 넘으므로 앞뒤 허용 10 cm 인 팔로 (가짜 팔 FAKE_ARM_REACH 와 실행기 reach_along_m 을 같이)

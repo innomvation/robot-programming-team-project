@@ -34,9 +34,12 @@ DEMO = os.path.abspath(os.environ.get('TS_DEMO_DIR') or os.path.join(PKG, '..', 
 RUNNER = os.path.join(DEMO, 'scripts', 'demo_runner.py')
 NAV_SRC = os.path.expanduser(os.environ.get('TS_NAV_SRC', '~/rpt-aruco/table_setting_ws/src/ts_navigation'))
 RUN_ID = time.strftime('%m%d_%H%M%S')   # 에피소드 로그 이름 앞 (관리자를 다시 켜도 안 덮어씀)
-TYPE_KO = {'real': '실제 방 (11/23 사진·16:43 등록)', 'r': '실제 시연 배치 (식기함 왼쪽 벽, 식탁 오른쪽 벽)', 'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감', 'f': '비슷한 물체 많음', 'g': '사이에 장애물'}
+TYPE_KO = {'tb': '실제 방 + 식기함·식탁 사이 막힘 (벽·낮은 상자·검은 상자)', 'tl': '실제 방 + 식탁 비슷한 것 5 개 (크기 다름)', 'pn': '실제 방, 물건 가까운 옆면', 'pf': '실제 방, 물건 먼 옆면',
+           'pl': '실제 방, 물건 왼쪽 끝', 'pr': '실제 방, 물건 오른쪽 끝', 'pc': '실제 방, 물건 가운데',
+           'real': '실제 방 (11/23 사진·16:43 등록)', 'r': '실제 시연 배치 (식기함 왼쪽 벽, 식탁 오른쪽 벽)', 'a': '기본 배치', 'b': '물건이 먼 옆면', 'c': '식기함이 구역 밖', 'd': '식탁이 다른 곳', 'e': '사람이 지나감', 'f': '비슷한 물체 많음', 'g': '사이에 장애물'}
 # RViz 글자는 한글 글꼴이 없어 영어로 (RViz TEXT_VIEW_FACING 은 기본 글꼴만)
-TYPE_EN = {'real': 'real room (photo 11/23)', 'r': 'real demo layout (walls)', 'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing', 'f': 'look-alikes', 'g': 'obstacle between'}
+TYPE_EN = {'tb': 'real room + blocked between holder and table', 'tl': 'real room + 5 table look-alikes', 'pn': 'items near side', 'pf': 'items far side', 'pl': 'items left end',
+           'pr': 'items right end', 'pc': 'items center', 'real': 'real room (photo 11/23)', 'r': 'real demo layout (walls)', 'a': 'default layout', 'b': 'items on far side', 'c': 'holder outside prior zone', 'd': 'table elsewhere', 'e': 'people crossing', 'f': 'look-alikes', 'g': 'obstacle between'}
 STEP_EN = {'holder': 'to holder', 'pick': 'pick', 'table': 'to table', 'place': 'place', 'home': 'to start'}
 STEP_KO = {'holder': '식기함으로', 'pick': '집기', 'table': '식탁으로', 'place': '놓기', 'home': '출발 자리로'}
 
@@ -66,9 +69,22 @@ def items_on(h, mode, rng, names):
     out = {}
     slots = [-0.15, -0.05, 0.05, 0.15]
     rng.shuffle(slots)
+    ends = [-1, 1] if near_sgn > 0 else [1, -1]       # 출발에서 식기함을 볼 때 왼쪽 끝 = 식기함 틀 x 부호 (아래에서 고름)
     for k, it in enumerate(names):
-        if mode == 'near':
+        if mode in ('left', 'right'):
+            # 짧은 옆면 (끝) 쪽 판 위. 출발 자리에서 볼 때 왼쪽/오른쪽 끝 (출발 -> 식기함 방향 기준)
+            ex = (math.cos(hyaw), math.sin(hyaw))                   # 식기함 긴 변 방향 (+x 끝)
+            nh = max(1e-6, math.hypot(hx, hy))
+            to_h = (hx / nh, hy / nh)
+            left_of_view = (to_h[0] * ex[1] - to_h[1] * ex[0]) < 0      # +x 끝이 출발에서 볼 때 왼쪽인가 (확인 필요: 시뮬로 확인 안 함)
+            sx_ = (1.0 if left_of_view else -1.0) * (1.0 if mode == 'left' else -1.0)
+            lx, ly = sx_ * (half_x - 0.07 - 0.03 * (k // 2)), (0.06 if k % 2 else -0.06)
+        elif mode == 'center':
+            lx, ly = (k - 1.5) * 0.06, (0.05 if k % 2 else -0.05)
+        elif mode == 'near':
             lx, ly = slots[k] + rng.uniform(-0.02, 0.02), near_sgn * (half_y - 0.10)
+        elif mode == 'farall':
+            lx, ly = slots[k] + rng.uniform(-0.02, 0.02), -near_sgn * (half_y - 0.10)
         else:
             r = rng.random()
             if r < 0.6:      # 먼 긴 옆면
@@ -99,6 +115,29 @@ def real_layout(names, rng):
 def sample_layout(kind, rng, names):
     if kind == 'real':
         return real_layout(names, rng)
+    if kind in ('pn', 'pf', 'pl', 'pr', 'pc'):
+        # 리드 11/23 밤: 식기함 위 물건이 가까운 옆면·먼 옆면·왼쪽 끝·오른쪽 끝·가운데일 때 맞는 옆면으로 가는지
+        L = real_layout(names, rng)
+        mode = {'pn': 'near', 'pf': 'farall', 'pl': 'left', 'pr': 'right', 'pc': 'center'}[kind]
+        L['items'] = items_on(tuple(L['holder']), mode, rng, names)
+        return L
+    if kind == 'tb':
+        # 리드 11/23 밤: 식기함 (1.40, 0.76, 88°) 과 식탁 (2.78, -0.10, 89°) 사이 (x 1.6 ~ 2.47) 를 막음.
+        # 벽 1 m (y -0.30 ~ 0.70) 는 바로 가는 길을 막고 양 끝 (y 0.7 위·-0.3 아래) 으로 돌아가야 함. 낮은 상자 8 cm 는 라이다 아래 (깊이 카메라만),
+        # 검은 상자는 반사가 약함 (실물에서 문제, 시뮬 라이다는 반사를 흉내 내지 않음)
+        L = real_layout(names, rng)
+        L['clutter'] = dict(L['clutter'])
+        L['clutter'].update({'tb_wall': [2.03, 0.20, 0.0], 'tb_low': [2.00, -0.75, 0.0], 'tb_black': [2.05, 1.15, 0.0]})
+        return L
+    if kind == 'tl':
+        # 리드 11/23 밤: 식탁 비슷한 것을 잔뜩 (식기함 근처·식탁 근처·먼 곳). 식기함을 먼저 찾고, 식기함 근처 후보부터 하나씩 확인해
+        # 아니면 장애물로 기억하고 다음 후보로 가는지. tl_same 은 식탁과 같은 크기라 맵 상대 배치로만 가려짐
+        L = real_layout(names, rng)
+        L['clutter'] = dict(L['clutter'])
+        L['clutter'].update({'tl_6060': [0.20, 1.55, 0.2], 'tl_7061': [3.10, 1.30, 0.0], 'tl_6550': [2.05, -1.10, 0.4],
+                             'tl_8060': [3.60, -0.60, 1.2], 'tl_5555': [-0.60, 0.90, 0.0]})
+        # 11/24 리드: 식탁과 크기까지 같은 상자 (tl_same 65x61) 는 뺌. 라이다는 색을 못 보므로 그건 '식탁이 하나 더 있음' 이지 오인 시험이 아님
+        return L
     for _ in range(4000):
         g = rng.gauss
         h = (1.05 + g(0, 0.08), 0.75 + g(0, 0.08), math.radians(90 + g(0, 8)))
@@ -1119,6 +1158,8 @@ def main():
                             ep, kind, 'INVALID' if sim_dead else ('OK' if ok else 'FAIL'), json.dumps((res['reason'] or '-')[:160], ensure_ascii=False), dur, len(on_tab), len(names),
                             ','.join(on_tab) or '-', touched, T.get('clear_min', 9.0), T.get('clutter_min', 9.0), ('bench=%s:%d ' % (kind, bseed)) if bench else '', (','.join(skipped) or '-') if skip_mode else 'no', len(crossings),
                             'yes' if block else 'no', '+'.join(react) or '-', T.get('person_min', 9.0), len(freg), len(L['clutter']), rn.returncode, new[-1] if new else rlog))
+        if T.get('clutter_min', 9.0) <= 0.0 and T.get('clutter_min_at'):
+            log_line(a.log, 'TOUCH ep=%d type=%s 닿은 물체 %s, 시뮬 %.0f s, LIMO %s' % (ep, kind, T['clutter_min_at'].get('name'), T['clutter_min_at'].get('t', 0), T['clutter_min_at'].get('limo')))
         log_line(a.log, 'TALLY ' + tally_text(tally))
         if rec is not None and not sim_dead:
             R.send(op='movie_stop', file=rec_tmp)
@@ -1148,10 +1189,18 @@ def false_regs(logdir, L):
     if not logdir or not os.path.exists(os.path.join(logdir, 'events.jsonl')):
         return out
     seen = set()
+    # 실행기 틀: 맵과 맞기 전에는 실제 출발 자리 (odom 0 = L['start']), 맵과 맞은 뒤 (start_localize ok·map_relocalize) 에는
+    # 맵 틀 = 원래 출발 자리 (L['start_nominal']). SIM_START_ERR 가 없으면 둘이 같다
+    S_act = tuple(L.get('start') or (0.0, 0.0, 0.0))
+    S_nom = tuple(L.get('start_nominal') or S_act)
+    S = S_act
     for s_ in open(os.path.join(logdir, 'events.jsonl'), errors='replace'):
         try:
             e = json.loads(s_)
         except ValueError:
+            continue
+        if (e.get('kind') == 'start_localize' and e.get('ok')) or e.get('kind') == 'map_relocalize':
+            S = S_nom
             continue
         if e.get('kind') not in ('geo_register', 'moved'):
             continue
@@ -1159,6 +1208,7 @@ def false_regs(logdir, L):
         c = e.get('center') or e.get('new')
         if not c:
             continue
+        c = C.compose(S, (float(c[0]), float(c[1]), 0.0))[:2]      # 실행기 틀 -> 세상
         kind = 'holder' if key == 'holder' else 'table'
         tru = L['holder'] if kind == 'holder' else L['table']
         d = math.hypot(c[0] - tru[0], c[1] - tru[1])

@@ -166,6 +166,7 @@ class Sup:
                 self.pp.pop(k, None)
                 self._set(self.people[k], PARK[k][0], PARK[k][1], PED_Z, 0.0)
             self.clear_min, self.person_min, self.person_wait, self.clutter_min = 9.0, 9.0, 0.0, 9.0
+            self.clutter_min_at = None
             self.layout_id = c.get('id')
             self._done_at = self.s.getTime() + 0.5      # 물리 초기화가 끝나고 알림
         elif op == 'item':
@@ -344,7 +345,10 @@ class Sup:
             for c, (x, y, yw) in ((C.HOLDER, self.hpose), (C.TABLE, self.tpose)):
                 self.clear_min = min(self.clear_min, C.poly_gap(body, C.rect_corners((x, y), yw, c['top'])))
             for nm, q in self.cpose.items():               # 헷갈리는 물체 (상자·통·의자 다리 등) 도 가구: 닿으면 실패 (11/23 리드 검은 상자에 붙어 6 분)
-                self.clutter_min = min(self.clutter_min, clutter_gap(nm, q, body))
+                g_ = clutter_gap(nm, q, body)
+                if g_ < self.clutter_min:                   # 11/24: 어느 물체에 언제·어디서 가장 가까웠나 (닿음 원인 확인용)
+                    self.clutter_min_at = {'name': nm, 't': round(t, 1), 'limo': [round(v, 3) for v in lp]}
+                self.clutter_min = min(self.clutter_min, g_)
             pts = []
             pgap = {}
             for k in self.people:
@@ -363,7 +367,7 @@ class Sup:
                      'clutter': self.cpose,
                      'people_gap': [round(pgap.get(k, 9.0), 4) for k in (1, 2)],      # 사람 k 다리 - LIMO 몸 지금 간격 (m, 0 이하 = 닿음)
                      'people_arrived': [bool(self.pp[k].get('arrived')) if k in self.pp else False for k in (1, 2)],
-                     'clear_min': round(self.clear_min, 4), 'clutter_min': round(self.clutter_min, 4), 'person_min': round(self.person_min, 4), 'person_wait_s': round(self.person_wait, 1)}
+                     'clear_min': round(self.clear_min, 4), 'clutter_min': round(self.clutter_min, 4), 'clutter_min_at': getattr(self, 'clutter_min_at', None), 'person_min': round(self.person_min, 4), 'person_wait_s': round(self.person_wait, 1)}
                 self.truth_pub.publish(String(data=json.dumps(d)))
 
 

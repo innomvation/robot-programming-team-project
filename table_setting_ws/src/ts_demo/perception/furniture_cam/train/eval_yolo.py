@@ -29,8 +29,9 @@ def main():
     if a.data:
         r = m.val(data=a.data, imgsz=640, batch=32, device=0, plots=False, verbose=False, project=a.out, name='val', exist_ok=True)
         print(f'sim val: mAP50 {r.box.map50:.3f}  mAP50-95 {r.box.map:.3f}  P {r.box.mp:.3f}  R {r.box.mr:.3f}')
-        for i, n in m.names.items():
-            print(f'  {n:10s} AP50 {r.box.ap50[i]:.3f}  AP50-95 {r.box.ap[i]:.3f}  P {r.box.p[i]:.3f}  R {r.box.r[i]:.3f}')
+        # 라벨이 없는 클래스(실물 평가용에는 distractor 없음)는 ap_class_index 에 안 나옴
+        for j, i in enumerate(r.box.ap_class_index):
+            print(f'  {m.names[int(i)]:10s} AP50 {r.box.ap50[j]:.3f}  AP50-95 {r.box.ap[j]:.3f}  P {r.box.p[j]:.3f}  R {r.box.r[j]:.3f}')
     for p in a.real:
         im = cv2.imread(p)
         res = m.predict(im, imgsz=640, conf=a.conf, verbose=False)[0]

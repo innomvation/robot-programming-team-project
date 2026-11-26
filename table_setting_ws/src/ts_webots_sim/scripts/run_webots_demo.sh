@@ -38,7 +38,7 @@ for p in $(pgrep -u "$USER" -f 'python|ros2|rviz2|_node' 2>/dev/null); do
   case "$c" in *ros2cli.daemon*|*ros2-daemon*|*_ros2_daemon*) continue;; esac   # ros2 명령 데몬 (노드 아님)
   bad+=("PID $p: ${c:0:160}")
 done
-nodes=$(timeout 15 ros2 node list --no-daemon --spin-time 3 2>/dev/null | grep -v '^$')
+nodes=$(timeout 15 ros2 node list --no-daemon --spin-time 3 2>/dev/null | grep '^/')   # 노드 이름 (/로 시작) 만: FastDDS 공유메모리 오류 문구를 노드로 잘못 셈 (11/23)
 if [ ${#bad[@]} -gt 0 ] || [ -n "$nodes" ]; then
   echo "도메인 $ROS_DOMAIN_ID 에 이미 ROS 프로세스·노드가 있음 -> 시작 안 함 (실물 데이터가 섞이거나 시뮬 목표가 실물로 갈 수 있음):"
   for x in "${bad[@]}"; do echo "  $x"; done

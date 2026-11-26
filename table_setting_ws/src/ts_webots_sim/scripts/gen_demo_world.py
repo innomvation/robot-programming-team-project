@@ -87,7 +87,7 @@ def item(name, xy, z):
 
 def clutter(name, xy):
     kind, (sx, sy, h) = C.CLUTTER[name]
-    col = {'solid6040': (0.15, 0.15, 0.17), 'cabinet': (0.55, 0.45, 0.35), 'case4535': (0.06, 0.06, 0.07), 'bench': (0.20, 0.50, 0.25),
+    col = {'solid6040': (0.15, 0.15, 0.17), 'cabinet': (0.55, 0.45, 0.35), 'case4535': (0.06, 0.06, 0.07), 'tb_black': (0.05, 0.05, 0.06), 'bench': (0.20, 0.50, 0.25),
            'wall_back': (0.85, 0.85, 0.82), 'wall_l': (0.85, 0.85, 0.82), 'wall_r': (0.85, 0.85, 0.82)}.get(name, (0.35, 0.38, 0.42))
     sh, bo = [], []
     if kind == 'box':
