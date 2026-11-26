@@ -55,7 +55,7 @@ from modules.utils import config
 BTNodeList.ACTION_NODES.extend([
     'GoTo', 'Park', 'Align', 'ClearCostmap', 'Relocalize', 'WaitFor', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'StationFailed',
     'CheckAndRequeue', 'ReportDone', 'UseMethod', 'ChooseSide', 'NoteResult', 'Decide', 'DropLowPriority', 'SortQueue',
-    'Turn', 'Dock', 'LeaveStation', 'FindFurniture',
+    'Turn', 'Dock', 'LeaveStation', 'FindFurniture', 'LeaveMore',
 ])
 BTNodeList.CONDITION_NODES.extend([
     'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
@@ -2801,7 +2801,28 @@ class LeaveStation(Node):
 
     async def run(self, agent, bb):
         line = bb.get('line')
-        if not line:
+        if self._drv is None and bb.get('leave_extra') and bb.get('last_leave'):
+            # LeaveMore: 앞 빠지기와 같은 방향으로 leave_extra m 더 (홈 길 없음 102 뒤)
+            if blocked_reason(bb):
+                self.status = Status.FAILURE
+                return self.status
+            if not wait_for_motion_slot(self, agent, bb):
+                self.status = Status.RUNNING
+                return self.status
+            extra, odom = float(bb.pop('leave_extra')), self._pose()
+            if odom is None:
+                say(agent, 'LeaveStation: odom 없음 (흉내 서버 시험) → 더 빠진 것으로 침', 'warn')
+                self.status = Status.SUCCESS
+                return self.status
+            h0 = bb['last_leave'].get('h0')
+            self._drv = {'x0': odom[0], 'y0': odom[1], 'h0': odom[2] if h0 is None else h0, 'dist': extra, 'best': 0.0,
+                         't_best': time.monotonic(), 't0': time.monotonic(), 'result': None, 's': 0.0}
+            self.io['leave_active'] = self
+            set_phase('drive')
+            say(agent, f'앞 빠지기와 같은 방향으로 {extra:.2f} m 더 빠짐')
+            self.status = Status.RUNNING
+            return self.status
+        if not line and self._drv is None:
             self.status = Status.SUCCESS
             return self.status
         if self._drv is None:
@@ -2817,6 +2838,7 @@ class LeaveStation(Node):
             if odom is None and cur is None:
                 # odom·TF 가 한 번도 안 옴 = 로봇이 없는 흉내 서버 시험. 실제 로봇에서는 아래 실패로 간다
                 say(agent, 'LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침', 'warn')
+                bb['last_leave'], bb['leave_more_n'] = {'h0': None}, 0
                 bb['line'], bb['parked'], bb['near'] = None, None, None
                 self.status = Status.SUCCESS
                 return self.status
@@ -2854,6 +2876,8 @@ class LeaveStation(Node):
             self.io['leave_active'] = None
         if d['result'] == 'ok':
             say(agent, f'빠짐 완료 ({d["dist"]:.2f} m)')
+            if bb.get('line'):                     # 줄을 따라 빠진 것 (더 빠지기가 아님): 방향을 남기고 더 빠지기 횟수를 새로
+                bb['last_leave'], bb['leave_more_n'] = {'h0': d['h0']}, 0
             bb['line'] = None
             self.status = Status.SUCCESS
             return self.status
@@ -2871,6 +2895,26 @@ class LeaveStation(Node):
         self._drv = None
         if self.io.get('leave_active') is self:
             self.io['leave_active'] = None
+
+
+class LeaveMore(Node):
+    """홈 GoTo 가 Nav2 오류 102 (길 없음, 빠진 직후 가구 옆 비용 안에서 출발) 나 NO_VALID_PATH 208 로 실패했으면
+    앞 빠지기와 같은 방향으로 leave_more_m (0.25 m) 더 빠지게 한다 (다음 LeaveStation). 빠진 뒤 최대 2번. 아니면 FAILURE."""
+
+    def __init__(self, name, agent):
+        super().__init__(name)
+        self.type = 'Action'
+
+    async def run(self, agent, bb):
+        f, n = bb.get('last_fail') or {}, int(bb.get('leave_more_n', 0))
+        if f.get('nav_error') not in (102, 208) or not bb.get('last_leave') or n >= 2:
+            self.status = Status.FAILURE
+            return self.status
+        bb['leave_more_n'] = n + 1
+        bb['leave_extra'] = float(CFG['dock'].get('leave_more_m', 0.25))
+        say(agent, f'home 길 없음({f.get("nav_error")}) → {bb["leave_extra"]:g} m 더 빠지고 다시 ({n + 1}/2)', 'warn')
+        self.status = Status.SUCCESS
+        return self.status
 
 
 class ClearCostmap(Node):

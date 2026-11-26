@@ -69,5 +69,14 @@ check('home_arrive_by_map: 지도 자리 0.10 m → 바로 도착 (3 s 안에 �
 r = run('stage_stall_near', '-0.45:-0.34:0', env={'MOCK_NAV_STALL': 'holder_s1:1', 'TS_CFG': '{"nav_progress_s": 1.0}'})
 check('stage_stall_near: 0.25 m 에서 멈춤 → 도착으로 보고 도킹', r.has('대기 자리 0.25 m 에서 멈춤 → 도착으로 보고 도킹') and bool(r.starts('dock'))
       and not r.has('위치 다시 맞추기 \\+'), r.lines('대기 자리 0.')[:1])
+# 자리에서 빠진 직후 홈 Nav2 가 102 (11/26 실물: 식탁 옆 0.57 m 빠진 뒤 길 없음) → 0.25 m 더 빠지고 다시 → 홈
+r = T.run_case('stage', 'home_102_after_leave', {'TS_ITEMS': 'cup', 'MOCK_NAV_ERR': 'home:102:1'}, table=1, seats=1, timeout=60)
+homes = [e for e in r.starts('nav') if e[4].startswith('(-0.40, 0.34)')]
+check('home_102_after_leave: 102 → 0.25 m 더 빠지고 다시 → 홈', r.has(r'home 길 없음\(102\) → 0.25 m 더 빠지고 다시 \(1/2\)')
+      and len(homes) == 2 and '성공 1개' in r.done_line(), r.lines('길 없음')[:1])
+r = T.run_case('stage', 'home_102_three_times', {'TS_ITEMS': 'cup', 'MOCK_NAV_ERR': 'home:102:9'}, table=1, seats=1, timeout=60)
+homes = [e for e in r.starts('nav') if e[4].startswith('(-0.40, 0.34)')]
+check('home_102_three_times: 더 빠지기는 2번까지, 그다음 포기 (예전처럼 결과 보고)', len(homes) == 3 and r.has(r'다시 \(2/2\)')
+      and not r.has(r'다시 \(3/2\)') and bool(r.done_line()), f'홈 {len(homes)}번')
 print(f'\n결과: {sum(res)}/{len(res)} 통과')
 sys.exit(0 if all(res) else 1)

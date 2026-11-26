@@ -42,7 +42,19 @@
           <SafeArm/>
           <LeaveStation/>
           <Turn target="home" toward="home"/>
-          <GoTo target="home"/>
+          <Fallback label="홈 이동 (길 없음 102 면 더 빠지고 다시, 최대 2번)" quiet="true">
+            <GoTo target="home"/>
+            <Sequence label="더 빠지고 다시 1">
+              <LeaveMore/>
+              <LeaveStation/>
+              <GoTo target="home"/>
+            </Sequence>
+            <Sequence label="더 빠지고 다시 2">
+              <LeaveMore/>
+              <LeaveStation/>
+              <GoTo target="home"/>
+            </Sequence>
+          </Fallback>
           <Turn target="home" toward="home_final"/>
         </Sequence>
       </ForceSuccess>
