@@ -2681,6 +2681,13 @@ class Dock(TimedAction):
             self._pre = None                   # 새 도킹 시도마다 도킹 전 동작을 처음부터 (정지·실패 뒤 남은 단계를 이어 하지 않음)
             if hasattr(self, '_det_t0'):
                 del self._det_t0
+        # 도킹 전 동작(회전·직진)을 시작했으면 끝날 때까지 이어 한다. 도는 동안 map->odom 이 움직여 '위치 안정' 검사가 깨지면
+        # 중간에 끊고 도킹으로 가 버렸다 (11/26 21:4x 실물)
+        if getattr(self, '_pre', None) is not None:
+            if self._pre_straight(agent, now, bb):
+                self._w0, self._pre = None, None
+                return True
+            return False
         p = map_pose(agent, 'map', 'odom')
         if p is not None:
             self._hist.append((now,) + p)
