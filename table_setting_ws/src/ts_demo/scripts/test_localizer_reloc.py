@@ -8,8 +8,15 @@
   B. 11/26 19:3x 실물 restore 값 (-2.27, 2.98, 13°) 시작 -> 같음
   C. 맞는 시작 -> 전역 재위치 없음, 내내 5 cm · 2° 안 (튐 없음)
   D. 식기함 하나만 보임 (식탁은 맵에만), 2 m · 90° 틀림, 잃음 상태 -> 틀린 자리로 안 튐 (대칭 두 해가 애매)
-  E. 식탁 하나만 보임, 2 m · 10° 틀림, 잃음 -> 안 튐 (식탁은 90° 대칭이라 하나로는 못 정함)
+  E. 식탁 하나만 보임, 2 m · 10° 틀림, 잃음 -> 안 튐 (가구 하나는 0.3 m·10° 안만)
+  F. 식기함 하나만, 2 m · 10° 틀림, 잃음 -> 안 고침 (범위 밖)
+  G. 식기함 하나만, 15 cm · 3° 틀림, 잃음 -> 5 cm · 2° 안으로 고침 (11/26 20:32 실물 도킹 시작 장면)
+
+  python3 test_localizer_reloc.py bag 녹화폴더 [시작 HH:MM:SS] [끝 HH:MM:SS]
+      실물 rosbag (mcap: /scan, /odometry/filtered, /ts/localizer/state, /ts/localizer/furniture_list) 을 LocCore 로 다시 돌린다.
+      시작 시각의 녹화 state (x, y, yaw) 에서 출발해 이 코드가 고친 map->odom 과 녹화 값의 차이를 보여 준다 (ROS jazzy 필요).
 """
+import json
 import math
 import os
 import sys
@@ -81,7 +88,84 @@ def run(name, start_err, W, lost=False, n=60, seed=0):
     return srcs, errs
 
 
+def read_bag(path):
+    import rosbag2_py
+    from rclpy.serialization import deserialize_message
+    from rosidl_runtime_py.utilities import get_message
+    r = rosbag2_py.SequentialReader()
+    r.open(rosbag2_py.StorageOptions(uri=path, storage_id='mcap'), rosbag2_py.ConverterOptions('cdr', 'cdr'))
+    types = {t.name: t.type for t in r.get_all_topics_and_types()}
+    out = {'scan': [], 'odom': [], 'state': [], 'furn': None}
+    while r.has_next():
+        tp, data, t = r.read_next()
+        if tp not in ('/scan', '/odometry/filtered', '/ts/localizer/state', '/ts/localizer/furniture_list'):
+            continue
+        m = deserialize_message(data, get_message(types[tp]))
+        if tp == '/scan':
+            out['scan'].append((t * 1e-9, m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec, m.angle_min, m.angle_increment,
+                                np.asarray(m.ranges, np.float32), np.asarray(m.intensities, float) if len(m.intensities) == len(m.ranges) else None))
+        elif tp == '/odometry/filtered':
+            q = m.pose.pose.orientation
+            out['odom'].append((m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec, m.pose.pose.position.x, m.pose.pose.position.y,
+                                math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)),
+                                m.twist.twist.linear.x, m.twist.twist.angular.z))
+        elif tp == '/ts/localizer/state':
+            out['state'].append((t * 1e-9, json.loads(m.data)))
+        else:
+            out['furn'] = json.loads(m.data)
+    return out
+
+
+def replay_bag(path, t0=None, t1=None):
+    """실물 녹화를 LocCore 로 (노드 _track 과 같은 거르기: 라이다 시각의 odom 0.1 s 안, 0.3 rad/s 넘게 도는 중이면 버림)."""
+    import datetime
+    B = read_bag(path)
+    hms = lambda t: datetime.datetime.fromtimestamp(t).strftime('%H:%M:%S')
+    furn = [{'kind': f['kind'], 'center': [float(f['center'][0]), float(f['center'][1])], 'yaw': float(f['yaw']),
+             'dims': [float(x) for x in f['dims']], 'verified': False, 'key': f.get('key')} for f in B['furn']]
+    spec = {k: dict(v) for k, v in gd.DEFAULT_SPEC.items()}
+    spec['table']['refl_split'] = 25.0
+    OT = np.array([o[0] for o in B['odom']])
+    scans = [s for s in B['scan'] if (t0 is None or hms(s[0]) >= t0) and (t1 is None or hms(s[0]) <= t1)]
+    st0 = min(B['state'], key=lambda x: abs(x[0] - scans[0][0]))[1]
+    target = (st0['x'], st0['y'], st0['yaw'])
+    core = tl.LocCore({})
+    core.note_accept(scans[0][0])
+    last = scans[0][0]
+    n_acc, last_tick = {}, None
+    for tw, ts, a0, inc, r, inten in scans:
+        if tw - last < 0.5:                       # 노드는 0.5 s 마다 한 장
+            continue
+        last = tw
+        i = int(np.argmin(np.abs(OT - ts)))
+        if last_tick is not None:                 # 움직인 시간 (잃음 판단)
+            for o in B['odom'][last_tick:i]:
+                core.note_motion(tw, o[4], o[5], 0.02)
+        last_tick = i
+        if abs(OT[i] - ts) > 0.1 or max(abs(o[5]) for o in B['odom'][max(0, i - 8):i + 8]) > 0.3:
+            continue
+        o = B['odom'][i][1:4]
+        det = gd.detect(a0, inc, r, 0.103, spec, inten=inten)
+        res = core.update(tw, target, o, det, furn)
+        rec = min(B['state'], key=lambda x: abs(x[0] - tw))[1]
+        if res is not None:
+            n_acc[res['source']] = n_acc.get(res['source'], 0) + 1
+            if res['log'] or res['source'] != 'furniture':
+                print('%s %s %s' % (hms(tw), res['source'], res['log'] or ''))
+            target = res['map_odom']
+            core.note_accept(tw)
+        Pn, Pr = compose(target, o), compose((rec['x'], rec['y'], rec['yaw']), o)
+        if res is None and core.reject:
+            print('%s 거절 %s  lost=%s  (녹화와 차 %.3f m %.1f°)' % (hms(tw), json.dumps(core.reject, ensure_ascii=False), core.lost(tw),
+                  math.hypot(Pn[0] - Pr[0], Pn[1] - Pr[1]), math.degrees(wrap(Pn[2] - Pr[2]))))
+    print('받아들임: %s' % n_acc)
+    return n_acc
+
+
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == 'bag':
+        replay_bag(sys.argv[2], *(sys.argv[3:5]))
+        return 0
     bad = []
     s, e = run('A 2 m·90° 틀린 시작', (1.5, -1.3, math.radians(90)), world())
     if 'global' not in s or e[-1][0] > 0.10 or e[-1][1] > 3:
@@ -99,9 +183,12 @@ def main():
     s, e = run('E 식탁 하나만, 10° 틀림, 잃음', (1.5, -1.3, math.radians(10)), world(holder=False), lost=True)
     if 'global' in s:
         bad.append('E')
-    s, e = run('F 식기함 하나만, 2 m·10° 틀림, 잃음 (맞는 쪽으로만 튀어야)', (1.5, -1.3, math.radians(10)), world(table=False), lost=True)
-    if 'global' in s and (e[-1][0] > 0.10 or e[-1][1] > 3):
+    s, e = run('F 식기함 하나만, 2 m·10° 틀림, 잃음 -> 범위 (0.3 m·10°) 밖이라 안 고침', (1.5, -1.3, math.radians(10)), world(table=False), lost=True)
+    if s:
         bad.append('F')
+    s, e = run('G 식기함 하나만, 15 cm·3° 틀림, 잃음 -> 고침 (11/26 20:32 실물 도킹 시작)', (0.12, -0.09, math.radians(3)), world(table=False), lost=True)
+    if e[-1][0] > 0.05 or e[-1][1] > 2:
+        bad.append('G')
     print('실패: %s' % ', '.join(bad) if bad else '모두 통과')
     return 1 if bad else 0
 

@@ -87,8 +87,8 @@ class LocCore:
       -> 저장된 자세가 그보다 틀리면 영영 못 돌아온다 (11/26 19:13 실물: restore 뒤 '가구 n 개로 위치 고침' 한 줄도 없음).
     전역 재위치 (_global): 지금 자세를 쓰지 않고 식기함·식탁의 서로 거리·각 가구 방향(대칭 고려)으로 LIMO 자세를 푼다.
       두 가구 짝: 거리 차 glob_pair_tol 안 -> 강체 정합 -> 잔차·방향·치수 검사 -> 가장 많은 가구가 맞는 해 하나 (같은 표 수의 다른 해가
-      있으면 애매로 버림). 가구 하나: 윤곽이 분명하고(모서리·다리 3+) 그 종류 등록이 하나이고 대칭 해 중 지금 방향에서 30° 안이 딱
-      하나일 때만, 그리고 '잃음' 상태일 때만. 연속 장 (짝 2, 하나 3) 이 같은 map->odom 을 내야 받아들인다.
+      있으면 애매로 버림). 가구 하나: '잃음' 상태이고 윤곽이 분명하고 (직각 두 변·두 끝 다 본 한 변·다리 3+) 지금 값에서
+      0.3 m·10° 안 해가 딱 하나일 때만 (작은 고침). 연속 장 (짝 2, 하나 3) 이 같은 map->odom 을 내야 받아들인다.
     잃음 (lost): 마지막으로 고친 뒤 lost_s 넘게 움직였거나, 가구가 보이는데 lost_s 넘게 계속 못 고침.
     """
 
@@ -104,7 +104,9 @@ class LocCore:
         self.n_pair, self.n_single = int(g('glob_scans_pair', 2)), int(g('glob_scans_single', 3))
         self.agree_m, self.agree_w = g('glob_agree_m', 0.15), math.radians(g('glob_agree_deg', 5.0))
         self.win_s = g('glob_window_s', 6.0)
-        self.single_w = math.radians(g('glob_single_yaw_deg', 30.0))
+        self.single_m = g('glob_single_m', 0.30)        # 가구 하나: 지금 값에서 이만큼 안만 (잃음일 때)
+        self.single_w = math.radians(g('glob_single_deg', 10.0))
+        self.single_fit = g('glob_single_fit_m', 0.05)  # 잰 변 길이 vs 등록 치수
         self.lost_s = g('lost_s', 10.0)
         self.hist = []                     # [(t, map->odom, 'pair'|'single')] 전역 해 (연속 확인용)
         self.last_accept_t = None
@@ -281,15 +283,17 @@ class LocCore:
                 why = ('global_pair_none', {'objects': n_obj})
                 # 두 가구가 보이는데 맞는 짝 없음: 아래 한 가구로 넘어가지 않음 (가구 하나가 다른 물건일 수 있음)
                 return None, None, why
-        # 가구 하나: 잃었을 때만, 윤곽이 분명할 때만
+        # 가구 하나 (11/26 20:32 실물: 식기함 앞 도킹 시작에서 식기함만 보여 12~19 cm 고칠 것을 'single_unverified' 로 계속 버리고
+        #   map->odom 이 11~12 cm·1~2° 틀린 채 굳음). 잃음 상태이고 윤곽이 분명하고 (직각 두 변 / 두 끝이 진짜 끝인 한 변 / 다리 3+,
+        #   종류는 길이 또는 반사 색으로 정해짐, 치수·변 길이 맞음) 지금 값에서 single_m·single_w 안 해가 딱 하나일 때만.
+        #   대칭 (식기함 180°) 의 다른 해는 이 범위 밖이라 저절로 빠지고, 범위 밖 큰 고침은 두 가구 (위) 만 한다.
         if not lost:
             return None, None, ('global_single_not_lost', {})
-        strong = [(gi, f, cd) for gi, f, cd in obs
-                  if (f['how'] == 'legs' and int(f.get('n_legs') or 0) >= 3)
-                  or (f['how'] == 'corner' and cd.get('strict') and (f['sides']['a'][1] or f['sides']['b'][1]))]
+        strong = [(gi, f, cd) for gi, f, cd in obs if self._strong(f, cd)]
         if not strong:
             return None, None, ('global_single_weak', {})
         P = compose(target, o)
+        far = None
         for gi, f, cd in strong:
             for rg in self.furn:
                 if rg['kind'] != cd['kind'] or not self._dims_ok(cd, rg):
@@ -299,14 +303,30 @@ class LocCore:
                     th = wrap(rg['yaw'] + k * sym - cd['yaw'])
                     R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
                     t = np.asarray(rg['center'], float) - R @ np.asarray(cd['center'], float)
-                    hyps.append((1, abs(wrap(th - P[2])), (float(t[0]), float(t[1]), th)))
-        near = [h for h in hyps if h[1] <= self.single_w]
-        far_ok = all(h[1] > math.pi - self.single_w or h in near for h in hyps)   # 다른 대칭 해는 지금 방향에서 멀어야
-        distinct = self._clusters(near)
-        if len(distinct) != 1 or not far_ok:
-            return None, None, ('global_single_ambiguous', {'hyps': len(self._clusters(hyps)), 'near': len(distinct)})
-        Q = distinct[0][2]
-        return Q, 'single', {'support': 1}
+                    dp, dw = math.hypot(float(t[0]) - P[0], float(t[1]) - P[1]), abs(wrap(th - P[2]))
+                    if dp <= self.single_m and dw <= self.single_w:
+                        hyps.append((1, float(cd.get('fit') or 0.0), (float(t[0]), float(t[1]), th)))
+                    elif far is None or dp < far[0]:
+                        far = (dp, math.degrees(dw))
+        distinct = self._clusters(hyps)
+        if not distinct:
+            return None, None, ('global_single_far', {'dp_m': far[0] if far else -1.0, 'dw_deg': far[1] if far else -1.0,
+                                                      'max_m': self.single_m, 'max_deg': math.degrees(self.single_w)})
+        if len(distinct) != 1:
+            return None, None, ('global_single_ambiguous', {'hyps': len(distinct)})
+        return distinct[0][2], 'single', {'support': 1, 'res_m': distinct[0][1]}
+
+    def _strong(self, f, cd):
+        """가구 하나로 자세를 정할 만큼 윤곽이 분명한가."""
+        fit_ok = float(cd.get('fit') or 0.0) <= self.single_fit
+        known = cd.get('strict') or str(f.get('by') or '').startswith('refl')      # 길이 또는 반사 색으로 종류가 정해짐
+        if f['how'] == 'legs':
+            return int(f.get('n_legs') or 0) >= 3 and not f.get('check')
+        if f['how'] == 'corner':                  # 직각 두 변 + 한 변 이상 두 끝이 진짜 끝
+            return bool(known and fit_ok and (f['sides']['a'][1] or f['sides']['b'][1]))
+        if f['how'] == 'side':                    # 두 끝이 진짜 끝인 한 변 (가운데는 안쪽으로 깊이 절반)
+            return bool(known and fit_ok and f['sides']['a'][1])
+        return False                              # side1 (끝 모르는 한 변)·end: 변 따라 위치를 못 정함
 
     def _clusters(self, hyps):
         out = []
@@ -349,7 +369,7 @@ class LocCore:
             # map->odom 차이 = LIMO 자세 차이 (odom 이 같으므로). 추적 문 안이면 추적에 맡김 (튀지 않게)
             Pn, Pg = compose(target, o), compose(glob, o)
             dpr = math.hypot(Pn[0] - Pg[0], Pn[1] - Pg[1])
-            if dpr > self.cor_m or dw > self.cor_w:
+            if gk == 'pair' and (dpr > self.cor_m or dw > self.cor_w):
                 self.hist = []
                 return {'map_odom': glob, 'source': 'global', 'jump': True,
                         'log': '전역 재위치: 가구 %s (%s, %d 장, 맞는 가구 %d, 잔차 %.3f m) LIMO (%.2f, %.2f, %.0f°) -> (%.2f, %.2f, %.0f°), %.2f m, %.0f°' % (
@@ -358,6 +378,14 @@ class LocCore:
                             Pg[0], Pg[1], math.degrees(Pg[2]), dpr, math.degrees(dw))}
         if tr is not None:
             return tr
+        if glob is not None and gk == 'single':
+            # 가구 하나: 범위 (single_m·single_w) 는 global_solve 가 이미 지킴. 튀지 않게 jump=False (_tick 이 초당 max_rate 로 다가감)
+            self.hist = []
+            Pn, Pg = compose(target, o), compose(glob, o)
+            return {'map_odom': glob, 'source': 'furniture', 'jump': False,
+                    'log': '가구 하나로 위치 고침 (잃음, 윤곽 %d 장 일치, 변 길이 차 %.3f m): %.3f m, %.1f°' % (
+                        self.n_single, ginfo.get('res_m', 0.0), math.hypot(Pn[0] - Pg[0], Pn[1] - Pg[1]),
+                        math.degrees(abs(wrap(Pg[2] - Pn[2]))))}
         if obs:
             why, vals = tr_why or ('track_none', {})
             if ginfo is not None and Q is None:
