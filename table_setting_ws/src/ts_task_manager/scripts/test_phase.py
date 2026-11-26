@@ -39,8 +39,11 @@ def make_fake_b(root):
     # 대역: 흉내 서버가 켜지면 표시 파일을 남긴다. BT (main.py) 는 받은 환경만 찍고 끝낸다
     with open(os.path.join(b, 'ts_task_manager/scripts/mock_servers.py'), 'w') as f:
         f.write('import os\nopen(os.environ["FAKE_MARK"], "w").write("mock started\\n")\n')
+    with open(os.path.join(b, 'ts_task_manager/scripts/ts_arm_bt_bridge.py'), 'w') as f:
+        f.write('import os\nopen(os.environ["FAKE_MARK"] + ".bridge", "w").write("ARM_OFF=%s\\n" % os.environ.get("ARM_OFF"))\n')
     with open(os.path.join(b, 'py_bt_ros/main.py'), 'w') as f:
-        f.write('import os\nprint("FAKE_BT TS_FURNITURE=%s" % os.environ.get("TS_FURNITURE"))\n')
+        f.write('import os\nimport time\ntime.sleep(0.5)\nprint("FAKE_BT TS_FURNITURE=%s ARM_OFF=%s SKIP_PICK=%s" % ('
+                'os.environ.get("TS_FURNITURE"), os.environ.get("ARM_OFF"), os.environ.get("SKIP_PICK")))\n')
     home = os.path.join(root, 'home')
     os.makedirs(os.path.join(home, '.config/ts_demo'), exist_ok=True)
     with open(os.path.join(home, '.config/ts_demo/poses.yaml'), 'w') as f:
@@ -50,13 +53,15 @@ def make_fake_b(root):
 
 def run_limo(b, home, extra):
     mark = os.path.join(b, 'mock.mark')
-    if os.path.exists(mark):
-        os.remove(mark)
-    env = {k: v for k, v in os.environ.items() if k not in ('MOCK', 'MOCK_ARM', 'TS_FURNITURE')}
+    for f in (mark, mark + '.bridge'):
+        if os.path.exists(f):
+            os.remove(f)
+    env = {k: v for k, v in os.environ.items() if k not in ('MOCK', 'MOCK_ARM', 'TS_FURNITURE', 'ARM_OFF', 'SKIP_PICK')}
     env.update({'HOME': home, 'FAKE_MARK': mark, 'TS_FURNITURE': 'places'})   # 바깥에 남은 시험 값이 실물로 새지 않는지도 본다
     env.update(extra)
     p = subprocess.run(['bash', os.path.join(b, 'run_bt_limo.sh')], env=env, capture_output=True, text=True, timeout=60)
     time.sleep(1.0)       # 뒤로 띄운 흉내 서버 대역이 표시를 남길 시간
+    run_limo.bridge = open(mark + '.bridge').read().strip() if os.path.exists(mark + '.bridge') else None
     return p.returncode, p.stdout + p.stderr, os.path.exists(mark)
 
 
@@ -67,10 +72,19 @@ def part_a():
         rc, out, mock = run_limo(b, home, {})
         check('A1 기본 실행은 흉내 서버를 안 켬', rc == 0 and not mock and '흉내 팔 서버 안 켬' in out, f'rc={rc} mock={mock}')
         check('A4 실물 실행은 TS_FURNITURE 를 넘기지 않음', 'FAKE_BT TS_FURNITURE=None' in out, out.strip().splitlines()[-1:])
+        check('A5 기본 실행은 진짜 팔 다리를 켜고 모드를 찍음', run_limo.bridge == 'ARM_OFF=0' and '=== BT 팔 모드: 진짜 팔' in out,
+              f'bridge={run_limo.bridge}')
+        rc, out, mock = run_limo(b, home, {'ARM_OFF': '1'})
+        check('A6 ARM_OFF=1 은 흉내 서버 없이 다리·BT 에 팔 끔을 넘김', rc == 0 and not mock and run_limo.bridge == 'ARM_OFF=1'
+              and 'ARM_OFF=1' in out and '팔 끔' in out, f'rc={rc} mock={mock} bridge={run_limo.bridge}')
+        rc, out, mock = run_limo(b, home, {'SKIP_PICK': '1'})
+        check('A7 SKIP_PICK=1 은 다리를 켜고 BT 에 넘김', rc == 0 and not mock and run_limo.bridge is not None
+              and 'SKIP_PICK=1' in out and '집기·놓기 건너뜀' in out, f'rc={rc} bridge={run_limo.bridge}')
         rc, out, mock = run_limo(b, home, {'MOCK_ARM': '1'})
         check('A2 예전 MOCK_ARM=1 은 무시', rc == 0 and not mock and '무시' in out, f'rc={rc} mock={mock}')
         rc, out, mock = run_limo(b, home, {'MOCK': '1'})
         check('A3 MOCK=1 일 때만 켜고 크게 경고', rc == 0 and mock and '###  MOCK=1' in out, f'rc={rc} mock={mock}')
+        check('A8 MOCK=1 이면 진짜 팔 다리는 안 켬 (같은 이름을 둘이 띄우지 않음)', run_limo.bridge is None, f'bridge={run_limo.bridge}')
         if not all(results):
             print(out)
     finally:

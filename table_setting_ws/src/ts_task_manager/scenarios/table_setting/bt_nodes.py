@@ -127,6 +127,15 @@ DEFAULTS = {
     # 서는 자리를 어디서 얻나. map = 가구 지도 (/ts/localizer/furniture_list, 없으면 FindFurniture 가 찾음, 실물 기본).
     #   places = places.yaml 값 그대로, 가구 찾기 안 함 (흉내 서버 시험 전용, TS_FURNITURE=places. 실물 실행 스크립트는 켜지 않는다)
     'furniture_source': 'map',
+    # 팔 모드 (11/26 리드). pick_skip = 집기·놓기 건너뜀: 찾기(scan)는 하고, 집기·놓기는 "건너뜀" 으로 남기고 식탁·홈까지 그대로 간다.
+    #   arm_off = 팔 끔: 찾기·집기·놓기·팔 정리를 모두 안 부른다 (팔에 아무것도 안 보냄, 실행기 --no-arm). 주행만 시험할 때.
+    #   환경 변수 SKIP_PICK=1 (TS_PICK_SKIP=1), ARM_OFF=1 (TS_ARM_OFF=1). 둘 다 켜면 arm_off
+    'pick_skip': False,
+    'arm_off': False,
+    # 식탁 자리 안 놓을 곳 (가구 지도로 계산할 때, 실행기 demo_runner.yaml items.uv·yaw 와 같은 값).
+    #   u = 주차한 LIMO 앞(+) 방향으로 옆면 가운데에서, v = 식탁 가장자리에서 안쪽으로, yaw = edge (옆면과 나란히) | inward (식탁 안쪽)
+    'place_layout': {'plate': {'u': 0.0, 'v': 0.11, 'yaw': 'edge'}, 'cup': {'u': -0.125, 'v': 0.11, 'yaw': 'edge'},
+                     'spoon': {'u': 0.09, 'v': 0.10, 'yaw': 'inward'}, 'chopsticks': {'u': 0.14, 'v': 0.115, 'yaw': 'inward'}},
     'battery_topic': None,                 # 예: /battery_voltage (std_msgs/Float32). None 이면 확인 안 함 (토픽 확인 필요)
     'battery_min_v': 10.0,                 # LIMO는 9.4 V 에서 꺼진다
     'server_wait_s': 5.0,                  # 서버가 이 시간 안에 안 뜨면 실패
@@ -199,6 +208,10 @@ def _cfg():
         c['log_dir'] = os.environ['TS_LOG_DIR']
     if os.environ.get('TS_REPLAN') is not None:   # A/B 시험용: TS_REPLAN=0 이면 리플랜 끔
         c['replan']['enabled'] = os.environ['TS_REPLAN'] not in ('0', 'false', 'False', '')
+    for keys, k in ((('SKIP_PICK', 'TS_PICK_SKIP'), 'pick_skip'), (('ARM_OFF', 'TS_ARM_OFF'), 'arm_off')):
+        for e in keys:
+            if os.environ.get(e) is not None:
+                c[k] = os.environ[e] not in ('0', 'false', 'False', '')
     if not os.path.isabs(c['places_file']):
         c['places_file'] = os.path.join(HERE, c['places_file'])
     return c
@@ -209,6 +222,14 @@ with open(os.environ.get('TS_PLACES') or CFG['places_file']) as f:
     PLACES = yaml.safe_load(f)
 
 _status_pub = None
+
+
+def arm_mode():
+    """'off' (팔 끔) | 'skip' (집기·놓기 건너뜀) | 'normal'."""
+    return 'off' if CFG.get('arm_off') else ('skip' if CFG.get('pick_skip') else 'normal')
+
+
+ARM_MODE_KO = {'off': '팔 끔 (찾기·집기·놓기·팔 정리 안 함, 주행만)', 'skip': '집기·놓기 건너뜀 (찾기 scan 은 함)', 'normal': '보통 (찾기·집기·놓기)'}
 
 
 def say(agent, text, level='info'):
@@ -769,6 +790,8 @@ def object_world(bb):
     if p is None:
         return None
     ox, oy = float(p.pose.position.x), float(p.pose.position.y)
+    if not p.header.frame_id:                  # 찾았지만 자리를 모름 (진짜 팔 다리: 팔 목록에 xyz 가 없을 때)
+        return None
     if p.header.frame_id == PLACES.get('frame', 'map'):
         return ox, oy
     if spot not in (PLACES.get('holder_spots') or {}):
@@ -822,6 +845,20 @@ def furniture_sides(cx, cy, yaw, size):
     return out
 
 
+def place_targets(x, y, h):
+    """주차 자리 (x, y, LIMO 방향 h, 가구는 LIMO 왼편) 에서 본 자리 안 놓을 곳 {물건: {x, y, yaw_deg}} (map).
+    예전에는 places.yaml 의 시뮬 값을 그대로 써서 실물 가구 지도와 안 맞았다 (11/26). 옆면 가운데 = 주차 자리 + 왼쪽 (몸 반폭 + 간격)."""
+    D = CFG['dock']
+    fx, fy, lx, ly = math.cos(h), math.sin(h), -math.sin(h), math.cos(h)
+    out = {}
+    for it, L in (CFG.get('place_layout') or {}).items():
+        side = float(D['body_half_w_m']) + float(D['gap_m']) + float(L['v'])
+        yaw = h + (math.pi / 2 if L.get('yaw') == 'inward' else 0.0)
+        out[it] = {'x': round(x + fx * float(L['u']) + lx * side, 4), 'y': round(y + fy * float(L['u']) + ly * side, 4),
+                   'yaw_deg': round(math.degrees(wrap(yaw)), 2)}
+    return out
+
+
 def _spot(x, y, h, length, far, label):
     return {'x': round(x, 4), 'y': round(y, 4), 'yaw_deg': round(math.degrees(h), 2)}, \
         {'side_len_m': length, 'far_m': far, 'label': label}
@@ -868,6 +905,7 @@ def apply_furniture(agent, lst):
             e.pop('approach_opposite', None)
             e['approach'], extra = _spot(s_[1], s_[2], s_[3], s_[4], s_[5], f'{num}번 식탁 자리 {k}')
             e.update(extra)
+            e['place'] = place_targets(s_[1], s_[2], s_[3])
         msg.append(f'{num}번 식탁 ({f["center"][0]:.2f}, {f["center"][1]:.2f}, {math.degrees(f["yaw"]):.0f}°)')
     say(agent, '가구 지도로 서는 자리 계산: ' + ', '.join(msg))
 
@@ -1017,6 +1055,7 @@ class OrderReceived(Node):
         # 스피커 안내: 주문 확인 → 시작. 주문마다 한 번씩 (거절한 주문은 말하지 않는다)
         announce(agent, 'order_ok', table=table, people=n_seats)
         announce(agent, 'start', table=table, people=n_seats)
+        say(agent, f'팔 모드: {ARM_MODE_KO[arm_mode()]}', 'info' if arm_mode() == 'normal' else 'warn')
         self.status = Status.SUCCESS
         return self.status
 
@@ -1910,6 +1949,9 @@ class Holding(Node):
             bb['episode'] = []                     # 다시 집기는 보통 방법부터
             say(agent, f'운반 중 {josa(ko_item(t.get("item", "")), "을를")} 떨어뜨림 (그리퍼 판정) → 하던 주행 취소, 다시 집으러 감', 'warn')
             note_replan(agent, bb, 'R-drop', f'{tkey(t)} 떨어뜨림 → 다시 집기 (드롭 {bb["drops"]}번째)')
+        if bb.get('skip_hold') and bb.get('task') and bb['skip_hold'] == tkey(bb['task']):
+            self.status = Status.SUCCESS           # 집기 건너뜀·팔 끔: 쥔 셈 치고 자리로 간다 (실제로는 빈손이라 떨어뜨림 감지 안 함)
+            return self.status
         self.status = Status.SUCCESS if bb.get('holding') else Status.FAILURE
         return self.status
 
@@ -2756,6 +2798,8 @@ class ReachHere(Cond):
     """① 지금 선 옆면에서 팔이 찾은 물체에 닿나 (side_reach). 물체 위치나 옆면을 모르면 닿는다고 보고 집기에 맡긴다."""
 
     def check(self, agent, bb):
+        if arm_mode() != 'normal':
+            return True                            # 집기 건너뜀·팔 끔: 다른 옆면으로 옮기지 않는다 (실행기 pick.skip 과 같음)
         spot, w = bb.get('parked'), object_world(bb)
         if w is None or spot not in (PLACES.get('holder_spots') or {}):
             return True
@@ -2808,6 +2852,22 @@ class ChooseSide(Node):
 class FindObject(TimedAction):
     def __init__(self, name, agent):
         super().__init__(name, agent, FindObject_, 'find')
+
+    def skip_motion(self, agent, bb):
+        if arm_mode() == 'off':
+            bb['object_pose'] = None
+            say(agent, f'팔 끔: {ko_item(bb["task"]["item"])} 찾기 (scan) 건너뜀')
+            return Status.SUCCESS
+        return None
+
+    def fail(self, agent, bb, reason, code=None, **extra):
+        if arm_mode() == 'skip':
+            # 집기 건너뜀 모드: scan 결과는 기록만 하고 식탁으로 계속 간다 (실행기 pick.skip)
+            bb['object_pose'] = None
+            say(agent, f'{self.name}: {reason} → 집기 건너뜀 모드라 그대로 계속', 'warn')
+            self.status = Status.SUCCESS
+            return self.status
+        return super().fail(agent, bb, reason, code, **extra)
 
     def on_send(self, agent, bb):
         bb['arm_folded'] = False                       # 팔 카메라를 움직인다
@@ -2873,6 +2933,13 @@ class PickObject(TimedAction):
     def __init__(self, name, agent):
         super().__init__(name, agent, PickObject_, 'pick')
 
+    def skip_motion(self, agent, bb):
+        if arm_mode() == 'normal':
+            return None
+        bb['skip_hold'] = tkey(bb['task'])
+        say(agent, f'집기 건너뜀 ({ARM_MODE_KO[arm_mode()]}): {ko_item(bb["task"]["item"])} — 쥔 셈 치고 식탁으로')
+        return Status.SUCCESS
+
     def on_send(self, agent, bb):
         bb['arm_folded'] = False
         bb['picking'] = True
@@ -2911,6 +2978,15 @@ class PickObject(TimedAction):
 class PlaceObject(TimedAction):
     def __init__(self, name, agent):
         super().__init__(name, agent, PlaceObject_, 'place')
+
+    def skip_motion(self, agent, bb):
+        if arm_mode() == 'normal' or bb.get('holding'):
+            return None
+        t = bb['task']
+        bb.pop('skip_hold', None)
+        bb.setdefault('skipped', []).append({'item': t['item'], 'seat': t['seat'], 'mode': arm_mode()})
+        say(agent, f'놓기 건너뜀 ({ARM_MODE_KO[arm_mode()]}): {ko_item(t["item"])} → {t["seat"]}')
+        return Status.SUCCESS
 
     def on_send(self, agent, bb):
         bb['arm_folded'] = False
@@ -3005,6 +3081,12 @@ class SafeArm(Node):
         return self.status
 
     async def run(self, agent, bb):
+        if arm_mode() == 'off':
+            if bb.get('arm_state') != 'off':
+                say(agent, '팔 끔: 팔 정리 (접기·carry) 를 부르지 않음')
+            bb['arm_state'], bb['arm_folded'] = 'off', True
+            self.status = Status.SUCCESS
+            return self.status
         MOTION.poll(agent, bb)
         now = time.monotonic()
         if self._future is None and self.when == 'unfolded' and self._t0 is None:
@@ -3067,6 +3149,11 @@ class CheckAndRequeue(Node):
         self._i, self._future, self._t0, self._missing = 0, None, None, []
 
     async def run(self, agent, bb):
+        if arm_mode() != 'normal' and not bb.get('all_done'):
+            say(agent, f'완료 확인 건너뜀 ({ARM_MODE_KO[arm_mode()]}: 놓은 것이 없음)')
+            bb['all_done'] = True
+            self.status = Status.SUCCESS
+            return self.status
         if bb.get('abort') or bb.get('round', 0) >= CFG['recheck_rounds'] or bb.get('budget_out'):
             # 중단, 이미 확인함, 또는 시간·배터리 때문에 작업을 뺐으면 (R-budget) 다시 가져오지 않는다
             bb['all_done'] = True
@@ -3164,9 +3251,10 @@ class ReportDone(Node):
         w = CFG['score']
         key = lambda r: (r['item'], r['seat'])  # noqa: E731
         picked = {key(r) for r in bb.get('records', []) if r['picked']}
-        placed = {key(r) for r in bb.get('done', [])}
+        skipped = {key(r) for r in bb.get('skipped', [])}
+        placed = {key(r) for r in bb.get('done', [])} - skipped
         expected = len(CFG['items']) * len(bb.get('seats', []))
-        perfect = expected > 0 and len(placed) == expected and not bb.get('failed') and not bb.get('abort')
+        perfect = expected > 0 and len(placed) == expected and not bb.get('failed') and not bb.get('abort') and not skipped
         total = (w['pick'] * len(picked) + w['place'] * len(placed) + (w['all_bonus'] if perfect else 0)
                  + w['help'] * len(bb.get('helps', [])) + w['drop'] * bb.get('drops', 0))
         return {'total': total, 'picked': len(picked), 'placed': len(placed), 'expected': expected, 'perfect': perfect}
@@ -3191,6 +3279,7 @@ class ReportDone(Node):
         say(agent, f'MISSION_DONE 주문 "{bb.get("order")}": 성공 {len(bb.get("done", []))}개, 실패 {len(bb.get("failed", []))}개, '
                    f'{dt:.0f} s, 점수 {sc["total"]}, 도움 요청 {len(bb.get("helps", []))}회, 리플랜 {len(bb.get("replans", []))}회'
                    + (f', 뺀 작업 {len(bb["dropped"])}개' if bb.get('dropped') else '')
+                   + (f', 집기·놓기 건너뜀 {len(bb["skipped"])}개 ({arm_mode()})' if bb.get('skipped') else '')
                    + (f', 중단: {bb["abort"]}' if bb.get('abort') else '') + (f' | 실패: {failed}' if failed else ''))
         self.write_log(agent, bb, dt, sc)
         set_phase('idle')          # 끝 (성공·포기·중단 모두)
@@ -3214,6 +3303,7 @@ class ReportDone(Node):
             # PPA (11/19): 미룬 작업·포기한 작업 (블랙보드에 남긴 그대로), 떨어뜨림, 시간 목표보다 늦었나
             'deferred': bb.get('deferred', []), 'given_up': bb.get('given_up', []), 'behind': bb.get('behind'),
             'supply': bb.get('supply', {}), 'seat_state': bb.get('seat_state', {}),
+            'arm_mode': arm_mode(), 'skipped': bb.get('skipped', []),
         }
         try:
             d = os.path.expanduser(CFG['log_dir'])

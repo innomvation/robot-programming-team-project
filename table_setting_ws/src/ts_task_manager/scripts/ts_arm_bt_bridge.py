@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""BT ↔ 진짜 팔 다리 (11/26 리드 결정). BT 가 부르는 팔 인터페이스를 진짜 팔 쪽 JSON 약속으로 바꿔 준다.
+흉내 서버 (mock_servers.py) 와 같은 이름·타입을 띄우므로 둘을 같이 켜면 안 된다 (run_bt_limo.sh 가 하나만 켠다).
+
+BT 쪽 (bt_nodes.py names, mock_servers.py 와 같은 타입):
+  액션  /ts/find_object (FindObject), /ts/pick_object (PickObject), /ts/place_object (PlaceObject)
+  서비스 /ts/fold_arm, /ts/carry_arm (std_srvs/Trigger), /ts/check_setting (CheckSetting), /ts/relocalize (Trigger)
+  /ts/park_along_side 는 띄우지 않는다: 트리가 Nav2 도킹 (Dock) 으로 바뀌어 아무 XML 도 Park 를 안 쓴다 (11/25).
+팔 쪽 (하민 arm_daemon.py · wrist_vision_node.py, feature/arm-scan-side·arm-phase-lean 의 약속, 실행기 demo_runner.py 가 쓰던 것):
+  /ts/arm/vision_req (String JSON) → 손목 노드: scan {objects, side, board_bearing_deg} · get {object_id|object, mode: carry, side}
+                                     · place {object, preset, side, x, y (base_link m), z_top, at, yaw, board_bearing_deg}
+  /ts/arm/vision (결과, id 로 짝, ok=None 이면 working) · /ts/arm/vision_events (queued·refused·held·grasped·released·clear)
+  /ts/arm/objects (scan 뒤 식기 목록, xyz = odom) · /ts/arm/traj (팔 데몬 궤적, 접기에 씀) · /ts/arm/stop (Empty)
+  /ts/arm/status (busy, locked, lock_reasons, enabled, alarm.state, q, g, grip_goal, last_result, ros_run_id)
+안전 (실행기 arm_wait_idle·arm_drive_check·arm_holding 을 옮김):
+  - 명령 전에 팔이 쉬는지 본다 (busy·손목 working 이면 idle_wait_s 까지 기다림). 경보·잠김·꺼짐·상태 안 옴이면 보내지 않고 이유와 함께 실패.
+  - 팔 명령은 한 번에 하나 (찾기·집기·놓기·접기 모두 같은 잠금). 다른 것이 진행 중이면 goal 을 거절한다.
+  - 진행 중 경보 (alarm.state 멈춤) 나 꺼짐이 오면 /ts/arm/stop 을 보내고 멈출 때까지 본 뒤 ERR_ARM_ALARM 으로 끝낸다.
+  - 쥠 판정: 손목 결과 held > 다리 기억 (집기 성공 ~ 놓기 성공) > status grip_goal·last_result·g (실행기 arm_holding).
+팔 끔 (ARM_OFF=1, 실행기 --no-arm): /ts/arm/* 퍼블리셔를 만들지도 않는다. 찾기·집기·놓기는 실패, 접기는 "팔 끔" 성공 (BT 도 팔 끔이면 부르지 않음).
+기록: 팔에 보내는 것은 "ARM> ..." 줄, 받은 결과는 "ARM< ..." 줄로 남긴다 (시험이 이 줄을 본다).
+"""
+import itertools
+import json
+import math
+import os
+import threading
+import time
+
+import rclpy
+import yaml
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Empty, String
+from std_srvs.srv import Trigger
+from ts_interfaces.action import FindObject, PickObject, PlaceObject
+from ts_interfaces.srv import CheckSetting
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+DEFAULTS = {
+    'idle_wait_s': 20.0, 'status_wait_s': 10.0, 'status_fresh_s': 2.0, 'scan_timeout_s': 40.0, 'get_timeout_s': 120.0,
+    'place_timeout_s': 90.0, 'stop_wait_s': 15.0, 'objects_wait_s': 3.0, 'holder_side': 'left', 'table_side': 'left',
+    'z_top': 0.162, 'place_at': 'tip',
+    'presets': {'plate': 'plate_1', 'cup': 'cup_1', 'spoon': 'spoon_1', 'chopsticks': 'chopsticks_1'},
+    'arm_kind': {'cup': 'paper_cup', 'plate': 'plate', 'spoon': 'spoon', 'chopsticks': 'chopsticks'},
+    'grip_open': 0.0184, 'grip_open_tol': 0.01, 'fold_min_t': 6.0,
+    'drive_safe_poses': {'fold': {'label': '접기', 'q': [0.0, -0.798, 0.983, 0.939, 0.0], 'tol': [0.2, 0.15, 0.15, 0.35, 0.3]}},
+    'relearn_service': '/ts/furniture/relearn', 'relearn_wait_s': 2.0, 'relearn_timeout_s': 18.0,
+    'odom_topic': '/odometry/filtered', 'map_to_odom_topic': '/ts/localizer/map_to_odom',
+    'furniture_topic': '/ts/localizer/furniture_list',
+    'arm_off': False,
+}
+OK_ALARM = (None, 'ok', 'warn', 'unknown')       # 실행기 arm_drive_check: ok·warn 통과, unknown 은 통과하되 로그
+
+
+def load_cfg():
+    c = json.loads(json.dumps(DEFAULTS))
+    p = os.environ.get('TS_ARM_BRIDGE_FILE') or os.path.join(HERE, '..', 'config', 'arm_bridge.yaml')
+    if os.path.exists(p):
+        with open(p) as f:
+            c.update(yaml.safe_load(f) or {})
+    if os.environ.get('TS_ARM_BRIDGE_CFG'):
+        c.update(json.loads(os.environ['TS_ARM_BRIDGE_CFG']))
+    if any(os.environ.get(k, '0') not in ('', '0', 'false') for k in ('ARM_OFF', 'TS_ARM_OFF')):
+        c['arm_off'] = True
+    return c
+
+
+def yaw_of(q):
+    return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+
+def compose(a, b):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], math.atan2(math.sin(a[2] + b[2]), math.cos(a[2] + b[2])))
+
+
+def inv(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (-c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2])
+
+
+class Stopped(Exception):
+    """팔 명령이 끝나기 전에 멈춤 (취소·경보·시간 초과). kind = canceled | alarm | timeout | refused | ready"""
+
+    def __init__(self, kind, why):
+        super().__init__(why)
+        self.kind, self.why = kind, why
+
+
+class Bridge(Node):
+    def __init__(self, cfg):
+        super().__init__('ts_arm_bt_bridge')
+        self.c = cfg
+        self.off = bool(cfg['arm_off'])
+        self.cb = ReentrantCallbackGroup()
+        self.d = {'status': None, 'vision': None, 'objects': None, 'odom': None, 'm2o': None, 'furn': None}
+        self.events = {}                      # 요청 id → 손목 순간 알림 목록
+        self.lock = threading.Lock()
+        self.active = None                    # 지금 팔을 쓰는 일 (이름). 팔 명령은 한 번에 하나
+        self.held = None                      # 다리가 아는 쥔 물건 (집기 성공 ~ 놓기 성공)
+        self.chosen = {}                      # 물건 → 찾기로 고른 물체 id (집기 get object_id 에 씀)
+        self.placed = {}                      # 자리 → 놓은 물건 (완료 확인용 기억)
+        self.task_results, self.task_running = {}, set()
+        self.ids = itertools.count(1)
+        js = lambda k: (lambda m: self._js(k, m))  # noqa: E731
+        self.create_subscription(String, '/ts/arm/status', js('status'), 10, callback_group=self.cb)
+        self.create_subscription(String, '/ts/arm/vision', js('vision'), 10, callback_group=self.cb)
+        self.create_subscription(String, '/ts/arm/objects', js('objects'), 10, callback_group=self.cb)
+        self.create_subscription(String, '/ts/arm/vision_events', self._on_event, 50, callback_group=self.cb)
+        self.create_subscription(Odometry, cfg['odom_topic'], lambda m: self.d.__setitem__(
+            'odom', (m.pose.pose.position.x, m.pose.pose.position.y, yaw_of(m.pose.pose.orientation))), 20, callback_group=self.cb)
+        self.create_subscription(PoseStamped, cfg['map_to_odom_topic'], lambda m: self.d.__setitem__(
+            'm2o', (m.pose.position.x, m.pose.position.y, yaw_of(m.pose.orientation))), 10, callback_group=self.cb)
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(String, cfg['furniture_topic'], js('furn'), latched, callback_group=self.cb)
+        # 팔 끔이면 팔 명령 토픽은 만들지도 않는다 (실행기 --no-arm 과 같음)
+        self.req_pub = self.traj_pub = self.stop_pub = None
+        if not self.off:
+            self.req_pub = self.create_publisher(String, '/ts/arm/vision_req', 10)
+            self.traj_pub = self.create_publisher(String, '/ts/arm/traj', 10)
+            self.stop_pub = self.create_publisher(Empty, '/ts/arm/stop', 10)
+        self.servers = [
+            ActionServer(self, FindObject, '/ts/find_object', execute_callback=self.find, goal_callback=lambda g: self.accept('find', g),
+                         cancel_callback=lambda _h: CancelResponse.ACCEPT, callback_group=self.cb),
+            ActionServer(self, PickObject, '/ts/pick_object', execute_callback=lambda h: self.task(h, 'pick', self.pick),
+                         goal_callback=lambda g: self.accept('pick', g), cancel_callback=lambda _h: CancelResponse.ACCEPT,
+                         callback_group=self.cb),
+            ActionServer(self, PlaceObject, '/ts/place_object', execute_callback=lambda h: self.task(h, 'place', self.place),
+                         goal_callback=lambda g: self.accept('place', g), cancel_callback=lambda _h: CancelResponse.ACCEPT,
+                         callback_group=self.cb),
+        ]
+        self.create_service(Trigger, '/ts/fold_arm', lambda q, r: self.safe_pose('fold', r), callback_group=self.cb)
+        self.create_service(Trigger, '/ts/carry_arm', lambda q, r: self.safe_pose('carry', r), callback_group=self.cb)
+        self.create_service(CheckSetting, '/ts/check_setting', self.check, callback_group=self.cb)
+        self.create_service(Trigger, '/ts/relocalize', self.relocalize, callback_group=self.cb)
+        self.relearn = self.create_client(Trigger, cfg['relearn_service'], callback_group=self.cb)
+
+    # ------------------------------------------------------------ 받기
+    def _js(self, k, m):
+        try:
+            self.d[k] = (time.time(), json.loads(m.data))
+        except ValueError:
+            pass
+
+    def _on_event(self, m):
+        try:
+            e = json.loads(m.data)
+        except ValueError:
+            return
+        lst = self.events.setdefault(e.get('id'), [])
+        lst.append(e)
+        if len(self.events) > 50:
+            for k in list(self.events)[:10]:
+                self.events.pop(k, None)
+
+    def log(self, text, level='info'):
+        getattr(self.get_logger(), level)(text)
+
+    def status(self):
+        s = self.d['status']
+        return None if s is None or time.time() - s[0] > float(self.c['status_fresh_s']) else s[1]
+
+    def map_pose(self):
+        """map → base_link (위치 추정 노드의 map->odom ∘ odom, BT map_pose 와 같은 규칙). 모르면 None."""
+        if self.d['m2o'] is None or self.d['odom'] is None:
+            return None
+        return compose(self.d['m2o'], self.d['odom'])
+
+    # ------------------------------------------------------------ 팔 상태 (실행기 arm_idle·arm_wait_idle)
+    @staticmethod
+    def problem(a, vision=None):
+        """(수준, 이유). 수준 None = 준비됨, 'wait' = 일하는 중 (기다림), 'fatal' = 경보·잠김·꺼짐 (보내지 않음), 'nostatus'."""
+        if a is None:
+            return 'nostatus', '팔 상태(/ts/arm/status)가 안 옴'
+        al = a.get('alarm') if isinstance(a.get('alarm'), dict) else {}
+        if al.get('state') not in OK_ALARM:
+            return 'fatal', '팔 경보 %s (%s)' % (al.get('state'), ', '.join(map(str, al.get('reasons') or [])) or '이유 없음')
+        if a.get('locked'):
+            return 'fatal', '팔 데몬 잠김 (%s)' % (', '.join(map(str, a.get('lock_reasons') or [])) or 'locked')
+        if a.get('enabled') is False:
+            return 'fatal', '팔이 꺼져 있음 (enabled false)'
+        if a.get('busy'):
+            return 'wait', '팔이 움직이는 중 (busy)'
+        if vision is not None and vision.get('ok') is None and vision.get('note') == 'working':
+            return 'wait', '손목 노드가 일하는 중'
+        return None, ''
+
+    def vision_now(self):
+        v = self.d['vision']
+        return None if v is None or time.time() - v[0] > float(self.c['status_fresh_s']) else v[1]
+
+    def wait_ready(self, what, gh=None, limit=None):
+        """팔이 쉴 때까지 기다린다. 준비되면 None, 아니면 Stopped 를 던진다."""
+        lim = float(self.c['idle_wait_s'] if limit is None else limit)
+        t0, said = time.time(), False
+        while True:
+            lvl, why = self.problem(self.status(), self.vision_now())
+            if lvl is None:
+                if said:
+                    self.log(f'팔 일 끝남 ({time.time() - t0:.1f} s 기다림) → {what}')
+                return
+            if lvl == 'fatal':
+                raise Stopped('ready', why)
+            if gh is not None and gh.is_cancel_requested:
+                raise Stopped('canceled', '보내기 전에 취소됨')
+            el = time.time() - t0
+            if lvl == 'nostatus' and el > float(self.c['status_wait_s']):
+                raise Stopped('ready', why)
+            if lvl == 'wait' and el > lim:
+                raise Stopped('timeout', f'{why} ({lim:.0f} s 기다려도)')
+            if not said:
+                self.log(f'{what} 전: {why} → 끝날 때까지 기다림 (최대 {lim:.0f} s)')
+                said = True
+            time.sleep(0.1)
+
+    def holding_evidence(self, a):
+        """쥐고 있다고 볼 근거 (문자열) 또는 ''. 실행기 arm_holding 을 옮김 (실물 status 에는 holding 필드가 없다, 11/23)."""
+        if self.held:
+            return f'다리 기억: {self.held} 를 집은 뒤 아직 안 놓음'
+        a = a or {}
+        op, tol = float(self.c['grip_open']), float(self.c['grip_open_tol'])
+        gg = a.get('grip_goal')
+        if isinstance(gg, (int, float)) and abs(float(gg) - op) > tol:
+            return 'grip_goal %.4f 가 열림 아님' % float(gg)
+        lr = a.get('last_result') if isinstance(a.get('last_result'), dict) else {}
+        if lr.get('held') is True or lr.get('holding_object'):
+            return 'last_result 가 held'
+        if isinstance(gg, (int, float)) or lr.get('held') is False:
+            return ''
+        g = a.get('g')
+        if not isinstance(g, (int, float)):
+            return '그리퍼 위치 g 가 안 옴 (열림을 확인 못 함)'
+        if abs(float(g) - op) > tol:
+            return 'g %.4f 가 열림 (%.4f) 근처가 아님' % (float(g), op)
+        return ''
+
+    def safe_pose_of(self, a):
+        """지금 관절이 주행해도 되는 자세 중 하나면 그 이름, 아니면 None (실행기 arm_drive_check)."""
+        q = (a or {}).get('q')
+        if not q or len(q) < 5 or any(v is None for v in q[:5]):
+            return None
+        for k, p in (self.c['drive_safe_poses'] or {}).items():
+            pq, tol = p.get('q') or [], p.get('tol') or []
+            if len(pq) >= 5 and len(tol) >= 5 and all(abs(float(q[i]) - float(pq[i])) <= float(tol[i]) for i in range(5)):
+                return p.get('label', k)
+        return None
+
+    # ------------------------------------------------------------ 팔에 보내기
+    def new_id(self, kind):
+        return 'bt_%s_%d_%s' % (kind, next(self.ids), time.strftime('%H%M%S'))
+
+    def stop_arm(self, why):
+        self.log(f'ARM> /ts/arm/stop ({why})', 'warning')
+        for _ in range(3):
+            self.stop_pub.publish(Empty())
+            time.sleep(0.05)
+
+    def settle(self, why):
+        """멈춤을 보낸 뒤 팔이 멈추고 (데몬이 스스로 접고) busy 가 풀릴 때까지. 풀리면 True."""
+        t0 = time.time()
+        while time.time() - t0 < float(self.c['stop_wait_s']):
+            a = self.status()
+            v = self.vision_now() or {}
+            if a is not None and not a.get('busy') and not (v.get('ok') is None and v.get('note') == 'working'):
+                self.log(f'팔 멈춤 확인 ({why}, {time.time() - t0:.1f} s)')
+                return True
+            time.sleep(0.1)
+        self.log(f'팔이 {self.c["stop_wait_s"]:g} s 안에 안 멈춤 ({why})', 'error')
+        return False
+
+    def vision_call(self, req, timeout, gh=None, on_event=None):
+        """손목 노드에 요청 하나를 보내고 결과를 기다린다. 결과 dict 또는 Stopped (그 경우 이미 멈춤을 보내고 멈출 때까지 봄)."""
+        rid = req['id']
+        self.log('ARM> vision_req ' + json.dumps(req, ensure_ascii=False))
+        self.req_pub.publish(String(data=json.dumps(req, ensure_ascii=False)))
+        t0, seen = time.time(), 0
+        while True:
+            v = self.d['vision']
+            if v is not None and v[1].get('id') == rid and v[1].get('ok') is not None:
+                out = v[1]
+                self.log('ARM< %s ok=%s held=%s why=%s (%.1f s)' % (req['cmd'], out.get('ok'), out.get('held'), out.get('why'), time.time() - t0))
+                return out
+            evs = self.events.get(rid) or []
+            for e in evs[seen:]:
+                if e.get('phase') == 'refused':
+                    raise Stopped('refused', '손목 노드가 거절: %s' % e.get('why'))
+                if on_event is not None:
+                    on_event(e)
+            seen = len(evs)
+            kind, why = None, None
+            if gh is not None and gh.is_cancel_requested:
+                kind, why = 'canceled', 'BT 취소'
+            else:
+                a = self.status()
+                al = (a or {}).get('alarm') if isinstance((a or {}).get('alarm'), dict) else {}
+                if a is not None and al.get('state') not in OK_ALARM:
+                    kind, why = 'alarm', '진행 중 팔 경보 %s (%s)' % (al.get('state'), ', '.join(map(str, al.get('reasons') or [])))
+                elif a is not None and a.get('enabled') is False:
+                    kind, why = 'alarm', '진행 중 팔이 꺼짐'
+                elif time.time() - t0 > timeout:
+                    kind, why = 'timeout', f'{req["cmd"]} 시간 초과 {timeout:g} s'
+            if kind:
+                self.stop_arm(why)
+                self.settle(why)
+                raise Stopped(kind, why)
+            time.sleep(0.05)
+
+    def side_fields(self, kind):
+        """팔 요청에 실을 가구 쪽 {side, board_bearing_deg}. bearing = 가장 가까운 그 종류 가구 가운데가 base_link 에서 보이는 방향 (앞 0, 왼쪽 +).
+        가구 목록·지도 자리를 모르면 side 만 (손목 노드는 모르는 필드는 무시, 실행기 furniture_side_fields)."""
+        out = {'side': self.c['holder_side' if kind == 'holder' else 'table_side']}
+        p, f = self.map_pose(), self.d['furn']
+        if p is None or f is None:
+            return out
+        items = f[1] if isinstance(f[1], list) else (f[1] or {}).get('furniture') or []
+        cands = [x for x in items if isinstance(x, dict) and x.get('kind') == kind and x.get('center')]
+        if not cands:
+            return out
+        x = min(cands, key=lambda x: math.hypot(x['center'][0] - p[0], x['center'][1] - p[1]))
+        rel = compose(inv(p), (float(x['center'][0]), float(x['center'][1]), 0.0))
+        out['board_bearing_deg'] = round(math.degrees(math.atan2(rel[1], rel[0])), 1)
+        return out
+
+    # ------------------------------------------------------------ goal 받기 (팔은 하나)
+    def accept(self, kind, goal):
+        with self.lock:
+            tid = getattr(goal, 'task_id', '')
+            if kind in ('pick', 'place') and tid and tid in self.task_results:
+                return GoalResponse.ACCEPT                 # 같은 task_id: 움직이지 않고 처음 결과
+            if kind in ('pick', 'place') and tid and tid in self.task_running:
+                self.log(f'[{kind}] 거절: task_id {tid} 진행 중', 'warning')
+                return GoalResponse.REJECT
+            if self.active is not None:
+                self.log(f'[{kind}] 거절: 팔 사용 중 ({self.active})', 'warning')
+                return GoalResponse.REJECT
+            self.active = kind
+            if tid:
+                self.task_running.add(tid)
+        return GoalResponse.ACCEPT
+
+    def release(self, tid=''):
+        with self.lock:
+            self.active = None
+            self.task_running.discard(tid)
+
+    def task(self, gh, kind, fn):
+        """집기·놓기 공통: task_id 규칙 (pick-place-contract) + 팔 잠금 풀기."""
+        tid = gh.request.task_id
+        typ = PickObject if kind == 'pick' else PlaceObject
+        cached = self.task_results.get(tid) if tid else None
+        if cached is not None:
+            res = typ.Result()
+            for k in ('success', 'holding_object', 'message', 'error_code', 'held_object_id', 'judged_by_gripper', 'gripper_position'):
+                setattr(res, k, getattr(cached, k))
+            res.duplicate = True
+            gh.succeed()
+            return res
+        try:
+            res = fn(gh)
+        finally:
+            self.release(tid)
+        if tid and not gh.is_cancel_requested:
+            self.task_results[tid] = res
+        return res
+
+    # ------------------------------------------------------------ 찾기 = scan → 물체 고르기
+    def find(self, gh):
+        g, res = gh.request, FindObject.Result()
+        try:
+            if self.off:
+                res.message = '팔 끔 (ARM_OFF): scan 안 함'
+                gh.succeed()
+                return res
+            self.wait_ready('찾기 (scan)', gh)
+            req = dict({'id': self.new_id('scan'), 'cmd': 'scan', 'objects': [g.object]}, **self.side_fields('holder'))
+            out = self.vision_call(req, float(self.c['scan_timeout_s']), gh)
+        except Stopped as e:
+            res.message = e.why
+            if e.kind == 'canceled':
+                gh.canceled()
+            else:
+                gh.succeed()
+            return res
+        finally:
+            self.release()
+        if not out.get('ok'):
+            res.message = 'scan 실패: %s' % out.get('why')
+            gh.succeed()
+            return res
+        cands, counts = self.candidates(g.object, out, time.time())
+        res.candidates_total = min(255, len(cands))
+        res.item_absent = not cands and int(counts.get(self.kind(g.object), counts.get(g.object, 0)) or 0) == 0
+        i = int(g.candidate_index)
+        if i >= len(cands):
+            res.message = '식기함에 없음' if res.item_absent else f'후보 {i}번 없음 (후보 {len(cands)}개)'
+            gh.succeed()
+            return res
+        o = cands[i]
+        self.chosen[g.object] = None if o.get('unlocated') else o['id']
+        res.found, res.confidence = True, float(o.get('conf') or 0.5)
+        r = o.get('reach') or {}
+        if o.get('xyz') is not None:
+            xyz = (float(o['xyz'][0]), float(o['xyz'][1]), 0.0)
+            m2o, od = self.d['m2o'], self.d['odom']
+            if m2o is not None:                      # /ts/arm/objects 는 odom → BT 가 바로 쓰는 map 으로
+                p = compose(m2o, xyz)
+                res.pose.header.frame_id = 'map'
+            elif od is not None:
+                p = compose(inv(od), xyz)
+                res.pose.header.frame_id = 'base_link'
+            else:
+                p = None
+            if p is not None:
+                res.pose.pose.position.x, res.pose.pose.position.y = p[0], p[1]
+                res.pose.pose.position.z = float(o['xyz'][2]) if len(o['xyz']) > 2 else 0.0
+                res.pose.pose.orientation.w = 1.0
+        res.message = '%s (팔 reach: %s)' % (o['id'], 'ok' if r.get('ok') else 'along %s / 가르친 자리 %s' % (
+            r.get('along_x_m'), r.get('along_x_to_taught_m')) if r else '없음')
+        self.log(f'[find] {g.object} 후보 {i}/{len(cands)}: {res.message}, 자세 틀 {res.pose.header.frame_id or "모름"}')
+        gh.succeed()
+        return res
+
+    def kind(self, obj):
+        return (self.c['arm_kind'] or {}).get(obj, obj)
+
+    def candidates(self, obj, out, t_done):
+        """scan 결과 + /ts/arm/objects → 그 물건 후보 목록 (실행기 holder_scan·pick_choice 를 줄임).
+        순서: 팔이 지금 닿는다고 한 것 (가르친 자리에 가까운 순) → 옮기면 닿는 것 (옮길 양이 작은 순) → reach 없음."""
+        objs = None
+        while time.time() - t_done < float(self.c['objects_wait_s']):
+            o = self.d['objects']
+            if o is not None and o[0] >= t_done - 0.6:
+                objs = list((o[1] or {}).get('objects') or [])
+                break
+            time.sleep(0.1)
+        if objs is None:                   # 목록을 못 받음: scan 결과의 seen 으로
+            objs = [{'id': i, 'kind': str(i).split('#')[0], 'state': 'seen', 'where': 'holder'} for i in out.get('seen') or []]
+        reach = out.get('reach') if isinstance(out.get('reach'), dict) else {}
+        want = self.kind(obj)
+        res, have = [], set()
+        for o in objs:
+            k = o.get('kind') or str(o.get('id', '')).split('#')[0]
+            if k != want or o.get('state', 'seen') != 'seen' or o.get('where', 'holder') != 'holder':
+                continue
+            res.append(dict(o, reach=dict(reach.get(o.get('id')) or o.get('reach') or {})))
+            have.add(o.get('id'))
+        for i in out.get('seen') or []:     # 11/23 실물: scan 의 seen 에는 있는데 목록에 없는 물체도 넣는다
+            if str(i).split('#')[0] == want and i not in have:
+                res.append({'id': i, 'kind': want, 'reach': dict(reach.get(i) or {})})
+                have.add(i)
+        counts = out.get('counts') or {}
+        n_want = int(counts.get(want, counts.get(obj, 0)) or 0)
+        for j in range(max(0, n_want - len(res))):
+            res.append({'id': '%s#?%d' % (want, j + 1), 'kind': want, 'reach': {}, 'unlocated': True})
+
+        def rank(o):
+            r = o.get('reach') or {}
+            if r.get('ok'):
+                return (0, abs(float(r.get('along_x_to_taught_m') or 0.0)))
+            if r.get('along_x_m') is not None:
+                return (1, abs(float(r['along_x_m'])))
+            return (2, 0.0)
+        return sorted(res, key=rank), counts
+
+    # ------------------------------------------------------------ 집기 = get (carry)
+    def pick(self, gh):
+        g, res = gh.request, PickObject.Result()
+        res.judged_by_gripper, res.gripper_position = True, float('nan')
+
+        def fb(stage, text):
+            f = PickObject.Feedback()
+            f.stage, f.state = stage, text
+            gh.publish_feedback(f)
+
+        def on_event(e):
+            st = {'queued': (0, '손목 노드 대기열'), 'held': (3, '쥔 채 들어 올림'), 'grasped': (4, '쥔 채 운반 자세'),
+                  'clear': (5, '팔이 식기함에서 빠짐')}.get(e.get('phase'))
+            if st:
+                fb(*st)
+        if self.off:
+            res.error_code, res.message = PickObject.Result.ERR_INTERNAL, '팔 끔 (ARM_OFF): 집기 안 함'
+            gh.succeed()
+            return res
+        oid = self.chosen.pop(g.object, None)
+        req = {'id': self.new_id('get'), 'cmd': 'get', 'mode': 'carry'}
+        req.update({'object_id': oid} if oid else {'object': g.object})
+        if self.c['holder_side'] == 'right':         # 실행기: 오른쪽 주차일 때만 side 를 실음 (팔 기본은 왼쪽)
+            req.update(self.side_fields('holder'))
+        try:
+            self.wait_ready('집기 (get)', gh)
+            fb(PickObject.Feedback.STAGE_APPROACH, '다가가기 (손목 노드 get)')
+            out = self.vision_call(req, float(self.c['get_timeout_s']), gh, on_event)
+        except Stopped as e:
+            return self._stopped(gh, res, e, PickObject, g.object)
+        held = out.get('held')
+        if isinstance(out.get('grip_pos'), (int, float)):
+            res.gripper_position = float(out['grip_pos'])
+        if out.get('ok') and held is not False:
+            fb(PickObject.Feedback.STAGE_VERIFY, '쥠 확인 (손목 노드 held)')
+            self.held = g.object
+            res.success, res.holding_object, res.held_object_id = True, True, g.object
+            res.message = 'get 성공 (%s)' % (out.get('path') or 'get')
+        elif isinstance(out.get('need_move'), dict):
+            res.error_code = PickObject.Result.ERR_UNREACHABLE
+            res.message = '팔이 닿지 않음: need_move %s (%s)' % (json.dumps(out['need_move']), out.get('why'))
+        else:
+            if held is None:                          # 손목 노드가 판단 못 함 → status 로 (그리퍼를 열지 않는 쪽으로)
+                try:
+                    self.wait_ready('쥠 판정', limit=float(self.c['stop_wait_s']))
+                except Stopped:
+                    pass                              # 판정만 하므로 기다림이 안 끝나도 지금 status 로 본다
+                held = bool(self.holding_evidence(self.status()))
+            res.holding_object = bool(held)
+            res.held_object_id = g.object if held else ''
+            if held:
+                self.held = g.object
+            res.error_code = PickObject.Result.ERR_INTERNAL if held else PickObject.Result.ERR_EMPTY_GRASP
+            res.message = 'get 실패: %s' % out.get('why')
+        if not isinstance(out.get('grip_pos'), (int, float)):
+            g_now = (self.status() or {}).get('g')
+            res.gripper_position = float(g_now) if isinstance(g_now, (int, float)) else float('nan')
+        self.log(f'[pick] {g.object}: success={res.success} holding={res.holding_object} code={res.error_code} {res.message}')
+        gh.succeed()
+        return res
+
+    def _stopped(self, gh, res, e, typ, obj):
+        """집기·놓기가 끝나기 전에 멈춤 → 오류 코드 + 지금 쥐었는지 (status 로). 취소면 canceled (멈춤을 본 뒤)."""
+        code = {'canceled': typ.Result.ERR_CANCELED, 'alarm': typ.Result.ERR_ARM_ALARM, 'ready': typ.Result.ERR_ARM_ALARM,
+                'timeout': typ.Result.ERR_TIMEOUT, 'refused': typ.Result.ERR_INTERNAL}[e.kind]
+        ev = self.holding_evidence(self.status())
+        res.holding_object = bool(ev)
+        res.held_object_id = obj if ev else ''
+        res.error_code, res.message = code, e.why + (f' (쥠 판정: {ev})' if ev else '')
+        self.log(f'[{typ.__name__}] {obj}: 멈춤 {e.kind}: {res.message}', 'warning')
+        if e.kind == 'canceled':
+            gh.canceled()
+        else:
+            gh.succeed()
+        return res
+
+    # ------------------------------------------------------------ 놓기 = place (map 목표 → base_link)
+    def place(self, gh):
+        g, res = gh.request, PlaceObject.Result()
+        res.judged_by_gripper, res.gripper_position = True, float('nan')
+        if self.off:
+            res.error_code, res.message = PlaceObject.Result.ERR_INTERNAL, '팔 끔 (ARM_OFF): 놓기 안 함'
+            gh.succeed()
+            return res
+        a = self.status()
+        if not self.holding_evidence(a) and a is not None:
+            res.error_code, res.message = PlaceObject.Result.ERR_NOT_HOLDING, '시작할 때 쥐고 있지 않음 (다리 기억·grip_goal)'
+            gh.succeed()
+            return res
+        t = g.target
+        ty = yaw_of(t.pose.orientation)
+        if t.header.frame_id in ('base_link', 'base_footprint'):
+            b = (t.pose.position.x, t.pose.position.y, ty)
+        else:
+            p = self.map_pose()
+            if p is None:
+                res.holding_object, res.held_object_id = True, g.object
+                res.error_code = PlaceObject.Result.ERR_INTERNAL
+                res.message = '지도 자리 모름 (%s · %s 안 옴) → 놓을 곳을 LIMO 기준으로 못 바꿈, 그리퍼 안 엶' % (
+                    self.c['map_to_odom_topic'], self.c['odom_topic'])
+                gh.succeed()
+                return res
+            b = compose(inv(p), (t.pose.position.x, t.pose.position.y, ty))
+        req = dict({'id': self.new_id('place'), 'cmd': 'place', 'object': g.object,
+                    'preset': (self.c['presets'] or {}).get(g.object, g.object), 'x': round(b[0], 4), 'y': round(b[1], 4),
+                    'z_top': float(self.c['z_top']), 'at': self.c['place_at'], 'yaw': round(b[2], 4)}, **self.side_fields('table'))
+        released = {'v': False}
+
+        def on_event(e):
+            if e.get('phase') == 'released':
+                released['v'] = True
+        try:
+            self.wait_ready('놓기 (place)', gh)
+            out = self.vision_call(req, float(self.c['place_timeout_s']), gh, on_event)
+        except Stopped as e:
+            if released['v']:
+                self.held = None
+            return self._stopped(gh, res, e, PlaceObject, g.object)
+        if isinstance(out.get('grip_after'), (int, float)):
+            res.gripper_position = float(out['grip_after'])
+        if out.get('ok'):
+            self.held = None
+            self.placed.setdefault(g.seat, set()).add(g.object)
+            res.success, res.message = True, 'place 성공 (base_link x %.3f y %.3f)' % (b[0], b[1])
+        elif released['v']:
+            self.held = None                          # 놓은 뒤 실패: 빈손
+            res.error_code, res.message = PlaceObject.Result.ERR_PLACED_WRONG, 'place 실패 (그리퍼는 엶): %s' % out.get('why')
+        else:
+            res.holding_object, res.held_object_id = True, g.object
+            res.error_code, res.message = PlaceObject.Result.ERR_COLLISION, 'place 실패 (그리퍼 안 엶): %s' % out.get('why')
+        self.log(f'[place] {g.object} → {g.seat}: success={res.success} holding={res.holding_object} {res.message}')
+        gh.succeed()
+        return res
+
+    # ------------------------------------------------------------ 접기·쥔 채 이동 자세 (Trigger)
+    def safe_pose(self, kind, res):
+        """팔을 주행해도 되는 자세로. 이미 그 자세면 움직이지 않는다. 아니면 팔 데몬 fold_q 로 궤적 하나 (그리퍼는 그대로 = 쥔 것은 계속 쥠).
+        경보·꺼짐·상태 안 옴·시간 초과면 실패 (→ BT 안전 잠금). 잠김이어도 이미 주행 자세면 성공 (움직일 필요 없음)."""
+        if self.off:
+            res.success, res.message = True, '팔 끔 (ARM_OFF): 팔을 움직이지 않음'
+            return res
+        with self.lock:
+            if self.active is not None:
+                res.success, res.message = False, f'팔 사용 중 ({self.active})'
+                return res
+            self.active = kind
+        try:
+            a = self.status()
+            lvl, why = self.problem(a, self.vision_now())
+            if lvl == 'nostatus':
+                self.wait_ready(kind)               # 상태가 올 때까지 (status_wait_s) — 안 오면 Stopped
+                a = self.status()
+                lvl, why = self.problem(a, self.vision_now())
+            if lvl == 'fatal' and not a.get('busy') and self.safe_pose_of(a):
+                res.success, res.message = True, f'이미 주행 자세 ({self.safe_pose_of(a)}), 하지만 {why}'
+                self.log(f'[{kind}] {res.message}', 'warning')
+                return res
+            if lvl is not None:
+                self.wait_ready(kind)
+                a = self.status()
+            pose = self.safe_pose_of(a)
+            if pose:
+                res.success, res.message = True, f'이미 주행 자세 ({pose})'
+                return res
+            q = [float(x) for x in a['q'][:5]]
+            fq = [float(x) for x in next(iter(self.c['drive_safe_poses'].values()))['q']]
+            dur = max(float(self.c['fold_min_t']), abs(fq[0] - q[0]) / 0.4)
+            rid = self.new_id(kind)
+            tr = {'id': rid, 'waypoints': [{'q': fq, 't': round(dur, 2)}], 'end': 'fold', 'speed_scale': 1.0}
+            self.log('ARM> traj ' + json.dumps(tr))
+            self.traj_pub.publish(String(data=json.dumps(tr)))
+            t0 = time.time()
+            while time.time() - t0 < dur + 10.0:
+                b = self.status() or {}
+                al = b.get('alarm') if isinstance(b.get('alarm'), dict) else {}
+                if al.get('state') not in OK_ALARM or b.get('enabled') is False:
+                    self.stop_arm('접는 중 팔 경보')
+                    res.success, res.message = False, '접는 중 팔 경보·꺼짐'
+                    return res
+                lr = b.get('last_result') if isinstance(b.get('last_result'), dict) else {}
+                if lr.get('id') == rid and lr.get('ok') is False:
+                    res.success, res.message = False, '팔 데몬이 접기 궤적을 거부·실패: %s' % (lr.get('why') or lr.get('code'))
+                    return res
+                if not b.get('busy') and self.safe_pose_of(b) and (b.get('ros_run_id') == rid or lr.get('id') == rid):
+                    res.success, res.message = True, f'{self.safe_pose_of(b)} 자세 ({time.time() - t0:.1f} s)'
+                    self.log(f'ARM< [{kind}] {res.message}')
+                    return res
+                time.sleep(0.1)
+            self.stop_arm('접기 시간 초과')
+            res.success, res.message = False, f'{dur + 10:.0f} s 안에 주행 자세에 못 감'
+            return res
+        except Stopped as e:
+            res.success, res.message = False, e.why
+            return res
+        finally:
+            self.release()
+
+    # ------------------------------------------------------------ 완료 확인 · 위치 다시 맞추기
+    def check(self, req, res):
+        """완료 확인. 아직 식탁을 보는 인식이 없어 다리가 놓기 성공으로 기억한 것만 본다 (카메라 확인 아님)."""
+        have = self.placed.get(req.seat, set())
+        res.missing = [it for it in req.expected if it not in have]
+        res.complete = not res.missing
+        res.message = '놓기 성공 기록 기준 (카메라 확인 아님)'
+        self.log(f'[check] {req.seat}: 빠진 것 {res.missing or "없음"} ({res.message})')
+        return res
+
+    def relocalize(self, req, res):
+        """위치 다시 맞추기 = 가구 찾기 노드의 다시 배우기 (relearn_service). 서비스가 없으면 '없음' 으로 실패만 (가구 찾기 노드는 안 고침)."""
+        name = self.c['relearn_service']
+        if not self.relearn.wait_for_service(timeout_sec=float(self.c['relearn_wait_s'])):
+            res.success, res.message = False, f'{name} 없음 (가구 다시 배우기 서비스가 아직 없음)'
+            self.log(f'[relocalize] {res.message}', 'warning')
+            return res
+        fut = self.relearn.call_async(Trigger.Request())
+        t0 = time.time()
+        while not fut.done() and time.time() - t0 < float(self.c['relearn_timeout_s']):
+            time.sleep(0.05)
+        if not fut.done():
+            res.success, res.message = False, f'{name} 시간 초과 {self.c["relearn_timeout_s"]:g} s'
+        else:
+            r = fut.result()
+            res.success, res.message = bool(r and r.success), f'{name}: {getattr(r, "message", "")}'
+        self.log(f'[relocalize] {res.message}')
+        return res
+
+
+def main():
+    rclpy.init()
+    cfg = load_cfg()
+    node = Bridge(cfg)
+    if node.off:
+        node.get_logger().warning('##### 팔-BT 다리: 팔 끔 (ARM_OFF) — /ts/arm/* 에 아무것도 안 보냄 #####')
+    else:
+        node.get_logger().info('팔-BT 다리 켜짐: 진짜 팔 (arm_daemon·손목 노드) 로 찾기·집기·놓기·접기')
+    ex = MultiThreadedExecutor(num_threads=8)
+    ex.add_node(node)
+    try:
+        ex.spin()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
