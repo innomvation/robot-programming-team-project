@@ -60,7 +60,22 @@ def plan_episode(s, fps, args):
     gx = omx_ik.fk(list(s[kc, :5]))
     c = np.array([AP.cost(q, gx)[3] for q in s[:kc + 1]])
     cmin = float(c.min())
-    start = int(np.nonzero(c <= cmin + 0.3)[0][0])
+    if getattr(args, 'start_mode', 'cost') == 'over':
+        # 11/26 컵: 접근 뒤 보정 (cup_refine) 이 손끝을 컵 바로 위, 시범 시작 구도로 맞춘다 (실물 보정 뒤 자세: 쥘 자리 위 6~8 cm, 숙임 1.11~1.18).
+        # 그래서 시작 = 손끝이 쥘 자리 (kc 의 손끝) 바로 위 (수평 over_dxy 안), 높이 over_h 범위, 숙임 over_pitch ± tol 인 첫 프레임 = 거기서 내려오기 시작
+        tips = np.array([omx_ik.fk(list(q[:5])) for q in s[:kc + 1]])
+        dxy_t = np.hypot(tips[:, 0] - gx[0], tips[:, 1] - gx[1]); h_t = tips[:, 2] - gx[2]
+        pt = np.array([AP.pitch_of(q) for q in s[:kc + 1]])
+        ok = (dxy_t <= args.over_dxy) & (h_t >= args.over_h[0]) & (h_t <= args.over_h[1]) & (np.abs(pt - args.over_pitch) <= args.over_pitch_tol)
+        idx = np.nonzero(ok)[0]
+        if not len(idx):
+            return dict(out, keep=False, kc=kc, cost_min=round(cmin, 3),
+                        why='손끝이 쥘 자리 바로 위 (수평 %.1f cm 안, 높이 %.0f~%.0f cm, 숙임 %.2f±%.2f) 에서 내려오는 프레임이 없음 (쥐기 전 최소 수평 %.1f cm)'
+                        % (args.over_dxy * 100, args.over_h[0] * 100, args.over_h[1] * 100, args.over_pitch, args.over_pitch_tol, dxy_t.min() * 100))
+        start = int(idx[0])
+        cmin = float(c[start])        # 이 방식에서는 시작 프레임의 표준 자세 비용을 기록만 한다 (거르는 데 안 씀)
+    else:
+        start = int(np.nonzero(c <= cmin + 0.3)[0][0])
     dz, dp, dxy, cs = AP.cost(s[start], gx)
     end = n
     if args.end == 'lift':
@@ -74,7 +89,7 @@ def plan_episode(s, fps, args):
                start_h=round(tip[2] - gx[2], 4), start_pitch=round(AP.pitch_of(s[start]), 3), start_dxy=round(dxy, 4),
                start_q=[round(float(v), 4) for v in s[start]],
                grasp_r=round(math.hypot(gx[0] - omx_ik.J1[0], gx[1] - omx_ik.J1_Y), 4))
-    if cmin > args.max_cost:
+    if getattr(args, 'start_mode', 'cost') != 'over' and cmin > args.max_cost:
         return dict(out, keep=False, why='표준 자세와 너무 다름 (최소 비용 %.2f > %.2f: dz %+.3f m, 숙임 %+.2f rad, 옆 %.3f m)'
                     % (cmin, args.max_cost, dz, dp, dxy))
     if kc - start < args.min_pre:
@@ -150,6 +165,12 @@ def main():
     ap.add_argument('--max-cost', type=float, default=2.0)
     ap.add_argument('--min-pre', type=int, default=15)
     ap.add_argument('--min-len', type=int, default=45)
+    ap.add_argument('--start-mode', choices=('cost', 'over'), default='cost',
+                    help='cost: 표준 접근 자세 비용이 가장 작은 프레임 (기본). over: 손끝이 쥘 자리 바로 위에서 내려오기 시작하는 첫 프레임 (보정 뒤 자세, 11/26 컵)')
+    ap.add_argument('--over-dxy', type=float, default=0.015, help='over: 쥘 자리와의 수평 거리 상한 m')
+    ap.add_argument('--over-h', type=float, nargs=2, default=(0.05, 0.095), metavar=('MIN', 'MAX'), help='over: 쥘 자리 위 손끝 높이 범위 m')
+    ap.add_argument('--over-pitch', type=float, default=1.15, help='over: 숙임 (q2+q3+q4) 기준 rad (실물 보정 뒤 1.11~1.18)')
+    ap.add_argument('--over-pitch-tol', type=float, default=0.15, help='over: 숙임 허용 폭 rad')
     ap.add_argument('--png-dir')
     ap.add_argument('--dry', action='store_true', help='보고서만 (데이터셋을 쓰지 않음)')
     args = ap.parse_args()
