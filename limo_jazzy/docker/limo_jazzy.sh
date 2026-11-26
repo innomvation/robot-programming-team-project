@@ -357,7 +357,7 @@ case "${1:-status}" in
     # 위치 추정 노드 + Nav2 다리 (늘 켬). 코드 = ~/ts_demo/nav2 (deploy_demo.sh), 설정 = ~/ts_demo/config/demo_runner.yaml
     for nm in ts_localizer ts_nav_bridge; do
       in_apps "p=\$(cat /tmp/$nm.pid 2>/dev/null); [ -n \"\$p\" ] && kill -0 \$p 2>/dev/null && { echo '$nm 이미 켜져 있음'; exit 0; }
-        source /opt/ros/jazzy/setup.bash; export TS_NAV_DIR=$TS_DEMO_DIR/nav
+        $LOGROT; rot /tmp/$nm.log; source /opt/ros/jazzy/setup.bash; export TS_NAV_DIR=$TS_DEMO_DIR/nav
         setsid nohup env --default-signal=INT python3 -u $TS_DEMO_DIR/nav2/$nm.py --config $TS_DEMO_DIR/config/demo_runner.yaml > /tmp/$nm.log 2>&1 < /dev/null & echo \$! > /tmp/$nm.pid
         sleep 3; kill -0 \$(cat /tmp/$nm.pid) 2>/dev/null && echo '$nm 켜짐' || { echo '$nm 안 켜짐:'; tail -n 15 /tmp/$nm.log; exit 2; }" || exit 2
     done ;;
