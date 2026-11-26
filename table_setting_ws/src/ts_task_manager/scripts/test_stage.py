@@ -24,12 +24,14 @@ def check(name, ok, detail=''):
     print('%s  %s  %s' % ('PASS' if ok else 'FAIL', name, detail), flush=True)
 
 
-def run(name, pose):
+def run(name, pose, order=None, env=None):
     e = dict(os.environ, FAKE_POSE=pose, ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '80'))
     os.environ['ROS_DOMAIN_ID'] = e['ROS_DOMAIN_ID']
     fp = subprocess.Popen([sys.executable, os.path.join(HERE, 'fake_pose.py')], env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        return T.run_case('stage', name, {'TS_ITEMS': 'cup'}, table=1, seats=1, timeout=20)
+        if order:
+            return T.run_case('stage', name, dict({'TS_ITEMS': 'cup'}, **(env or {})), table=order, seats='', timeout=40)
+        return T.run_case('stage', name, dict({'TS_ITEMS': 'cup'}, **(env or {})), table=1, seats=1, timeout=20)
     finally:
         fp.send_signal(signal.SIGINT)
         fp.wait(timeout=5)
@@ -45,5 +47,13 @@ r = run('far', '-2.5:1.0:0')
 navs = r.lines(r'이동: holder_s1 대기 자리')
 check('far: 대기 자리로 Nav2, 목표 방향 = 도킹 방향 0°', bool(navs) and navs[0].endswith(', 0°)'), navs[:1])
 check('far: 도킹까지 감', bool(r.starts('dock')), len(r.starts('dock')))
+# 홈 (places home (-0.40, 0.34, 0°)): 홈 위에 반대 방향 → Nav2 없이 도착 뒤 회전 180°
+r = run('home_near', '-0.39:0.34:180', order='home')
+check('home_near: 홈 Nav2 안 보냄, 도착 뒤 홈 방향으로 회전', r.has(r'GoTo\[home\]: 이미 목표') and not r.starts('nav')
+      and any('180' in e[4] for e in r.starts('spin')) and r.has('MISSION_DONE 홈 복귀'), [e[4] for e in r.starts('spin')])
+# 멀리서 홈, Nav2 가 남은 거리 0.05 m 에서 안 끝남 → 5 s 뒤 도착으로 보고 취소, 그 뒤 회전
+r = run('home_far_near_stall', '-2.5:1.0:90', order='home', env={'MOCK_NAV_NEAR': 'home:1'})
+check('home_far: 남은 거리 0.05 m 멈춤 → 도착으로 봄 (취소 뒤 성공)', r.has('도착 근처 멈춤') and r.has('MISSION_DONE 홈 복귀')
+      and not r.has('GoTo\\[home\\] 실패'), r.lines('도착 근처')[:1])
 print(f'\n결과: {sum(res)}/{len(res)} 통과')
 sys.exit(0 if all(res) else 1)

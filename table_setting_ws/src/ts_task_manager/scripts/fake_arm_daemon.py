@@ -10,6 +10,7 @@
   FAKE_ARM_PLACE_UNREACHABLE=1  place 를 IK 가 거부 (진짜 visual_req.table_place 의 ValueError '팔이 안 닿음'), 움직이지 않음
   FAKE_ARM_NEED_MOVE="0.30:0.13:1"  처음 N 번의 get 은 안 닿음 (need_move, target_base_xy = [x, y]). 이때 scan 은 실물 접시처럼
                                 물체 xyz·reach 를 안 준다 (11/26 실물 2차: 접시는 reach 를 안 셈, 목록 위치 없음)
+  FAKE_ARM_OBJ_XYZ="0.30:0.0"   scan 이 내는 물체 위치 (odom, 기본 0.2:0.3+…). 예측은 안 닿는 자리지만 get 은 성공 (예측으로 떠나지 않는지 시험)
   FAKE_ARM_G0=0.35              처음 그리퍼 값 (반쯤 열림이면 scan 이 진짜처럼 거부). /ts/arm/run "G g ramp" 로 바뀜
   FAKE_ARM_ODOM=/fake_arm/odom  이 이름으로 odom (원점) 을 내고, /ts/localizer/map_to_odom 도 원점으로 낸다 (다리의 map 자리용)
 기록 줄: "MOTION 시작|정지 <find|pick|place|fold>#N t=..." (bt_test_cases 와 같은 꼴), "REQ <cmd>", "STOP", "PROTOCOL <위반>".
@@ -159,13 +160,16 @@ class FakeArm(Node):
                     for k in range(STOCK.get(o, 2)):
                         i = '%s#%d' % (KIND.get(o, o), k + 1)
                         if self.objects.get(i, {}).get('state') not in ('held', 'placed'):
-                            self.objects[i] = {'kind': KIND.get(o, o), 'state': 'seen', 'where': 'holder', 'xyz': [0.2, 0.3 + 0.05 * k, 0.17]}
+                            xy = [float(v) for v in os.environ['FAKE_ARM_OBJ_XYZ'].split(':')] if os.environ.get('FAKE_ARM_OBJ_XYZ') \
+                                else [0.2, 0.3 + 0.05 * k]
+                            self.objects[i] = {'kind': KIND.get(o, o), 'state': 'seen', 'where': 'holder', 'frame': 'odom',
+                                               'xyz': [xy[0], xy[1] + 0.05 * k * bool(os.environ.get('FAKE_ARM_OBJ_XYZ')), 0.17]}
                 if NEED_MOVE:                     # 실물 접시처럼 목록 위치·reach 없음
                     for v in self.objects.values():
                         v.pop('xyz', None)
                 seen = sorted(i for i, v in self.objects.items() if v['state'] == 'seen')
                 out.update(ok=True, counts={o: sum(1 for i in seen if i.startswith(KIND.get(o, o))) for o in req.get('objects') or []},
-                           seen=seen, reach={} if NEED_MOVE else {i: {'ok': True, 'along_x_m': 0.0, 'along_x_to_taught_m': 0.01} for i in seen},
+                           seen=seen, reach={} if NEED_MOVE or os.environ.get('FAKE_ARM_OBJ_XYZ') else {i: {'ok': True, 'along_x_m': 0.0, 'along_x_to_taught_m': 0.01} for i in seen},
                            view={'side': req.get('side'), 'board_bearing_deg': req.get('board_bearing_deg')})
                 busy_more = BUSY_AFTER_SCAN
             else:

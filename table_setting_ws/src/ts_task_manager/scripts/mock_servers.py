@@ -43,6 +43,7 @@
                               같은 자리에 그대로 다시 오면(예전 방식의 다시 시도) 계속 안 맞는다.
   -- PPA 시험용 (11/19) --
   MOCK_NAV_STALL="holder_s1:1" 그곳으로 가는 처음 N 번의 Nav2 가 제자리걸음 (남은 거리 feedback 이 줄지 않고 스스로 안 끝남)
+  MOCK_NAV_NEAR="home:1"       그곳으로 가는 처음 N 번의 Nav2 가 남은 거리 0.05 m 에서 멈춘 채 안 끝남 (11/26 실물: 방향만 남아 제자리걸음)
   MOCK_PARK_FAIL="holder_s1:1" 그곳의 처음 N 번 주차가 실패 (옆면 못 찾음)
   MOCK_DROP="cup:1"           그 물건을 쥐고 이동하는 처음 N 번, 이동 중간에 떨어뜨린다 (/ts/gripper_holding 이 false)
   MOCK_BATTERY="12.0"         /ts/mock_battery 로 이 전압을 보낸다
@@ -121,6 +122,7 @@ STOCK = _pairs('MOCK_STOCK', int)
 BLOCK = _pairs('MOCK_BLOCK', int)
 BAD_POSE = _pairs('MOCK_BAD_POSE', int)
 NAV_STALL = _pairs('MOCK_NAV_STALL', int)
+NAV_NEAR = _pairs('MOCK_NAV_NEAR', int)
 PARK_FAIL = _pairs('MOCK_PARK_FAIL', int)
 OBJ_W = {k: tuple(float(x) for x in v.split(':')) for k, v in _pairs('MOCK_OBJ_W', str).items()}
 OBJ_REL = {x.split(':')[0]: (float(x.split(':')[1]), float(x.split(':')[2]))
@@ -205,6 +207,7 @@ class Mock(Node):
         self.nav_count = 0        # 시작한 Nav2 goal 수 (MOCK_BATTERY_LOW_AT_NAV)
         self.park_left = dict(PARK_FAIL)
         self.stall_left = dict(NAV_STALL)
+        self.near_left = dict(NAV_NEAR)
         self.drop_left = dict(DROP)
         self.held_at_start = {}   # 놓기 goal 번호 -> 시작할 때 쥐고 있었나
         specs = [('nav', NavigateToPose, '/navigate_to_pose'), ('park', ParkAlongSide, '/ts/park_along_side'),
@@ -398,6 +401,9 @@ class Mock(Node):
                 if self.stall_left.get(name, 0) > 0:
                     self.stall_left[name] -= 1
                     stall = hang = True
+                elif self.near_left.get(name, 0) > 0:
+                    self.near_left[name] -= 1
+                    stall = hang = 'near'
             if stall:
                 self.get_logger().info(f'[nav] {name}: 제자리걸음 (가짜, 남은 거리가 안 줄고 안 끝남)')
         self.motion('시작', kind, gid, what + (' (스스로 안 끝남)' if hang else ''))
@@ -419,7 +425,7 @@ class Mock(Node):
             if kind == 'nav' and cancel_t is None and now - t_fb >= 0.05:
                 t_fb = now
                 fb = NavigateToPose.Feedback()
-                fb.distance_remaining = 1.0 if stall else max(0.0, (end - now) / (DURATION['nav'] * SCALE))
+                fb.distance_remaining = 0.05 if stall == 'near' else 1.0 if stall else max(0.0, (end - now) / (DURATION['nav'] * SCALE))
                 handle.publish_feedback(fb)
             if drop_at is not None and now >= drop_at:
                 drop_at = None

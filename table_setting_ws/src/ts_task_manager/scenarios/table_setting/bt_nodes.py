@@ -78,7 +78,10 @@ DEFAULTS = {
     # 옆면 따라 주차 (11/19 실물): 목표 간격과 성공 범위. 서버가 성공이라고 해도 BT 가 이 범위로 한 번 더 본다
     'park': {'target_gap_m': 0.03, 'gap_min_m': 0.005, 'gap_max_m': 0.08, 'along_tol_m': 0.05, 'yaw_tol_deg': 5.0},
     # Nav2 제자리걸음 판정: nav_progress_s 동안 남은 거리가 nav_min_progress_m 이상 줄지 않으면 취소하고 실패 (11/19 실물: 2분 제자리)
-    'nav_progress_s': 30.0,
+    'nav_progress_s': 12.0,                # 11/26 실물: 30 s 는 너무 길었다 (도착 근처에서 30 s 씩 제자리걸음)
+    # 도착 근처 멈춤 = 도착 (11/26 실물 4차: Nav2 는 위치만 맞추고 (rpt-demo 4374ad4, goal checker yaw 3.14), 남은 거리가 0 근처에서 멈춘 채 안 끝남).
+    #   남은 거리가 nav_arrive_m 안에서 nav_arrive_s 동안 머물면 Nav2 를 취소하고 도착으로 본다. 방향은 뒤따르는 Turn 이 맞춘다
+    'nav_arrive_m': 0.10, 'nav_arrive_s': 5.0,
     'nav_min_progress_m': 0.05,
     'block_wait_s': 10.0,                  # 서기의 "기다렸다 다시" 가지: 길이 막혔으면 이만큼 기다린다 (사람이 지나가는 경우)
     # Nav2 도킹으로 서기 (11/25 Webots 시험 nav2_scenario_test.py 를 옮김). 가구 위치는 위치 추정 노드의 /ts/localizer/furniture_list.
@@ -2328,13 +2331,21 @@ class GoTo(TimedAction):
 
     def on_send(self, agent, bb):
         bb['parked'], bb['near'] = None, None          # 바퀴가 움직인다 → 주차·출발점 도착 기록을 지운다
-        self._best = None
+        self._best, self._near_t, self._arrived = None, None, False
 
     def check_progress(self, agent, bb, now, e):
         fb = (e or {}).get('feedback')
         if fb is None or not hasattr(fb, 'distance_remaining'):
             return None
         d = float(fb.distance_remaining)
+        if d < float(CFG['nav_arrive_m']):
+            if self._near_t is None:
+                self._near_t = now
+            elif now - self._near_t >= float(CFG['nav_arrive_s']):
+                self._arrived = True               # 취소한 뒤 멈춤이 확인되면 fail() 이 도착 (SUCCESS) 으로 바꾼다
+                return f'도착 근처 멈춤: 남은 거리 {d:.2f} m 가 {CFG["nav_arrive_s"]:g} s 동안 {CFG["nav_arrive_m"]:g} m 안 → 도착으로 봄'
+        else:
+            self._near_t = None
         if self._best is None or d < self._best[0] - float(CFG['nav_min_progress_m']):
             self._best = (d, now)
             return None
@@ -2344,6 +2355,12 @@ class GoTo(TimedAction):
         return None
 
     def fail(self, agent, bb, reason, code=None, **extra):
+        if getattr(self, '_arrived', False) and code == 'NO_PROGRESS':
+            # 도착 근처에서 멈춘 Nav2 를 취소했고 멈춤도 확인됨 → 도착
+            self._arrived = False
+            say(agent, f'{self.name}: {reason}')
+            self.status = self.judge(None, agent, bb)
+            return self.status
         if self.kind == 'seat' and bb.get('task'):
             ss = bb.get('seat_state', {}).get(bb['task']['seat'])
             if ss is not None:
@@ -2433,7 +2450,7 @@ class Turn(TimedAction):
         if cur is None:
             return None
         D = CFG['dock']
-        if self.target == 'home':           # toward=home: 홈이 가까울 때만 홈 방향으로 먼저 돈다 (먼 홈은 Nav2 가 돎, 큰 회전 먼저 하기는 미룸)
+        if self.target == 'home':           # toward=home: 홈이 가까울 때만 홈 방향으로 돈다 (먼 홈은 Nav2 가 돎, 큰 회전 먼저 하기는 미룸). home_final = 도착 뒤
             hp = PLACES['home']
             gx, gy, gh = float(hp['x']), float(hp['y']), math.radians(float(hp.get('yaw_deg', 0.0)))
             if math.hypot(gx - cur[0], gy - cur[1]) >= float(D['short_goal_m']):
@@ -2456,7 +2473,7 @@ class Turn(TimedAction):
             say(agent, f'{self.name}: 지금 방향을 몰라 (TF 없음) 돌지 않음', 'warn')
             return Status.SUCCESS
         lim = float(CFG['dock']['turn_first_deg' if self.toward == 'stage' else
-                               'short_turn_deg' if self.toward == 'home' else 'turn_tol_deg'])
+                               'short_turn_deg' if self.toward == 'home' else 'turn_tol_deg'])   # park·home_final = turn_tol_deg
         if abs(math.degrees(d)) <= lim:
             return Status.SUCCESS
         self._d = d
@@ -2929,16 +2946,21 @@ class ReachHere(Cond):
     def check(self, agent, bb):
         if arm_mode() != 'normal':
             return True                            # 집기 건너뜀·팔 끔: 다른 옆면으로 옮기지 않는다 (실행기 pick.skip 과 같음)
-        if bb.get('arm_reach') is not None:
-            # 진짜 팔 다리가 팔의 판단 (IK 로 본 닿음) 을 알려 주면 그것을 쓴다. 아래 예측은 가짜 팔 값이라 실물과 다를 수 있다
-            say(agent, f'팔 닿기 (팔이 판단): {"닿음" if bb["arm_reach"] else "안 닿음"}')
-            return bool(bb['arm_reach'])
+        # 옆면에 서 있으면 BT 예측으로는 떠나지 않는다 (11/26 실물 4차: 예측 자리가 10~20 cm 어긋나 ① 가장자리 근처 접시를 두고 ② 로 갔다).
+        # 늘 진짜 집기 (손목 노드 IK) 를 먼저 하고, 옆면은 집기가 need_move 로 실패했을 때만 팔이 본 자리로 바꾼다 (pick_side PickUnreachable).
+        # 예측은 기록만 한다 (옆면마다 판 안쪽 깊이·앞뒤)
         spot, w = bb.get('parked'), object_world(bb)
-        if w is None or spot not in (PLACES.get('holder_spots') or {}):
-            return True
-        ok, depth, fwd = side_reach(spot, w)
-        say(agent, f'팔 닿기 예측 {side_label(spot)}: 판 안쪽 {depth * 100:.0f} cm, 앞뒤 {fwd * 100:+.0f} cm → {"닿음" if ok else "안 닿음"}')
-        return ok
+        arm = '' if bb.get('arm_reach') is None else f', 팔 판단 {"닿음" if bb["arm_reach"] else "안 닿음"}'
+        if w is not None and spot in (PLACES.get('holder_spots') or {}):
+            per = []
+            for n, e in side_spots():
+                ok, depth, fwd = side_reach(n, w)
+                per.append(f'{n} 깊이 {depth * 100:.0f} cm 앞뒤 {fwd * 100:+.0f} cm {"닿음" if ok else "안 닿음"}')
+            say(agent, f'팔 닿기 예측 (기록만, 지금 {spot}): 물체 map ({w[0]:.3f}, {w[1]:.3f}) | ' + ' | '.join(per) + arm
+                + ' → 진짜 집기를 먼저 함')
+        elif arm:
+            say(agent, f'팔 닿기{arm} → 진짜 집기를 먼저 함')
+        return True
 
 
 class PickUnreachable(Cond):

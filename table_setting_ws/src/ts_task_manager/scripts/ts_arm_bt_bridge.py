@@ -114,10 +114,17 @@ class Bridge(Node):
         self.create_subscription(String, '/ts/arm/vision', js('vision'), 10, callback_group=self.cb)
         self.create_subscription(String, '/ts/arm/objects', js('objects'), 10, callback_group=self.cb)
         self.create_subscription(String, '/ts/arm/vision_events', self._on_event, 50, callback_group=self.cb)
-        self.create_subscription(Odometry, cfg['odom_topic'], lambda m: self.d.__setitem__(
-            'odom', (m.pose.pose.position.x, m.pose.pose.position.y, yaw_of(m.pose.pose.orientation))), 20, callback_group=self.cb)
-        self.create_subscription(PoseStamped, cfg['map_to_odom_topic'], lambda m: self.d.__setitem__(
-            'm2o', (m.pose.position.x, m.pose.position.y, yaw_of(m.pose.orientation))), 10, callback_group=self.cb)
+        self.t_pose = {'odom': None, 'm2o': None}      # 받은 시각 (기록용: 물체 map 자리를 어느 자세로 바꿨나)
+
+        def on_odom(m):
+            self.d['odom'] = (m.pose.pose.position.x, m.pose.pose.position.y, yaw_of(m.pose.pose.orientation))
+            self.t_pose['odom'] = time.time()
+
+        def on_m2o(m):
+            self.d['m2o'] = (m.pose.position.x, m.pose.position.y, yaw_of(m.pose.orientation))
+            self.t_pose['m2o'] = time.time()
+        self.create_subscription(Odometry, cfg['odom_topic'], on_odom, 20, callback_group=self.cb)
+        self.create_subscription(PoseStamped, cfg['map_to_odom_topic'], on_m2o, 10, callback_group=self.cb)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(String, cfg['furniture_topic'], js('furn'), latched, callback_group=self.cb)
         # 팔 끔이면 팔 명령 토픽은 만들지도 않는다 (실행기 --no-arm 과 같음)
@@ -342,6 +349,28 @@ class Bridge(Node):
             time.sleep(0.1)
         return None
 
+    def holder_note(self):
+        f = self.d['furn']
+        items = (f[1] if isinstance(f[1], list) else (f[1] or {}).get('furniture') or []) if f else []
+        h = [x for x in items if isinstance(x, dict) and x.get('kind') == 'holder' and x.get('center')]
+        if not h:
+            return '식기함 등록 없음'
+        return '식기함 가운데 (%.3f, %.3f) yaw %.1f° dims %s' % (h[0]['center'][0], h[0]['center'][1], math.degrees(float(h[0].get('yaw', 0.0))),
+                                                         h[0].get('dims'))
+
+    def log_object(self, o, fr, base, mp):
+        """물체 자리 기록 (11/26 실물 4차: 예측 자리가 10~20 cm 어긋나 원인을 찾으려고): 팔 목록 xyz·틀·나이, base_link, map,
+        바꿀 때 쓴 자세 (받은 지 몇 초), 식기함 등록 자리."""
+        now = time.time()
+        ob = self.d['objects']
+        age = lambda k: '없음' if self.t_pose[k] is None else '%.2f s 전' % (now - self.t_pose[k])  # noqa: E731
+        self.log('[find] %s 자리: 팔 목록 xyz %s (틀 %s, 목록 %s, age_s %s) → base_link %s → map %s | 자세 odom %s %s, map_to_odom %s %s | 지금 LIMO map %s | %s' % (
+            o.get('id'), o.get('xyz'), fr, '없음' if ob is None else '%.2f s 전' % (now - ob[0]), o.get('age_s'),
+            None if base is None else '(%.3f, %.3f)' % tuple(base[:2]), None if mp is None else '(%.3f, %.3f)' % tuple(mp[:2]),
+            self.d['odom'] and '(%.3f, %.3f, %.1f°)' % (self.d['odom'][0], self.d['odom'][1], math.degrees(self.d['odom'][2])), age('odom'),
+            self.d['m2o'] and '(%.3f, %.3f, %.1f°)' % (self.d['m2o'][0], self.d['m2o'][1], math.degrees(self.d['m2o'][2])), age('m2o'),
+            (lambda p: p and '(%.3f, %.3f, %.1f°)' % (p[0], p[1], math.degrees(p[2])))(self.map_pose()), self.holder_note()))
+
     def base_to_map(self, xy):
         """base_link (지금 LIMO, 팔 일 동안 바퀴는 안 움직임) 점 → map. 지도 자리를 모르면 None."""
         p = self.map_pose()
@@ -478,15 +507,24 @@ class Bridge(Node):
         if o.get('xyz') is not None:
             xyz = (float(o['xyz'][0]), float(o['xyz'][1]), 0.0)
             m2o, od = self.d['m2o'], self.d['odom']
-            if m2o is not None:                      # /ts/arm/objects 는 odom → BT 가 바로 쓰는 map 으로
+            fr = o.get('frame') or 'odom'           # 손목 노드: TF (odom→base_link) 가 없으면 base_link 그대로 낸다 (object_markers.to_frame)
+            if fr in ('base_link', 'base_footprint'):
+                base = xyz[:2]
+                p = self.base_to_map(base)
+                res.pose.header.frame_id = 'map' if p else 'base_link'
+                p = p or base
+            elif m2o is not None:                    # odom → BT 가 바로 쓰는 map 으로
                 p = compose(m2o, xyz)
+                base = compose(inv(od), xyz)[:2] if od is not None else None
                 res.pose.header.frame_id = 'map'
             elif od is not None:
                 p = compose(inv(od), xyz)
+                base = p[:2]
                 res.pose.header.frame_id = 'base_link'
             else:
-                p = None
+                p, base = None, None
                 self.log('[find] 지도 자리·odom 을 모름 → 물체 자세 못 냄 (%s · %s)' % (self.c['map_to_odom_topic'], self.c['odom_topic']), 'warning')
+            self.log_object(o, fr, base, p if res.pose.header.frame_id == 'map' else None)
             if p is not None:
                 res.pose.pose.position.x, res.pose.pose.position.y = p[0], p[1]
                 res.pose.pose.position.z = float(o['xyz'][2]) if len(o['xyz']) > 2 else 0.0
@@ -593,6 +631,9 @@ class Bridge(Node):
             res.error_code = PickObject.Result.ERR_UNREACHABLE
             nm = out['need_move']
             w = self.base_to_map(nm.get('target_base_xy'))
+            self.log('[pick] need_move: 팔이 본 자리 base_link %s → map %s (지금 LIMO map %s) | %s' % (
+                nm.get('target_base_xy'), None if w is None else '(%.3f, %.3f)' % w,
+                (lambda p: p and '(%.3f, %.3f, %.1f°)' % (p[0], p[1], math.degrees(p[2])))(self.map_pose()), self.holder_note()))
             # 맨 앞 target_map=(x, y): 팔이 본 물체 자리 (map). BT 가 그 자리에 닿는 다른 옆면을 고른다 (ChooseSide)
             res.message = ('target_map=(%.3f, %.3f) ' % w if w else 'target_map=없음 ') + \
                 '팔이 닿지 않음: need_move %s (%s)' % (json.dumps(nm, ensure_ascii=False), out.get('why'))

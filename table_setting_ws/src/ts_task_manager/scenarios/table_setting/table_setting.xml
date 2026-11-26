@@ -43,6 +43,7 @@
           <LeaveStation/>
           <Turn target="home" toward="home"/>
           <GoTo target="home"/>
+          <Turn target="home" toward="home_final"/>
         </Sequence>
       </ForceSuccess>
       <ReportDone/>

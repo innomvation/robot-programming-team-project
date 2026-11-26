@@ -19,7 +19,7 @@ table_setting:
   use_align: true                         # (예전 트리) 맞추기 서버. 새 트리는 Park(옆면 따라 주차)를 쓴다
   # 옆면 따라 주차 (11/19 실물): 목표 간격 3 cm, 성공 = 간격 0.5~8 cm · 앞뒤 ±5 cm · 방향 ±5°
   park: {target_gap_m: 0.03, gap_min_m: 0.005, gap_max_m: 0.08, along_tol_m: 0.05, yaw_tol_deg: 5.0}
-  nav_progress_s: 30.0                    # Nav2 가 이 시간 동안 남은 거리를 nav_min_progress_m 도 못 줄이면 실패 (11/19: 2분 제자리걸음)
+  nav_progress_s: 12.0                    # Nav2 가 이 시간 동안 남은 거리를 nav_min_progress_m 도 못 줄이면 실패 (11/19: 2분 제자리걸음)
   nav_min_progress_m: 0.05
   block_wait_s: 10.0                      # 서기의 "기다렸다 다시" 가지: 길이 막혔으면 이만큼 기다린다 (사람이 지나가는 경우)
   battery_topic: null                     # LIMO 배터리 토픽 확인 필요 (std_msgs/Float32 전압)

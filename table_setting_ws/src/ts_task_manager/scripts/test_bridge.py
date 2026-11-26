@@ -193,8 +193,22 @@ def t_need_move_side():
     check('need_move_side: 성공 1개', '성공 1개' in r.done_line())
 
 
+def t_no_leave_on_prediction():
+    # 11/26 실물 4차: 예측 자리 (물체 map) 로는 ① 에서 안 닿는다고 나왔지만 실제로는 ① 가장자리 근처라 집을 수 있었다.
+    # 가짜 팔: scan 물체 map (0.30, 0.00) = ① holder_s1 에서 판 안쪽 20 cm (예측 0.16 넘음), reach 없음 (접시처럼). get 은 ① 에서 성공
+    r = run('no_leave_on_prediction', {'FAKE_ARM_OBJ_XYZ': '0.30:0.0', 'TS_ITEMS': 'plate'})
+    common('no_leave_on_prediction', r)
+    check('no_leave: 예측은 기록만 (안 닿음이라 나와도)', r.has(r'팔 닿기 예측 \(기록만.*holder_s1 깊이 20 cm.*안 닿음.*진짜 집기를 먼저 함'),
+          r.lines('팔 닿기 예측')[:1])
+    check('no_leave: 옆면을 바꾸지 않음, get 한 번에 성공', not r.has('바로 옮김') and r.reqs.count('get') == 1 and len(r.starts('dock')) == 2,
+          f'{r.reqs}, 도킹 {len(r.starts("dock"))}번')
+    check('no_leave: 물체 자리 기록 (base_link·map·자세·식기함)', '자리: 팔 목록 xyz' in r.bridge_raw and '→ map (0.300, 0.000)' in r.bridge_raw)
+    check('no_leave: 성공 1개', '성공 1개' in r.done_line())
+
+
 CASES = {'one_item': t_one_item, 'alarm_pick': t_alarm_pick, 'busy_wait': t_busy_wait, 'pick_skip': t_pick_skip, 'arm_off': t_arm_off,
-         'place_unreachable': t_place_unreachable, 'alarm_place': t_alarm_place, 'park_only': t_park_only, 'need_move_side': t_need_move_side}
+         'place_unreachable': t_place_unreachable, 'alarm_place': t_alarm_place, 'park_only': t_park_only, 'need_move_side': t_need_move_side,
+         'no_leave_on_prediction': t_no_leave_on_prediction}
 
 if __name__ == '__main__':
     for n in (sys.argv[1:] or list(CASES)):
