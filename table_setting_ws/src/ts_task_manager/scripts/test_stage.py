@@ -24,8 +24,8 @@ def check(name, ok, detail=''):
     print('%s  %s  %s' % ('PASS' if ok else 'FAIL', name, detail), flush=True)
 
 
-def run(name, pose, order=None, env=None):
-    e = dict(os.environ, FAKE_POSE=pose or '0:0:0', ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '80'))
+def run(name, pose, order=None, env=None, fake_env=None):
+    e = dict(os.environ, FAKE_POSE=pose or '0:0:0', ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '80'), **(fake_env or {}))
     os.environ['ROS_DOMAIN_ID'] = e['ROS_DOMAIN_ID']
     # pose=None: 지도 자리를 안 냄 (Nav2 feedback 남은 거리로만 판단하는 길)
     fp = subprocess.Popen([sys.executable, os.path.join(HERE, 'fake_pose.py')], env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) \
@@ -69,5 +69,16 @@ check('home_arrive_by_map: 지도 자리 0.10 m → 바로 도착 (3 s 안에 �
 r = run('stage_stall_near', '-0.45:-0.34:0', env={'MOCK_NAV_STALL': 'holder_s1:1', 'TS_CFG': '{"nav_progress_s": 1.0}'})
 check('stage_stall_near: 0.25 m 에서 멈춤 → 도착으로 보고 도킹', r.has('대기 자리 0.25 m 에서 멈춤 → 도착으로 보고 도킹') and bool(r.starts('dock'))
       and not r.has('위치 다시 맞추기 \\+'), r.lines('대기 자리 0.')[:1])
+# 자리에서 빠진 직후 홈 Nav2 가 102 (11/26 실물) → 0.2 m 더 빠지고 바로 다시 → 홈 (지도 자리 없이: 빠지기는 흉내 시험 길)
+r = T.run_case('stage', 'home_102_after_leave', {'TS_ITEMS': 'cup', 'MOCK_NAV_ERR': 'home:102:1'}, table=1, seats=1, timeout=60)
+homes = [e for e in r.starts('nav') if e[4].startswith('(-0.40, 0.34)')]
+check('home_102_after_leave: 102 → 더 빠지고 바로 다시 → 홈', r.has('Nav2 오류 102 → .* 더 빠지고 바로 다시') and len(homes) == 2
+      and '성공 1개' in r.done_line(), r.lines('102')[:2])
+# 식기함 옆 (① 주차 자리, 판 가장자리 0.14 m) 에서 빠질 줄 없이 홈 주문 (11/26 실물: 도킹 실패 뒤 홈 → 판 옆에서 바로 Nav2 제자리걸음)
+# → Nav2 보다 먼저 옆면을 따라 빠지기 시작 (자세가 고정이라 빠지기는 막힘으로 끝남: 홈 Nav2 는 안 보내야 함)
+r = run('home_from_board_side', '0.30:-0.34:0', order='home',
+        fake_env={'FAKE_FURN': '[{"kind": "holder", "center": [0.30, 0.0], "yaw": 0.0, "dims": [0.6, 0.4]}]'})
+check('home_from_board_side: 판 옆이면 Nav2 전에 먼저 빠짐', r.has('빠질 줄 없음, 하지만 holder') and r.has('앞으로 곧게 빠짐')
+      and not r.starts('nav'), r.lines('LeaveStation|빠짐')[:2])
 print(f'\n결과: {sum(res)}/{len(res)} 통과')
 sys.exit(0 if all(res) else 1)

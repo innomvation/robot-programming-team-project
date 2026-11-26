@@ -55,7 +55,7 @@ from modules.utils import config
 BTNodeList.ACTION_NODES.extend([
     'GoTo', 'Park', 'Align', 'ClearCostmap', 'Relocalize', 'WaitFor', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'StationFailed',
     'CheckAndRequeue', 'ReportDone', 'UseMethod', 'ChooseSide', 'NoteResult', 'Decide', 'DropLowPriority', 'SortQueue',
-    'Turn', 'Dock', 'LeaveStation', 'FindFurniture',
+    'Turn', 'Dock', 'LeaveStation', 'FindFurniture', 'BackOutMore',
 ])
 BTNodeList.CONDITION_NODES.extend([
     'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
@@ -106,6 +106,13 @@ DEFAULTS = {
         'turn_tol_deg': 2.0,
         'still_s': 0.5, 'still_m': 0.002, 'still_deg': 0.2, 'still_max_s': 3.0,   # 위치 안정 (map->odom) 기다림
         'exit_margin_m': 0.10, 'exit_v': 0.12, 'exit_stall_s': 4.0, 'exit_near_m': 0.40,
+        # 빠진 뒤 제자리 회전해도 몸 모서리 (반지름 = hypot(몸 반 길이, 몸 반 폭) ≈ 0.195 m) 가 가구 끝에서 spin_clear_m 떨어지게 더 간다
+        #   (11/26 실물 7차: 식기함 옆 3 cm 에서 0.56 m 빠진 뒤 Turn 이 "Collision Ahead" 로 두 번 실패)
+        'spin_clear_m': 0.15,
+        'back_more_m': 0.20,
+        # 빠질 줄 (bb['line']) 이 없어도 (홈 주문·도킹 실패 뒤 다른 주문) 가구 판 가장자리에서 이 안이면 그 옆면을 따라 먼저 빠진다
+        #   (11/26 실물: 식기함 도킹 실패 뒤 홈 주문 → 판 옆에서 바로 Nav2 → MPPI 길이 모두 판·비용에 닿아 12 s 제자리걸음)
+        'near_board_m': 0.35,               # 빠진 직후 GoTo 가 Nav2 오류 102 면 이만큼 더 빠지고 한 번 다시 (BackOutMore)
         # 대기 자리용 Nav2 트리 (도착 기준 staging_goal_checker 5 cm). Nav2 가 도는 컴퓨터의 경로. TS_STAGE_BT 가 있으면 그것.
         #   빈 값이면 기본 트리 (도착 기준 25 cm) 라 도킹 시작 자리가 틀어진다. 실물 LIMO 경로는 확인 필요
         'stage_bt': '~/rpt-demo/table_setting_ws/src/ts_demo/nav2/bt/navigate_staging.xml',
@@ -2414,6 +2421,7 @@ class GoTo(TimedAction):
         return self.judge(result, agent, bb)
 
     def judge(self, result, agent, bb):
+        bb.pop('last_line', None)                  # 빠진 뒤 이동이 됐다 → 더 빠지기 (BackOutMore) 는 이제 안 씀
         if self.target in ('holder', 'seat', 'holder_opposite', 'seat_opposite', 'holder_stage', 'seat_stage'):
             bb['near'] = station_of(bb, self.kind)
         return Status.SUCCESS
@@ -2535,6 +2543,15 @@ class Turn(TimedAction):
     def on_send(self, agent, bb):
         bb['parked'] = None
 
+    def fail(self, agent, bb, reason, code=None, **extra):
+        if self.toward in ('stage', 'home', 'home_final') and code != 'STOP_UNCONFIRMED':
+            # 먼저 돌기는 Nav2 가 덜 헤매게 하는 도움일 뿐이다. 회전이 막히면 (Nav2 Spin "Collision Ahead" 등, 멈춤은 확인됨)
+            # 실패로 끝내지 않고 바로 다음 GoTo 로 간다 (MPPI 는 호를 그리며 돌 수 있다, 11/26 실물 7차)
+            say(agent, f'{self.name}: 회전 못 함 ({reason}) → 돌지 않고 바로 Nav2 로 감', 'warn')
+            self.status = Status.SUCCESS
+            return self.status
+        return super().fail(agent, bb, reason, code, **extra)
+
     def _build_goal(self, agent, bb):
         if self._d is None:
             return None
@@ -2624,6 +2641,38 @@ class Dock(TimedAction):
         super().halt()
 
 
+def furniture_line_here(agent):
+    """지금 자리가 가구 판 가장자리 near_board_m 안이면 빠질 줄 {station, x, y, h, far} (그 옆면 주차 자리 기준, h = 지금 몸 방향에
+    가까운 쪽). 가구 목록이 없거나 멀면 None."""
+    refresh_places(agent)
+    cur = map_pose(agent)
+    if cur is None or not FURN['list']:
+        return None
+    D = CFG['dock']
+    best = None
+    for f in FURN['list']:
+        if not isinstance(f, dict) or not f.get('center') or f.get('kind') not in ('holder', 'table'):
+            continue
+        size = f.get('dims') or D['sizes'][f['kind']]
+        cx, cy, yaw = float(f['center'][0]), float(f['center'][1]), float(f.get('yaw', 0.0))
+        dx, dy = cur[0] - cx, cur[1] - cy
+        u = math.cos(yaw) * dx + math.sin(yaw) * dy               # 판 틀 (긴 변 = u)
+        v = -math.sin(yaw) * dx + math.cos(yaw) * dy
+        edge = math.hypot(max(0.0, abs(u) - size[0] / 2), max(0.0, abs(v) - size[1] / 2))
+        if edge > float(D['near_board_m']):
+            continue
+        for name, x, y, h, length, far in furniture_sides(cx, cy, yaw, size):
+            lat = -(cur[0] - x) * math.sin(h) + (cur[1] - y) * math.cos(h)
+            if best is None or abs(lat) < best[0]:
+                if abs(wrap(cur[2] - h)) > math.pi / 2:          # 몸이 반대로 서 있으면 그 방향으로 빠진다 (후진 없음)
+                    h = wrap(h + math.pi)
+                best = (abs(lat), {'station': f'{f["kind"]} {name} (가구 지도)', 'x': x, 'y': y, 'h': h, 'far': far}, edge)
+    if best is None or best[0] > float(D['exit_near_m']):
+        return None
+    say(agent, f'LeaveStation: 빠질 줄 없음, 하지만 {best[1]["station"]} 판 가장자리 {best[2]:.2f} m 안 → 그 옆면을 따라 먼저 빠짐')
+    return best[1]
+
+
 class LeaveStation(Node):
     """주차한 (또는 도킹하다 멈춘) 가구 옆에서 앞으로 곧게 빠진다. 후진 없음 (11/25 리드: LIMO 뒤엔 라이다·카메라가 없다).
     거리 = 그 줄의 가구 앞 끝까지 + 몸 반 길이 + exit_margin_m (지금 자리에서). odom 으로 거리를 재며 출발 방향을 지킨다.
@@ -2675,6 +2724,10 @@ class LeaveStation(Node):
 
     async def run(self, agent, bb):
         line = bb.get('line')
+        if not line and self._drv is None:
+            line = furniture_line_here(agent)
+            if line:
+                bb['line'] = line
         if not line:
             self.status = Status.SUCCESS
             return self.status
@@ -2691,6 +2744,7 @@ class LeaveStation(Node):
             if odom is None and cur is None:
                 # odom·TF 가 한 번도 안 옴 = 로봇이 없는 흉내 서버 시험. 실제 로봇에서는 아래 실패로 간다
                 say(agent, 'LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침', 'warn')
+                bb['last_line'] = dict(line)
                 bb['line'], bb['parked'], bb['near'] = None, None, None
                 self.status = Status.SUCCESS
                 return self.status
@@ -2703,7 +2757,9 @@ class LeaveStation(Node):
             s = dx * math.cos(line['h']) + dy * math.sin(line['h'])
             lat = -dx * math.sin(line['h']) + dy * math.cos(line['h'])
             D = CFG['dock']
-            dist = line['far'] - s + float(D['body_half_l_m']) + float(D['exit_margin_m'])
+            spin_r = math.hypot(float(D['body_half_l_m']), float(D['body_half_w_m']))
+            past = max(float(D['body_half_l_m']) + float(D['exit_margin_m']), spin_r + float(D['spin_clear_m']))
+            dist = line['far'] - s + past + float(line.get('more', 0.0))
             if abs(lat) > float(D['exit_near_m']) or dist < 0.02:
                 bb['line'] = None
                 self.status = Status.SUCCESS
@@ -2713,7 +2769,8 @@ class LeaveStation(Node):
             bb['parked'], bb['near'] = None, None
             self.io['leave_active'] = self
             set_phase('drive')     # MOTION 을 안 거치는 주행 (cmd_vel)
-            say(agent, f'앞으로 곧게 빠짐: {line["station"]} 에서 {dist:.2f} m')
+            say(agent, f'앞으로 곧게 빠짐: {line["station"]} 에서 {dist:.2f} m (가구 끝까지 {line["far"] - s:.2f} m + 회전 반지름 '
+                       f'{spin_r:.3f} + 여유 {D["spin_clear_m"]:g} → 끝에서 {past:.2f} m 지나 섬)')
             self.status = Status.RUNNING
             return self.status
         d = self._drv
@@ -2728,6 +2785,7 @@ class LeaveStation(Node):
             self.io['leave_active'] = None
         if d['result'] == 'ok':
             say(agent, f'빠짐 완료 ({d["dist"]:.2f} m)')
+            bb['last_line'] = dict(bb['line'])      # 바로 다음 GoTo 가 Nav2 오류 102 면 더 빠지고 다시 (BackOutMore)
             bb['line'] = None
             self.status = Status.SUCCESS
             return self.status
@@ -2745,6 +2803,27 @@ class LeaveStation(Node):
         self._drv = None
         if self.io.get('leave_active') is self:
             self.io['leave_active'] = None
+
+
+class BackOutMore(Node):
+    """빠진 직후 GoTo 가 Nav2 오류 102 로 실패했으면 (11/26 실물: 식탁 옆에서 0.66 m 빠진 뒤 홈 계획 실패, 시작 자리가 가구 둘레 비용 안)
+    방금 빠진 줄을 다시 살려 back_more_m 만큼 더 앞으로 빠지게 한다 (다음 LeaveStation). 한 번만. 아니면 FAILURE."""
+
+    def __init__(self, name, agent):
+        super().__init__(name)
+        self.type = 'Action'
+
+    async def run(self, agent, bb):
+        f, line = bb.get('last_fail') or {}, bb.get('last_line')
+        if f.get('nav_error') != 102 or not line or line.get('more'):
+            self.status = Status.FAILURE
+            return self.status
+        more = float(CFG['dock']['back_more_m'])
+        bb['line'] = dict(line, more=more)
+        bb['last_line'] = None
+        say(agent, f'빠진 직후 Nav2 오류 102 → {line["station"]} 에서 {more:g} m 더 빠지고 바로 다시', 'warn')
+        self.status = Status.SUCCESS
+        return self.status
 
 
 class ClearCostmap(Node):

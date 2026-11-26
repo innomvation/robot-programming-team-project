@@ -44,6 +44,7 @@
   -- PPA 시험용 (11/19) --
   MOCK_NAV_STALL="holder_s1:1" 그곳으로 가는 처음 N 번의 Nav2 가 제자리걸음 (남은 거리 feedback 이 줄지 않고 스스로 안 끝남)
   MOCK_NAV_NEAR="home:1"       그곳으로 가는 처음 N 번의 Nav2 가 남은 거리 0.05 m 에서 멈춘 채 안 끝남 (11/26 실물: 방향만 남아 제자리걸음)
+  MOCK_NAV_ERR="home:102:1"    그곳으로 가는 처음 N 번의 Nav2 가 그 오류 코드로 abort (11/26 실물: 빠진 직후 홈 102)
   MOCK_PARK_FAIL="holder_s1:1" 그곳의 처음 N 번 주차가 실패 (옆면 못 찾음)
   MOCK_DROP="cup:1"           그 물건을 쥐고 이동하는 처음 N 번, 이동 중간에 떨어뜨린다 (/ts/gripper_holding 이 false)
   MOCK_BATTERY="12.0"         /ts/mock_battery 로 이 전압을 보낸다
@@ -123,6 +124,7 @@ BLOCK = _pairs('MOCK_BLOCK', int)
 BAD_POSE = _pairs('MOCK_BAD_POSE', int)
 NAV_STALL = _pairs('MOCK_NAV_STALL', int)
 NAV_NEAR = _pairs('MOCK_NAV_NEAR', int)
+NAV_ERR = {k: [int(x) for x in v.split(':')] for k, v in _pairs('MOCK_NAV_ERR', str).items()}   # 이름 → [코드, 남은 횟수]
 PARK_FAIL = _pairs('MOCK_PARK_FAIL', int)
 OBJ_W = {k: tuple(float(x) for x in v.split(':')) for k, v in _pairs('MOCK_OBJ_W', str).items()}
 OBJ_REL = {x.split(':')[0]: (float(x.split(':')[1]), float(x.split(':')[2]))
@@ -469,8 +471,15 @@ class Mock(Node):
                     self.block_left[name] -= 1
                     bad = True
                     self.get_logger().info(f'[nav] {name} 가는 길 막힘 (가짜, 남은 {self.block_left[name]}번)')
+            errc = None
+            with lock:
+                ne = NAV_ERR.get(name)
+                if not bad and ne and ne[1] > 0:
+                    ne[1] -= 1
+                    bad, errc = True, ne[0]
+                    self.get_logger().info(f'[nav] {name}: Nav2 오류 {errc} (가짜)')
             if bad:
-                res.error_code = 208 if name in BLOCK else 105    # 막힘 = NO_VALID_PATH, 그 밖 = FAILED_TO_MAKE_PROGRESS (진짜 Nav2 와 같은 꼴)
+                res.error_code = errc if errc is not None else 208 if name in BLOCK else 105    # 막힘 = NO_VALID_PATH, 그 밖 = FAILED_TO_MAKE_PROGRESS (진짜 Nav2 와 같은 꼴)
                 handle.abort()
                 self.motion('정지', kind, gid, '(abort)')
                 return res

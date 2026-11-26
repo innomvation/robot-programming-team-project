@@ -5,7 +5,14 @@
   <BehaviorTree ID="dock_seat">
     <Sequence label="대기 자리 → 도킹">
       <Turn target="seat" toward="stage"/>
-      <GoTo target="seat_stage"/>
+      <Fallback label="이동 (빠진 직후 102 면 더 빠지고 다시)" quiet="true">
+        <GoTo target="seat_stage"/>
+        <Sequence label="더 빠지고 다시">
+          <BackOutMore/>
+          <LeaveStation/>
+          <GoTo target="seat_stage"/>
+        </Sequence>
+      </Fallback>
       <Turn target="seat" toward="park"/>
       <Dock target="seat"/>
     </Sequence>
