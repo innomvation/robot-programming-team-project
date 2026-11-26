@@ -95,6 +95,7 @@ DEFAULTS = {
     #   빠지기 = 앞으로 곧게 (가구 앞 끝 + 몸 반 + exit_margin_m). 후진 없음 (11/25 리드: LIMO 뒤엔 라이다·카메라가 없다)
     'dock': {
         'pre_straight_m': 0.20,            # 11/26 리드: 대기 자리에서 주차 방향으로 돈 뒤 20 cm 곧게 가고 도킹
+        'lat_tol_m': 0.02, 'lat_turn_deg': 30.0, 'lat_max_m': 0.35,   # 도킹 전 옆 어긋남을 회전·직진으로 맞춤 (곡선 대신)
         'stage_m': 1.0,                    # nav2_params.yaml docking_server nonchg.staging_x_offset 과 같게 (부호만 반대)
         'gap_m': 0.03, 'body_half_w_m': 0.11, 'body_half_l_m': 0.161,
         'sizes': {'holder': [0.60, 0.40], 'table': [0.65, 0.61]},   # 기본 크기 (가구 목록에 dims 가 없을 때)
@@ -2581,12 +2582,13 @@ class Dock(TimedAction):
         self.stage = f'park_{target}'
         self._hist, self._w0 = [], None
 
-    def _pre_straight(self, agent, now):
-        """도킹 직전 앞으로 곧게 pre_straight_m (11/26 리드: '오른쪽으로 꺾고 20 cm 직진한 뒤 도킹'). 방향은 시작 때 몸 방향을 지킨다.
-        cmd_vel_nav 로 보내 collision_monitor 를 거친다. 끝났거나 못 나아가면 True (그다음 DockRobot)."""
-        dist = float(CFG['dock'].get('pre_straight_m', 0.0))
-        if dist <= 0.0:
-            return True
+    def _pre_straight(self, agent, now, bb=None):
+        """도킹 직전 동작 (11/26 리드). LIMO 는 느린 곡선을 명령의 약 1/8 만 따라가서 도킹 제어기가 옆 어긋남을 곡선으로
+        지우지 못하고 왼쪽으로 꺾기만 했다. 그래서 회전·직진만 쓴다: ① 주차 줄에서 옆으로 lat_tol_m 넘게 떨어졌으면
+        줄 쪽으로 lat_turn_deg 돌기 → 비스듬히 직진 → 주차 방향으로 돌아오기 ② 그다음 남은 만큼 pre_straight_m 앞으로 곧게.
+        옆 어긋남은 위치 추정 지도 기준 (주차 자리 park_of). 명령은 cmd_vel_nav (collision_monitor 거침). 끝나거나 막히면 True."""
+        D = CFG['dock']
+        dist = float(D.get('pre_straight_m', 0.0))
         io = robot_io(agent)
         o = io.get('odom')
         if o is None or io.get('cmd') is None:
@@ -2594,19 +2596,80 @@ class Dock(TimedAction):
         p = o.pose.pose
         x, y, yaw = p.position.x, p.position.y, tf_yaw(p.orientation)
         if getattr(self, '_pre', None) is None:
-            self._pre = {'x0': x, 'y0': y, 'h0': yaw, 'best': 0.0, 't_best': now}
-            say(agent, f'{self.name}: 도킹 전 앞으로 곧게 {dist:.2f} m')
+            e = station_entry(bb, self.target) if bb is not None else None
+            # 자리 찾기에 이번 주차 자리를 미리 알려 라이다로 잰 실제 주차 자리 (/detected_dock_pose, odom) 를 받는다 (최대 2 s)
+            if e is not None and not hasattr(self, '_det_t0'):
+                px, py, ph = park_of(e)
+                ex = PoseStamped(); ex.header.frame_id = 'map'
+                ex.pose.position.x, ex.pose.position.y = float(px), float(py)
+                ex.pose.orientation.z, ex.pose.orientation.w = math.sin(ph / 2), math.cos(ph / 2)
+                if 'det' not in io:
+                    io['det'] = None
+                    io['node'].create_subscription(PoseStamped, 'detected_dock_pose',
+                                                   lambda m: io.__setitem__('det', (time.monotonic(), m)), 10)
+                io['det'] = None
+                io['expected'].publish(ex)
+                self._det_t0 = now
+            if hasattr(self, '_det_t0') and io.get('det') is None and now - self._det_t0 < 2.0:
+                return False
+            steps = []
+            cur = map_pose(agent)
+            det = io.get('det')
+            if det is not None and now - det[0] < 1.0:
+                q = det[1].pose
+                px, py, ph = q.position.x, q.position.y, tf_yaw(q.orientation)    # odom 틀 실제 주차 자리
+                lat = -(x - px) * math.sin(ph) + (y - py) * math.cos(ph)
+                hd = ph
+                src = '라이다'
+            elif cur is not None and e is not None:
+                px, py, ph = park_of(e)
+                off = wrap(yaw - cur[2])                         # map 방향 → odom 방향
+                lat = -(cur[0] - px) * math.sin(ph) + (cur[1] - py) * math.cos(ph)   # +: 줄 왼쪽
+                hd = ph + off                                    # 주차 방향 (odom)
+                src = '지도'
+            else:
+                lat = None
+            if lat is not None:
+                if abs(lat) > float(D.get('lat_tol_m', 0.02)):
+                    th = math.radians(float(D.get('lat_turn_deg', 30.0)))
+                    side = -1.0 if lat > 0 else 1.0              # 줄 쪽으로
+                    diag = min(abs(lat) / math.sin(th), float(D.get('lat_max_m', 0.35)))
+                    steps += [('rot', wrap(hd + side * th)), ('fwd', diag), ('rot', hd)]
+                    dist = max(0.0, dist - diag * math.cos(th))
+                else:
+                    steps += [('rot', hd)]
+                say(agent, f'{self.name}: 도킹 전 옆 어긋남 {lat * 100:+.1f} cm ({src}) → ' +
+                    ('회전·비스듬히 직진·회전으로 줄에 맞춤, ' if len(steps) > 1 else '') + f'그다음 곧게 {dist:.2f} m')
+            if dist > 0.0:
+                steps.append(('fwd', dist))
+            self._pre = {'steps': steps, 'k': -1}
         d = self._pre
-        s = (x - d['x0']) * math.cos(d['h0']) + (y - d['y0']) * math.sin(d['h0'])
-        if s > d['best'] + 0.01:
-            d['best'], d['t_best'] = s, now
-        if s >= dist or now - d['t_best'] > 3.0:
-            io['cmd'].publish(Twist())
-            say(agent, f'{self.name}: 곧게 {s:.2f} m 감' + ('' if s >= dist else ' (더 못 감)'))
-            return True
+        if d['k'] < 0 or d.get('done'):
+            d['k'] += 1; d['done'] = False
+            if d['k'] >= len(d['steps']):
+                io['cmd'].publish(Twist())
+                if hasattr(self, '_det_t0'):
+                    del self._det_t0
+                return True
+            d.update(x0=x, y0=y, h0=yaw, best=0.0, t_best=now)
+        kind, val = d['steps'][d['k']]
         cmd = Twist()
-        cmd.linear.x = float(CFG['dock'].get('exit_v', 0.08))
-        cmd.angular.z = max(-0.2, min(0.2, 1.5 * wrap(d['h0'] - yaw)))
+        if kind == 'rot':
+            err = wrap(val - yaw)
+            if abs(err) < math.radians(2.0) or now - d['t_best'] > 6.0:
+                d['done'] = True; io['cmd'].publish(Twist()); return False
+            cmd.angular.z = max(-0.5, min(0.5, 1.5 * err))
+            if abs(cmd.angular.z) < 0.15:
+                cmd.angular.z = 0.15 if err > 0 else -0.15
+        else:
+            s = (x - d['x0']) * math.cos(d['h0']) + (y - d['y0']) * math.sin(d['h0'])
+            if s > d['best'] + 0.01:
+                d['best'], d['t_best'] = s, now
+            if s >= val or now - d['t_best'] > 3.0:
+                say(agent, f'{self.name}: 곧게 {s:.2f} m 감' + ('' if s >= val else ' (더 못 감)'))
+                d['done'] = True; io['cmd'].publish(Twist()); return False
+            cmd.linear.x = float(D.get('exit_v', 0.08))
+            cmd.angular.z = max(-0.2, min(0.2, 1.5 * wrap(d['h0'] - yaw)))
         io['cmd'].publish(cmd)
         return False
 
@@ -2615,6 +2678,9 @@ class Dock(TimedAction):
         now = time.monotonic()
         if self._w0 is None:
             self._w0, self._hist = now, []
+            self._pre = None                   # 새 도킹 시도마다 도킹 전 동작을 처음부터 (정지·실패 뒤 남은 단계를 이어 하지 않음)
+            if hasattr(self, '_det_t0'):
+                del self._det_t0
         p = map_pose(agent, 'map', 'odom')
         if p is not None:
             self._hist.append((now,) + p)
@@ -2625,7 +2691,7 @@ class Dock(TimedAction):
                    and abs(math.degrees(wrap(x[3] - h[-1][3]))) < float(D['still_deg']) for x in win):
                 if getattr(self, '_pre', None) is None:
                     say(agent, f'{self.name}: 위치 안정 {now - self._w0:.1f} s')
-                if self._pre_straight(agent, now):
+                if self._pre_straight(agent, now, bb):
                     self._w0, self._pre = None, None
                     return True
                 return False
