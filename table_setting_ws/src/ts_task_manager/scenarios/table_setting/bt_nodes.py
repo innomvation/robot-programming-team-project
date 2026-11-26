@@ -71,7 +71,7 @@ BTNodeList.CONTROL_NODES.extend(['ForEachTask'])
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULTS = {
     'places_file': os.path.join(HERE, '..', '..', 'config', 'places.yaml'),
-    'items': ['cup'],                      # 우선순위 순서 (피드백 11: plate → cup → spoon → chopsticks)
+    'items': ['plate', 'cup', 'spoon', 'chopsticks'],   # 1인 4개 (11/26 리드). 우선순위 순서 (피드백 11: plate → cup → spoon → chopsticks)
     'max_attempts': 3,                     # 작업 하나를 몇 번까지 해 보나 (실패하면 건너뛰고 다음 작업). 시도마다 방법을 바꾼다 (replan)
     'recheck_rounds': 1,                   # 완료 확인 뒤 빠진 것을 다시 가져오는 횟수
     'use_align': True,                     # (예전 트리용) 마지막 맞추기 AlignToStation. 새 트리는 Park(옆면 따라 주차)를 쓴다
@@ -2800,6 +2800,10 @@ class ReachHere(Cond):
     def check(self, agent, bb):
         if arm_mode() != 'normal':
             return True                            # 집기 건너뜀·팔 끔: 다른 옆면으로 옮기지 않는다 (실행기 pick.skip 과 같음)
+        if bb.get('arm_reach') is not None:
+            # 진짜 팔 다리가 팔의 판단 (IK 로 본 닿음) 을 알려 주면 그것을 쓴다. 아래 예측은 가짜 팔 값이라 실물과 다를 수 있다
+            say(agent, f'팔 닿기 (팔이 판단): {"닿음" if bb["arm_reach"] else "안 닿음"}')
+            return bool(bb['arm_reach'])
         spot, w = bb.get('parked'), object_world(bb)
         if w is None or spot not in (PLACES.get('holder_spots') or {}):
             return True
@@ -2873,7 +2877,7 @@ class FindObject(TimedAction):
         bb['arm_folded'] = False                       # 팔 카메라를 움직인다
 
     def _build_goal(self, agent, bb):
-        bb['object_pose'] = None
+        bb['object_pose'], bb['arm_reach'] = None, None
         goal = FindObject_.Goal()
         goal.object = bb['task']['item']
         goal.candidate_index = int((bb.get('plan') or {}).get('candidate_index', 0))
@@ -2902,6 +2906,8 @@ class FindObject(TimedAction):
                 bb['task'].pop('probe', None)
             sup['status'], sup['not_found_count'] = 'available', 0
         bb['object_pose'] = result.pose
+        m = re.match(r'reach=(ok|no)\b', result.message or '')
+        bb['arm_reach'] = (m.group(1) == 'ok') if m else None
         say(agent, f'찾음: {item} (후보 {(bb.get("plan") or {}).get("candidate_index", 0)}번/{result.candidates_total or "?"}개, '
                    f'확신도 {result.confidence:.2f})')
         return Status.SUCCESS

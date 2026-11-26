@@ -32,6 +32,12 @@
   MOCK_BLOCK="table1_seat1:2" 그 자리로 가는 처음 N 번의 이동이 실패한다 (Nav2 abort)
   MOCK_OBJ_W="cup:0.30:0.15" 물체의 map 위치 (식기함 위). 찾기 결과를 지금 선 옆면 기준(base_link)으로 바꿔 준다 (물건 위치 시나리오 ①~④).
                               없으면 예전처럼 LIMO 앞 0.22 m.
+  MOCK_OBJ_REL="plate:0:-0.13;cup:0:0.13;spoon:0.23:0;chopsticks:-0.23:0"
+                              물체 위치를 식기함 틀로 (u, v m, 식기함 가운데 기준). 찾기 때마다 그 주문에 등록된 식기함 자리로 바꾼다
+                              (가구 지도 /ts/localizer/furniture_list 의 식기함 center·yaw. 목록이 없으면 places.yaml holder_spots).
+                              틀은 BT 옆면 이름에 맞춘다: +v = ② holder_s2 쪽 (먼 긴 옆면), -v = ① holder_s1 쪽 (출발에서 가까운 긴 옆면),
+                              +u = ③ holder_s3 쪽 (출발에서 먼 짧은 옆면), -u = ④ holder_s4 쪽. 결과 자세는 map 틀 (BT object_world 가 그대로 씀).
+                              MOCK_OBJ_W 보다 먼저 본다. 판 60×40 이면 옆면 안쪽 7 cm = 긴 옆면 v ±0.13, 짧은 옆면 u ±0.23.
   MOCK_BAD_POSE="holder_s1:1"  그 서는 자리에 처음 N 번 "보통으로" 도착했을 때 자세가 안 맞아 집기가 계속 빈손 실패한다.
                               경유점(approach_alt 또는 places.yaml 에 없는 점)을 들렀다가 다시 들어오면 맞는 자세가 된다.
                               같은 자리에 그대로 다시 오면(예전 방식의 다시 시도) 계속 안 맞는다.
@@ -74,12 +80,19 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 
 import yaml
+import json
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry
 from nav2_msgs.action import DockRobot, NavigateToPose, Spin
 from nav2_msgs.srv import ClearEntireCostmap
 from std_msgs.msg import Bool, Float32, String
 from std_srvs.srv import Trigger
 from ts_interfaces.action import AlignToStation, FindObject, ParkAlongSide, PickObject, PlaceObject
 from ts_interfaces.srv import CheckSetting
+
+
+def _yaw(q):
+    return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
 
 def _pairs(name, cast=float):
@@ -110,6 +123,8 @@ BAD_POSE = _pairs('MOCK_BAD_POSE', int)
 NAV_STALL = _pairs('MOCK_NAV_STALL', int)
 PARK_FAIL = _pairs('MOCK_PARK_FAIL', int)
 OBJ_W = {k: tuple(float(x) for x in v.split(':')) for k, v in _pairs('MOCK_OBJ_W', str).items()}
+OBJ_REL = {x.split(':')[0]: (float(x.split(':')[1]), float(x.split(':')[2]))
+           for x in os.environ.get('MOCK_OBJ_REL', '').replace(';', ',').split(',') if x.count(':') == 2}
 DROP = _pairs('MOCK_DROP', int)
 BATTERY = os.environ.get('MOCK_BATTERY')
 BATTERY_LOW = os.environ.get('MOCK_BATTERY_LOW_AT_NAV', '')
@@ -215,6 +230,17 @@ class Mock(Node):
                 self.create_service(ClearEntireCostmap, n, lambda q, r, n=n: self.clear(n, r), callback_group=self.cb)
         if not ONLY or 'relocalize' in ONLY:
             self.create_service(Trigger, '/ts/relocalize', lambda q, r: self.relocalize(r), callback_group=self.cb)
+        if OBJ_REL:
+            # 식기함 틀 물체 위치 (MOCK_OBJ_REL): 그 주문의 식기함 자리와 출발 자리를 받아 둔다 (찾기 때 바꿈)
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+            latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+            self.furn, self.m2o, self.odom, self.start = None, None, None, None
+            self.create_subscription(String, '/ts/localizer/furniture_list', self._on_furn, latched, callback_group=self.cb)
+            self.create_subscription(PoseStamped, '/ts/localizer/map_to_odom', lambda m: setattr(
+                self, 'm2o', (m.pose.position.x, m.pose.position.y, _yaw(m.pose.orientation))), 10, callback_group=self.cb)
+            self.create_subscription(Odometry, '/odometry/filtered', lambda m: setattr(
+                self, 'odom', (m.pose.pose.position.x, m.pose.pose.position.y, _yaw(m.pose.pose.orientation))), 10, callback_group=self.cb)
+            self.create_subscription(String, '/ts/order', self._on_order, 10, callback_group=self.cb)
         self.grip_pub = self.create_publisher(Bool, '/ts/gripper_holding', 10)
         self.create_timer(0.1, lambda: self.grip_pub.publish(Bool(data=bool(self.holding))), callback_group=self.cb)
         self.batt_low = None
@@ -236,6 +262,44 @@ class Mock(Node):
             self.person_pub = self.create_publisher(Bool, '/ts/person_near', 10)
             self.create_timer(0.2, self.person_tick, callback_group=self.cb)
         self.get_logger().info(f'가짜 서버 준비 (시간 x{SCALE}, 실패 {FAIL or "없음"}, 빠짐 {LOSE or "없음"}, {knobs or ""})')
+
+    def _on_furn(self, m):
+        try:
+            self.furn = json.loads(m.data)
+        except ValueError:
+            pass
+
+    def _on_order(self, _m):
+        # BT 와 같은 규칙: 출발 자리 = 주문을 받은 순간의 map 자리 (BT OrderReceived → dock.start_xy)
+        if self.m2o is not None and self.odom is not None:
+            c, s_ = math.cos(self.m2o[2]), math.sin(self.m2o[2])
+            self.start = (self.m2o[0] + c * self.odom[0] - s_ * self.odom[1], self.m2o[1] + s_ * self.odom[0] + c * self.odom[1])
+
+    def holder_frame(self):
+        """(가운데, u 단위, v 단위, 출처) 식기함 틀. BT apply_furniture·places.yaml 의 옆면 이름에 맞춘다:
+        +v = holder_s2 (출발에서 먼 긴 옆면) 쪽, +u = holder_s3 (출발에서 먼 짧은 옆면) 쪽. 모르면 None."""
+        hs = [f for f in (self.furn or []) if isinstance(f, dict) and f.get('kind') == 'holder' and f.get('center')]
+        if hs:
+            f = hs[0]
+            cx, cy, yaw = float(f['center'][0]), float(f['center'][1]), float(f['yaw'])
+            u, n = (math.cos(yaw), math.sin(yaw)), (-math.sin(yaw), math.cos(yaw))
+            st = self.start or (float(PLACES['home']['x']), float(PLACES['home']['y']))
+            # 먼 긴 옆면 = n 쪽과 -n 쪽 중 출발에서 먼 쪽, 먼 짧은 옆면 = u 쪽과 -u 쪽 중 먼 쪽 (BT 와 같은 거리 비교)
+            sv = 1.0 if (st[0] - cx) * n[0] + (st[1] - cy) * n[1] < 0 else -1.0
+            su = 1.0 if (st[0] - cx) * u[0] + (st[1] - cy) * u[1] < 0 else -1.0
+            return (cx, cy), (su * u[0], su * u[1]), (sv * n[0], sv * n[1]), '가구 지도'
+        sp = PLACES.get('holder_spots') or {}
+        if all(k in sp for k in ('holder_s1', 'holder_s2', 'holder_s3')):
+            a1, a2, a3 = (sp[k]['approach'] for k in ('holder_s1', 'holder_s2', 'holder_s3'))
+            cx, cy = (float(a1['x']) + float(a2['x'])) / 2, (float(a1['y']) + float(a2['y'])) / 2
+            vx, vy = float(a2['x']) - cx, float(a2['y']) - cy
+            nv = math.hypot(vx, vy) or 1.0
+            v = (vx / nv, vy / nv)
+            u = (v[1], -v[0])
+            if (float(a3['x']) - cx) * u[0] + (float(a3['y']) - cy) * u[1] < 0:
+                u = (-u[0], -u[1])
+            return (cx, cy), u, v, 'places.yaml'
+        return None
 
     def battery_tick(self):
         v = float(BATTERY)
@@ -455,7 +519,15 @@ class Mock(Node):
             res.pose.header.frame_id = 'base_link'
             res.pose.pose.position.x, res.pose.pose.position.z = 0.22, 0.05
             spot = (PLACES.get('holder_spots') or {}).get(self.at)
-            if item in OBJ_W and spot:
+            hf = self.holder_frame() if item in OBJ_REL else None
+            if hf is not None:
+                (cx, cy), u, v, src = hf
+                du, dv = OBJ_REL[item]
+                res.pose.header.frame_id = 'map'
+                res.pose.pose.position.x, res.pose.pose.position.y = cx + du * u[0] + dv * v[0], cy + du * u[1] + dv * v[1]
+                self.get_logger().info(f'[find] {item} 식기함 틀 (u {du:+.2f}, v {dv:+.2f}) → map ({res.pose.pose.position.x:.2f}, '
+                                       f'{res.pose.pose.position.y:.2f}) (식기함 {src} 가운데 ({cx:.2f}, {cy:.2f}))')
+            elif item in OBJ_W and spot:
                 a = spot['approach']
                 yaw = math.radians(float(a.get('yaw_deg', 0.0)))
                 dx, dy = OBJ_W[item][0] - float(a['x']), OBJ_W[item][1] - float(a['y'])

@@ -160,7 +160,14 @@ class Bridge(Node):
                 self.events.pop(k, None)
 
     def log(self, text, level='info'):
-        getattr(self.get_logger(), level)(text)
+        # rclpy 는 한 줄(호출 위치)에서 심각도를 바꾸면 에러를 내서 심각도마다 따로 부른다 (bt_nodes.say 와 같음)
+        lg = self.get_logger()
+        if level == 'error':
+            lg.error(text)
+        elif level == 'warning':
+            lg.warning(text)
+        else:
+            lg.info(text)
 
     def status(self):
         s = self.d['status']
@@ -311,6 +318,21 @@ class Bridge(Node):
                 raise Stopped(kind, why)
             time.sleep(0.05)
 
+    def alarm_after_fail(self, why):
+        """손목 노드가 실패로 끝났을 때 그 원인이 팔 경보였나 (데몬이 궤적을 먼저 멈추면 결과가 status 의 경보보다 빨리 온다).
+        경보면 혹시 남은 동작·대기열이 이어지지 않게 /ts/arm/stop 을 보내고 멈춤을 본 뒤 이유를 돌려준다. 아니면 None."""
+        t0 = time.time()
+        while time.time() - t0 < 1.0:
+            a = self.status() or {}
+            al = a.get('alarm') if isinstance(a.get('alarm'), dict) else {}
+            if al.get('state') not in OK_ALARM or a.get('enabled') is False:
+                r = '팔 경보 %s (%s) → %s' % (al.get('state'), ', '.join(map(str, al.get('reasons') or [])), why)
+                self.stop_arm(r)
+                self.settle(r)
+                return r
+            time.sleep(0.1)
+        return None
+
     def side_fields(self, kind):
         """팔 요청에 실을 가구 쪽 {side, board_bearing_deg}. bearing = 가장 가까운 그 종류 가구 가운데가 base_link 에서 보이는 방향 (앞 0, 왼쪽 +).
         가구 목록·지도 자리를 모르면 side 만 (손목 노드는 모르는 필드는 무시, 실행기 furniture_side_fields)."""
@@ -420,8 +442,9 @@ class Bridge(Node):
                 res.pose.pose.position.x, res.pose.pose.position.y = p[0], p[1]
                 res.pose.pose.position.z = float(o['xyz'][2]) if len(o['xyz']) > 2 else 0.0
                 res.pose.pose.orientation.w = 1.0
-        res.message = '%s (팔 reach: %s)' % (o['id'], 'ok' if r.get('ok') else 'along %s / 가르친 자리 %s' % (
-            r.get('along_x_m'), r.get('along_x_to_taught_m')) if r else '없음')
+        # 맨 앞 reach=ok|no|unknown: 팔이 실제 IK 로 본 "지금 자리에서 닿나" (BT ReachHere 가 자기 예측보다 먼저 쓴다)
+        res.message = 'reach=%s %s (%s)' % ('ok' if r.get('ok') else ('no' if r else 'unknown'), o['id'], 'reach ok' if r.get('ok') else (
+            'along %s / 가르친 자리 %s' % (r.get('along_x_m'), r.get('along_x_to_taught_m')) if r else 'reach 없음'))
         self.log(f'[find] {g.object} 후보 {i}/{len(cands)}: {res.message}, 자세 틀 {res.pose.header.frame_id or "모름"}')
         gh.succeed()
         return res
@@ -501,6 +524,9 @@ class Bridge(Node):
         held = out.get('held')
         if isinstance(out.get('grip_pos'), (int, float)):
             res.gripper_position = float(out['grip_pos'])
+        alarm = None if out.get('ok') else self.alarm_after_fail(out.get('why'))
+        if alarm:
+            return self._stopped(gh, res, Stopped('alarm', alarm), PickObject, g.object)
         if out.get('ok') and held is not False:
             fb(PickObject.Feedback.STAGE_VERIFY, '쥠 확인 (손목 노드 held)')
             self.held = g.object
@@ -588,6 +614,11 @@ class Bridge(Node):
             return self._stopped(gh, res, e, PlaceObject, g.object)
         if isinstance(out.get('grip_after'), (int, float)):
             res.gripper_position = float(out['grip_after'])
+        alarm = None if out.get('ok') else self.alarm_after_fail(out.get('why'))
+        if alarm:
+            if released['v']:
+                self.held = None
+            return self._stopped(gh, res, Stopped('alarm', alarm), PlaceObject, g.object)
         if out.get('ok'):
             self.held = None
             self.placed.setdefault(g.seat, set()).add(g.object)
@@ -605,7 +636,7 @@ class Bridge(Node):
     # ------------------------------------------------------------ 접기·쥔 채 이동 자세 (Trigger)
     def safe_pose(self, kind, res):
         """팔을 주행해도 되는 자세로. 이미 그 자세면 움직이지 않는다. 아니면 팔 데몬 fold_q 로 궤적 하나 (그리퍼는 그대로 = 쥔 것은 계속 쥠).
-        경보·꺼짐·상태 안 옴·시간 초과면 실패 (→ BT 안전 잠금). 잠김이어도 이미 주행 자세면 성공 (움직일 필요 없음)."""
+        경보·꺼짐·상태 안 옴·시간 초과면 실패 (→ BT 안전 잠금). 데몬 잠김 (lock_reasons) 이어도 이미 주행 자세면 성공 (움직일 필요 없음)."""
         if self.off:
             res.success, res.message = True, '팔 끔 (ARM_OFF): 팔을 움직이지 않음'
             return res
@@ -621,7 +652,9 @@ class Bridge(Node):
                 self.wait_ready(kind)               # 상태가 올 때까지 (status_wait_s) — 안 오면 Stopped
                 a = self.status()
                 lvl, why = self.problem(a, self.vision_now())
-            if lvl == 'fatal' and not a.get('busy') and self.safe_pose_of(a):
+            # 잠김 (데몬이 궤적을 안 받음) + 이미 주행 자세면 움직일 일이 없으므로 성공. 경보·꺼짐은 자세와 상관없이 실패 (실행기: 경보면 주행 안 함)
+            if lvl == 'fatal' and a.get('locked') and not a.get('busy') and self.safe_pose_of(a) \
+                    and (a.get('alarm') or {}).get('state') in OK_ALARM and a.get('enabled') is not False:
                 res.success, res.message = True, f'이미 주행 자세 ({self.safe_pose_of(a)}), 하지만 {why}'
                 self.log(f'[{kind}] {res.message}', 'warning')
                 return res

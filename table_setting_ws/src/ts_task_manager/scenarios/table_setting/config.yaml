@@ -13,7 +13,7 @@ bt_runner:
 # 우리 설정. 빠진 값은 bt_nodes.py 의 DEFAULTS 를 쓴다
 table_setting:
   places_file: ../../config/places.yaml   # 이 파일 기준 상대 경로. TS_PLACES 환경 변수로 바꿀 수 있음
-  items: [cup]                            # 중간평가: 컵만. 기말: [plate, cup, spoon, chopsticks] (우선순위 순)
+  items: [plate, cup, spoon, chopsticks]  # 1인 세팅 = 4개, 왕복 4번 (11/26 리드). 우선순위 순 (피드백 11). 컵만: TS_ITEMS=cup
   max_attempts: 3                         # 시도마다 방법을 바꾼다 (replan.strategies)
   recheck_rounds: 1
   use_align: true                         # (예전 트리) 맞추기 서버. 새 트리는 Park(옆면 따라 주차)를 쓴다
