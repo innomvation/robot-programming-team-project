@@ -181,8 +181,20 @@ def t_park_only():
     check('park_only: 쥔 채 끝나 다음 주문 거절', r.has('주문 거절: 앞 주문 \\(park_only\\)'), r.lines('주문 거절')[:1])
 
 
+def t_need_move_side():
+    # 11/26 실물 2차: 접시가 ① 에서 판 안쪽 깊이 (물체 자리 몰랐음, get need_move). 가짜 팔은 처음 get 을 need_move (map (0.30, 0.13) =
+    # places.yaml ② holder_s2 에서만 닿음) 로 답하고, scan 은 물체 위치·reach 를 안 준다. 그리퍼는 반쯤 열린 채 시작 (scan 전 닫기)
+    r = run('need_move_side', {'FAKE_ARM_NEED_MOVE': '0.30:0.13:1', 'FAKE_ARM_G0': '0.35'})
+    common('need_move_side', r)
+    check('need_move_side: scan 전에 반쯤 열린 그리퍼를 닫음 (run G 0.02)', 'run' in r.reqs and r.reqs.index('run') < r.reqs.index('scan'), r.reqs)
+    check('need_move_side: 안 닿음 → ② 반대 긴 옆면으로 옮김', r.has('② 반대 긴 옆면 로 바로 옮김'), r.lines('옮김')[:1])
+    check('need_move_side: 옮긴 뒤 다시 scan → get 성공', [c for c in r.reqs if c in ('scan', 'get', 'place')] == ['scan', 'get', 'scan', 'get', 'place'],
+          r.reqs)
+    check('need_move_side: 성공 1개', '성공 1개' in r.done_line())
+
+
 CASES = {'one_item': t_one_item, 'alarm_pick': t_alarm_pick, 'busy_wait': t_busy_wait, 'pick_skip': t_pick_skip, 'arm_off': t_arm_off,
-         'place_unreachable': t_place_unreachable, 'alarm_place': t_alarm_place, 'park_only': t_park_only}
+         'place_unreachable': t_place_unreachable, 'alarm_place': t_alarm_place, 'park_only': t_park_only, 'need_move_side': t_need_move_side}
 
 if __name__ == '__main__':
     for n in (sys.argv[1:] or list(CASES)):

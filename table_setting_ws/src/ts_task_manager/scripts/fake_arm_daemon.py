@@ -8,6 +8,9 @@
   FAKE_ARM_ALARM_DURING=get     그 명령 (scan|get|place) 중간에 경보 (alarm.state=alarm, temp_stop). 경보는 사람 확인 전까지 남음
   FAKE_ARM_BUSY_AFTER_SCAN_S=2  scan 결과를 낸 뒤에도 팔이 N 초 더 busy (11/23 실물: 결과 뒤 접는 동안 busy)
   FAKE_ARM_PLACE_UNREACHABLE=1  place 를 IK 가 거부 (진짜 visual_req.table_place 의 ValueError '팔이 안 닿음'), 움직이지 않음
+  FAKE_ARM_NEED_MOVE="0.30:0.13:1"  처음 N 번의 get 은 안 닿음 (need_move, target_base_xy = [x, y]). 이때 scan 은 실물 접시처럼
+                                물체 xyz·reach 를 안 준다 (11/26 실물 2차: 접시는 reach 를 안 셈, 목록 위치 없음)
+  FAKE_ARM_G0=0.35              처음 그리퍼 값 (반쯤 열림이면 scan 이 진짜처럼 거부). /ts/arm/run "G g ramp" 로 바뀜
   FAKE_ARM_ODOM=/fake_arm/odom  이 이름으로 odom (원점) 을 내고, /ts/localizer/map_to_odom 도 원점으로 낸다 (다리의 map 자리용)
 기록 줄: "MOTION 시작|정지 <find|pick|place|fold>#N t=..." (bt_test_cases 와 같은 꼴), "REQ <cmd>", "STOP", "PROTOCOL <위반>".
 """
@@ -35,6 +38,8 @@ KIND = {'cup': 'paper_cup', 'plate': 'plate', 'spoon': 'spoon', 'chopsticks': 'c
 STOCK = {k: int(v) for k, v in (x.split(':') for x in os.environ.get('FAKE_ARM_STOCK', '').split(',') if ':' in x)}
 ALARM_DURING = os.environ.get('FAKE_ARM_ALARM_DURING', '')
 BUSY_AFTER_SCAN = float(os.environ.get('FAKE_ARM_BUSY_AFTER_SCAN_S', '0') or 0)
+_nm = os.environ.get('FAKE_ARM_NEED_MOVE', '').split(':')
+NEED_MOVE = {'xy': [float(_nm[0]), float(_nm[1])], 'left': int(_nm[2]) if len(_nm) > 2 else 1} if len(_nm) >= 2 else None
 _ids = itertools.count(1)
 
 
@@ -43,7 +48,7 @@ class FakeArm(Node):
         super().__init__('fake_arm_daemon')
         cb = ReentrantCallbackGroup()
         self.lk = threading.Lock()
-        self.q, self.g, self.grip_goal = list(FOLD_Q), OPEN, OPEN
+        self.q, self.g, self.grip_goal = list(FOLD_Q), float(os.environ.get('FAKE_ARM_G0', OPEN)), OPEN
         self.busy = False
         self.alarm = {'state': 'ok', 'reasons': []}
         self.last_result, self.ros_run_id = None, None
@@ -58,6 +63,7 @@ class FakeArm(Node):
         self.create_subscription(String, '/ts/arm/vision_req', self.on_req, 10, callback_group=cb)
         self.create_subscription(String, '/ts/arm/traj', self.on_traj, 10, callback_group=cb)
         self.create_subscription(Empty, '/ts/arm/stop', self.on_stop, 10, callback_group=cb)
+        self.create_subscription(String, '/ts/arm/run', self.on_run, 10, callback_group=cb)
         self.create_timer(0.2, self.tick, callback_group=cb)
         self.create_timer(0.5, self.pub_objects, callback_group=cb)
         odom = os.environ.get('FAKE_ARM_ODOM')
@@ -144,7 +150,9 @@ class FakeArm(Node):
         cmd, rid, obj = req.get('cmd'), req.get('id'), req.get('object')
         out = {'id': rid, 'cmd': cmd}
         busy_more = 0.0
-        if cmd == 'scan':
+        if cmd == 'scan' and 0.2 < self.g < 0.55:
+            out.update(ok=False, why='그리퍼 %.2f: 무언가 쥐고 있음 → 쥔 채 전체 보기로 가지 않음' % self.g)
+        elif cmd == 'scan':
             ok = self.run_motion('find', 'scan', DUR['scan'])
             if ok:
                 for o in req.get('objects') or []:
@@ -152,9 +160,12 @@ class FakeArm(Node):
                         i = '%s#%d' % (KIND.get(o, o), k + 1)
                         if self.objects.get(i, {}).get('state') not in ('held', 'placed'):
                             self.objects[i] = {'kind': KIND.get(o, o), 'state': 'seen', 'where': 'holder', 'xyz': [0.2, 0.3 + 0.05 * k, 0.17]}
+                if NEED_MOVE:                     # 실물 접시처럼 목록 위치·reach 없음
+                    for v in self.objects.values():
+                        v.pop('xyz', None)
                 seen = sorted(i for i, v in self.objects.items() if v['state'] == 'seen')
                 out.update(ok=True, counts={o: sum(1 for i in seen if i.startswith(KIND.get(o, o))) for o in req.get('objects') or []},
-                           seen=seen, reach={i: {'ok': True, 'along_x_m': 0.0, 'along_x_to_taught_m': 0.01} for i in seen},
+                           seen=seen, reach={} if NEED_MOVE else {i: {'ok': True, 'along_x_m': 0.0, 'along_x_to_taught_m': 0.01} for i in seen},
                            view={'side': req.get('side'), 'board_bearing_deg': req.get('board_bearing_deg')})
                 busy_more = BUSY_AFTER_SCAN
             else:
@@ -164,6 +175,11 @@ class FakeArm(Node):
             o = self.objects.get(oid) if oid else None
             if oid and (o is None or o['state'] != 'seen'):
                 out.update(ok=False, held=False, why='모르는 물체 id %s' % oid)
+            elif NEED_MOVE and NEED_MOVE['left'] > 0:
+                NEED_MOVE['left'] -= 1
+                time.sleep(0.3)
+                out.update(ok=False, held=False, why='쥐기 길을 못 만듦 (팔이 안 닿음): 손끝을 0.192 m 옮긴 자세를 못 만듦 (가짜)',
+                           need_move={'target_base_xy': NEED_MOVE['xy'], 'from_joint1_m': 0.476, 'closer_m': 0.146, 'along_x_to_taught_m': 0.106})
             else:
                 def grasp():
                     self.q, self.g, self.grip_goal = list(REACH_Q), CLOSED, CLOSED
@@ -205,6 +221,24 @@ class FakeArm(Node):
         with self.lk:
             self.busy = False
             self.vis = dict(out, t=time.time())
+
+    def on_run(self, m):
+        r = json.loads(m.data)
+        self.log('REQ run %s' % json.dumps(r))
+        with self.lk:
+            if self.busy:
+                self.log('PROTOCOL 일하는 중에 run 을 받음')
+                self.last_result = {'id': r.get('id'), 'ok': False, 'code': 2, 'why': 'busy'}
+                return
+            self.busy, self.ros_run_id = True, r.get('id')
+        parts = (r.get('seq') or '').split()
+        time.sleep(0.3)
+        ok = len(parts) >= 2 and parts[0] == 'G'
+        if ok:
+            self.g = self.grip_goal = float(parts[1])
+        with self.lk:
+            self.busy = False
+            self.last_result = {'id': r.get('id'), 'kind': 'run', 'ok': ok, 'code': 0 if ok else 3}
 
     # ---------------------------------------------------------------- 팔 데몬 traj (접기)
     def on_traj(self, m):

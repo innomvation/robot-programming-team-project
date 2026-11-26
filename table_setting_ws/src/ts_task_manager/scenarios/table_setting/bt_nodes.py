@@ -59,7 +59,7 @@ BTNodeList.ACTION_NODES.extend([
 ])
 BTNodeList.CONDITION_NODES.extend([
     'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
-    'ReachHere', 'FurnitureKnown', 'GoingHome',
+    'ReachHere', 'FurnitureKnown', 'GoingHome', 'PickUnreachable',
     # 작업 결과 판단 (task_outcome.xml)
     'TaskSucceeded', 'MissionAborted', 'HoldingIs', 'AttemptsLeft', 'RetryAllowed', 'FailedAt', 'SeatBlocked', 'SeatGaveUp',
     'LastFindAbsent', 'ItemEmpty', 'IsProbe', 'OtherWorkLeft', 'OtherSeatWantsItem', 'TimeEnough', 'CanDefer',
@@ -1731,6 +1731,8 @@ class UseMethod(Node):
         t = bb['task']
         why = self._deny(bb)
         if why:
+            if self.method != 'normal':
+                say(agent, f'집기 방법 {self.method} 건너뜀: {why}')
             self.status = Status.FAILURE
             return self.status
         hist = bb.setdefault('history', {}).setdefault(tkey(t), [])
@@ -2916,6 +2918,18 @@ class ReachHere(Cond):
         return ok
 
 
+class PickUnreachable(Cond):
+    """방금 집기가 "지금 옆면에서 안 닿음" (need_move) 으로 실패했고 물체 자리 (map) 를 아는가 → 닿는 다른 옆면으로 옮겨 다시 (11/26 실물 2차:
+    접시가 ① 에서 판 안쪽 깊이 있어 get 이 need_move, 물체 자리를 몰라 옆면을 못 골랐다)."""
+
+    def check(self, agent, bb):
+        f = bb.get('last_fail') or {}
+        ok = f.get('code') == 'UNREACHABLE' and object_world(bb) is not None
+        if f.get('code') == 'UNREACHABLE' and not ok:
+            say(agent, '집기가 안 닿음으로 실패했지만 물체 자리를 몰라 옆면을 못 고름 → 다음 방법', 'warn')
+        return ok
+
+
 class ChooseSide(Node):
     """②③④ 물체에 닿는 다른 옆면을 골라 그쪽으로 서게 한다 (11/24 팀장: 간격을 다시 줄이지 않고 바로 옮김).
     후보 = 지금 옆면이 아니고, 설 수 있고 (places.yaml blocked 없음), 팔이 닿는 옆면. 그중 판 안쪽 깊이가 가장 얕은 것.
@@ -3072,6 +3086,13 @@ class PickObject(TimedAction):
     def judge(self, result, agent, bb):
         bb['holding'] = bool(result.holding_object)
         bb['picked'] = bb.get('picked') or bool(result.holding_object)
+        if not result.success and getattr(result, 'error_code', None) == PickObject_.Result.ERR_UNREACHABLE and not result.holding_object:
+            # 팔이 지금 옆면에서 안 닿음 (need_move). 다리가 팔이 본 물체 자리를 target_map=(x, y) 로 주면 그 자리로 다른 옆면을 고른다
+            m = re.match(r'target_map=\(([-\d.]+), ([-\d.]+)\)', result.message or '')
+            if m:
+                bb['object_pose'] = make_pose({'x': float(m.group(1)), 'y': float(m.group(2))}, 'map')
+            return self.fail(agent, bb, f'집기 실패: 지금 옆면에서 팔이 안 닿음 ({result.message}){_result_note(result)}', 'UNREACHABLE',
+                             target=bool(m))
         if not result.success:
             # 쥐었지만 이동 자세까지 못 감: 새로 집지 않는다. 팔 정리(carry)로 쥔 채 이동 자세를 만든 뒤 그대로 자리로 가서 놓는다
             return self.fail(agent, bb, f'집기 실패 ({result.message}, 쥐고 있음={result.holding_object}){_result_note(result)}')

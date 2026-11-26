@@ -51,6 +51,7 @@ DEFAULTS = {
     'grip_open': 0.0184, 'grip_open_tol': 0.01, 'fold_min_t': 6.0,
     'drive_safe_poses': {'fold': {'label': '접기', 'q': [0.0, -0.798, 0.983, 0.939, 0.0], 'tol': [0.2, 0.15, 0.15, 0.35, 0.3]}},
     'relearn_service': '/ts/furniture/relearn', 'relearn_wait_s': 2.0, 'relearn_timeout_s': 18.0,
+    'grip_close_g': 0.02, 'grip_close_ramp_s': 1.5, 'grip_half_open': [0.2, 0.55],
     'odom_topic': '/odometry/filtered', 'map_to_odom_topic': '/ts/localizer/map_to_odom',
     'furniture_topic': '/ts/localizer/furniture_list',
     'arm_off': False,
@@ -125,6 +126,7 @@ class Bridge(Node):
             self.req_pub = self.create_publisher(String, '/ts/arm/vision_req', 10)
             self.traj_pub = self.create_publisher(String, '/ts/arm/traj', 10)
             self.stop_pub = self.create_publisher(Empty, '/ts/arm/stop', 10)
+            self.run_pub = self.create_publisher(String, '/ts/arm/run', 10)     # 팔 데몬 묶음 (그리퍼 닫기 "G 0.02 1.5")
         self.servers = [
             ActionServer(self, FindObject, '/ts/find_object', execute_callback=self.find, goal_callback=lambda g: self.accept('find', g),
                          cancel_callback=lambda _h: CancelResponse.ACCEPT, callback_group=self.cb),
@@ -340,6 +342,38 @@ class Bridge(Node):
             time.sleep(0.1)
         return None
 
+    def base_to_map(self, xy):
+        """base_link (지금 LIMO, 팔 일 동안 바퀴는 안 움직임) 점 → map. 지도 자리를 모르면 None."""
+        p = self.map_pose()
+        if p is None or xy is None or len(xy) < 2:
+            return None
+        return compose(p, (float(xy[0]), float(xy[1]), 0.0))[:2]
+
+    def close_half_open_gripper(self, gh=None):
+        """빈손인데 그리퍼가 반쯤 열려 (g 가 grip_half_open 안) 있으면 scan 전에 닫는다. 손목 노드 scan 은 이 값을 '쥐고 있음' 으로 보고
+        거부한다 (11/26 실물 2차: 앞 시험이 그리퍼를 반쯤 열어 둠). 팔 데몬 묶음 "G 0.02 1.5" (/ts/arm/run). 닫았거나 할 일 없으면 None, 실패면 이유."""
+        a = self.status() or {}
+        g = a.get('g')
+        lo, hi = (float(x) for x in self.c['grip_half_open'])
+        if self.held or not isinstance(g, (int, float)) or not lo < float(g) < hi:
+            return None
+        rid = self.new_id('grip')
+        req = {'id': rid, 'seq': 'G %g %g' % (float(self.c['grip_close_g']), float(self.c['grip_close_ramp_s']))}
+        self.log(f'빈손인데 그리퍼 g {float(g):.3f} (반쯤 열림) → scan 전에 닫음: ARM> /ts/arm/run ' + json.dumps(req))
+        self.run_pub.publish(String(data=json.dumps(req)))
+        t0 = time.time()
+        while time.time() - t0 < float(self.c['grip_close_ramp_s']) + 8.0:
+            b = self.status() or {}
+            lr = b.get('last_result') if isinstance(b.get('last_result'), dict) else {}
+            if lr.get('id') == rid and not b.get('busy'):
+                if lr.get('ok') is False:
+                    return '그리퍼 닫기 실패: %s' % (lr.get('why') or lr.get('code'))
+                return None
+            if gh is not None and gh.is_cancel_requested:
+                return '취소'
+            time.sleep(0.1)
+        return '그리퍼 닫기 시간 초과'
+
     def side_fields(self, kind):
         """팔 요청에 실을 가구 쪽 {side, board_bearing_deg}. bearing = 가장 가까운 그 종류 가구 가운데가 base_link 에서 보이는 방향 (앞 0, 왼쪽 +).
         가구 목록·지도 자리를 모르면 side 만 (손목 노드는 모르는 필드는 무시, 실행기 furniture_side_fields)."""
@@ -407,6 +441,10 @@ class Bridge(Node):
                 gh.succeed()
                 return res
             self.wait_ready('찾기 (scan)', gh)
+            why = self.close_half_open_gripper(gh)
+            if why:
+                raise Stopped('ready', why)
+            self.wait_ready('찾기 (scan)', gh)
             req = dict({'id': self.new_id('scan'), 'cmd': 'scan', 'objects': [g.object]}, **self.side_fields('holder'))
             out = self.vision_call(req, float(self.c['scan_timeout_s']), gh)
         except Stopped as e:
@@ -434,6 +472,9 @@ class Bridge(Node):
         self.chosen[g.object] = None if o.get('unlocated') else o['id']
         res.found, res.confidence = True, float(o.get('conf') or 0.5)
         r = o.get('reach') or {}
+        if o.get('xyz') is None:
+            self.log(f'[find] {o["id"]} 위치 (xyz) 없음 ({self.last_objects_note}) → 자세 틀 모름. 집기가 need_move 로 알려 주면 그 자리로 옆면을 고름',
+                     'warning')
         if o.get('xyz') is not None:
             xyz = (float(o['xyz'][0]), float(o['xyz'][1]), 0.0)
             m2o, od = self.d['m2o'], self.d['odom']
@@ -445,6 +486,7 @@ class Bridge(Node):
                 res.pose.header.frame_id = 'base_link'
             else:
                 p = None
+                self.log('[find] 지도 자리·odom 을 모름 → 물체 자세 못 냄 (%s · %s)' % (self.c['map_to_odom_topic'], self.c['odom_topic']), 'warning')
             if p is not None:
                 res.pose.pose.position.x, res.pose.pose.position.y = p[0], p[1]
                 res.pose.pose.position.z = float(o['xyz'][2]) if len(o['xyz']) > 2 else 0.0
@@ -463,10 +505,12 @@ class Bridge(Node):
         """scan 결과 + /ts/arm/objects → 그 물건 후보 목록 (실행기 holder_scan·pick_choice 를 줄임).
         순서: 팔이 지금 닿는다고 한 것 (가르친 자리에 가까운 순) → 옮기면 닿는 것 (옮길 양이 작은 순) → reach 없음."""
         objs = None
+        self.last_objects_note = '/ts/arm/objects 안 옴'
         while time.time() - t_done < float(self.c['objects_wait_s']):
             o = self.d['objects']
             if o is not None and o[0] >= t_done - 0.6:
                 objs = list((o[1] or {}).get('objects') or [])
+                self.last_objects_note = '/ts/arm/objects 목록에 xyz 없음'
                 break
             time.sleep(0.1)
         if objs is None:                   # 목록을 못 받음: scan 결과의 seen 으로
@@ -547,7 +591,11 @@ class Bridge(Node):
             res.message = 'get 성공 (%s)' % (out.get('path') or 'get')
         elif isinstance(out.get('need_move'), dict):
             res.error_code = PickObject.Result.ERR_UNREACHABLE
-            res.message = '팔이 닿지 않음: need_move %s (%s)' % (json.dumps(out['need_move']), out.get('why'))
+            nm = out['need_move']
+            w = self.base_to_map(nm.get('target_base_xy'))
+            # 맨 앞 target_map=(x, y): 팔이 본 물체 자리 (map). BT 가 그 자리에 닿는 다른 옆면을 고른다 (ChooseSide)
+            res.message = ('target_map=(%.3f, %.3f) ' % w if w else 'target_map=없음 ') + \
+                '팔이 닿지 않음: need_move %s (%s)' % (json.dumps(nm, ensure_ascii=False), out.get('why'))
         else:
             if held is None:                          # 손목 노드가 판단 못 함 → status 로 (그리퍼를 열지 않는 쪽으로)
                 try:
