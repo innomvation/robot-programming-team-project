@@ -731,7 +731,9 @@ def detect(a0, inc, ranges, lidar_x=0.103, spec=None, inten=None):
 
 def finder_pick(det, spec=None):
     """가구 찾기 노드 (nav2/ts_furniture_finder.py) 의 한 장 판별 (ROS 없이 실물 녹화로 다시 돌려 볼 수 있게 여기 둠).
-    반환 (picks, pend): picks = [(kind, 후보)] (LIMO 틀), pend = [(x, y, 반사)] 못 가린 윤곽 자리 (LIMO 틀)."""
+    반환 (picks, pend): picks = [(kind, 후보)] (LIMO 틀), pend = [(x, y, 반사)] 못 가린 윤곽의 '가구 가운데 추정' (LIMO 틀).
+    pend 가운데 = 변 가운데에서 가구 안쪽으로 깊이 절반 (반사 색으로 식기함 0.40 / 식탁 0.61, 모르면 0.50) - 변 가운데로 가면
+    가구 앞에서 다시 그 변만 본다 (11/25 실물)."""
     spec = spec or DEFAULT_SPEC
     F = det['features']
     picks, pend = [], []
@@ -756,7 +758,10 @@ def finder_pick(det, spec=None):
             ln = F['lines'][li]
             mid = (np.asarray(ln['p0']) + np.asarray(ln['p1'])) / 2
             if 0.25 <= ln['len'] <= 0.70 and float(np.hypot(*mid)) < 3.0:
-                pend.append((float(mid[0]), float(mid[1]), ln.get('refl')))
+                depth = {'holder': spec['holder']['size'][1], 'table': spec['table']['size'][1]}.get(rk, 0.50)
+                n_in = ln['n'] if float(ln['n'] @ (ln['c'] - F['sensor'])) > 0 else -ln['n']
+                q = mid + n_in * float(depth) / 2
+                pend.append((float(q[0]), float(q[1]), ln.get('refl')))
     return picks, pend
 
 
