@@ -16,7 +16,8 @@ REP-105: map->odom 은 위치 추정 부품이 낸다 (AMCL 과 같은 자리). 
 나가는 것
   /tf map->odom             20 Hz, AMCL 처럼 transform_tolerance 만큼 미래 시각 (Nav2 AMCL 문서 transform_tolerance)
   /ts/localizer/map_to_odom PoseStamped (frame map, pose = odom 원점의 map 좌표), 2 Hz + 바뀌면 바로 (앱용 작은 토픽, /tf 대신)
-  /ts/localizer/state       std_msgs/String JSON {x, y, yaw, source, seq, ...} 2 Hz + 바뀌면 바로 (실행기가 사람이 맞춘 값을 따라감)
+  /ts/localizer/state       std_msgs/String JSON {x, y, yaw, source, seq, lost, lost_why, last_reject, ...} 1 Hz 늘 (자세 전에도, x = null)
+                            + 바뀌면 바로 (실행기가 사람이 맞춘 값을 따라감, 앱이 lost 를 보여 줌). source: start·restore·furniture·global·initialpose·runner
   /ts/nav2/furniture_map    OccupancyGrid (map 틀, transient local) 등록 가구 윤곽 -> Nav2 costmap furniture_layer
   /ts/localizer/furniture_markers  MarkerArray (map 틀) 1 Hz: 아는 가구(맵 + 실행기 등록) 상판·다리·이름. 실행기가 꺼져도 앱·RViz 에 보임.
                             ns 는 loc_furniture·loc_legs·loc_labels (실행기 /ts/demo/markers 의 furniture·legs·labels 와 안 겹침)
@@ -24,8 +25,10 @@ REP-105: map->odom 은 위치 추정 부품이 낸다 (AMCL 과 같은 자리). 
 값이 튀지 않게: 내는 값(cur)은 목표값(target)으로 초당 max_rate_m·max_rate_deg 만큼만 다가간다. /initialpose 처럼 크게 바뀌면
 (jump_m·jump_deg 넘게) 바로 바꾼다. Nav2 BT 는 1 Hz 로 길을 다시 계산하므로 (navigate_demo.xml RateController) 1 s 안에 새 길.
 
-시작 값: 상태 파일(~/.config/ts_demo/localizer_state.yaml)이 restore_s 안에 저장됐고 odom 이 거의 그대로면 그 값 (이 노드만 다시 켬),
-아니면 실행기와 같은 가정 = LIMO 가 출발 자리(poses.yaml 의 start)에 있다. 출발 자리 기록이 없으면 map = odom.
+시작 값: 상태 파일(~/.config/ts_demo/localizer_state.yaml)이 restore_s(60 s) 안에 저장됐고, 마지막 확인(가구·사람·실행기가 고침)이
+restore_confirm_s(600 s) 안이고, odom 이 거의 그대로(0.5 m·10°, 시각 안 되감김)면 그 값 (이 노드만 다시 켬). 아니면 실행기와 같은
+가정 = LIMO 가 출발 자리(poses.yaml 의 start)에 있다 (출발 자리 기록이 없으면 map = odom). 틀렸으면 식기함·식탁이 함께 보일 때
+전역 재위치(LocCore)가 고친다 (11/26 실물: 틀린 restore 값을 추적 문 0.3 m·15° 때문에 영영 못 고침).
 """
 import argparse
 import json
@@ -60,6 +63,312 @@ def inv(a):
     return (-c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2])
 
 
+SYM = {'holder': math.pi, 'table': math.pi / 2}     # demo_runner.sym_of 와 같음 (식기함 180°, 식탁 거의 정사각이라 90°)
+
+
+def yaw_near(yaw, ref, sym):
+    """yaw 를 sym 배수만큼 돌려 ref 에 가장 가깝게 (demo_runner.yaw_near 와 같음)."""
+    return ref + ((yaw - ref + sym / 2) % sym - sym / 2)
+
+
+def fit_rigid(q, p):
+    """p ≈ R(th) q + t 인 (t, th) 최소제곱 (lidar_align.fit_rigid 와 같은 식, 그 파일 없이도 돌게 여기 둠)."""
+    qc, pc = q.mean(axis=0), p.mean(axis=0)
+    a, b = q - qc, p - pc
+    th = math.atan2(float(np.sum(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])), float(np.sum(a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1])))
+    R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+    return pc - R @ qc, th
+
+
+class LocCore:
+    """가구로 위치 고치기 (ROS 없음: 노드와 오프라인 시험 test_localizer_reloc.py 가 같이 씀).
+
+    추적 (_track, 예전 규칙 그대로): 본 가구를 지금 자세로 map 에 옮겨 등록 가구 0.3 m·15° 안에서 짝짓고 0.3 m·15° 안만 고친다.
+      -> 저장된 자세가 그보다 틀리면 영영 못 돌아온다 (11/26 19:13 실물: restore 뒤 '가구 n 개로 위치 고침' 한 줄도 없음).
+    전역 재위치 (_global): 지금 자세를 쓰지 않고 식기함·식탁의 서로 거리·각 가구 방향(대칭 고려)으로 LIMO 자세를 푼다.
+      두 가구 짝: 거리 차 glob_pair_tol 안 -> 강체 정합 -> 잔차·방향·치수 검사 -> 가장 많은 가구가 맞는 해 하나 (같은 표 수의 다른 해가
+      있으면 애매로 버림). 가구 하나: 윤곽이 분명하고(모서리·다리 3+) 그 종류 등록이 하나이고 대칭 해 중 지금 방향에서 30° 안이 딱
+      하나일 때만, 그리고 '잃음' 상태일 때만. 연속 장 (짝 2, 하나 3) 이 같은 map->odom 을 내야 받아들인다.
+    잃음 (lost): 마지막으로 고친 뒤 lost_s 넘게 움직였거나, 가구가 보이는데 lost_s 넘게 계속 못 고침.
+    """
+
+    def __init__(self, L=None):
+        L = L or {}
+        g = lambda k, v: float(L.get(k, v))
+        self.trk_m, self.trk_w = g('track_match_m', 0.3), math.radians(g('track_yaw_deg', 15.0))
+        self.cor_m, self.cor_w = g('track_corr_m', 0.3), math.radians(g('track_corr_deg', 15.0))
+        self.pair_tol = g('glob_pair_tol_m', 0.12)        # 두 가구 사이 거리: 본 것 vs 등록
+        self.res_m = g('glob_res_m', 0.10)                # 정합 뒤 가구 가운데 잔차
+        self.res_w = math.radians(g('glob_yaw_deg', 10.0))  # 정합 뒤 각 가구 방향 잔차 (대칭 고려)
+        self.dims_m = g('glob_dims_m', 0.08)              # 본 치수 vs 등록 치수
+        self.n_pair, self.n_single = int(g('glob_scans_pair', 2)), int(g('glob_scans_single', 3))
+        self.agree_m, self.agree_w = g('glob_agree_m', 0.15), math.radians(g('glob_agree_deg', 5.0))
+        self.win_s = g('glob_window_s', 6.0)
+        self.single_w = math.radians(g('glob_single_yaw_deg', 30.0))
+        self.lost_s = g('lost_s', 10.0)
+        self.hist = []                     # [(t, map->odom, 'pair'|'single')] 전역 해 (연속 확인용)
+        self.last_accept_t = None
+        self.start_t = None
+        self.move_s = 0.0                  # 마지막으로 고친 뒤 움직인 시간 (s)
+        self.rej_first_t = self.rej_last_t = None
+        self.reject = None                 # {'why': 문자열, ...숫자}
+        self._log_t = 0.0
+
+    # ---- 잃음 판단 재료
+    def note_accept(self, now):
+        self.last_accept_t = now
+        self.move_s = 0.0
+        self.rej_first_t = self.rej_last_t = None
+
+    def note_motion(self, now, v, w, dt):
+        if self.start_t is None:
+            self.start_t = now
+        if abs(v) > 0.03 or abs(w) > 0.08:
+            self.move_s += max(0.0, min(dt, 0.5))
+
+    def _note_reject(self, now, why, **vals):
+        self.reject = dict(why=why, t=round(now, 2), **{k: (round(v, 3) if isinstance(v, float) else v) for k, v in vals.items()})
+        if self.rej_first_t is None:
+            self.rej_first_t = now
+        self.rej_last_t = now
+
+    def lost(self, now):
+        if self.move_s > self.lost_s:
+            return True
+        return (self.rej_first_t is not None and now - self.rej_first_t > self.lost_s
+                and self.rej_last_t is not None and now - self.rej_last_t < 3.0)
+
+    def lost_why(self, now):
+        if not self.lost(now):
+            return ''
+        base = '고친 지 %s, 움직인 시간 %.0f s' % (
+            '%.0f s' % (now - self.last_accept_t) if self.last_accept_t is not None else '없음', self.move_s)
+        if self.reject:
+            r = self.reject
+            base += ' / 마지막 거절: %s' % r['why']
+        return base
+
+    # ---- 판별 결과 -> 관측 [(물체 번호, 후보)] (LIMO 틀)
+    @staticmethod
+    def observations(det):
+        obs = []
+        for f in det['feats']:
+            if f.get('how') not in ('corner', 'side', 'legs') or f.get('kind') not in ('holder', 'table'):
+                continue
+            for cd in f.get('ok') or []:
+                if cd.get('kind') == f['kind'] and not cd.get('merged'):
+                    obs.append((f, cd))
+        groups = []                        # 같은 물체 (모서리·다리 특징 둘 다) 를 하나로: 가운데 0.3 m 안
+        out = []
+        for f, cd in obs:
+            c = np.asarray(cd['center'], float)
+            for gi, gc in enumerate(groups):
+                if np.linalg.norm(c - gc) < 0.3:
+                    break
+            else:
+                gi = len(groups)
+                groups.append(c)
+            out.append((gi, f, cd))
+        return out
+
+    # ---- 추적 (예전 _track 규칙)
+    def track(self, now, target, o, det, obs):
+        P = compose(target, o)
+        pairs, near = [], None
+        for _, f, cd in obs:
+            w = compose(P, (cd['center'][0], cd['center'][1], cd['yaw']))
+            best = None
+            for i, rg in enumerate(self.furn):
+                if rg['kind'] != cd['kind']:
+                    continue
+                dd = math.hypot(w[0] - rg['center'][0], w[1] - rg['center'][1])
+                if best is None or dd < best[1]:
+                    best = (i, dd)
+            if best is None:
+                continue
+            if best[1] > self.trk_m:
+                near = near or ('match_far', {'kind': cd['kind'], 'd_m': best[1], 'max_m': self.trk_m})
+                continue
+            if any(q[0] == best[0] for q in pairs):
+                continue
+            rg = self.furn[best[0]]
+            yo = yaw_near(w[2], rg['yaw'], SYM[cd['kind']])
+            if abs(yo - rg['yaw']) > self.trk_w:
+                near = ('match_yaw', {'kind': cd['kind'], 'dyaw_deg': math.degrees(abs(yo - rg['yaw'])), 'max_deg': math.degrees(self.trk_w)})
+                continue
+            pairs.append((best[0], np.array(w[:2]), yo, rg))
+        if not pairs:
+            return None, near
+        if len(pairs) >= 2:
+            t, th = fit_rigid(np.array([q[1] for q in pairs]), np.array([q[3]['center'] for q in pairs], float))
+            C = (float(t[0]), float(t[1]), float(th))
+        else:
+            _, c_, yo, rg = pairs[0]
+            C = compose((rg['center'][0], rg['center'][1], rg['yaw']), inv((c_[0], c_[1], yo)))
+        P2 = compose(C, P)
+        dp, dw = math.hypot(P2[0] - P[0], P2[1] - P[1]), abs(wrap(P2[2] - P[2]))
+        if dp > self.cor_m or dw > self.cor_w:
+            return None, ('corr_big', {'n': len(pairs), 'dp_m': dp, 'dw_deg': math.degrees(dw)})
+        # 가구 하나만 보이면 그 가구가 옮겨졌을 수도 있다: 확인된(실행기가 이번에 본) 가구이거나 고칠 양이 작을 때만
+        if len(pairs) == 1 and not (pairs[0][3].get('verified') or (dp < 0.10 and dw < math.radians(5))):
+            return None, ('single_unverified', {'dp_m': dp, 'dw_deg': math.degrees(dw)})
+        Ph = (P[0] + 0.5 * (P2[0] - P[0]), P[1] + 0.5 * (P2[1] - P[1]), wrap(P[2] + 0.5 * wrap(P2[2] - P[2])))   # 한 장 잡음: 절반만
+        msg = None
+        if now - self._log_t > 10.0 or dp > 0.02 or dw > math.radians(1):
+            msg = '가구 %d 개로 위치 고침: %.3f m, %.1f°' % (len(pairs), dp, math.degrees(dw))
+            self._log_t = now
+        return {'map_odom': compose(Ph, inv(o)), 'source': 'furniture', 'jump': False, 'log': msg}, None
+
+    # ---- 전역: 지금 자세 없이 LIMO 자세 (map 틀) 후보
+    def _support(self, Q, obs):
+        """자세 Q 에서 맞는 물체 수·잔차 (물체마다 가장 잘 맞는 후보 하나)."""
+        got, res = {}, {}
+        for gi, _, cd in obs:
+            w = compose(Q, (cd['center'][0], cd['center'][1], cd['yaw']))
+            for rg in self.furn:
+                if rg['kind'] != cd['kind'] or not self._dims_ok(cd, rg):
+                    continue
+                d = math.hypot(w[0] - rg['center'][0], w[1] - rg['center'][1])
+                dy = abs(wrap(yaw_near(w[2], rg['yaw'], SYM[cd['kind']]) - rg['yaw']))
+                if d <= self.res_m and dy <= self.res_w and (gi not in res or d < res[gi]):
+                    got[gi], res[gi] = rg.get('key') or id(rg), d
+        if len(set(got.values())) < len(got):          # 두 물체가 같은 등록 가구에 붙음 -> 그만큼 뺌
+            return len(set(got.values())), max(res.values()) if res else 9.0
+        return len(got), (max(res.values()) if res else 9.0)
+
+    def _dims_ok(self, cd, rg):
+        a, b = sorted(float(x) for x in cd.get('dims') or ()), sorted(float(x) for x in rg.get('dims') or ())
+        return len(a) == 2 and len(b) == 2 and abs(a[0] - b[0]) <= self.dims_m and abs(a[1] - b[1]) <= self.dims_m
+
+    def global_solve(self, target, o, obs, lost):
+        """반환 (LIMO map 자세, 'pair'|'single', 정보) 또는 (None, None, 거절 이유)."""
+        if not obs:
+            return None, None, None
+        hyps = []
+        n_obj = len({gi for gi, _, _ in obs})
+        if n_obj >= 2:
+            for a in range(len(obs)):
+                for b in range(len(obs)):
+                    ga, _, ca = obs[a]
+                    gb, _, cb = obs[b]
+                    if ga >= gb:
+                        continue
+                    pa, pb = np.asarray(ca['center'], float), np.asarray(cb['center'], float)
+                    d_obs = float(np.linalg.norm(pb - pa))
+                    for i, ri in enumerate(self.furn):
+                        for j, rj in enumerate(self.furn):
+                            if i == j or ri['kind'] != ca['kind'] or rj['kind'] != cb['kind']:
+                                continue
+                            if not (self._dims_ok(ca, ri) and self._dims_ok(cb, rj)):
+                                continue
+                            qa, qb = np.asarray(ri['center'], float), np.asarray(rj['center'], float)
+                            if abs(float(np.linalg.norm(qb - qa)) - d_obs) > self.pair_tol:
+                                continue
+                            t, th = fit_rigid(np.array([pa, pb]), np.array([qa, qb]))
+                            Q = (float(t[0]), float(t[1]), wrap(th))
+                            ok = True
+                            for cd, rg in ((ca, ri), (cb, rj)):      # 각 가구 방향이 등록 방향과 맞나 (두 가구 사이 각)
+                                yw = wrap(th + cd['yaw'])
+                                if abs(wrap(yaw_near(yw, rg['yaw'], SYM[cd['kind']]) - rg['yaw'])) > self.res_w:
+                                    ok = False
+                            if ok:
+                                sup, res = self._support(Q, obs)
+                                if sup >= 2 and res <= self.res_m:
+                                    hyps.append((sup, res, Q))
+            if hyps:
+                return self._pick(hyps, 'pair')
+            if n_obj >= 2:
+                why = ('global_pair_none', {'objects': n_obj})
+                # 두 가구가 보이는데 맞는 짝 없음: 아래 한 가구로 넘어가지 않음 (가구 하나가 다른 물건일 수 있음)
+                return None, None, why
+        # 가구 하나: 잃었을 때만, 윤곽이 분명할 때만
+        if not lost:
+            return None, None, ('global_single_not_lost', {})
+        strong = [(gi, f, cd) for gi, f, cd in obs
+                  if (f['how'] == 'legs' and int(f.get('n_legs') or 0) >= 3)
+                  or (f['how'] == 'corner' and cd.get('strict') and (f['sides']['a'][1] or f['sides']['b'][1]))]
+        if not strong:
+            return None, None, ('global_single_weak', {})
+        P = compose(target, o)
+        for gi, f, cd in strong:
+            for rg in self.furn:
+                if rg['kind'] != cd['kind'] or not self._dims_ok(cd, rg):
+                    continue
+                sym = SYM[cd['kind']]
+                for k in range(int(round(2 * math.pi / sym))):
+                    th = wrap(rg['yaw'] + k * sym - cd['yaw'])
+                    R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+                    t = np.asarray(rg['center'], float) - R @ np.asarray(cd['center'], float)
+                    hyps.append((1, abs(wrap(th - P[2])), (float(t[0]), float(t[1]), th)))
+        near = [h for h in hyps if h[1] <= self.single_w]
+        far_ok = all(h[1] > math.pi - self.single_w or h in near for h in hyps)   # 다른 대칭 해는 지금 방향에서 멀어야
+        distinct = self._clusters(near)
+        if len(distinct) != 1 or not far_ok:
+            return None, None, ('global_single_ambiguous', {'hyps': len(self._clusters(hyps)), 'near': len(distinct)})
+        Q = distinct[0][2]
+        return Q, 'single', {'support': 1}
+
+    def _clusters(self, hyps):
+        out = []
+        for h in sorted(hyps, key=lambda h: (-h[0], h[1])):
+            if not any(math.hypot(h[2][0] - g[2][0], h[2][1] - g[2][1]) < 0.3 and abs(wrap(h[2][2] - g[2][2])) < math.radians(10)
+                       for g in out):
+                out.append(h)
+        return out
+
+    def _pick(self, hyps, kind):
+        cl = self._clusters(hyps)
+        best = cl[0]
+        if len(cl) > 1 and cl[1][0] >= best[0]:
+            return None, None, ('global_ambiguous', {'hyps': len(cl), 'support': best[0]})
+        return best[2], kind, {'support': best[0], 'res_m': best[1]}
+
+    # ---- 한 장 처리: 반환 {'map_odom', 'source', 'jump', 'log'} 또는 None
+    def update(self, now, target, o, det, furn):
+        self.furn = furn
+        obs = self.observations(det)
+        tr, tr_why = self.track(now, target, o, det, obs)
+        Q, gk, ginfo = self.global_solve(target, o, obs, self.lost(now))
+        self.hist = [h for h in self.hist if now - h[0] <= self.win_s]
+        glob = None
+        if Q is not None:
+            M = compose(Q, inv(o))
+            agree = lambda A, B: math.hypot(A[0] - B[0], A[1] - B[1]) <= self.agree_m and abs(wrap(A[2] - B[2])) <= self.agree_w
+            if self.hist and not agree(self.hist[-1][1], M):
+                self.hist = []                     # 앞 장과 다른 해 -> 처음부터
+            self.hist.append((now, M, gk))
+            need = self.n_pair if gk == 'pair' else self.n_single
+            if len(self.hist) >= need:
+                Ms = [h[1] for h in self.hist[-need:]]
+                glob = (float(np.mean([m[0] for m in Ms])), float(np.mean([m[1] for m in Ms])),
+                        math.atan2(sum(math.sin(m[2]) for m in Ms), sum(math.cos(m[2]) for m in Ms)))
+            else:
+                ginfo = dict(ginfo, wait='%d/%d' % (len(self.hist), need))
+        if glob is not None:
+            dp, dw = math.hypot(glob[0] - target[0], glob[1] - target[1]), abs(wrap(glob[2] - target[2]))
+            # map->odom 차이 = LIMO 자세 차이 (odom 이 같으므로). 추적 문 안이면 추적에 맡김 (튀지 않게)
+            Pn, Pg = compose(target, o), compose(glob, o)
+            dpr = math.hypot(Pn[0] - Pg[0], Pn[1] - Pg[1])
+            if dpr > self.cor_m or dw > self.cor_w:
+                self.hist = []
+                return {'map_odom': glob, 'source': 'global', 'jump': True,
+                        'log': '전역 재위치: 가구 %s (%s, %d 장, 맞는 가구 %d, 잔차 %.3f m) LIMO (%.2f, %.2f, %.0f°) -> (%.2f, %.2f, %.0f°), %.2f m, %.0f°' % (
+                            '두 개 이상' if gk == 'pair' else '하나', gk, self.n_pair if gk == 'pair' else self.n_single,
+                            ginfo.get('support', 0), ginfo.get('res_m', 0.0), Pn[0], Pn[1], math.degrees(Pn[2]),
+                            Pg[0], Pg[1], math.degrees(Pg[2]), dpr, math.degrees(dw))}
+        if tr is not None:
+            return tr
+        if obs:
+            why, vals = tr_why or ('track_none', {})
+            if ginfo is not None and Q is None:
+                gw, gv = ginfo
+                vals = dict(vals, **{'global': gw}, **{'g_' + k: v for k, v in gv.items()})
+            elif Q is not None:
+                vals = dict(vals, **{'global': 'wait ' + ginfo.get('wait', '')})
+            self._note_reject(now, why, **vals)
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--config', default=os.path.join(HERE, '..', 'config', 'demo_runner.yaml'))
@@ -87,6 +396,7 @@ def main():
     for k_, v_ in (learned or {}).items():
         if k_ in spec and isinstance(v_, dict):
             spec[k_].update({kk: v_[kk] for kk in ('legs', 'size', 'board_z') if v_.get(kk)})
+    spec['table']['refl_split'] = float(L.get('refl_split', 25.0))   # 반사 색 경계 (ts_furniture_finder refl_split 과 같게)
     state_path = os.path.expanduser(L.get('state_path', '~/.config/ts_demo/localizer_state.yaml'))
 
     rclpy.init(args=[sys.argv[0]] + ros_args)
@@ -100,6 +410,9 @@ def main():
             self.max_w = math.radians(float(L.get('max_rate_deg', 6.0)))
             self.jump_m, self.jump_w = float(L.get('jump_m', 0.30)), math.radians(float(L.get('jump_deg', 15.0)))
             self.lock = threading.Lock()
+            self.core = LocCore(L)             # 가구로 고치기·전역 재위치·잃음 판단 (ROS 없는 부분)
+            self.confirm_t = 0.0                  # 마지막으로 위치가 확인된 (가구·사람·실행기가 고친) 벽시계 시각 -> 상태 파일
+            self._odom_stamp = None
             self.odom = None                      # (x, y, yaw) odom->base_link
             self.odom_hist = []                   # [(시각, odom, |w|)] 최근 1 s
             self.scan = None
@@ -133,6 +446,8 @@ def main():
             #   다른 스레드에서 돌린다 (MultiThreadedExecutor, 아래 main). 상태는 self.lock 으로 지킨다.
             from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
             self.create_timer(1.0 / self.rate_hz, self._tick, callback_group=MutuallyExclusiveCallbackGroup())
+            # 상태는 1 Hz 로 늘 낸다 (앱이 VOLATILE 로 구독: 처음 8 s 조용하면 '모름'). 가구 판별에 안 막히게 따로 묶음
+            self.create_timer(1.0, self._pub_state, callback_group=MutuallyExclusiveCallbackGroup())
             self.create_timer(0.5, self._slow)          # 구독 콜백과 같은 기본 그룹 (odom_hist 등을 동시에 고치지 않게)
             self._load_map_furniture()
             self.get_logger().info('ts_localizer: map->odom %.0f Hz, 미래 시각 %.2f s, 가구 %d 개 (%s)' % (
@@ -141,8 +456,24 @@ def main():
         # ---- 입력
         def _on_odom(self, m):
             p = m.pose.pose
-            self.odom = (p.position.x, p.position.y, yaw_of(p.orientation))
+            new = (p.position.x, p.position.y, yaw_of(p.orientation))
             t = m.header.stamp.sec + 1e-9 * m.header.stamp.nanosec
+            prev, prev_t = self.odom, self._odom_stamp
+            self._odom_stamp = t
+            if prev is not None and self.target is not None and (
+                    t < prev_t - 0.5 or (t - prev_t < 1.0 and (math.hypot(new[0] - prev[0], new[1] - prev[1]) > 0.5
+                                                              or abs(wrap(new[2] - prev[2])) > math.radians(30)))):
+                # odom 이 다시 시작함 (EKF 재시작·시계 되감김): LIMO 의 map 자세는 그대로 두고 map->odom 을 새 odom 에 맞춤
+                with self.lock:
+                    Pm = compose(self.cur, prev)
+                    self.target = self.cur = compose(compose(self.target, prev), inv(new))
+                    self.cur = compose(Pm, inv(new))
+                self.odom_hist = []
+                self.get_logger().warn('odom 이 튐 (%.2f, %.2f, %.0f°) -> (%.2f, %.2f, %.0f°): odom 재시작으로 보고 map 자세 유지' % (
+                    prev[0], prev[1], math.degrees(prev[2]), new[0], new[1], math.degrees(new[2])))
+            self.odom = new
+            if prev_t is not None:
+                self.core.note_motion(time.time(), m.twist.twist.linear.x, m.twist.twist.angular.z, t - prev_t)
             self.odom_hist.append((t, self.odom, abs(m.twist.twist.angular.z)))   # 라이다 찍은 시각의 odom 을 찾으려고 (1 s)
             while self.odom_hist and t - self.odom_hist[0][0] > 1.0:
                 self.odom_hist.pop(0)
@@ -151,12 +482,16 @@ def main():
 
         def _init_pose(self):
             o = self.odom
-            st = dr.load_yaml(state_path) if os.path.exists(state_path) else {}
-            restore_s = float(L.get('restore_s', 60.0))
-            if st.get('map_odom') and time.time() - float(st.get('t', 0)) < restore_s and st.get('odom') \
-                    and math.hypot(o[0] - st['odom'][0], o[1] - st['odom'][1]) < 0.5:
+            st = (dr.load_yaml(state_path) if os.path.exists(state_path) else {}) or {}
+            why = self._restore_why_not(st, o)
+            if why is None:
+                self.confirm_t = float(st['confirm_t'])        # 확인 시각은 이어 감 (다시 켜기만 반복해 틀린 값이 계속 살아남지 않게)
                 self._set(tuple(st['map_odom']), 'restore', jump=True)
+                self.get_logger().info('시작: 저장된 위치 이어 씀 (%.0f s 전 저장, %.0f s 전 확인)' % (
+                    time.time() - float(st['t']), time.time() - self.confirm_t))
                 return
+            if st:
+                self.get_logger().warn('저장된 위치 안 씀: %s -> 출발 자리 가정, 가구 두 개가 보이면 전역 재위치' % why)
             home = (dr.load_yaml(cfg['poses_path']).get('poses') or {}).get(cfg['start'])
             if home is not None:
                 self._set(compose(tuple(home), inv(o)), 'start', jump=True)
@@ -164,6 +499,26 @@ def main():
             else:
                 self._set((0.0, 0.0, 0.0), 'start', jump=True)
                 self.get_logger().warn('출발 자리 %s 기록 없음 -> map = odom' % cfg['start'])
+
+        def _restore_why_not(self, st, o):
+            """상태 파일을 이어 써도 되나: 안 되면 이유 (문자열), 되면 None."""
+            now = time.time()
+            restore_s = float(L.get('restore_s', 60.0))                 # 저장 시각: 이 노드만 잠깐 다시 켠 경우
+            confirm_s = float(L.get('restore_confirm_s', 600.0))        # 확인 시각: 가구·사람·실행기가 마지막으로 맞춘 지 10 분 안
+            if not st.get('map_odom') or not st.get('odom'):
+                return '파일 비었음'
+            if now - float(st.get('t', 0)) > restore_s:
+                return '오래됨 (%.0f s > %.0f s)' % (now - float(st.get('t', 0)), restore_s)
+            if now - float(st.get('confirm_t', 0)) > confirm_s:
+                return '마지막 확인이 %.0f s 전 (> %.0f s, 확인 기록 없으면 안 씀)' % (now - float(st.get('confirm_t', 0)), confirm_s)
+            so = st['odom']
+            dp = math.hypot(o[0] - so[0], o[1] - so[1])
+            dw = abs(wrap(o[2] - so[2])) if len(so) > 2 else 0.0
+            if dp > 0.5 or dw > math.radians(10):
+                return 'odom 이 저장 때와 다름 (%.2f m, %.0f°): odom 재시작·LIMO 옮김' % (dp, math.degrees(dw))
+            if st.get('odom_stamp') is not None and self._odom_stamp is not None and self._odom_stamp < float(st['odom_stamp']) - 1.0:
+                return 'odom 시각이 저장 때보다 이름 (odom 재시작)'
+            return None
 
         def _on_initialpose(self, m):
             if self.odom is None:
@@ -246,6 +601,9 @@ def main():
                     self.cur = a
                 self.source = source
                 self.seq += 1
+            if source in ('furniture', 'global', 'initialpose', 'runner'):
+                self.confirm_t = time.time()
+                self.core.note_accept(self.confirm_t)
             self._pub_small(force=True)
 
         def _tick(self):
@@ -281,18 +639,34 @@ def main():
             ps.pose.orientation.z, ps.pose.orientation.w = math.sin(cur[2] / 2), math.cos(cur[2] / 2)
             self.m2o_pub.publish(ps)
             self._last_pub = cur
+            self._pub_state()
+
+        def _pub_state(self):
+            """/ts/localizer/state (1 Hz 타이머 + 바뀌면 바로). 자세 전이면 x·y·yaw·cur = null."""
+            cur, tgt, now = self.cur, self.target, time.time()
+            r = lambda v, n: None if v is None else round(v, n)
+            lost = bool(self.core.lost(now))
+            rej = self.core.reject
             self.state_pub.publish(String(data=json.dumps({
-                'x': round(tgt[0], 4), 'y': round(tgt[1], 4), 'yaw': round(tgt[2], 5), 'source': self.source, 'seq': self.seq,
-                'cur': [round(cur[0], 4), round(cur[1], 4), round(cur[2], 5)], 'runner_active': bool(self.runner_active()),
-                'furniture': len(self.furn), 'furniture_src': self.furn_src, 't': round(time.time(), 2)})))
+                'x': r(tgt and tgt[0], 4), 'y': r(tgt and tgt[1], 4), 'yaw': r(tgt and tgt[2], 5), 'source': self.source, 'seq': self.seq,
+                'cur': None if cur is None else [round(cur[0], 4), round(cur[1], 4), round(cur[2], 5)],
+                'runner_active': bool(self.runner_active()),
+                'furniture': len(self.furn), 'furniture_src': self.furn_src, 't': round(now, 2),
+                'lost': lost, 'lost_why': self.core.lost_why(now),
+                'last_reject': rej, 'last_reject_age': None if not rej else round(now - rej['t'], 1),
+                'confirm_age': None if not self.confirm_t else round(now - self.confirm_t, 1)}, ensure_ascii=False)))
 
         def _slow(self):
             self._pub_small()
+            now = time.time()
+            if self.core.lost(now):
+                self.get_logger().warn('위치 잃음: %s %s' % (self.core.lost_why(now), json.dumps(self.core.reject, ensure_ascii=False)),
+                                       throttle_duration_sec=10.0)
             if self.target is not None and time.time() - self._saved_t > 5.0 and self.odom is not None:
                 self._saved_t = time.time()
                 try:
                     dr.save_yaml(state_path, {'map_odom': list(self.target), 'odom': list(self.odom), 't': time.time(),
-                                              'source': self.source})
+                                              'source': self.source, 'confirm_t': self.confirm_t, 'odom_stamp': self._odom_stamp})
                 except OSError as e:
                     self.get_logger().warn('상태 저장 실패: %s' % e, throttle_duration_sec=60.0)
             if not self.runner_active():
@@ -315,49 +689,17 @@ def main():
                 return
             o = near[1]
             r = np.asarray(m.ranges, np.float32)
-            det = gd.detect(float(m.angle_min), float(m.angle_increment), r, cfg['lidar_x'], spec)
-            P = compose(self.target, o)
-            pairs = []
-            for f in det['feats']:
-                if f['how'] not in ('corner', 'side', 'legs') or not f['kind']:
-                    continue
-                for cd in f['ok']:
-                    w = compose(P, (cd['center'][0], cd['center'][1], cd['yaw']))
-                    best = None
-                    for i, rg in enumerate(self.furn):
-                        if rg['kind'] != cd['kind']:
-                            continue
-                        dd = math.hypot(w[0] - rg['center'][0], w[1] - rg['center'][1])
-                        if best is None or dd < best[1]:
-                            best = (i, dd)
-                    if best is None or best[1] > 0.3 or any(q[0] == best[0] for q in pairs):
-                        continue
-                    rg = self.furn[best[0]]
-                    yo = dr.yaw_near(w[2], rg['yaw'], dr.sym_of(cd['kind']))
-                    if abs(yo - rg['yaw']) > math.radians(15):
-                        continue
-                    pairs.append((best[0], np.array(w[:2]), yo, rg))
-            if not pairs:
+            inten = np.asarray(m.intensities, float) if len(m.intensities) == len(m.ranges) else None   # ts_furniture_finder 와 같게 반사 색도
+            det = gd.detect(float(m.angle_min), float(m.angle_increment), r, cfg['lidar_x'], spec, inten=inten)
+            now = time.time()
+            with self.lock:
+                target = self.target
+            res = self.core.update(now, target, o, det, self.furn)
+            if res is None:
                 return
-            if len(pairs) >= 2:
-                import lidar_align as la
-                t, th, _ = la.fit_rigid(np.array([q[1] for q in pairs]), np.array([q[3]['center'] for q in pairs], float))
-                C = (float(t[0]), float(t[1]), float(th))
-            else:
-                _, c_, yo, rg = pairs[0]
-                C = compose((rg['center'][0], rg['center'][1], rg['yaw']), inv((c_[0], c_[1], yo)))
-            P2 = compose(C, P)
-            dp, dw = math.hypot(P2[0] - P[0], P2[1] - P[1]), abs(wrap(P2[2] - P[2]))
-            if dp > 0.3 or dw > math.radians(15):
-                return
-            # 가구 하나만 보이면 그 가구가 옮겨졌을 수도 있다: 확인된(실행기가 이번에 본) 가구이거나 고칠 양이 작을 때만
-            if len(pairs) == 1 and not (pairs[0][3].get('verified') or (dp < 0.10 and dw < math.radians(5))):
-                return
-            Ph = (P[0] + 0.5 * (P2[0] - P[0]), P[1] + 0.5 * (P2[1] - P[1]), wrap(P[2] + 0.5 * wrap(P2[2] - P[2])))   # 한 장 잡음: 절반만
-            if time.time() - self._track_t > 10.0 or dp > 0.02 or dw > math.radians(1):
-                self.get_logger().info('가구 %d 개로 위치 고침: %.3f m, %.1f°' % (len(pairs), dp, math.degrees(dw)))
-                self._track_t = time.time()
-            self._set(compose(Ph, inv(o)), 'furniture')
+            if res['log']:
+                self.get_logger().info(res['log']) if res['source'] != 'global' else self.get_logger().warn(res['log'])
+            self._set(res['map_odom'], res['source'], jump=res['jump'])
 
         # ---- 아는 가구 -> RViz·앱 마커 (실행기 marker_items 와 같은 모양, map 틀, 1 Hz)
         def _pub_markers(self):
