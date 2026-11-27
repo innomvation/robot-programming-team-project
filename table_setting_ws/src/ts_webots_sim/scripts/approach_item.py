@@ -234,7 +234,7 @@ def main():
     ap.add_argument('--rule', choices=['leftmost', 'rightmost', 'only'], default='leftmost')
     ap.add_argument('--id', dest='want_id')
     ap.add_argument('--dry-select', action='store_true')
-    ap.add_argument('--speed', type=float, default=0.6, help='scan 이동과 approach 이동 속도 배수 (기본 0.6, 이전 기본 0.5)')
+    ap.add_argument('--speed', type=float, default=1.0, help='scan 이동과 approach 이동 속도 배수 (기본 1.0 = 데몬 상한, 11/27 전 기본 0.6). 1.0 을 넘으면 데몬이 거부')
     ap.add_argument('--no-chain', action='store_true', help='예전 방식: scan 뒤 접고, 목록을 읽어 고른 뒤 접근 (scan 과 접근 사이에 접힘)')
     ap.add_argument('--out-dir', default=os.path.expanduser('~/approach_runs/%s' % time.strftime('%Y%m%d_%H%M%S')))
     a = ap.parse_args()

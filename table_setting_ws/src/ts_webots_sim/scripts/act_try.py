@@ -320,7 +320,7 @@ if __name__ == '__main__':
     p.add_argument('--fix-j1', type=float, default=0.0, help='쥐기 직전 joint1 보정 rad (리드가 손으로 고친 값)')
     p.add_argument('--fix-q5', type=float, default=0.0, help='쥐기 직전 손목 굴림 보정 rad')
     p.add_argument('--stop-at-grasp', action='store_true', help='정책이 처음 닫으려 할 때 닫지 않고 그 자리에서 멈춤 (손으로 고쳐 보정 구하기)')
-    p.add_argument('--cycles', type=int, default=8); p.add_argument('--speed', type=float, default=0.5); p.add_argument('--dry', action='store_true')
+    p.add_argument('--cycles', type=int, default=8); p.add_argument('--speed', type=float, default=1.0); p.add_argument('--dry', action='store_true')   # 기본 1.0 = 데몬 상한 (11/27 전 0.5). 1.0 을 넘으면 데몬이 거부
     p.add_argument('--horizon', type=int, default=30, help='한 사이클에 팔로 보낼 모델 예측 스텝 수 (30 = 1 s, 최대 100 = 3.3 s). 늘리면 멈춤 횟수는 줄지만 그 동안 새 사진으로 고치지 못함')
     p.add_argument('--model-dir', default=None, help='모델 폴더 (이 아래 <물건>/pretrained_model). 환경 변수 ACT_MODELS 도 됨')
     p.add_argument('--no-start', action='store_true', help='고정 시작 자세로 가지 않고 지금 자세에서 바로 시작 (접근 도착 자세). 접힌 자세면 거부')

@@ -139,16 +139,21 @@ class T(unittest.TestCase):
         self.assertAlmostEqual(APL.path_min_z([q, q]), omx_ik.fk(q)[2], places=9)
 
     def test_h0_by_kind(self):
-        """11/23: 젓가락·숟가락은 쥘 자리 위 18 cm, 접시·컵은 표준 9 cm. 요청의 h0 가 있으면 그 값."""
+        """11/23: 젓가락·숟가락은 쥘 자리 위 18 cm, 컵은 표준 9 cm. 11/27: 접시는 7 cm. 요청의 h0 가 있으면 그 값."""
         xy = at(0.22, 1.0)
-        for obj, want in (('chopsticks', 0.18), ('spoon', 0.18), ('plate', AP.H0), ('cup', AP.H0)):
+        for obj, want in (('chopsticks', 0.18), ('spoon', 0.18), ('plate', 0.07), ('cup', AP.H0)):
             p = APL.plan(obj, xy, BZ)
             self.assertTrue(p['ok'], (obj, p.get('why')))
             self.assertAlmostEqual(p['h0'], want, places=9)
             self.assertAlmostEqual(p['tip_start_xyz'][2], p['grasp_xyz'][2] + want, delta=0.001, msg=obj)
-        # 표준과 다르면 경고가 남고, 표준(접시·컵)에서는 안 남는다
+        # 표준과 다르면 경고가 남고, 표준(컵)에서는 안 남는다
         self.assertTrue(APL.plan('chopsticks', xy, BZ)['warnings'])
-        self.assertFalse(APL.plan('plate', xy, BZ)['warnings'])
+        self.assertTrue(APL.plan('plate', xy, BZ)['warnings'])
+        self.assertFalse(APL.plan('cup', xy, BZ)['warnings'])
+        # 접시를 표준 9 cm 로 명시하면 예전과 같은 자세 (경고 없음)
+        p = APL.plan('plate', xy, BZ, h0=AP.H0)
+        self.assertAlmostEqual(p['h0'], AP.H0, places=9)
+        self.assertFalse(p['warnings'])
         # 요청 h0 가 종류별 기본보다 먼저
         p = APL.plan('chopsticks', xy, BZ, h0=0.12)
         self.assertAlmostEqual(p['h0'], 0.12, places=9)
