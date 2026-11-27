@@ -96,6 +96,12 @@ DEFAULTS = {
     'dock': {
         'pre_straight_m': 0.20,            # 11/26 리드: 대기 자리에서 주차 방향으로 돈 뒤 20 cm 곧게 가고 도킹
         'lat_tol_m': 0.02, 'lat_turn_deg': 30.0, 'lat_max_m': 0.35,   # 도킹 전 옆 어긋남을 회전·직진으로 맞춤 (곡선 대신)
+        # 11/27 리드: 판 끝에 닿기 전까지 나눠 가며 계속 확인 (iterative). false 면 11/26 한 번만 맞추기 (pre_straight_m)
+        #   대기 자리 → 판 앞 지점 (판 가까운 끝 − 회전 반경 sweep_r_m − 여유 sweep_margin_m) 까지 seg_m 씩 곧게. 한 토막마다 멈춰
+        #   자리 찾기 (/detected_dock_pose) 로 옆·방향을 다시 재고, lat_tol_m·head_tol_deg 넘으면 회전 → 비스듬히 직진 → 회전.
+        #   회전은 몸이 그리는 원 (sweep_r_m) 이 판에서 sweep_margin_m 넘게 떨어질 때만. 판 앞 지점에 맞춰 서면 DockRobot 이 곧게 들어감
+        'iterative': True, 'seg_m': 0.15, 'head_tol_deg': 3.0, 'sweep_r_m': 0.195, 'sweep_margin_m': 0.05,
+        'max_fix': 4, 'settle_s': 0.4, 'iter_v': 0.12, 'step_max_s': 15.0, 'iter_max_s': 120.0,
         'stage_m': 1.0,                    # nav2_params.yaml docking_server nonchg.staging_x_offset 과 같게 (부호만 반대)
         'gap_m': 0.03, 'body_half_w_m': 0.11, 'body_half_l_m': 0.161,
         'sizes': {'holder': [0.60, 0.40], 'table': [0.65, 0.61]},   # 기본 크기 (가구 목록에 dims 가 없을 때)
@@ -2582,12 +2588,179 @@ class Dock(TimedAction):
         self.stage = f'park_{target}'
         self._hist, self._w0 = [], None
 
+    # ---- 11/27 리드: 판 끝까지 나눠 가며 계속 확인하는 도킹 전 접근 (CFG dock.iterative) ----
+    def _ask_detector(self, io, e, now):
+        """자리 찾기에 이번 주차 자리 (map) 를 알리고 /detected_dock_pose (odom) 구독을 한 번 만든다."""
+        px, py, ph = park_of(e)
+        ex = PoseStamped(); ex.header.frame_id = 'map'
+        ex.pose.position.x, ex.pose.position.y = float(px), float(py)
+        ex.pose.orientation.z, ex.pose.orientation.w = math.sin(ph / 2), math.cos(ph / 2)
+        if 'det' not in io:
+            io['det'] = None
+            io['node'].create_subscription(PoseStamped, 'detected_dock_pose',
+                                           lambda m: io.__setitem__('det', (time.monotonic(), m)), 10)
+        io['det'] = None
+        io['expected'].publish(ex)
+        self._det_t0 = now
+
+    def _park_odom(self, agent, io, e, now, x, y, yaw):
+        """이번 주차 자리 (odom 틀 x, y, 방향, 출처). 1 s 안의 라이다 값이 있으면 그것, 없으면 지도 (map->odom) 로 옮긴 값."""
+        det = io.get('det')
+        if det is not None and now - det[0] < 1.0:
+            q = det[1].pose
+            return q.position.x, q.position.y, tf_yaw(q.orientation), '라이다'
+        cur = map_pose(agent)
+        if cur is None:
+            return None
+        px, py, ph = park_of(e)
+        off = wrap(yaw - cur[2])                                 # map 방향 → odom 방향
+        dx, dy = px - cur[0], py - cur[1]
+        c, s_ = math.cos(off), math.sin(off)
+        return x + c * dx - s_ * dy, y + s_ * dx + c * dy, wrap(ph + off), '지도'
+
+    def _approach_iter(self, agent, now, bb):
+        """대기 자리 → 판 앞 지점까지 나눠 가며 확인 (11/27 리드). 실물 LIMO 는 느린 곡선을 잘 못 따라가므로 (11/26 bag:
+        v 0.05·w 0.27 명령에 실제 w 0.066) 회전·곧게만 쓴다. 한 토막 (seg_m) 갈 때마다 멈추고 settle_s 기다린 뒤 자리 찾기로 다시 잰다.
+          옆 |lat| > lat_tol_m → 줄 쪽으로 lat_turn_deg 돌기 → 비스듬히 |lat|/sin 만큼 직진 → 주차 방향으로 돌기
+          방향만 |오차| > head_tol_deg → 주차 방향으로 제자리 회전
+        회전은 그 자리에서 몸이 그리는 원 (sweep_r_m) 이 판 (자리 찾기 줄 + 판 길이) 에서 sweep_margin_m 넘게 떨어질 때만 한다.
+        비스듬히 직진은 끝점이 판 앞 지점을 넘지 않고 끝점 회전도 여유가 남는 만큼만. 판 앞 지점에 서면 True (→ DockRobot 이 곧게 들어감).
+        명령은 cmd_vel_nav (collision_monitor 거침), 거리·방향은 odom, 한 동작 step_max_s·전체 iter_max_s 넘으면 그대로 도킹으로 넘김."""
+        D = CFG['dock']
+        io = robot_io(agent)
+        o = io.get('odom')
+        if o is None or io.get('cmd') is None or bb is None:
+            return True
+        p = o.pose.pose
+        x, y, yaw = p.position.x, p.position.y, tf_yaw(p.orientation)
+        e = station_entry(bb, self.target)
+        st = getattr(self, '_pre', None)
+        if st is None:
+            self._ask_detector(io, e, now)
+            st = self._pre = {'iter': True, 't0': now, 'phase': 'measure', 't_stop': now, 'n_fix': 0, 'n_seg': 0, 'k': 0, 'steps': []}
+        far = float(e.get('far_m', float(e.get('side_len_m', 0.6)) / 2))
+        off_b = float(D['body_half_w_m']) + float(D['gap_m'])        # 주차 줄 → 판 옆면
+        R, M = float(D['sweep_r_m']), float(D['sweep_margin_m'])
+        s_pre = -far - (R + M)                                         # 판 앞 지점 (주차 자리 기준 앞뒤)
+        th = math.radians(float(D['lat_turn_deg']))
+
+        def clear(s, l):
+            """(s 앞뒤, l 옆 +판 쪽) 에서 제자리 회전 원과 판 (s ∈ [-far, far], l ≥ off_b, 판 폭은 넉넉히 무한) 사이 여유."""
+            ds = max(-far - s, 0.0, s - far)
+            dl = max(off_b - l, 0.0)
+            return math.hypot(ds, dl) - R
+
+        def finish(text, level='info'):
+            io['cmd'].publish(Twist())
+            say(agent, f'{self.name}: {text}', level)
+            if hasattr(self, '_det_t0'):
+                del self._det_t0
+            return True
+
+        if now - st['t0'] > float(D['iter_max_s']):
+            return finish(f'판 앞 접근이 {D["iter_max_s"]:g} s 를 넘음 → 그대로 도킹', 'warn')
+
+        if st['phase'] == 'measure':
+            io['cmd'].publish(Twist())
+            if now - st['t_stop'] < float(D['settle_s']):
+                return False
+            det = io.get('det')
+            fresh = det is not None and det[0] > st['t_stop'] + 0.1      # 멈춘 뒤 잰 값
+            if not fresh and now - st['t_stop'] < float(D['settle_s']) + 2.0:
+                return False
+            P = self._park_odom(agent, io, e, now, x, y, yaw)
+            if P is None:
+                return finish('주차 자리를 모름 (라이다·지도 없음) → 그대로 도킹', 'warn')
+            px, py, ph, src = P
+            c, s_ = math.cos(ph), math.sin(ph)
+            s = (x - px) * c + (y - py) * s_
+            lat = -(x - px) * s_ + (y - py) * c
+            herr = wrap(yaw - ph)
+            rem = s_pre - s
+            k = st['n_seg'] + st['n_fix'] + 1
+            head = (f'확인 {k}: 판 앞 지점까지 {rem:+.2f} m, 옆 {lat * 100:+.1f} cm, 방향 {math.degrees(herr):+.1f}°, '
+                    f'회전 여유 {clear(s, lat) * 100:.0f} cm ({src})')
+            bad = abs(lat) > float(D['lat_tol_m']) or abs(math.degrees(herr)) > float(D['head_tol_deg'])
+            steps = []
+            if bad and st['n_fix'] < int(D['max_fix']):
+                if clear(s, lat) < M:
+                    say(agent, f'{self.name}: {head} → 어긋났지만 회전 여유 부족, 보정 안 함', 'warn')
+                elif abs(lat) > float(D['lat_tol_m']):
+                    side = -1.0 if lat > 0 else 1.0                       # 줄 쪽으로
+                    want = min(abs(lat) / math.sin(th), float(D['lat_max_m']))
+                    diag = want
+                    while diag > 0.0:                                     # 끝점이 판 앞 지점을 넘지 않고, 끝점 회전 여유가 남게
+                        es, el = s + diag * math.cos(th), lat + side * diag * math.sin(th)
+                        if es <= s_pre + 1e-3 and clear(es, el) >= M:
+                            break
+                        diag = round(diag - 0.01, 3)
+                    if diag >= 0.02:
+                        steps = [('rot', wrap(ph + side * th)), ('fwd', diag, wrap(ph + side * th)), ('rot', ph)]
+                        say(agent, f'{self.name}: {head} → 멈춰 회전 {math.degrees(wrap(ph + side * th - yaw)):+.0f}° · '
+                            f'비스듬히 {diag:.2f} m (옆 {side * diag * math.sin(th) * 100:+.1f} cm' +
+                            ('' if diag >= want - 1e-3 else f', 판 때문에 {want:.2f} → {diag:.2f} m') + ') · 회전으로 줄에 맞춤')
+                    elif abs(math.degrees(herr)) > float(D['head_tol_deg']):
+                        steps = [('rot', ph)]
+                        say(agent, f'{self.name}: {head} → 비스듬히 갈 자리 없음, 방향만 제자리 회전 {math.degrees(-herr):+.1f}°')
+                    else:
+                        say(agent, f'{self.name}: {head} → 비스듬히 갈 자리 없음 (판 앞 지점 가까움), 그대로', 'warn')
+                else:
+                    steps = [('rot', ph)]
+                    say(agent, f'{self.name}: {head} → 방향만 제자리 회전 {math.degrees(-herr):+.1f}°')
+                if steps:
+                    st['n_fix'] += 1
+            if not steps:
+                if rem > 0.01:
+                    d = min(float(D['seg_m']), rem)
+                    steps = [('fwd', d, ph)]
+                    st['n_seg'] += 1
+                    say(agent, f'{self.name}: {head} → ' + ('맞음, ' if not bad else '') + f'곧게 {d:.2f} m')
+                else:
+                    return finish(f'{head} → 판 앞 지점 도착 (보정 {st["n_fix"]} 번, 토막 {st["n_seg"]} 개), DockRobot 으로 곧게')
+            st.update(phase='move', steps=steps, k=-1, done=True)
+
+        # phase == 'move': 회전·곧게 한 동작씩 (odom 되먹임)
+        if st.get('done'):
+            st['k'] += 1; st['done'] = False
+            if st['k'] >= len(st['steps']):
+                io['cmd'].publish(Twist())
+                st.update(phase='measure', t_stop=now)
+                return False
+            st.update(x0=x, y0=y, best=0.0, t_best=now, t_step=now)
+        step = st['steps'][st['k']]
+        cmd = Twist()
+        if now - st['t_step'] > float(D['step_max_s']):
+            say(agent, f'{self.name}: 동작 {step[0]} 이 {D["step_max_s"]:g} s 안에 안 끝남 → 멈추고 다시 잼', 'warn')
+            st['done'] = True; io['cmd'].publish(Twist()); return False
+        if step[0] == 'rot':
+            err = wrap(step[1] - yaw)
+            if abs(err) < math.radians(1.0):
+                st['done'] = True; io['cmd'].publish(Twist()); return False
+            cmd.angular.z = max(-0.5, min(0.5, 1.5 * err))
+            if abs(cmd.angular.z) < 0.15:
+                cmd.angular.z = 0.15 if err > 0 else -0.15
+        else:
+            dist, hold = step[1], step[2]
+            s = (x - st['x0']) * math.cos(hold) + (y - st['y0']) * math.sin(hold)
+            if s > st['best'] + 0.01:
+                st['best'], st['t_best'] = s, now
+            if s >= dist or now - st['t_best'] > 3.0:
+                if s < dist:
+                    say(agent, f'{self.name}: 곧게 {s:.2f}/{dist:.2f} m 에서 더 못 감', 'warn')
+                st['done'] = True; io['cmd'].publish(Twist()); return False
+            cmd.linear.x = float(D['iter_v'])
+            cmd.angular.z = max(-0.2, min(0.2, 1.5 * wrap(hold - yaw)))
+        io['cmd'].publish(cmd)
+        return False
+
     def _pre_straight(self, agent, now, bb=None):
         """도킹 직전 동작 (11/26 리드). LIMO 는 느린 곡선을 명령의 약 1/8 만 따라가서 도킹 제어기가 옆 어긋남을 곡선으로
         지우지 못하고 왼쪽으로 꺾기만 했다. 그래서 회전·직진만 쓴다: ① 주차 줄에서 옆으로 lat_tol_m 넘게 떨어졌으면
         줄 쪽으로 lat_turn_deg 돌기 → 비스듬히 직진 → 주차 방향으로 돌아오기 ② 그다음 남은 만큼 pre_straight_m 앞으로 곧게.
         옆 어긋남은 위치 추정 지도 기준 (주차 자리 park_of). 명령은 cmd_vel_nav (collision_monitor 거침). 끝나거나 막히면 True."""
         D = CFG['dock']
+        if D.get('iterative'):
+            return self._approach_iter(agent, now, bb)
         dist = float(D.get('pre_straight_m', 0.0))
         io = robot_io(agent)
         o = io.get('odom')
