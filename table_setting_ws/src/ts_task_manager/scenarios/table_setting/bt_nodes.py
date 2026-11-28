@@ -103,7 +103,7 @@ DEFAULTS = {
         'iterative': True, 'seg_m': 0.15, 'head_tol_deg': 3.0, 'sweep_r_m': 0.195, 'sweep_margin_m': 0.05,
         'max_fix': 4, 'settle_s': 0.4, 'iter_v': 0.12, 'step_max_s': 15.0, 'iter_max_s': 120.0,
         'stage_m': 1.0,                    # nav2_params.yaml docking_server nonchg.staging_x_offset 과 같게 (부호만 반대)
-        'gap_m': 0.03, 'body_half_w_m': 0.11, 'body_half_l_m': 0.161,
+        'gap_m': 0.08, 'body_half_w_m': 0.11, 'body_half_l_m': 0.161,
         'sizes': {'holder': [0.60, 0.40], 'table': [0.65, 0.61]},   # 기본 크기 (가구 목록에 dims 가 없을 때)
         'start_xy': [0.0, 0.0],            # ①(출발 쪽 긴 면)·③(먼 짧은 면)을 가르는 출발 자리 (map)
         'turn_first_deg': 60.0,            # 대기 자리 쪽이 지금 방향과 이보다 다르면 먼저 제자리에서 돈다 (후진 없는 MPPI 는 제자리 180° 못 함)
