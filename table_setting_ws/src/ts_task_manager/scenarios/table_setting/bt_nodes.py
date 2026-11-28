@@ -101,6 +101,8 @@ DEFAULTS = {
         #   자리 찾기 (/detected_dock_pose) 로 옆·방향을 다시 재고, lat_tol_m·head_tol_deg 넘으면 회전 → 비스듬히 직진 → 회전.
         #   회전은 몸이 그리는 원 (sweep_r_m) 이 판에서 sweep_margin_m 넘게 떨어질 때만. 판 앞 지점에 맞춰 서면 DockRobot 이 곧게 들어감
         'iterative': True, 'seg_m': 0.15, 'head_tol_deg': 3.0, 'sweep_r_m': 0.195, 'sweep_margin_m': 0.05,
+        # 11/28 리드 "맞았으면 곧게": 판 앞 지점에서 라이다 값이 straight_lat_m·straight_head_deg 안이면 DockRobot 대신 남은 거리를 곧게
+        'straight_in': True, 'straight_lat_m': 0.02, 'straight_head_deg': 3.0, 'straight_v': 0.08,
         'max_fix': 4, 'settle_s': 0.4, 'iter_v': 0.12, 'step_max_s': 15.0, 'iter_max_s': 120.0,
         'stage_m': 1.0,                    # nav2_params.yaml docking_server nonchg.staging_x_offset 과 같게 (부호만 반대)
         'gap_m': 0.08, 'body_half_w_m': 0.11, 'body_half_l_m': 0.161,
@@ -2156,6 +2158,10 @@ class TimedAction(ActionWithROSAction):
         """명령을 보내기 전에 기다릴 것이 있으면 False (RUNNING 으로 기다림). Dock 이 위치 안정을 기다린다."""
         return True
 
+    def after_ready(self, agent, bb):
+        """ready 가 끝난 뒤 명령을 보내지 않고 끝낼 경우 상태를 돌려준다. None 이면 보통대로 보낸다."""
+        return None
+
     async def run(self, agent, bb):
         self._bb = bb
         MOTION.poll(agent, bb)
@@ -2178,6 +2184,10 @@ class TimedAction(ActionWithROSAction):
                 return self.status
             if not self.ready(agent, bb):
                 self.status = Status.RUNNING
+                return self.status
+            early = self.after_ready(agent, bb)
+            if early is not None:
+                self.status = early
                 return self.status
             if not self.client.server_is_ready():
                 if self._wait0 is None:
@@ -2715,6 +2725,10 @@ class Dock(TimedAction):
                     steps = [('fwd', d, ph)]
                     st['n_seg'] += 1
                     say(agent, f'{self.name}: {head} → ' + ('맞음, ' if not bad else '') + f'곧게 {d:.2f} m')
+                elif (D.get('straight_in') and src == '라이다' and -s > 0.02 and abs(lat) <= float(D['straight_lat_m'])
+                        and abs(math.degrees(herr)) <= float(D['straight_head_deg'])):
+                    steps = [('fin', -s, ph)]                              # 주차 자리까지 남은 앞뒤 거리, 주차선 방향 유지
+                    say(agent, f'{self.name}: {head} → 맞음, 도킹 서버 대신 곧게 {-s:.2f} m 들어감')
                 else:
                     return finish(f'{head} → 판 앞 지점 도착 (보정 {st["n_fix"]} 번, 토막 {st["n_seg"]} 개), DockRobot 으로 곧게')
             st.update(phase='move', steps=steps, k=-1, done=True)
@@ -2744,11 +2758,15 @@ class Dock(TimedAction):
             s = (x - st['x0']) * math.cos(hold) + (y - st['y0']) * math.sin(hold)
             if s > st['best'] + 0.01:
                 st['best'], st['t_best'] = s, now
+            if step[0] == 'fin' and (s >= dist or now - st['t_best'] > 3.0):
+                ok = s >= dist - 0.03
+                self._straight = 'ok' if ok else f'곧게 들어가다 {s:.2f}/{dist:.2f} m 에서 더 못 감'
+                return finish(f'곧게 {s:.2f}/{dist:.2f} m 들어감' + ('' if ok else ' (더 못 감)'), 'info' if ok else 'warn')
             if s >= dist or now - st['t_best'] > 3.0:
                 if s < dist:
                     say(agent, f'{self.name}: 곧게 {s:.2f}/{dist:.2f} m 에서 더 못 감', 'warn')
                 st['done'] = True; io['cmd'].publish(Twist()); return False
-            cmd.linear.x = float(D['iter_v'])
+            cmd.linear.x = float(D['straight_v'] if step[0] == 'fin' else D['iter_v'])
             cmd.angular.z = max(-0.2, min(0.2, 1.5 * wrap(hold - yaw)))
         io['cmd'].publish(cmd)
         return False
@@ -2852,6 +2870,7 @@ class Dock(TimedAction):
         if self._w0 is None:
             self._w0, self._hist = now, []
             self._pre = None                   # 새 도킹 시도마다 도킹 전 동작을 처음부터 (정지·실패 뒤 남은 단계를 이어 하지 않음)
+            self._straight = None
             if hasattr(self, '_det_t0'):
                 del self._det_t0
         # 도킹 전 동작(회전·직진)을 시작했으면 끝날 때까지 이어 한다. 도는 동안 map->odom 이 움직여 '위치 안정' 검사가 깨지면
@@ -2880,6 +2899,18 @@ class Dock(TimedAction):
             self._w0 = None
             return True
         return False
+
+    def after_ready(self, agent, bb):
+        r, self._straight = getattr(self, '_straight', None), None
+        if r is None:
+            return None                                  # 곧게 들어가지 않음 → DockRobot
+        self.on_send(agent, bb)                          # bb['line'] (성공·실패 어느 쪽이든 LeaveStation 이 곧게 빠짐)
+        if r != 'ok':
+            return self.fail(agent, bb, r, 'DOCK_FAILED')
+        bb['parked'] = station_of(bb, self.target)
+        say(agent, f'주차 완료: {bb["parked"]}')
+        self.status = Status.SUCCESS
+        return self.status
 
     def on_send(self, agent, bb):
         bb['parked'] = None
