@@ -29,6 +29,27 @@ NAV2 = os.path.join(HERE, '..', 'nav2')
 sys.path.insert(0, NAV2)
 import ts_dock_detector as dd  # noqa: E402
 
+
+def test_heading_1128():
+    """11/28 실물 20:21 방향값: 첫 장 -10.4° 를 바로 쓰면 안 되고, 4° 넘는 값은 버림. 같은 자리를 다시 받으면 이어 씀."""
+    d = math.radians
+    f = dd.HeadingFilter()
+    assert f.update(d(-10.4)) == 0.0 and f.update(d(-12.4)) == 0.0 and f.rejected == 2
+    for _ in range(4):
+        assert f.update(d(-1.0)) == 0.0                      # 5 장 전에는 예상 방향
+    assert abs(math.degrees(f.update(d(-1.5))) + 1.0) < 0.01
+    for _ in range(30):
+        h = f.update(d(-12.4))
+    assert abs(math.degrees(h) + 1.0) < 0.01                 # 튄 값이 이어져도 그대로
+    old = (0.06, -2.75, d(-5), 100.0)
+    assert dd.same_spot(old, 0.06, -2.75, d(-5), 120.0)
+    assert not dd.same_spot(old, 0.20, -2.75, d(-5), 120.0) and not dd.same_spot(old, 0.06, -2.75, d(-9), 120.0)
+    assert not dd.same_spot(old, 0.06, -2.75, d(-5), 300.0) and not dd.same_spot(None, 0, 0, 0, 0)
+    print('11/28 방향 거르기 시험 통과')
+
+
+test_heading_1128()
+
 OFF = 0.03 + 0.11              # gap + 반폭
 TRUE_SHIFT = 0.035             # 실제 옆면이 예상 옆면 줄보다 가구 쪽으로 3.5 cm
 BOX = (-0.6, 0.6, OFF + TRUE_SHIFT, OFF + TRUE_SHIFT + 0.5)   # 가구 x0, x1, y0 (옆면), y1 (odom, 예상 주차 자리 = 원점, 방향 0)

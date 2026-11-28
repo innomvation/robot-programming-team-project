@@ -178,6 +178,33 @@ class LateralFilter:
         return self.x
 
 
+class HeadingFilter:
+    """옆면 방향 - 예상 방향 의 보정값 (11/28 실물: 옆면 점이 30 개가 된 첫 한 장의 -10.4° 를 바로 써서 주차선이 10° 틀어지고
+    LIMO 가 식기함 쪽으로 붙음). limit 넘는 값은 버리고, min_n 장이 모이기 전에는 예상 방향을 그대로 쓴다. 모인 뒤에는 최근 keep 장 중앙값."""
+
+    def __init__(self, limit=math.radians(4.0), min_n=5, keep=10):
+        self.limit, self.min_n, self.keep = limit, min_n, keep
+        self.reset()
+
+    def reset(self):
+        self.ok = []
+        self.rejected = 0
+
+    def update(self, dyaw):
+        if dyaw is not None:
+            if abs(dyaw) <= self.limit:
+                self.ok = (self.ok + [dyaw])[-self.keep:]
+            else:
+                self.rejected += 1
+        return float(np.median(self.ok)) if len(self.ok) >= self.min_n else 0.0
+
+
+def same_spot(old, x, y, h, now, pos_m=0.03, yaw=math.radians(2.0), age_s=90.0):
+    """다시 받은 주차 자리가 지금 쓰는 것 (x, y, yaw, 받은 시각) 과 같은가. 같으면 잰 값을 이어 쓴다."""
+    return (old is not None and now - old[3] <= age_s and math.hypot(x - old[0], y - old[1]) <= pos_m
+            and abs(math.atan2(math.sin(h - old[2]), math.cos(h - old[2]))) <= yaw)
+
+
 def follow_along(dx, dy, h, rx, ry, max_m):
     """주차 자리 (dx, dy, 방향 h) 를 로봇 (rx, ry) 이 앞뒤로 지나쳤으면 그만큼 (max_m 까지) 앞으로 옮긴다 (11/26 저녁).
 
@@ -212,7 +239,8 @@ class DockDetector(Node):
         self.expect = None                        # (x, y, yaw, 받은 시각)
         self.pending = None                       # 아직 odom 으로 못 옮긴 주차 자리
         self.lat = LateralFilter(hold_s=P('side_hold_s', 3.0), max_jump=P('max_jump_m', 0.04), slew_mps=P('slew_mps', 0.02))
-        self.yaws = []                            # 이번 자리에서 잰 옆면 방향 - 예상 방향 (점 30 개 넘을 때만, 최근 10 개)
+        # 11/28: 방향 보정은 ±max_yaw_fix_deg 안의 값이 yaw_min_n 장 모인 뒤에만 (HeadingFilter)
+        self.heading = HeadingFilter(limit=math.radians(P('max_yaw_fix_deg', 4.0)), min_n=P('yaw_min_n', 5))
         self.buf = tf2_ros.Buffer()
         # 11/26: TF 듣기는 자기 노드·스레드에서 (위 머리말 '스레드·빈도'). 이 노드의 실행기에 두면 on_scan 의 TF 기다림 동안 /tf 가 멈춤
         self.tfl = tf2_ros.TransformListener(self.buf, None, spin_thread=True)
@@ -258,9 +286,14 @@ class DockDetector(Node):
                 return
         self.pending = None
         h = yaw_of(m.pose.orientation)
-        self.expect = (m.pose.position.x, m.pose.position.y, h, time.time())
+        x, y, now = m.pose.position.x, m.pose.position.y, time.time()
+        if same_spot(self.expect, x, y, h, now):  # 11/28: 도킹 직전에 같은 자리를 다시 받음 -> 접근하며 맞춘 값을 지우지 않음
+            self.expect = self.expect[:3] + (now,)
+            self.get_logger().info('같은 주차 자리를 다시 받음 -> 맞춘 값 이어 씀')
+            return
+        self.expect = (x, y, h, now)
         self.lat.reset()
-        self.yaws = []
+        self.heading.reset()
         self.get_logger().info('이번 주차 자리 (%s 틀) (%.2f, %.2f, %.0f°)' % (self.frame, m.pose.position.x, m.pose.position.y, math.degrees(h)))
 
     def on_stage(self, m):
@@ -334,9 +367,7 @@ class DockDetector(Node):
             self.warn('가구 바깥선 점 부족 (%d 개) -> 예상 자리 그대로' % z['n_out'])
             self.publish(m.header.stamp, ex, ey, eh)
             return
-        if z['dyaw'] is not None:
-            self.yaws = (self.yaws + [z['dyaw']])[-10:]
-        h = eh + (float(np.median(self.yaws)) if self.yaws else 0.0)
+        h = eh + self.heading.update(z['dyaw'])
         nx, ny = -math.sin(eh), math.cos(eh)
         off = self.gap_m + self.half_w
         fx, fy = ex + nx * (off + shift), ey + ny * (off + shift)    # 실제 옆면 위 점 (주차 자리 옆)
@@ -351,9 +382,10 @@ class DockDetector(Node):
         if now - self.last_log > 1.0:      # 예상 대비 얼마나 고쳤는지 (옆 = 가구 쪽 +). 로그만 1 초에 한 번, 발행은 매 장
             dl = (out.pose.position.x - ex) * nx + (out.pose.position.y - ey) * ny
             fmt = lambda v: '-' if v is None else '%+.1f' % (100 * v)
-            self.get_logger().info('고친 주차 자리: 옆 %+.1f cm (%s, 옆면 %s·바깥선 %s), 방향 %+.1f°, 바깥선 점 %d 개, 옆면 점 %d 개, 발행 %.1f Hz (최신 TF %d), 지나쳐 따라감 %.1f cm' % (
+            self.get_logger().info('고친 주차 자리: 옆 %+.1f cm (%s, 옆면 %s·바깥선 %s), 방향 %+.1f°, 바깥선 점 %d 개, 옆면 점 %d 개, 발행 %.1f Hz (최신 TF %d), 지나쳐 따라감 %.1f cm, 방향 측정 씀 %d·버림 %d, 이번 장 %s°' % (
                 100 * dl, self.lat.mode, fmt(z['z_side']), fmt(z['z_out']), math.degrees(h - eh), z['n_out'], z['n_side'],
-                self.n_pub / max(now - self.last_log, 1e-3) if self.last_log else 0.0, self.n_latest, 100 * self.followed))
+                self.n_pub / max(now - self.last_log, 1e-3) if self.last_log else 0.0, self.n_latest, 100 * self.followed,
+                len(self.heading.ok), self.heading.rejected, '-' if z['dyaw'] is None else '%+.1f' % math.degrees(z['dyaw'])))
             self.last_log, self.n_pub, self.n_latest = now, 0, 0
 
 def main():
