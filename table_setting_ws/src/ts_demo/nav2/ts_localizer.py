@@ -113,6 +113,52 @@ class LocCore:
         self.rej_first_t = self.rej_last_t = None
         self.reject = None                 # {'why': 문자열, ...숫자}
         self._log_t = 0.0
+        # 11/28 리드: 출발 자리에서는 눈앞의 (가까운) 식기함을 기준으로 스스로 위치를 맞춘다. 돌지 않는다
+        # 출발 자리는 매번 다를 수 있어 출발 자리 좌표는 안 쓴다. 상자 180° 대칭의 두 해는 식탁이 보이는 쪽으로 가린다
+        self.start_tab_m, self.start_tab_gap_m = g('start_table_match_m', 1.0), g('start_table_gap_m', 1.0)
+        self.start_tabs = []               # [(t, odom, 식탁 가운데 (LIMO 틀))]
+        self.start_near_m = g('start_holder_near_m', 2.5)
+        self.start_n, self.start_win = int(g('start_holder_scans', 3)), g('start_holder_window_s', 20.0)
+        self.start_buf = []                # [(t, odom, map 자세)]
+
+    def start_fix(self, now, o, obs, furn):
+        """멈춰 있는 LIMO 앞의 식기함 하나로 map 자세를 푼다. start_win 안에 start_n 번 같은 해면 그 자세, 아니면 None.
+        가까운 가구 = 식기함 (출발 자리 약속): 식기함보다 0.3 m 넘게 가까운 다른 가구가 보이면 쓰지 않는다."""
+        keep = lambda h: (now - h[0] <= self.start_win and math.hypot(h[1][0] - o[0], h[1][1] - o[1]) < 0.03
+                          and abs(wrap(h[1][2] - o[2])) < math.radians(3))     # 움직였으면 버림
+        self.start_buf = [h for h in self.start_buf if keep(h)]
+        self.start_tabs = [h for h in self.start_tabs if keep(h)] + [
+            (now, tuple(o), (c['center'][0], c['center'][1])) for _, _, c in obs if c['kind'] == 'table']
+        regs = [r for r in furn if r['kind'] == 'holder']
+        dist = lambda cd: math.hypot(cd['center'][0], cd['center'][1])
+        holders = [cd for _, f, cd in obs if cd['kind'] == 'holder' and f.get('how') in ('corner', 'legs') and self._dims_ok(cd, regs[0])] \
+            if len(regs) == 1 else []
+        tables = [r for r in furn if r['kind'] == 'table']
+        if not holders or not tables or not self.start_tabs:
+            return None
+        cd = min(holders, key=dist)
+        if dist(cd) > self.start_near_m or any(c['kind'] != 'holder' and dist(c) < dist(cd) - 0.3 for _, _, c in obs):
+            return None
+        rg, sym, sols = regs[0], SYM['holder'], []
+        for k in range(int(round(2 * math.pi / sym))):
+            th = wrap(rg['yaw'] + k * sym - cd['yaw'])
+            cx, cy = cd['center'][0], cd['center'][1]
+            Q = (rg['center'][0] - (math.cos(th) * cx - math.sin(th) * cy),
+                 rg['center'][1] - (math.sin(th) * cx + math.cos(th) * cy), th)
+            err = min(math.hypot(w[0] - r['center'][0], w[1] - r['center'][1]) for _, _, tc in self.start_tabs
+                      for w in [compose(Q, (tc[0], tc[1], 0.0))] for r in tables)
+            sols.append((err, Q))
+        sols.sort(key=lambda x: x[0])
+        if not sols or sols[0][0] > self.start_tab_m or (len(sols) > 1 and sols[1][0] - sols[0][0] < self.start_tab_gap_m):
+            return None                    # 식탁 위치로 두 해를 못 가림
+        Q = sols[0][1]
+        self.start_buf.append((now, tuple(o), Q))
+        same = [h[2] for h in self.start_buf
+                if math.hypot(h[2][0] - Q[0], h[2][1] - Q[1]) < 0.08 and abs(wrap(h[2][2] - Q[2])) < math.radians(5)]
+        if len(same) < self.start_n:
+            return None
+        return (float(np.median([q[0] for q in same])), float(np.median([q[1] for q in same])),
+                wrap(Q[2] + float(np.median([wrap(q[2] - Q[2]) for q in same]))))
 
     # ---- 잃음 판단 재료
     def note_accept(self, now):
@@ -419,6 +465,7 @@ def main():
             self.target = self.cur = None         # map->odom (x, y, yaw)
             self.source, self.seq = 'none', 0
             self.runner = {'t': 0.0}
+            self.phase = ''                       # BT 단계 (/ts/phase). 'idle' 일 때만 눈앞 식기함 맞춤
             self.last_corr_t = 0.0
             self.furn, self.furn_src = [], 'none'
             self._fmap_sig = None
@@ -441,6 +488,7 @@ def main():
             self.create_subscription(String, '/ts/localizer/correction', self._on_correction, 20)
             self.create_subscription(String, '/ts/localizer/furniture', self._on_furniture, latched)
             self.create_subscription(String, '/ts/nav2/self_mask', self._on_mask, 10)
+            self.create_subscription(String, '/ts/phase', lambda m: setattr(self, 'phase', m.data), latched)
             # 11/26 실물: 가구로 위치 고치기(_slow -> _track, 파이썬 판별)가 부하에서 1~2 s 걸리면 한 스레드 실행기에서 _tick 이 그동안 못 돌아
             #   map->odom 이 1.8 s 늦어지고 Nav2 가 'extrapolation into the future' 로 목표를 버렸다. map->odom 발행은 따로 묶음(그룹)으로
             #   다른 스레드에서 돌린다 (MultiThreadedExecutor, 아래 main). 상태는 self.lock 으로 지킨다.
@@ -694,6 +742,16 @@ def main():
             now = time.time()
             with self.lock:
                 target = self.target
+            if self.phase == 'idle':               # 11/28: 대기 중 (멈춰 있음) 이면 눈앞의 식기함을 기준으로
+                Q = self.core.start_fix(now, o, self.core.observations(det), self.furn)
+                if Q is not None:
+                    P = compose(target, o)
+                    dp, dw = math.hypot(Q[0] - P[0], Q[1] - P[1]), abs(wrap(Q[2] - P[2]))
+                    if dp > 0.05 or dw > math.radians(3):
+                        self.get_logger().warn('눈앞의 식기함 기준으로 위치 맞춤: (%.2f, %.2f, %.0f°) -> (%.2f, %.2f, %.0f°)' % (
+                            P[0], P[1], math.degrees(P[2]), Q[0], Q[1], math.degrees(Q[2])))
+                    self._set(compose(Q, inv(o)), 'furniture', jump=True)
+                    return
             res = self.core.update(now, target, o, det, self.furn)
             if res is None:
                 return
