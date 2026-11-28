@@ -134,8 +134,12 @@ def predict(pol, pre, post, img_bgr, state):
 
 
 async def main(a):
-    pol, pre, post = load(a.obj, os.path.expanduser(a.model_dir) if a.model_dir else None)
-    print('모델 입력 이미지 키:', image_key(pol), '| chunk', pol.config.chunk_size, flush=True)
+    if a.refine_only:
+        pol = pre = post = None       # 11/27: 보정만 시험할 때는 모델을 올리지 않는다 (젓가락은 아직 모델이 없다)
+        print('--refine-only: 모델을 올리지 않음', flush=True)
+    else:
+        pol, pre, post = load(a.obj, os.path.expanduser(a.model_dir) if a.model_dir else None)
+        print('모델 입력 이미지 키:', image_key(pol), '| chunk', pol.config.chunk_size, flush=True)
     out = os.path.expanduser('~/lerobot_runs/act_real/%s_%s' % (time.strftime('%m%d_%H%M%S'), a.obj)); os.makedirs(out, exist_ok=True)
     log = open(os.path.join(out, 'log.jsonl'), 'a')
     print('사진·기록:', out, flush=True)
@@ -182,8 +186,12 @@ async def main(a):
                 print('접근 도착 감지 (%s, 멈춤 확인) → %s' % (rid_run, '보정' if (a.refine or a.refine_only) else '바로 시작'), flush=True)
                 if a.refine or a.refine_only:
                     # 11/26: 접근 도착 사진에서 컵을 시범 시작 구도로 맞춘다 (cup_refine.py). 못 맞추면 모델을 시작하지 않는다 (데몬이 hold 뒤 접음)
-                    import cup_refine
-                    ok, info = await cup_refine.refine(br, out, RUN, obj=a.obj, speed=a.speed, align=not a.no_align)
+                    # 11/27: 젓가락·숟가락은 막대의 긴 쪽이 화면 세로가 되게 손목을 돌리는 보정 (stick_refine.py), 컵·접시는 구도 보정 (cup_refine.py)
+                    if a.obj in ('chopsticks', 'spoon'):
+                        import stick_refine as rf
+                    else:
+                        import cup_refine as rf
+                    ok, info = await rf.refine(br, out, RUN, obj=a.obj, speed=a.speed, align=not a.no_align)
                     log.write(json.dumps({'k': 'refine', 'ok': ok, 'info': info}, ensure_ascii=False) + '\n'); log.flush()
                     if not ok:
                         print('보정 실패 → 모델을 시작하지 않음 (%s)' % info.get('why'), flush=True); return
