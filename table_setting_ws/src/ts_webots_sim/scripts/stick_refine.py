@@ -230,8 +230,11 @@ def best_box(det):
     return boxes[0][:4] if boxes else None
 
 
-async def refine(br, out_dir, run, obj='chopsticks', speed=0.5, log=print, **_ignored):
-    """접근 도착 직후 호출. 맞으면 (True, info), 아니면 (False, info)."""
+async def refine(br, out_dir, run, obj='chopsticks', speed=0.5, log=print, go_anyway=False, **_ignored):
+    """접근 도착 직후 호출. 맞으면 (True, info), 아니면 (False, info).
+    go_anyway (11/30 사용자 지시): 이동 2번을 다 하고도 허용치 (각도·가로) 밖이면 실패로 끝내지 않고 (True, info) 로 돌려 모델을 시작하게 한다.
+    info['ok'] 는 허용치 안일 때만 True 이고 info['go_anyway'] 와 마지막 어긋남 (err_deg, cross_px) 이 남는다. 막대를 못 쟀거나 새 자세를 못 풀었거나 이동이 거부된 경우는
+    '결과' 가 아니라 보정을 못 한 것이라 go_anyway 여도 실패로 끝낸다."""
     import omx_ik
     info = {'iters': []}
     total = 0.0
@@ -275,7 +278,12 @@ async def refine(br, out_dir, run, obj='chopsticks', speed=0.5, log=print, **_ig
         if abs(err) <= TOL_DEG and abs(cross_px) <= TOL_PX:
             info['ok'] = True; info['total_cm'] = round(total * 100, 1); info['err_deg'] = round(err, 1); return True, info
         if it == MAX_ITERS:
-            info['why'] = '%d번 보정해도 허용치 (각도 %.0f°, 가로 %.0f px) 안에 못 들어옴' % (MAX_ITERS, TOL_DEG, TOL_PX); log('보정 중단: ' + info['why']); return False, info
+            info['why'] = '%d번 보정해도 허용치 (각도 %.0f°, 가로 %.0f px) 안에 못 들어옴' % (MAX_ITERS, TOL_DEG, TOL_PX)
+            if go_anyway:
+                info.update(ok=False, go_anyway=True, total_cm=round(total * 100, 1), err_deg=round(err, 1), cross_px=round(cross_px, 1))
+                log('보정 끝: ' + info['why'] + ' (마지막 각도 %+.1f°, 가로 %+.0f px) → --go-anyway 라서 그대로 모델을 시작' % (err, cross_px), flush=True)
+                return True, info
+            log('보정 중단: ' + info['why']); return False, info
         if z_now < STICK_Z + Z_MIN_ABOVE:
             info['why'] = '손끝이 막대 윗면 위 %.1f cm 로 내려와 (한계 %.0f cm) 더 이동하지 않음' % ((z_now - STICK_Z) * 100, Z_MIN_ABOVE * 100); log('보정 중단: ' + info['why']); return False, info
         z_cmd = height_command(z_ref, z_now, z_cmd)

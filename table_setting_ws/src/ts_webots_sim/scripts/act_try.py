@@ -191,11 +191,17 @@ async def main(a):
                         import stick_refine as rf
                     else:
                         import cup_refine as rf
-                    ok, info = await rf.refine(br, out, RUN, obj=a.obj, speed=a.speed, align=not a.no_align)
+                    rkw = dict(obj=a.obj, speed=a.speed, align=not a.no_align)
+                    if a.go_anyway:
+                        if a.obj in ('chopsticks', 'spoon'):
+                            rkw['go_anyway'] = True       # 11/30 사용자 지시: 이동 2번 뒤 허용치 밖이어도 모델 시작
+                        else:
+                            print('(--go-anyway 는 젓가락·숟가락 보정만 지원 → 무시)', flush=True)
+                    ok, info = await rf.refine(br, out, RUN, **rkw)
                     log.write(json.dumps({'k': 'refine', 'ok': ok, 'info': info}, ensure_ascii=False) + '\n'); log.flush()
                     if not ok:
                         print('보정 실패 → 모델을 시작하지 않음 (%s)' % info.get('why'), flush=True); return
-                    print('보정 완료 (이동 합계 %s cm)' % info.get('total_cm'), flush=True)
+                    print('보정 완료%s (이동 합계 %s cm)' % (' (허용치 밖, --go-anyway)' if info.get('go_anyway') else '', info.get('total_cm')), flush=True)
                     if a.refine_only:
                         cv2.imwrite(os.path.join(out, 'end.jpg'), await br.snap('act_end_%s' % RUN))
                         print('--refine-only: 모델은 실행하지 않음 (데몬이 hold 뒤 접음)', flush=True); return
@@ -335,6 +341,7 @@ if __name__ == '__main__':
     p.add_argument('--wait-approach', action='store_true', help='접근 도착 (chain_open) 을 기다렸다가 바로 시작. --no-start 를 겸함')
     p.add_argument('--wait-timeout', type=int, default=90, help='--wait-approach 가 기다리는 최대 초')
     p.add_argument('--refine', action='store_true', help='--wait-approach 와 함께: 접근 도착 직후 컵을 시범 시작 구도로 맞춘 뒤 모델 시작 (cup_refine.py). 못 맞추면 시작 안 함')
+    p.add_argument('--go-anyway', action='store_true', help='--refine 와 함께 (젓가락·숟가락만): 보정 이동을 2번 다 하고 허용치 밖이어도 모델을 시작한다. 막대를 못 재거나 이동이 거부되면 그래도 중단')
     p.add_argument('--refine-only', action='store_true', help='--wait-approach 와 함께: 보정까지만 하고 모델은 실행하지 않음 (보정 시험)')
     p.add_argument('--no-align', action='store_true', help='보정에서 손목 정렬 (손가락 방향 q1-q5 = 1.58, 시범값) 을 끈다 (정렬 없음과 비교할 때)')
     a = p.parse_args()
