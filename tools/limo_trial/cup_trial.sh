@@ -14,7 +14,11 @@ LIMO=wego@100.74.196.60; PY=$HOME/act_infer_venv/bin/python; SC=$HOME/robot-prog
 OUTD=$HOME/limo_run; mkdir -p "$OUTD"; STAMP=$(date +%H%M%S); LOG=$OUTD/trial_${LABEL}_$STAMP.log
 SP_MODEL=${SPEED:-0.7}; SP_MOVE=${SPEED:-0.6}      # SPEED 를 주면 모델 실행·접근·스캔 이동 속도 배율을 모두 그 값으로 (기본 0.7 / 0.6)
 ARGS="--obj $KIND --model-dir $MODEL --wait-approach --wait-timeout 900 --cycles 1 --horizon $HZ --speed $SP_MODEL --dz $DZ"; [ "$REFINE" = 1 ] && ARGS="$ARGS --refine"
+# 11/30 사용자 지시: 젓가락은 보정 이동 2번 뒤 허용치 밖이어도 모델을 시작한다 (GO_ANYWAY=0 으로 끔). 컵·접시는 기본 끔
+GA=${GO_ANYWAY:-$([ "$KIND" = chopsticks ] && echo 1 || echo 0)}; [ "$REFINE" = 1 ] && [ "$GA" = 1 ] && ARGS="$ARGS --go-anyway"
 [ "${REFINE_ONLY:-0}" = 1 ] && ARGS="$ARGS --refine --refine-only"   # 11/27: 보정까지만 (모델 안 올림, 쥐지 않음). 젓가락 보정 시험용: KIND=chopsticks REFINE_ONLY=1 H0=0.07
+# 11/30 사용자 지시: 젓가락 접근 높이는 접시와 같은 쥘 자리 위 7 cm (H0 환경 변수를 주면 그 값이 먼저)
+[ -z "${H0:-}" ] && [ "$KIND" = chopsticks ] && H0=0.07
 APP="{\"kind\":\"$KIND\",\"rule\":\"$RULE\",\"speed\":$SP_MOVE,\"hold_s\":8"; [ "$OFF" = 1 ] && APP="$APP,\"only_target\":false"; [ -n "${H0:-}" ] && APP="$APP,\"h0\":$H0"; APP="$APP}"
 REQ="{\"cmd\":\"scan\",\"hold_s\":8,\"speed\":$SP_MOVE,\"approach\":$APP}"
 echo "시험 $LABEL | act_try $ARGS | 접근 $APP" | tee "$LOG"
