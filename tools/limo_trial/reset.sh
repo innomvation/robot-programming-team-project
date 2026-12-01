@@ -3,8 +3,8 @@
 set -u
 tailscale ssh wego@100.74.196.60 'A="docker exec open_manipulator python3 /root/ts_sim/scripts/arm_cli.py"
 $A run "G 0.60 2.0" 2>&1 | grep -E "OK|FAIL|거부" | head -1
-$A run "A 8.0 [0.0,-1.4,1.5,1.2,0.0]" 2>&1 | grep -E "OK|FAIL|거부" | head -1
-$A run "A 6.0 [0.0,-0.7823,0.9971,0.9618,0.0015]" 2>&1 | grep -E "OK|FAIL|거부" | head -1
+$A run "A 5.7 [0.0,-1.4,1.5,1.2,0.0]" 2>&1 | grep -E "OK|FAIL|거부" | head -1
+$A run "A 4.3 [0.0,-0.7823,0.9971,0.9618,0.0015]" 2>&1 | grep -E "OK|FAIL|거부" | head -1
 sleep 1; $A --json status 2>/dev/null | python3 -c "
 import sys,json
 L=[l for l in sys.stdin.read().splitlines() if l.startswith(\"{\")]

@@ -1,0 +1,86 @@
+{
+  "saved": "2026-11-30 18:5x (사용자: 지금 설정 그대로 저장)",
+  "note": "접시 쥐기(ACT 모델) → 왼쪽 100° 식탁 위에 놓고 기본 자세로 복귀. 마지막으로 돌린 (시험 h, 18:48~18:49) 설정. 스크립트 place_table_left.py 의 기본값과 같다.",
+  "grasp_trial": {
+    "command": "cd ~/limo_run && SPEED=1.0 ./cup_trial.sh LABEL ~/Downloads/act_close_plate_full_chunk600_model_1125/models 420 0 0 plate leftmost",
+    "model": "act_close_plate_full_chunk600_model_1125",
+    "horizon": 420,
+    "speed": 1.0,
+    "refine": 0,
+    "approach_h0_m": 0.07,
+    "dz": 0
+  },
+  "place": {
+    "command": "cd ~/limo_run && ~/act_infer_venv/bin/python place_table_left.py --go",
+    "equivalent_args": "--deg 90 --release-up 0.025 --arc-n 4 --peak 0.30 --speed 1.4 --z-top 0.162",
+    "deg_left_from_front": 90.0,
+    "radius_m_from_joint1": 0.3064,
+    "tip_xy_base_link": [
+      -0.0112,
+      0.3064
+    ],
+    "z_top_table_m": 0.162,
+    "holder_top_m": 0.16,
+    "release_up_m": 0.025,
+    "tip_z_surface_m": 0.0285,
+    "tip_z_release_m": 0.0535,
+    "arc_points": 4,
+    "arc_peak_tip_height_m": 0.3,
+    "arc_peak_tip_height_actual_m": 0.297,
+    "arc_end_tip_height_m": 0.1685,
+    "place_q5": 0.1318,
+    "place_pitch_rad": 1.0687,
+    "place_q": [
+      1.7505,
+      0.631,
+      -0.2172,
+      0.6549,
+      0.1318
+    ],
+    "speed_scale": 1.4,
+    "fold_q": [
+      0.0,
+      -0.798,
+      0.983,
+      0.939,
+      0.0
+    ],
+    "fold_retract_shape_q2_q4": [
+      -0.147,
+      0.105,
+      1.132
+    ],
+    "reference_close_pose_q": [
+      1.6737,
+      0.7508,
+      -0.2366,
+      0.5545,
+      0.1318
+    ],
+    "reference_close_pose_from": "시험 d (11/30 18:21) 모델이 닫으려 한 스텝 51 의 자세 (저장 사진·시작 상태로 모델 출력 재계산)"
+  },
+  "result_of_this_setting": {
+    "daemon_ok": true,
+    "total_s": 23.57,
+    "gripper_after": 0.5998,
+    "end_q": [
+      0.009,
+      -0.782,
+      0.993,
+      0.976,
+      0.009
+    ],
+    "max_tip_height_m": 0.297
+  },
+  "unconfirmed_by_user": [
+    "접시가 식탁 안쪽에 수평으로 놓였는지 (사진상 아래 테두리가 모서리선 근처)",
+    "그리퍼 풀 때 끌림이 사라졌는지"
+  ],
+  "history": {
+    "v1": "place_table_left_v1.py (든 모양 + 팔꿈치 먼저, 손끝 최대 51 cm, 90°, 여유 2 cm, 끝 hold 후 데몬 접기)",
+    "v2": "place_table_left_v2.py (호, 손끝 17.5 cm, 90°→100°, 여유 2→1 cm, 접기 경로 포함)",
+    "v3": "place_table_left.py (호 가운데 높이 peak 0.30, 여유 2.5 cm, 100°)"
+  },
+  "speed_note": "12/01 사용자 지시: 속도 전부 1.4 (1.5 에서 낮춤): 데몬 traj_speed_scale_max 1.4, 스크립트 기본 속도 1.4. 이 파일의 결과 칸은 속도 0.5 로 돌렸을 때 값.",
+  "deg_note": "12/01 17:40 사용자 지시: 컵 (현재 base (-0.166, 0.263)) 에 더 붙게 100° → 90°. 접시 중심은 놓은 손끝에서 팔 축 쪽으로 약 2.8 cm (+접선 0.4 cm) 로 추정 (85° 놓은 뒤 스캔: 손끝 (0.016, 0.305) → 중심 (0.009, 0.278))."
+}

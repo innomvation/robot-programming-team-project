@@ -12,7 +12,7 @@ set -u
 LABEL=${1:?LABEL}; MODEL=${2:?MODEL_DIR}; HZ=${3:-360}; DZ=${4:-0}; REFINE=${5:-1}; KIND=${6:-cup}; RULE=${7:-leftmost}; OFF=${ONLY_TARGET_OFF:-1}
 LIMO=wego@100.74.196.60; PY=$HOME/act_infer_venv/bin/python; SC=$HOME/robot-programming-team-project/table_setting_ws/src/ts_webots_sim/scripts
 OUTD=$HOME/limo_run; mkdir -p "$OUTD"; STAMP=$(date +%H%M%S); LOG=$OUTD/trial_${LABEL}_$STAMP.log
-SP_MODEL=${SPEED:-0.7}; SP_MOVE=${SPEED:-0.6}      # SPEED 를 주면 모델 실행·접근·스캔 이동 속도 배율을 모두 그 값으로 (기본 0.7 / 0.6)
+SP_MODEL=${SPEED:-1.4}; SP_MOVE=${SPEED:-1.4}      # SPEED 를 주면 모델 실행·접근·스캔 이동 속도 배율을 모두 그 값으로 (기본: 12/01 사용자 지시로 1.4 (1.5 에서 낮춤), 처음 0.7 / 0.6)
 ARGS="--obj $KIND --model-dir $MODEL --wait-approach --wait-timeout 900 --cycles 1 --horizon $HZ --speed $SP_MODEL --dz $DZ"; [ "$REFINE" = 1 ] && ARGS="$ARGS --refine"
 # 11/30 사용자 지시: 젓가락은 보정 이동 2번 뒤 허용치 밖이어도 모델을 시작한다 (GO_ANYWAY=0 으로 끔). 컵·접시는 기본 끔
 GA=${GO_ANYWAY:-$([ "$KIND" = chopsticks ] && echo 1 || echo 0)}; [ "$REFINE" = 1 ] && [ "$GA" = 1 ] && ARGS="$ARGS --go-anyway"
