@@ -193,10 +193,10 @@ async def main(a):
                         import cup_refine as rf
                     rkw = dict(obj=a.obj, speed=a.speed, align=not a.no_align)
                     if a.go_anyway:
-                        if a.obj in ('chopsticks', 'spoon'):
-                            rkw['go_anyway'] = True       # 11/30 사용자 지시: 이동 2번 뒤 허용치 밖이어도 모델 시작
+                        if a.obj in ('chopsticks', 'spoon', 'cup'):
+                            rkw['go_anyway'] = True       # 11/30 사용자 지시: 이동 2번 뒤 허용치 밖이어도 모델 시작 (12/02 컵도)
                         else:
-                            print('(--go-anyway 는 젓가락·숟가락 보정만 지원 → 무시)', flush=True)
+                            print('(--go-anyway 는 젓가락·숟가락·컵 보정만 지원 → 무시)', flush=True)
                     ok, info = await rf.refine(br, out, RUN, **rkw)
                     log.write(json.dumps({'k': 'refine', 'ok': ok, 'info': info}, ensure_ascii=False) + '\n'); log.flush()
                     if not ok:
@@ -205,6 +205,23 @@ async def main(a):
                     if a.refine_only:
                         cv2.imwrite(os.path.join(out, 'end.jpg'), await br.snap('act_end_%s' % RUN))
                         print('--refine-only: 모델은 실행하지 않음 (데몬이 hold 뒤 접음)', flush=True); return
+                    if a.down_after_refine > 0:
+                        # 12/02 사용자 지시: 보정이 끝나면 바로 손끝만 수직으로 down_after_refine m 내리고 (손목 굴림·숙임 그대로) 바로 모델을 시작한다.
+                        # 처진 만큼은 반영하지 않는다 (명령만큼, 실제는 명령과 상관없이 약 12 mm 더 내려갔다: 12/02 실측, 명령 0.3 mm 에 12.7 mm). 보정의 마지막 이동이 'hold' 창에 있어 접히지 않고 이어 받는다.
+                        s0 = br.status or {}; q0d = list(s0['q']); xd, yd, zd = omx_ik.fk(q0d); pd = q0d[1] + q0d[2] + q0d[3]
+                        qd = clamp(omx_ik.ik_q5(xd, yd, zd - a.down_after_refine, q0d[4], pd))
+                        rid_d = 'act_down_%s' % RUN
+                        await br.pub('/ts/arm/traj', {'id': rid_d, 'waypoints': [{'q': [round(v, 4) for v in qd]}], 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 8, 'chain': True,
+                                                     'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
+                        # 12/02 실물: wait_reach 는 목표가 허용 오차 (0.03 rad 안팎) 안에 이미 있으면 바로 돌아와서 0.5 cm (약 0.02 rad) 이동은 시작도 전에 '도착' 으로 끝났다
+                        # (내려간 높이 0.0 mm, 모델 시작 상태 높이 = 보정 끝 높이). 이 id 의 실행이 시작되고 팔이 멈출 때까지 기다리는 settle 로 기다린다.
+                        import cup_refine as _cr
+                        try:
+                            await _cr.settle(br, qd, 15.0, rid_d)
+                        except RuntimeError as e:
+                            print('   (내리기 이동이 끝까지 확인되지 않음: %s → 그대로 모델 시작)' % e, flush=True)
+                        s1 = br.status or {}; zn = omx_ik.fk(list(s1['q']))[2]
+                        print('보정 뒤 손끝을 %.1f cm 내림 (명령) → 실제 %.1f mm 내려감 (손끝 높이 %.3f → %.3f m) → 모델 시작' % (a.down_after_refine * 100, (zd - zn) * 1000, zd, zn), flush=True)
             elif a.no_start:
                 s = br.status or {}
                 if not s.get('q') or max(abs(x - y) for x, y in zip(s['q'], FOLD_Q)) < 0.25:
@@ -312,8 +329,10 @@ async def main(a):
                         gripped = True; g_end = -0.14; lowered_done_close = True
                     wps[-1]['g'] = round(min(max(g_end, -0.14), 0.70), 3)
                 rid = 'act_c%d_%s' % (k, RUN)
+                # 12/02 사용자 지시: 손목 joint4 는 실물이 자세에 따라 0.18~0.21 rad 덜 가서 (속도와 무관, 느린 궤적도 같음) 허용치 0.2 를 살짝 넘으면 시간 초과로 중단됐다.
+                # 'settled' = 팔이 멈췄고 (관절 속도 0.03 rad/s 아래) 오차가 tol × 3 안이면 도착 (데몬 기능, 문서 arm_daemon.md 9-21). --arrive tol 로 예전 판정.
                 await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 10, 'chain': True,
-                                             'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
+                                             'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj, 'arrive': a.arrive})
                 await br.wait_reach(rid, wps[-1]['q'], reach_t)
         except (KeyboardInterrupt, asyncio.CancelledError):
             await br.send({'op': 'publish', 'topic': '/ts/arm/stop', 'msg': {}}); print('Ctrl+C → 팔 멈춤 보냄'); raise
@@ -341,7 +360,9 @@ if __name__ == '__main__':
     p.add_argument('--wait-approach', action='store_true', help='접근 도착 (chain_open) 을 기다렸다가 바로 시작. --no-start 를 겸함')
     p.add_argument('--wait-timeout', type=int, default=90, help='--wait-approach 가 기다리는 최대 초')
     p.add_argument('--refine', action='store_true', help='--wait-approach 와 함께: 접근 도착 직후 컵을 시범 시작 구도로 맞춘 뒤 모델 시작 (cup_refine.py). 못 맞추면 시작 안 함')
-    p.add_argument('--go-anyway', action='store_true', help='--refine 와 함께 (젓가락·숟가락만): 보정 이동을 2번 다 하고 허용치 밖이어도 모델을 시작한다. 막대를 못 재거나 이동이 거부되면 그래도 중단')
+    p.add_argument('--go-anyway', action='store_true', help='--refine 와 함께 (젓가락·숟가락·컵만): 보정 이동을 2번 다 하고 허용치 밖이어도 모델을 시작한다. 막대를 못 재거나 이동이 거부되면 그래도 중단')
+    p.add_argument('--arrive', choices=['settled', 'tol'], default='settled', help='모델 이동의 도착 판정 (12/02): settled = 멈췄고 오차가 tol×3 안이면 도착 (기본), tol = 예전 (tol 안이어야)')
+    p.add_argument('--down-after-refine', type=float, default=0.0, help='--refine 가 끝나면 바로 손끝만 수직으로 이만큼 m 내린 뒤 모델을 시작한다 (12/02 컵: 0.005)')
     p.add_argument('--refine-only', action='store_true', help='--wait-approach 와 함께: 보정까지만 하고 모델은 실행하지 않음 (보정 시험)')
     p.add_argument('--no-align', action='store_true', help='보정에서 손목 정렬 (손가락 방향 q1-q5 = 1.58, 시범값) 을 끈다 (정렬 없음과 비교할 때)')
     a = p.parse_args()
