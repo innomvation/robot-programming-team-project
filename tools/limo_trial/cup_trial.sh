@@ -15,7 +15,9 @@ OUTD=$HOME/limo_run; mkdir -p "$OUTD"; STAMP=$(date +%H%M%S); LOG=$OUTD/trial_${
 SP_MODEL=${SPEED:-1.4}; SP_MOVE=${SPEED:-1.4}      # SPEED 를 주면 모델 실행·접근·스캔 이동 속도 배율을 모두 그 값으로 (기본: 12/01 사용자 지시로 1.4 (1.5 에서 낮춤), 처음 0.7 / 0.6)
 ARGS="--obj $KIND --model-dir $MODEL --wait-approach --wait-timeout 900 --cycles 1 --horizon $HZ --speed $SP_MODEL --dz $DZ"; [ "$REFINE" = 1 ] && ARGS="$ARGS --refine"
 # 11/30 사용자 지시: 젓가락은 보정 이동 2번 뒤 허용치 밖이어도 모델을 시작한다 (GO_ANYWAY=0 으로 끔). 컵·접시는 기본 끔
-GA=${GO_ANYWAY:-$([ "$KIND" = chopsticks ] && echo 1 || echo 0)}; [ "$REFINE" = 1 ] && [ "$GA" = 1 ] && ARGS="$ARGS --go-anyway"
+# 12/02 사용자 지시: 컵도 같은 방식 (보정 이동 최대 2번 → 허용치 밖이어도 그대로 → 손끝 0.5 cm 수직으로 내림 → 바로 모델). DOWN_AFTER=0 으로 내리기 끔
+GA=${GO_ANYWAY:-$( ([ "$KIND" = chopsticks ] || [ "$KIND" = cup ]) && echo 1 || echo 0)}; [ "$REFINE" = 1 ] && [ "$GA" = 1 ] && ARGS="$ARGS --go-anyway"
+DA=${DOWN_AFTER:-$([ "$KIND" = cup ] && echo 0.0004 || echo 0)}; [ "$REFINE" = 1 ] && [ "$DA" != 0 ] && ARGS="$ARGS --down-after-refine $DA"
 [ "${REFINE_ONLY:-0}" = 1 ] && ARGS="$ARGS --refine --refine-only"   # 11/27: 보정까지만 (모델 안 올림, 쥐지 않음). 젓가락 보정 시험용: KIND=chopsticks REFINE_ONLY=1 H0=0.07
 # 11/30 사용자 지시: 젓가락 접근 높이는 접시와 같은 쥘 자리 위 7 cm (H0 환경 변수를 주면 그 값이 먼저)
 [ -z "${H0:-}" ] && [ "$KIND" = chopsticks ] && H0=0.07
@@ -48,7 +50,8 @@ grep -q "접근 도착 대기 중" $L || { echo "!! act_try 가 대기 상태가
 PID=$(ps -eo pid,args | grep "[p]ython -u act_try.py" | grep -v "bash -c" | awk '{print $1}' | head -1)
 ROSENV='source /opt/ros/jazzy/setup.bash; export RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=53 FASTDDS_BUILTIN_TRANSPORTS=UDPv4 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST; unset ROS_LOCALHOST_ONLY'
 B64=$(python3 -c 'import sys,json,base64;print(base64.b64encode(json.dumps([sys.argv[1]]).encode()).decode())' "$REQ"); OK=0
-for A in 1 2 3; do
+# 12/02 사용자 지시: 스캔은 한 번만 하고, 못 찾으면 다시 돌리지 말고 보고한다 (SCAN_TRIES 를 주면 그 횟수까지만 재시도)
+for A in $(seq 1 ${SCAN_TRIES:-1}); do
   T=190 ssh_ "docker exec -e VC_TIMEOUT=140 physical_ai_server bash -c '$ROSENV; python3 /root/ts_vision/scripts/vision_cli.py --b64 $B64'" 2>&1 | grep '^{' | tail -1 > /tmp/scan_$STAMP.json
   R=$(python3 - <<EOF
 import json

@@ -208,6 +208,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(); p.add_argument('run_dir')
     p.add_argument('--release-up', type=float, default=0.02); p.add_argument('--speed', type=float, default=1.4)
     p.add_argument('--plate', type=float, nargs=2, default=None); p.add_argument('--json', default=None); p.add_argument('--go', action='store_true')
+    p.add_argument('--held-anyway', action='store_true', help='그리퍼 값 (0.2~0.56) 검사를 건너뛴다: 컵 림만 집어 닫힌 값 (-0.04) 으로 나올 때, 사용자가 눈으로 쥐고 있음을 확인하고 지시한 경우에만 (12/02)')
     p.add_argument('--deg', type=float, default=None, help='놓을 자리의 팔 축 기준 각도 (정면 0, 왼쪽 +). 기본은 닫은 자리')
     p.add_argument('--radius', type=float, default=None, help='놓을 자리의 팔 축 기준 거리 m. 기본은 닫은 자리')
     p.add_argument('--leftmost', action='store_true', help='내려놓을 수 있는 가장 왼쪽 (각도 최대) 자리를 찾아 거기에 놓는다')
@@ -230,7 +231,11 @@ if __name__ == '__main__':
                     await asyncio.sleep(0.1)
                 return br.status
         st = asyncio.run(now())
-        if not st or not 0.2 < st['g'] < 0.56:
+        if not st:
+            print('/ts/arm/status 안 옴 → 보내지 않음'); sys.exit(1)
+        if a.held_anyway:
+            print('(--held-anyway: 그리퍼 %.3f 이지만 사용자가 쥐고 있다고 확인 → 검사 건너뜀)' % st['g'], flush=True)
+        elif not 0.2 < st['g'] < 0.56:
             print('컵을 쥔 상태가 아님 (그리퍼 %s) → 보내지 않음' % (st or {}).get('g')); sys.exit(1)
         q_now = list(st['q'])
     jx, jy = K.J1[0], K.J1_Y

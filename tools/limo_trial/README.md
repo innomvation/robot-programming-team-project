@@ -17,11 +17,19 @@
 | `place_back.py RUN_DIR` | 처음 시도: 모델 경로를 거꾸로 따라 집은 자리에 도로 놓기 (참고용, 위 방식으로 대체) |
 | `place_table_left_settings.json` | 접시 놓기 설정 사본과 이력 |
 | `seq_all.sh` | 접시 → 컵 → 젓가락 쥐기·놓기를 이어서 한 번에 (쥠 값 가드, 쥐기가 끝까지 안 가면 그 단계 놓기 생략) |
+| `seq_plate_cup_stick.sh` | 12/02 판 순서 실행: 컵은 보정 방식 (보정 최대 2번·`--go-anyway`·보정 뒤 내리기), 젓가락 놓는 자리 58.7°, **스캔·쥐기가 안 되면 다음 단계로 넘어가지 않고 멈춘다** (보고부터) |
 
 **12/01 속도**: 스크립트 기본 속도는 모두 1.4 (`SPEED` 환경 변수·`--speed` 로 바꿈). LIMO 데몬 `traj_speed_scale_max` 도 1.4 로 올려 둔 상태다 (LIMO 컨테이너 설정만, 저장소 `config/arm_daemon.yaml` 은 1.0 그대로 → `deploy_arm_daemon.sh` 로 다시 올리면 1.0 으로 돌아간다). 자세한 설계·결과·사고는 `docs/status/2026-12-01-arm-place-ik-and-speed.md`.
 | `arm_up.sh` | 팔 켜기·잠금 해제·워밍업 명령 모음 (직접 실행하지 말고 단계별로) |
 
 환경 변수 (`cup_trial.sh`): `SPEED` (스캔·접근·모델 속도 배율을 모두 그 값으로, 데몬 상한 1.0), `H0` (접근 높이 m, 접시 0.07, 젓가락은 0.10), `ONLY_TARGET_OFF` (기본 1: 접근의 '다른 식기가 화면에 있으면 멈춤' 점검을 끔. 시험용), `REFINE_ONLY=1` (보정까지만, 모델을 올리지 않음), `DRY=1` (아무것도 보내지 않고 계획만).
+
+**12/02 변경**
+- `cup_trial.sh`: 스캔은 **한 번만** 하고 못 찾으면 멈춘다 (`SCAN_TRIES` 로 재시도 횟수). 컵은 `--go-anyway` 와 보정 뒤 수직 내리기 (`DOWN_AFTER`, 기본 0.0004 m) 가 기본.
+- `act_try.py` (저장소 `ts_webots_sim/scripts`): `--arrive settled|tol` (기본 settled), `--down-after-refine M`. joint4 가 자세에 따라 0.18~0.21 rad 덜 가서 허용치 0.2 를 살짝 넘으면 중단되던 것을, 데몬의 settled 도착 판정으로 넘긴다 (속도와 무관: 12~30 s 느린 궤적도 같은 오차).
+- `place_cup.py --held-anyway`: 컵 림만 집어 그리퍼 값이 닫힌 값 (-0.04) 으로 나올 때, 사람이 쥔 것을 눈으로 확인했을 때만 그리퍼 값 검사를 건너뛴다.
+- 보정 뒤 내리기는 명령값과 거의 상관없이 실제 약 12 mm 내려간다 (명령 0.3 mm → 12.7 mm, 5 mm → 12~18 mm): 하중 처짐 때문으로 보이며 명령으로는 높이를 조절하기 어렵다.
+- **데몬 한도 (요청이 통째로 거부됨):** `hold_s` 는 0~10 s, 관절 속도 `traj_vmax` (joint3 1.5 rad/s 등), `traj_speed_scale_max` (LIMO 설정, 현재 1.4). 12/02 에 닫은 뒤 대기를 줄이려고 `hold_s 20` 을 넣었다가 거부돼 되돌렸다.
 
 ```bash
 # 접시 (보정 없음, 모델 horizon 420)
