@@ -1,0 +1,35 @@
+--- a/object_markers.py	2026-12-02 16:14:39.354257867 +0900
++++ b/object_markers.py	2026-12-02 16:14:39.355422966 +0900
+@@ -52,6 +52,17 @@
+ SCAN = os.environ.get('WV_MARKER_SCAN', 'loaded')
+ SAME = float(os.environ.get('WV_TRACK_SAME', 0.03))
+ PLATE_CUP = float(os.environ.get('WV_PLATE_CUP', 0.045))     # 이 안의 컵 검출은 접시로 본다
++# 12/02: 엎은 컵의 평평한 윗면 (작은 원판) 을 접시 모델이 접시로 본다 (접시 신뢰도 0.59, 기준 0.5 → 같은 사진에서 컵 0.77 과 접시 2장이 나와 목록에서 컵이 빠졌다).
++# 접시 상자의 이 비율 이상이 방금 (CUP_PX_WINDOW 초 안) 찍은 컵 상자 안에 들어 있으면 그 접시 상자는 버린다 (진짜 접시는 컵 상자 안에 들어갈 수 없다).
++PLATE_IN_CUP = float(os.environ.get('WV_PLATE_IN_CUP', 0.8))
++CUP_PX_WINDOW = float(os.environ.get('WV_CUP_PX_WINDOW', 20.0))
++
++
++def inside_frac(a, b):
++    """상자 a (x1, y1, x2, y2) 의 넓이 중 상자 b 안에 들어 있는 비율."""
++    w = min(a[2], b[2]) - max(a[0], b[0]); h = min(a[3], b[3]) - max(a[1], b[1])
++    area = (a[2] - a[0]) * (a[3] - a[1])
++    return 0.0 if w <= 0 or h <= 0 or area <= 0 else (w * h) / area
+ REPARK = float(os.environ.get('WV_TRACK_REPARK', 0.10))
+ TRACK_KEEP_S = float(os.environ.get('WV_TRACK_KEEP_S', 600.0))   # 11/19 실물: 120 s 면 집기·놓기 한 번(약 90 s) 뒤 다른 물체가 목록에서 빠짐
+ CUP_H, CUP_D = 0.092, 0.07          # environment.yaml cups.E1_height (실측 11-02), 엎은 컵 아래(입구) 지름 7 cm (메인 요청 값)
+@@ -205,6 +216,14 @@
+             return
+         good = [b for b in boxes if b[4] >= self.conf_obj.get(obj, 0.4)][:8]
+         dets = []; now = time.time()
++        rp = self.__dict__.setdefault('recent_px', {})
++        if obj == 'cup':
++            rp['cup'] = (now, [[float(v) for v in b[:4]] for b in good])
++        elif obj == 'plate' and rp.get('cup') and now - rp['cup'][0] < CUP_PX_WINDOW:
++            drop = [b for b in good if any(inside_frac(b, c) >= PLATE_IN_CUP for c in rp['cup'][1])]
++            if drop:
++                self.n.get_logger().info('접시 상자 %d 개를 버림: 컵 상자 안 (%s)' % (len(drop), [[round(float(v)) for v in b[:4]] + [round(float(b[4]), 2)] for b in drop]))
++                good = [b for b in good if b not in drop]
+         # 접시를 컵으로 잡는 일 (11/19 21:10 실물 scan: 컵 모델이 접시 두 장을 0.71·0.69 로 컵이라 함). 같은 자리(4.5 cm 안)를 접시 모델이
+         # 접시로 보면 그 '컵' 은 버린다. 컵이 접시 위에 서 있으면 상자 가운데가 달라 대개 안 걸린다 (확인 필요)
+         plates = [(x, y) for (t, x, y, c) in self.recent.get('plate', []) if now - t < 120]
