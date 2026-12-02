@@ -22,7 +22,13 @@ TARGET_PX = (323.0, 232.0)     # 컵 시범 시작 프레임 (검출된 49개) �
 TOL_PX = 25.0                  # 이 안이면 맞은 것 (시범 분포 폭의 1/3 이하)
 MAX_STEP_M = 0.04              # 한 번 이동 상한
 MAX_TOTAL_M = 0.08             # 보정 전체 이동 상한
-MAX_ITERS = 4
+MAX_ITERS = 2                  # 12/02 사용자 지시: 젓가락처럼 보정 이동은 최대 2번 (이전 4)
+# 12/02 높이 유지: 새 자세를 지금 (처진) 손끝 높이로 계산하면 이동마다 손끝이 약 1.1~1.5 cm 씩 내려가 (실패한 두 시험: 14.5 → 13.4 → 11.9 → 10.4 → 8.9 cm) 컵이 점점 크게 보여 검출 상자가 잘리고 오차가 커졌다.
+# 젓가락 보정 (stick_refine.py) 과 같이 첫 도착 높이를 기억해 두고, 새 자세는 그 높이 + 처진 만큼 + SAG_COMP 로 계산한다 (올림은 Z_RAISE_MAX 까지만).
+SAG_COMP = 0.005
+Z_RAISE_MAX = 0.04
+RAISE_PER_MOVE = 0.0002        # 12/02 사용자 지시: 처짐 보정은 끄고 (HEIGHT_HOLD False) 보정 이동마다 지금 손끝 높이에서 0.2 mm 만 올려 명령한다 (처음 0.1 mm 로 시작해 사용자가 0.2 mm 로 바꿈)
+HEIGHT_HOLD = False           # 12/02 사용자 지시: 보정 때 손끝 높이를 올리지 않는다 (새 자세는 지금 손끝 높이 그대로). True 면 위의 높이 유지를 켠다
 GAIN = 1.8                     # 계산한 이동량에 곱함: 11/26 실물에서 손끝 2.7 cm 이동에 화면은 약 66 px (모델 예상의 약 절반) 움직였다
 CUP_Z = 0.08                   # 컵 몸통 중간 높이 (omx_ik 기준 m). 11/26 오프라인 계산에서 쓴 값 (쥘 자리 높이 5~10 cm)
 GATE_W, GATE_H = 330, 380      # detect 상자가 이보다 작으면 컵 전체가 아님 (11/26: 전체 375x480, 아랫부분만 286x170)
@@ -137,6 +143,15 @@ def best_box(det, gate=True):
         edge = b[0] <= 2 or b[2] >= 638
         if not gate or (h >= GATE_H and (w >= GATE_W or (edge and w >= 200))):
             return b[:4]
+    # 12/02 사용자 지시: 컵이 화면 위·아래에 걸려 일부만 보이는 상자도 받는다 (접근이 컵에서 어긋나 컵이 화면 아래로 잘린 경우, 상자 폭 300·높이 127 처럼 높이가 GATE_H 에 못 미쳐
+    # 거부돼 보정이 시작도 못 했다). 위·아래에 걸린 상자는 세로를 못 믿어 refine() 가 세로를 맞은 것으로 보고 가로만 맞추므로 가로 폭 200 px 이상, 신뢰도 0.3 이상만 받는다.
+    # 아랫부분만 잡힌 상자는 가로 중심이 치우칠 수 있어 (11/26 에 일부러 거부) 한 번 옮긴 뒤 다시 재서 수렴시키는 것에 기댄다.
+    if gate:
+        for b in boxes:
+            w = b[2] - b[0]
+            clip_v = b[1] <= 2 or b[3] >= 477
+            if clip_v and w >= 200 and (len(b) < 5 or b[4] >= 0.3):
+                return b[:4]
     return None
 
 
@@ -177,11 +192,12 @@ async def settle(br, q_goal, timeout=25.0, rid=None):
     raise RuntimeError('보정 이동이 끝나지 않음 (%.0f s)' % timeout)
 
 
-async def refine(br, out_dir, run, obj='cup', speed=0.5, log=print, target_px=TARGET_PX, align=True):
+async def refine(br, out_dir, run, obj='cup', speed=0.5, log=print, target_px=TARGET_PX, align=True, go_anyway=False, **_ignored):
     """접근 도착 직후 호출. 맞으면 (True, info), 아니면 (False, info). info 는 기록용 dict.
     align 이면 위치와 함께 손목 정렬 (q1 - q5 = ALIGN_C) 도 허용치 (ALIGN_TOL) 안으로 맞춘다."""
     info = {'iters': [], 'target_px': list(target_px), 'align': align}
     total = 0.0
+    z_ref = None                       # 첫 도착 손끝 높이 (높이 유지 기준)
     for it in range(MAX_ITERS + 1):
         s = br.status or {}
         q0 = list(s['q'])
@@ -215,6 +231,10 @@ async def refine(br, out_dir, run, obj='cup', speed=0.5, log=print, target_px=TA
         if pos_ok and (not align or abs(roll_err) <= ALIGN_TOL):
             info['ok'] = True; info['total_cm'] = round(total * 100, 1); info['yaw_err'] = round(roll_err, 3); return True, info
         if it == MAX_ITERS:
+            if go_anyway:       # 12/02 사용자 지시: 이동 2번 뒤 허용치 밖이어도 그대로 진행 (젓가락 --go-anyway 와 같음)
+                info.update(ok=False, go_anyway=True, total_cm=round(total * 100, 1), yaw_err=round(roll_err, 3), err_px=[round(err[0], 1), round(err[1], 1)])
+                log('보정 끝: %d번 보정했지만 허용치 (위치 %d px, 방향 %.2f rad) 밖 (마지막 위치 %+.0f px, 방향 %+.2f rad) → --go-anyway 라서 그대로 진행' % (MAX_ITERS, TOL_PX, ALIGN_TOL, err[0], roll_err), flush=True)
+                return True, info
             info['why'] = '%d번 보정해도 허용치 (위치 %d px, 방향 %.2f rad) 안에 못 들어옴' % (MAX_ITERS, TOL_PX, ALIGN_TOL); log('보정 중단: ' + info['why']); return False, info
         try:
             dx, dy, cup_w, e = solve_shift(q0, (c[0], c[1]), target_px, align=align)
@@ -228,14 +248,18 @@ async def refine(br, out_dir, run, obj='cup', speed=0.5, log=print, target_px=TA
             info['why'] = '보정 이동 합계가 한계 (%.0f cm) 를 넘음' % (MAX_TOTAL_M * 100); log('보정 중단: ' + info['why']); return False, info
         import omx_ik
         x0, y0, z0 = omx_ik.fk(q0); pitch = q0[1] + q0[2] + q0[3]
+        if z_ref is None:
+            z_ref = z0
+        z_cmd = min(z_ref + max(0.0, z_ref - z0) + SAG_COMP, z_ref + Z_RAISE_MAX) if HEIGHT_HOLD else z0 + RAISE_PER_MOVE     # 높이 유지: 처진 만큼 + 이번 이동에서 처질 만큼 미리 올림 (HEIGHT_HOLD 꺼짐이면 지금 높이 그대로)
         try:
-            q_new, bad = _ik_limited(x0 + dx, y0 + dy, z0, q0[4], pitch, align)
+            q_new, bad = _ik_limited(x0 + dx, y0 + dy, z_cmd, q0[4], pitch, align)
         except ValueError as ex:
             info['why'] = '새 자세를 못 만듦 (%s)' % ex; log('보정 중단: ' + info['why']); return False, info
         if bad:
             info['why'] = '새 자세가 관절 한계 밖: %s' % bad; log('보정 중단: ' + info['why']); return False, info
         rec.update({'move_cm': [round(dx * 100, 2), round(dy * 100, 2)], 'cup_world': [round(cup_w[0], 3), round(cup_w[1], 3)], 'q_new': [round(v, 3) for v in q_new]})
-        log('   손끝을 (%+.1f, %+.1f) cm 옮김%s' % (dx * 100, dy * 100, ('; 손목 q5 %.2f → %.2f' % (q0[4], q_new[4])) if align else ''), flush=True)
+        rec['z_tip'] = round(z0, 4); rec['z_cmd'] = round(z_cmd, 4)
+        log('   손끝을 (%+.1f, %+.1f) cm 옮김%s; 손끝 높이 %.1f cm (첫 도착 %.1f cm) → 명령 %.1f cm' % (dx * 100, dy * 100, ('; 손목 q5 %.2f → %.2f' % (q0[4], q_new[4])) if align else '', z0 * 100, z_ref * 100, z_cmd * 100), flush=True)
         rid = 'act_ref%d_%s' % (it, run)
         await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': [{'q': [round(v, 4) for v in q_new]}], 'speed_scale': speed, 'end': 'hold', 'hold_s': 8, 'chain': True,
                                      'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': obj})
