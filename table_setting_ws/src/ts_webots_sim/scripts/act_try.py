@@ -108,6 +108,12 @@ class Bridge:
         raise RuntimeError('%s 도착 시간 초과' % rid)
 
 
+def _opt(a, name, default):
+    """12/03: 인자 묶음 a 에 name 이 없으면 default. LIMO 의 ts_act_runner.py 는 argparse.Namespace 를 직접 만들어 넘기는데 (팀원 파일, 고치지 않음)
+    12/02 에 추가한 --arrive·--go-anyway·--down-after-refine 이 거기에 없어 AttributeError 가 난다. 없을 때의 기본값 = 사용자가 정한 12/02 설정."""
+    return getattr(a, name, default)
+
+
 def load(obj, models=None):
     from lerobot.policies.act.modeling_act import ACTPolicy
     from lerobot.policies.factory import make_pre_post_processors
@@ -192,7 +198,7 @@ async def main(a):
                     else:
                         import cup_refine as rf
                     rkw = dict(obj=a.obj, speed=a.speed, align=not a.no_align)
-                    if a.go_anyway:
+                    if _opt(a, 'go_anyway', True):      # 실행기 (인자 없음) 는 12/02 설정대로 켬
                         if a.obj in ('chopsticks', 'spoon', 'cup'):
                             rkw['go_anyway'] = True       # 11/30 사용자 지시: 이동 2번 뒤 허용치 밖이어도 모델 시작 (12/02 컵도)
                         else:
@@ -205,11 +211,12 @@ async def main(a):
                     if a.refine_only:
                         cv2.imwrite(os.path.join(out, 'end.jpg'), await br.snap('act_end_%s' % RUN))
                         print('--refine-only: 모델은 실행하지 않음 (데몬이 hold 뒤 접음)', flush=True); return
-                    if a.down_after_refine > 0:
+                    down_m = _opt(a, 'down_after_refine', 0.0004 if a.obj == 'cup' else 0.0)
+                    if down_m > 0:
                         # 12/02 사용자 지시: 보정이 끝나면 바로 손끝만 수직으로 down_after_refine m 내리고 (손목 굴림·숙임 그대로) 바로 모델을 시작한다.
                         # 처진 만큼은 반영하지 않는다 (명령만큼, 실제는 명령과 상관없이 약 12 mm 더 내려갔다: 12/02 실측, 명령 0.3 mm 에 12.7 mm). 보정의 마지막 이동이 'hold' 창에 있어 접히지 않고 이어 받는다.
                         s0 = br.status or {}; q0d = list(s0['q']); xd, yd, zd = omx_ik.fk(q0d); pd = q0d[1] + q0d[2] + q0d[3]
-                        qd = clamp(omx_ik.ik_q5(xd, yd, zd - a.down_after_refine, q0d[4], pd))
+                        qd = clamp(omx_ik.ik_q5(xd, yd, zd - down_m, q0d[4], pd))
                         rid_d = 'act_down_%s' % RUN
                         await br.pub('/ts/arm/traj', {'id': rid_d, 'waypoints': [{'q': [round(v, 4) for v in qd]}], 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 8, 'chain': True,
                                                      'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj})
@@ -221,7 +228,7 @@ async def main(a):
                         except RuntimeError as e:
                             print('   (내리기 이동이 끝까지 확인되지 않음: %s → 그대로 모델 시작)' % e, flush=True)
                         s1 = br.status or {}; zn = omx_ik.fk(list(s1['q']))[2]
-                        print('보정 뒤 손끝을 %.1f cm 내림 (명령) → 실제 %.1f mm 내려감 (손끝 높이 %.3f → %.3f m) → 모델 시작' % (a.down_after_refine * 100, (zd - zn) * 1000, zd, zn), flush=True)
+                        print('보정 뒤 손끝을 %.1f cm 내림 (명령) → 실제 %.1f mm 내려감 (손끝 높이 %.3f → %.3f m) → 모델 시작' % (down_m * 100, (zd - zn) * 1000, zd, zn), flush=True)
             elif a.no_start:
                 s = br.status or {}
                 if not s.get('q') or max(abs(x - y) for x, y in zip(s['q'], FOLD_Q)) < 0.25:
@@ -283,6 +290,7 @@ async def main(a):
                     wps.append(w)
                 if mid_closed:
                     gripped = True; lowered_done_close = True
+                    log.write(json.dumps({'k': 'grasp', 'step': grasp_idx, 'q': [round(float(v), 4) for v in clamp(cmd[grasp_idx])]}) + '\n'); log.flush()   # 12/03: 놓기 (IK) 가 모델을 다시 돌리지 않고 쓴다
                     print('   모델이 스텝 %d (%.1f s) 에서 닫으려 함 → 그 웨이포인트에서 그리퍼 닫기 (끝 %.1f s 뒤까지 이어 감)' % (grasp_idx, grasp_idx / 30.0, H / 30.0), flush=True)
                 g_end = float(cmd[H - 1][5])
                 print('%d: 지금 %s g %.2f → %.1f s 뒤 %s g %.2f%s' % (k, np.round(s['q'], 2).tolist(), s['g'], H / 30.0, np.round(cmd[H - 1][:5], 2).tolist(), g_end,
@@ -332,7 +340,7 @@ async def main(a):
                 # 12/02 사용자 지시: 손목 joint4 는 실물이 자세에 따라 0.18~0.21 rad 덜 가서 (속도와 무관, 느린 궤적도 같음) 허용치 0.2 를 살짝 넘으면 시간 초과로 중단됐다.
                 # 'settled' = 팔이 멈췄고 (관절 속도 0.03 rad/s 아래) 오차가 tol × 3 안이면 도착 (데몬 기능, 문서 arm_daemon.md 9-21). --arrive tol 로 예전 판정.
                 await br.pub('/ts/arm/traj', {'id': rid, 'waypoints': wps, 'speed_scale': a.speed, 'end': 'hold', 'hold_s': 10, 'chain': True,
-                                             'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj, 'arrive': a.arrive})
+                                             'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': a.obj, 'arrive': _opt(a, 'arrive', 'settled')})
                 await br.wait_reach(rid, wps[-1]['q'], reach_t)
         except (KeyboardInterrupt, asyncio.CancelledError):
             await br.send({'op': 'publish', 'topic': '/ts/arm/stop', 'msg': {}}); print('Ctrl+C → 팔 멈춤 보냄'); raise
