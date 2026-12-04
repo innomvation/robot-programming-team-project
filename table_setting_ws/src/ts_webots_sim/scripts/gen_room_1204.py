@@ -9,7 +9,7 @@
 실물 모습 (녹화 사진으로 확인):
 - 방 경계 = 바닥에 눕힌 검은 원통 쿠션 펜스 (벽이 아님). 지름 FENCE_D (사진으로 잰 추정, 확인 필요)
 - 장애물 C·D = 주황 꼬깔콘 (라이다 지름 30 cm 높이에서). 콘 크기 추정
-- 식기함 = 종이컵 다리 4개 위 검은 판 60x40 (실측 크기). 식탁 = 검은 윗면 + 흰 스커트 65x61 (실측 크기, 12/04 리드). 높이는 확인 필요
+- 식기함 = 종이컵 다리 4개 위 검은 판 + 검은 스커트 60x40 (실측 크기, 스커트 12/04 리드). 식탁 = 검은 윗면 + 흰 스커트 65x61 (실측 크기, 12/04 리드). 높이는 확인 필요
 - 월드 좌표 = room_1204 지도 좌표. LIMO 는 출발 자리에 놓는다.
 실행: python3 scripts/gen_room_1204.py   (ts_webots_sim 폴더에서)
 """
@@ -136,7 +136,7 @@ def main():
     s.append(fence(W))
     for name, o in zip(('cone_C', 'cone_D'), obs):
         s.append(cone(name, o['x'], o['y']))
-    s.append(board('HOLDER', 'holder', HOLDER, (0.08, 0.08, 0.09), ('cup', (0.15, 0.25, 0.45))))
+    s.append(board('HOLDER', 'holder', HOLDER, (0.08, 0.08, 0.09), ('cup', (0.15, 0.25, 0.45)), skirt=(0.06, 0.06, 0.07)))   # 12/04 리드: 스커트 검정
     s.append(board('TABLE', 'table1', TABLE, (0.08, 0.08, 0.09), ('post', (0.85, 0.85, 0.85)), skirt=(0.93, 0.93, 0.92)))   # 12/04 리드: 윗면 검정, 스커트 흰색
     open(OUT, 'w').write(''.join(s))
     print('wrote', OUT, '- 펜스 구간', len(W), '꼬깔콘', len(obs))
