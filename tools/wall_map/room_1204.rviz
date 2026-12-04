@@ -1,0 +1,49 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 12
+      Color: 160; 160; 164
+    - Class: rviz_default_plugins/Map
+      Name: Map
+      Enabled: true
+      Topic:
+        Value: /map
+        Durability Policy: Transient Local
+      Alpha: 0.9
+      Color Scheme: map
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Room objects
+      Enabled: true
+      Topic:
+        Value: /room_markers
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Axes
+      Name: map origin
+      Enabled: true
+      Length: 0.5
+      Radius: 0.03
+      Reference Frame: map
+  Global Options:
+    Fixed Frame: map
+    Background Color: 48; 48; 48
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+    - Class: rviz_default_plugins/PublishPoint
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Name: Current View
+      Scale: 90
+      X: 2.9
+      Y: -0.4
+Window Geometry:
+  Width: 1400
+  Height: 900
