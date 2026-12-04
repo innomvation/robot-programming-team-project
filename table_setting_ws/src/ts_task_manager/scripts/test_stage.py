@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""가까운 목표 시험 (11/26 실물 3차). test_stage.sh 가 부른다. 약 1분.
+places.yaml ① holder_s1 주차 자리 (0.30, -0.34, 0°) → 대기 자리 (-0.70, -0.34), 도킹 방향 0°.
+  near  LIMO 가 대기 자리 위 (-0.68, -0.33) 에 반대 방향 (180°) 으로 서 있음: 대기 자리로 가는 Nav2 를 보내지 않고, 제자리 회전 ±180° 로 도킹 방향
+  far   LIMO 가 멀리 (-2.5, 1.0, 0°): 예전처럼 대기 자리로 Nav2, 목표 방향은 도킹 방향 0° (지금 자리 → 대기 자리 방향이 아님)
+고정 자세는 fake_pose.py 가 낸다 (움직이지 않음). 식기함 도킹까지만 본다.
+"""
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import bt_test_cases as T  # noqa: E402
+
+res = []
+
+
+def check(name, ok, detail=''):
+    res.append(bool(ok))
+    print('%s  %s  %s' % ('PASS' if ok else 'FAIL', name, detail), flush=True)
+
+
+def run(name, pose, order=None, env=None):
+    e = dict(os.environ, FAKE_POSE=pose or '0:0:0', ROS_DOMAIN_ID=os.environ.get('ROS_DOMAIN_ID', '80'))
+    os.environ['ROS_DOMAIN_ID'] = e['ROS_DOMAIN_ID']
+    # pose=None: 지도 자리를 안 냄 (Nav2 feedback 남은 거리로만 판단하는 길)
+    fp = subprocess.Popen([sys.executable, os.path.join(HERE, 'fake_pose.py')], env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) \
+        if pose else None
+    try:
+        if order:
+            return T.run_case('stage', name, dict({'TS_ITEMS': 'cup'}, **(env or {})), table=order, seats='', timeout=40)
+        return T.run_case('stage', name, dict({'TS_ITEMS': 'cup'}, **(env or {})), table=1, seats=1, timeout=20)
+    finally:
+        if fp is not None:
+            fp.send_signal(signal.SIGINT)
+            fp.wait(timeout=5)
+
+
+r = run('near', '-0.68:-0.33:180')
+navs = [x for x in r.lines(r'이동: holder_s1 대기 자리')]
+spins = [e[4] for e in r.starts('spin')]
+check('near: 대기 자리 Nav2 를 안 보냄', not navs and r.has(r'GoTo\[holder_stage\]: 이미 목표'), navs[:1] + r.lines('이미 목표')[:1])
+check('near: 제자리 회전 ±180° 로 도킹 방향', any(abs(abs(float(re.search(r'([-+]\d+)°', s).group(1))) - 180) <= 2 for s in spins), spins)
+check('near: 도킹까지 감', bool(r.starts('dock')), len(r.starts('dock')))
+r = run('far', '-2.5:1.0:0')
+navs = r.lines(r'이동: holder_s1 대기 자리')
+check('far: 대기 자리로 Nav2, 목표 방향 = 도킹 방향 0°', bool(navs) and navs[0].endswith(', 0°)'), navs[:1])
+check('far: 도킹까지 감', bool(r.starts('dock')), len(r.starts('dock')))
+# 홈 (places home (-0.40, 0.34, 0°)): 홈 위에 반대 방향 → Nav2 없이 도착 뒤 회전 180°
+r = run('home_near', '-0.39:0.34:180', order='home')
+check('home_near: 홈 Nav2 안 보냄, 도착 뒤 홈 방향으로 회전', r.has(r'GoTo\[home\]: 이미 목표') and not r.starts('nav')
+      and any('180' in e[4] for e in r.starts('spin')) and r.has('MISSION_DONE 홈 복귀'), [e[4] for e in r.starts('spin')])
+# 멀리서 홈, Nav2 가 남은 거리 0.05 m 에서 안 끝남 → 5 s 뒤 도착으로 보고 취소, 그 뒤 회전
+r = run('home_far_near_stall', None, order='home', env={'MOCK_NAV_NEAR': 'home:1'})   # 지도 자리 없음 → feedback 0.05 가 5 s → 도착
+check('home_far: 남은 거리 0.05 m 멈춤 → 도착으로 봄 (취소 뒤 성공)', r.has('도착 근처 멈춤') and r.has('MISSION_DONE 홈 복귀')
+      and not r.has('GoTo\\[home\\] 실패'), r.lines('도착 근처')[:1])
+# Nav2 feedback 이 0.05 에서 안 끝남 + 지도 자리로 목표 0.10 m → 5 s 기다리지 않고 바로 도착 (11/26 실물 5차)
+r = run('home_arrive_by_map', '-0.30:0.34:0', order='home',
+        env={'MOCK_NAV_NEAR': 'home:1', 'TS_CFG': '{"dock": {"near_goal_m": 0.05}}'})
+nav = r.starts('nav')
+stop = [e[3] for e in r.events if e[1] == 'nav' and e[0] == '정지']
+check('home_arrive_by_map: 지도 자리 0.10 m → 바로 도착 (3 s 안에 취소)', r.has('도착: 지도 자리로 목표까지 0.10 m') and nav and stop
+      and stop[0] - nav[0][3] < 3.0 and r.has('MISSION_DONE 홈 복귀'), r.lines('도착: 지도')[:1])
+# 대기 자리 0.25 m 앞에서 Nav2 가 못 들어감 (제자리걸음) → 도착으로 보고 회전 → 도킹 (11/26 실물 6차, 식탁 앞 0.18·0.21 m)
+r = run('stage_stall_near', '-0.45:-0.34:0', env={'MOCK_NAV_STALL': 'holder_s1:1', 'TS_CFG': '{"nav_progress_s": 1.0}'})
+check('stage_stall_near: 0.25 m 에서 멈춤 → 도착으로 보고 도킹', r.has('대기 자리 0.25 m 에서 멈춤 → 도착으로 보고 도킹') and bool(r.starts('dock'))
+      and not r.has('위치 다시 맞추기 \\+'), r.lines('대기 자리 0.')[:1])
+print(f'\n결과: {sum(res)}/{len(res)} 통과')
+sys.exit(0 if all(res) else 1)

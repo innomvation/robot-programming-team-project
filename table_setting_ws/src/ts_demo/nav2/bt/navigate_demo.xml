@@ -2,7 +2,7 @@
   ts_demo 시연용 NavigateToPose 트리 (Jazzy, BehaviorTree.CPP v4).
   Nav2 기본 navigate_to_pose_w_replanning_and_recovery.xml 을 그대로 따르고 복구 동작만 LIMO 에 맞게 바꿨다:
   - 복구 6 번 (예전 geo_drive replan_max 6 과 같게).
-  - 길은 막혔을 때 (IsPathValid), 10 s 지났을 때, 목표가 바뀌었을 때만 다시 계산한다 (Nav2 nav_to_pose_with_consistent_replanning_... 와 같은 방식).
+  - 길은 막혔을 때 (IsPathValid), 목표가 바뀌었을 때만 다시 계산한다 (11/29 리드: 10 s 마다 재계산은 뺌) (Nav2 nav_to_pose_with_consistent_replanning_... 와 같은 방식).
     11/24: 매 1 Hz 다시 계산하면 식기함을 위·아래로 도는 두 길 (비용 비슷) 이 번갈아 나와, 회전 보조가 새 길마다 반대로 돌아 제자리에서 흔들림 (Webots).
   - 복구: Spin 을 뺐다 (가구 옆 제자리 크게 돌기 금지). 지역 costmap 지우기 -> 3 s 기다리기 (사람은 지나감) (11/25 리드: 후진 복구는 뺐다. LIMO 뒤에는 라이다가 없다).
   - 전역 costmap 은 길이 아예 없을 때만 지운다 (깊이로만 보이는 의자 다리를 자주 잊지 않게).
@@ -17,9 +17,6 @@
           <RecoveryNode number_of_retries="1" name="ComputePathToPose">
             <Fallback name="KeepPathIfValid">
               <ReactiveSequence>
-                <Inverter>
-                  <PathExpiringTimer seconds="10" path="{path}"/>
-                </Inverter>
                 <Inverter>
                   <GlobalUpdatedGoal/>
                 </Inverter>

@@ -226,7 +226,7 @@ class DockDetector(Node):
         super().__init__('ts_dock_detector')
         P = lambda n, v: self.declare_parameter(n, v).value
         self.stage_m = P('stage_m', 1.0)          # nav2_params docking_server nonchg.staging_x_offset 의 크기 (launch 가 거기서 읽어 넣음)
-        self.gap_m = P('gap_m', 0.08)             # 가구 옆면 ~ LIMO 옆면
+        self.gap_m = P('gap_m', 0.06)             # 가구 옆면 ~ LIMO 옆면
         self.half_w = P('half_w_m', 0.11)         # LIMO 반폭
         self.band_m = P('band_m', 0.06)           # 예상 옆면 줄에서 이 안의 점만 (위치 추정 오차보다 크게)
         self.along_m = P('along_m', 0.8)          # 주차 자리 앞뒤 이 안의 점만
