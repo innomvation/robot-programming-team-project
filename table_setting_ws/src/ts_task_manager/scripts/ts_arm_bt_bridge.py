@@ -910,7 +910,11 @@ class Bridge(Node):
             fq = [float(x) for x in next(iter(self.c['drive_safe_poses'].values()))['q']]
             dur = max(float(self.c['fold_min_t']), abs(fq[0] - q[0]) / 0.4)
             rid = self.new_id(kind)
-            tr = {'id': rid, 'waypoints': [{'q': fq, 't': round(dur, 2)}], 'end': 'fold', 'speed_scale': 1.0}
+            # 12/04: 스캔 자세 (joint1 ~1.7 rad 옆) 에서 한 번에 접으면 데몬 검사 (traj_max_step 1.3 rad) 가 거부 -> BT 안전 잠금.
+            # 관절마다 한 구간 0.9 rad 아래가 되게 똑같이 나눈 중간 웨이포인트를 넣는다 (시간도 나눔).
+            n = max(1, int(math.ceil(max(abs(f - c) for f, c in zip(fq, q)) / 0.9)))
+            wps = [{'q': [round(c + (f - c) * k / n, 4) for f, c in zip(fq, q)], 't': round(dur / n, 2)} for k in range(1, n + 1)]
+            tr = {'id': rid, 'waypoints': wps, 'end': 'fold', 'speed_scale': 1.0}
             self.log('ARM> traj ' + json.dumps(tr))
             self.traj_pub.publish(String(data=json.dumps(tr)))
             t0 = time.time()
