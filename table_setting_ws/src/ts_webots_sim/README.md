@@ -586,5 +586,5 @@ ROBOTIS `open_manipulator` (jazzy) `open_manipulator_description/ros2_control/om
 - 만들기: `python3 scripts/gen_room_1204.py` (직접 고치지 말고 스크립트 값을 고친 뒤 다시 실행)
 - 재료: `worlds/room_1204/` (펜스 꼭짓점 `room_1204_walls.json`, 출발 자리 `home_1204.json`), 텍스처 `worlds/textures/room_1204/` (LIMO 녹화 사진의 바닥·펜스 색. 배경 사진은 쓰지 않음)
 - 실측: 식기함 60×40, 식탁 65×61, 배치 좌표. **확인 필요(추정값)**: 식기함·식탁 높이(0.114), 펜스 지름(0.30), 꼬깔콘 크기(높이 0.70)
-- 미리보기: `worlds/room_1204/preview_top.png` / 실물 사진 `real_photo_f000.jpg`
+- 미리보기: `worlds/room_1204/preview_top.png`, 식탁 `preview_table.png` (윗면 검정 + 흰 스커트) / 실물 사진 `real_photo_f000.jpg`
 - 열기: `webots worlds/room_1204.wbt` (LIMO 컨트롤러는 `<extern>`)

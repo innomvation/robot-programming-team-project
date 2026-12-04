@@ -9,7 +9,7 @@
 실물 모습 (녹화 사진으로 확인):
 - 방 경계 = 바닥에 눕힌 검은 원통 쿠션 펜스 (벽이 아님). 지름 FENCE_D (사진으로 잰 추정, 확인 필요)
 - 장애물 C·D = 주황 꼬깔콘 (라이다 지름 30 cm 높이에서). 콘 크기 추정
-- 식기함 = 종이컵 다리 4개 위 검은 판 60x40 (실측 크기). 식탁 = 흰 낮은 판 65x61 (실측 크기). 높이는 확인 필요
+- 식기함 = 종이컵 다리 4개 위 검은 판 60x40 (실측 크기). 식탁 = 검은 윗면 + 흰 스커트 65x61 (실측 크기, 12/04 리드). 높이는 확인 필요
 - 월드 좌표 = room_1204 지도 좌표. LIMO 는 출발 자리에 놓는다.
 실행: python3 scripts/gen_room_1204.py   (ts_webots_sim 폴더에서)
 """
@@ -28,6 +28,8 @@ CONE = {'h': 0.70, 'r': 0.19, 'base': 0.38}   # 꼬깔콘 (m). 추정, 라이다
 HOLDER = {'x': 2.197, 'y': -0.017, 'yaw': 0.11, 'w': 0.60, 'd': 0.40, 'top': 0.114}   # top 확인 필요
 TABLE = {'x': 5.595, 'y': -0.433, 'yaw': 0.10, 'w': 0.65, 'd': 0.61, 'top': 0.114}    # top 확인 필요
 BOARD_T = 0.02                       # 판 두께 (추정)
+SKIRT_T = 0.005                      # 스커트 두께 (추정)
+SKIRT_GAP = 0.01                     # 스커트 아래 바닥과 틈 (추정)
 
 
 def f(v):
@@ -80,7 +82,7 @@ def cone(name, x, y):
                stripe(0.45, r * 0.42), stripe(0.30, r * 0.62), f(b), f(b), f(h / 2 + 0.03), f(r * 0.6), f(h)))
 
 
-def board(defn, name, c, top_rgb, leg):
+def board(defn, name, c, top_rgb, leg, skirt=None):
     """판 + 다리 4개. leg = ('cup', rgb) 종이컵 / ('post', rgb) 네모 다리."""
     w, d, top = c['w'], c['d'], c['top']
     lh = top - BOARD_T
@@ -98,6 +100,14 @@ def board(defn, name, c, top_rgb, leg):
             kids.append('Pose { translation %s %s %s children [ Shape { appearance %s geometry %s } ] }'
                         % (f(px), f(py), f(lh / 2), col_app(leg[1], 0.7), g))
             bo.append('Pose { translation %s %s %s children [ %s ] }' % (f(px), f(py), f(lh / 2), gb))
+    if skirt is not None:   # 스커트: 판 네 변에서 아래로 늘어뜨린 얇은 판 (바닥에서 SKIRT_GAP 띄움). 라이다가 보는 면
+        sh = top - BOARD_T - SKIRT_GAP
+        sz = SKIRT_GAP + sh / 2
+        for sx, sy, lx, ly in ((0, d / 2, w, SKIRT_T), (0, -d / 2, w, SKIRT_T), (w / 2, 0, SKIRT_T, d), (-w / 2, 0, SKIRT_T, d)):
+            px, py = sx - math.copysign(SKIRT_T / 2, sx) if sx else 0, sy - math.copysign(SKIRT_T / 2, sy) if sy else 0
+            kids.append('Pose { translation %s %s %s children [ Shape { appearance %s geometry Box { size %s %s %s } } ] }'
+                        % (f(px), f(py), f(sz), col_app(skirt, 0.6), f(lx), f(ly), f(sh)))
+            bo.append('Pose { translation %s %s %s children [ Box { size %s %s %s } ] }' % (f(px), f(py), f(sz), f(lx), f(ly), f(sh)))
     return ('DEF %s Solid {\n  translation %s %s 0\n  rotation 0 0 1 %s\n  name "%s"\n  children [\n    %s\n  ]\n'
             '  boundingObject Group { children [ %s ] }\n}\n'
             % (defn, f(c['x']), f(c['y']), f(c['yaw']), name, '\n    '.join(kids), ' '.join(bo)))
@@ -127,7 +137,7 @@ def main():
     for name, o in zip(('cone_C', 'cone_D'), obs):
         s.append(cone(name, o['x'], o['y']))
     s.append(board('HOLDER', 'holder', HOLDER, (0.08, 0.08, 0.09), ('cup', (0.15, 0.25, 0.45))))
-    s.append(board('TABLE', 'table1', TABLE, (0.93, 0.93, 0.92), ('post', (0.85, 0.85, 0.85))))
+    s.append(board('TABLE', 'table1', TABLE, (0.08, 0.08, 0.09), ('post', (0.85, 0.85, 0.85)), skirt=(0.93, 0.93, 0.92)))   # 12/04 리드: 윗면 검정, 스커트 흰색
     open(OUT, 'w').write(''.join(s))
     print('wrote', OUT, '- 펜스 구간', len(W), '꼬깔콘', len(obs))
 
