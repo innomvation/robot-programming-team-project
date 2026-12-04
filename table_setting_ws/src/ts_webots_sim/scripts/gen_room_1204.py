@@ -4,7 +4,7 @@
 재료 (모두 실물에서):
 - 방 모양: worlds/room_1204/room_1204_walls.json (SLAM 지도에서 뽑은 펜스 꼭짓점 13개, 지도 좌표 m)
 - 출발 자리: worlds/room_1204/home_1204.json (라이다 스캔을 지도에 맞춰 구함)
-- 텍스처: worlds/textures/room_1204/ (12/04 LIMO 컬러 카메라 녹화에서 자름: 바닥, 쿠션 펜스, 홀 벽)
+- 텍스처: worlds/textures/room_1204/ (12/04 LIMO 컬러 카메라 녹화 사진의 바닥·쿠션 펜스 색)
 
 실물 모습 (녹화 사진으로 확인):
 - 방 경계 = 바닥에 눕힌 검은 원통 쿠션 펜스 (벽이 아님). 지름 FENCE_D (사진으로 잰 추정, 확인 필요)
@@ -103,20 +103,6 @@ def board(defn, name, c, top_rgb, leg):
             % (defn, f(c['x']), f(c['y']), f(c['yaw']), name, '\n    '.join(kids), ' '.join(bo)))
 
 
-def backdrop(walls):
-    """(Plane 법선 +z 를 x 축 +90° 로 세우면 -y 를 본다 -> 각 면이 방 안쪽을 보게 yaw) 홀 벽 사진을 방 둘레 바깥 (펜스에서 1.5 m) 네 면에 세운 판. 충돌 없음 (보기용)."""
-    xs, ys = [p[0] for p in walls], [p[1] for p in walls]
-    x0, x1, y0, y1 = min(xs) - 1.5, max(xs) + 1.5, min(ys) - 1.5, max(ys) + 1.5
-    H = 2.4
-    out = []
-    for i, (cx, cy, L, yaw) in enumerate([((x0 + x1) / 2, y1, x1 - x0, 0.0), ((x0 + x1) / 2, y0, x1 - x0, math.pi),
-                                          (x0, (y0 + y1) / 2, y1 - y0, math.pi / 2), (x1, (y0 + y1) / 2, y1 - y0, -math.pi / 2)]):
-        out.append('Pose {\n  translation %s %s %s\n  rotation 0 0 1 %s\n  children [ Pose { rotation 1 0 0 1.5708 children [ '
-                   'Shape { appearance %s geometry Plane { size %s %s } } ] } ]\n}\n'
-                   % (f(cx), f(cy), f(H / 2), f(yaw), tex_app('hall.jpg', (max(1, round(L / 4.0)), 1), 1.0), f(L), f(H)))
-    return ''.join(out)
-
-
 def main():
     walls = json.load(open(os.path.join(SRC, 'room_1204_walls.json')))
     home = json.load(open(os.path.join(SRC, 'home_1204.json')))['home_in_room_1204_map']
@@ -142,7 +128,6 @@ def main():
         s.append(cone(name, o['x'], o['y']))
     s.append(board('HOLDER', 'holder', HOLDER, (0.08, 0.08, 0.09), ('cup', (0.15, 0.25, 0.45))))
     s.append(board('TABLE', 'table1', TABLE, (0.93, 0.93, 0.92), ('post', (0.85, 0.85, 0.85))))
-    s.append(backdrop(W))
     open(OUT, 'w').write(''.join(s))
     print('wrote', OUT, '- 펜스 구간', len(W), '꼬깔콘', len(obs))
 

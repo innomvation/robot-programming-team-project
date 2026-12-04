@@ -584,7 +584,7 @@ ROBOTIS `open_manipulator` (jazzy) `open_manipulator_description/ros2_control/om
 ## 12/04 시연장 월드 `worlds/room_1204.wbt`
 - 실물 시연장(검은 쿠션 펜스로 둘러싼 방)을 그대로 옮긴 월드. 월드 좌표 = room_1204 SLAM 지도 좌표, LIMO 는 최종 출발 자리에 선다.
 - 만들기: `python3 scripts/gen_room_1204.py` (직접 고치지 말고 스크립트 값을 고친 뒤 다시 실행)
-- 재료: `worlds/room_1204/` (펜스 꼭짓점 `room_1204_walls.json`, 출발 자리 `home_1204.json`), 텍스처 `worlds/textures/room_1204/` (LIMO 녹화 사진 색·홀 벽 사진)
+- 재료: `worlds/room_1204/` (펜스 꼭짓점 `room_1204_walls.json`, 출발 자리 `home_1204.json`), 텍스처 `worlds/textures/room_1204/` (LIMO 녹화 사진의 바닥·펜스 색. 배경 사진은 쓰지 않음)
 - 실측: 식기함 60×40, 식탁 65×61, 배치 좌표. **확인 필요(추정값)**: 식기함·식탁 높이(0.114), 펜스 지름(0.30), 꼬깔콘 크기(높이 0.70)
-- 미리보기: `worlds/room_1204/preview_eye.png`, `preview_top.png` / 실물 사진 `real_photo_f000.jpg`
+- 미리보기: `worlds/room_1204/preview_top.png` / 실물 사진 `real_photo_f000.jpg`
 - 열기: `webots worlds/room_1204.wbt` (LIMO 컨트롤러는 `<extern>`)
