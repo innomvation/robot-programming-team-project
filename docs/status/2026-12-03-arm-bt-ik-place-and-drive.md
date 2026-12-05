@@ -39,6 +39,8 @@
   - `start_bt_ik.sh`: 플래그를 켠 BT 를 켠다 (`ts_apps` 컨테이너 안에서, 원래 `run_bt_limo.sh` 그대로 `TS_ARM_BRIDGE_CFG` 만 추가). 끄고 원래대로: `limo_jazzy.sh bt-down` 뒤 `bt-up`.
   - `restore_drive_1203.sh`: LIMO 의 `act_try`·`cup_refine`·`stick_refine`·`ts_act_runner.py` 를 `*.bak_1203` (12/03 처음 올리기 전) 으로 되돌리고 실행기를 환경 변수 없이 다시 켠다 (브리지 파일은 `ts_apps` 의 `ts_arm_bt_bridge.py.bak_1203`).
 
+> **12/05 주의:** 위 `restore_drive_1203.sh` 는 12/04 이후 쓰면 안 된다. 12/04 15:33 에 팀원이 LIMO 실행기를 고쳤고 (모델 시작 자세 검사 `start_check`, 접시 쥠 카메라 확인), 15:40 에 브리지도 고쳤다. `*.bak_1203` 은 11/30 판이라 되돌리면 이 수정과 12/03 `/place`·12/02 컵 보정 설정이 같이 사라진다. 지금 LIMO 는 이 문서나 저장소 `tools/limo_act_runner/` 보다 새 상태다 (PR #58 도 12/04 실행기 수정은 아직 안 들어 있음). 그래서 스크립트는 `FORCE=1` 이 없으면 멈추게 바꿨다. 아래 "복구 가능" 표는 12/03 당시 기록이다.
+
 ### LIMO 에 올라간 곳 (복구 가능)
 | 이 폴더 | LIMO |
 |---|---|
