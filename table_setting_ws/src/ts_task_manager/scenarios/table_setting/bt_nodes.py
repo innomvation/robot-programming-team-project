@@ -166,6 +166,11 @@ DEFAULTS = {
         #   빈 값이면 기본 트리 (도착 기준 25 cm) 라 도킹 시작 자리가 틀어진다. 실물 LIMO 경로는 확인 필요
         'stage_bt': '~/rpt-demo/table_setting_ws/src/ts_demo/nav2/bt/navigate_staging.xml',
         'dock_type': 'nonchg',
+        # 12/11 리드: 표준 Nav2 도킹으로 단순하게. std = 대기 자리 이동·접근을 DockRobot 하나에 맡김 (navigate_to_staging_pose,
+        #   graceful controller 곡선 접근). 우리 나눠 맞추기 (iterative)·곧게 (straight_in)·위치 안정 기다리기는 안 씀. false 면 예전대로
+        'std': True,
+        # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 라이다가 앞만 봐서 느리게 (leave_back_v)
+        'leave_reverse': True, 'leave_back_v': 0.10,
     },
     # 물건마다 처음 서는 식기함 옆면 (11/24 팀장: 모두 ① holder_s1 에서 먼저 찾고, 안 닿으면 닿는 옆면으로). holder_spots 가 없으면 holder 하나
     'item_spot': {'plate': 'holder_s1', 'cup': 'holder_s1', 'spoon': 'holder_s1', 'chopsticks': 'holder_s1'},
@@ -3118,6 +3123,8 @@ class Dock(TimedAction):
 
     def ready(self, agent, bb):
         D = CFG['dock']
+        if D.get('std'):
+            return True                         # 12/11: 표준 — 대기 자리 이동부터 DockRobot 이 함
         now = time.monotonic()
         if self._w0 is None:
             self._w0, self._hist = now, []
@@ -3169,7 +3176,8 @@ class Dock(TimedAction):
         x, y, h = park_of(station_entry(bb, self.target))
         e = station_entry(bb, self.target)
         bb['line'] = {'station': station_of(bb, self.target), 'x': x, 'y': y, 'h': h,
-                      'far': float(e.get('far_m', float(e.get('side_len_m', 0.6)) / 2))}
+                      'far': float(e.get('far_m', float(e.get('side_len_m', 0.6)) / 2)),
+                      'stage_m': float(e.get('stage_m') or CFG['dock']['stage_m'])}
 
     def _build_goal(self, agent, bb):
         refresh_places(agent)
@@ -3182,7 +3190,7 @@ class Dock(TimedAction):
         g.dock_pose.pose.orientation.z, g.dock_pose.pose.orientation.w = math.sin(h / 2), math.cos(h / 2)
         g.dock_type = CFG['dock']['dock_type']
         g.max_staging_time = float(self.timeout)
-        g.navigate_to_staging_pose = False
+        g.navigate_to_staging_pose = bool(CFG['dock'].get('std'))      # 12/11: 표준이면 서버가 대기 자리까지 Nav2 로 감
         robot_io(agent)['expected'].publish(g.dock_pose)
         say(agent, f'{self.name}: {station_of(bb, self.target)} 주차 자리 ({x:.2f}, {y:.2f}, {math.degrees(h):.0f}°) 로 도킹')
         return g
@@ -3239,7 +3247,7 @@ class LeaveStation(Node):
         if p is None:
             return
         now = time.monotonic()
-        s = (p[0] - d['x0']) * math.cos(d['h0']) + (p[1] - d['y0']) * math.sin(d['h0'])
+        s = d.get('sign', 1.0) * ((p[0] - d['x0']) * math.cos(d['h0']) + (p[1] - d['y0']) * math.sin(d['h0']))   # 지나온 거리 (후진이면 뒤로 간 거리)
         if s >= d['dist']:
             d['result'] = 'ok'
         elif s > d['best'] + 0.01:
@@ -3250,7 +3258,7 @@ class LeaveStation(Node):
             self.io['cmd'].publish(Twist())
             return
         cmd = Twist()
-        cmd.linear.x = float(CFG['dock']['exit_v'])
+        cmd.linear.x = float(CFG['dock']['exit_v']) if d.get('sign', 1.0) > 0 else -float(CFG['dock']['leave_back_v'])
         cmd.angular.z = max(-0.2, min(0.2, 1.5 * wrap(d['h0'] - p[2])))
         self.io['cmd'].publish(cmd)
         d['s'] = s
@@ -3285,17 +3293,20 @@ class LeaveStation(Node):
             s = dx * math.cos(line['h']) + dy * math.sin(line['h'])
             lat = -dx * math.sin(line['h']) + dy * math.cos(line['h'])
             D = CFG['dock']
-            dist = line['far'] - s + float(D['body_half_l_m']) + float(D['exit_margin_m'])
+            back = bool(D.get('leave_reverse'))
+            # 12/11: 후진 빠지기 = UndockRobot 과 같은 동작 (주차 줄 따라 대기 자리까지). 앞 빠지기 = 가구 끝을 지나칠 때까지
+            dist = (s + float(line.get('stage_m') or D['stage_m'])) if back else \
+                line['far'] - s + float(D['body_half_l_m']) + float(D['exit_margin_m'])
             if abs(lat) > float(D['exit_near_m']) or dist < 0.02:
                 bb['line'] = None
                 self.status = Status.SUCCESS
                 return self.status
             self._drv = {'x0': odom[0], 'y0': odom[1], 'h0': odom[2], 'dist': dist, 'best': 0.0, 't_best': time.monotonic(),
-                         't0': time.monotonic(), 'result': None, 's': 0.0}
+                         't0': time.monotonic(), 'result': None, 's': 0.0, 'sign': -1.0 if back else 1.0}
             bb['parked'], bb['near'] = None, None
             self.io['leave_active'] = self
             set_phase('drive')     # MOTION 을 안 거치는 주행 (cmd_vel)
-            say(agent, f'앞으로 곧게 빠짐: {line["station"]} 에서 {dist:.2f} m')
+            say(agent, f'{"뒤로 곧게 빠짐 (대기 자리까지)" if back else "앞으로 곧게 빠짐"}: {line["station"]} 에서 {dist:.2f} m')
             self.status = Status.RUNNING
             return self.status
         d = self._drv
