@@ -101,8 +101,17 @@ class ObjectMarkers:
         self.recent = {}              # 물체 → [(시각, base x, y, conf)] 마지막 전체 보기 검출 (접시를 컵으로 잡은 것 거르기)
         self.place_where = 'holder'   # 지금 요청이 놓는 곳
         self.lock = threading.Lock(); self.warn_t = 0.0
-        from tf2_ros import Buffer, TransformListener
-        self.tf = Buffer(); self.tfl = TransformListener(self.tf, node)
+        # 12/11: 파이썬 TF 수신기 (/tf 42 Hz 를 모두 받아 버퍼에 넣음) 가 손목 노드 메인 스레드 CPU 39 % (py-spy, 주행 중 노드 44 %).
+        # 쓰는 변환은 odom <-> base_link 하나라 /odometry/filtered 의 마지막 자세 하나로 계산한다. WV_TF_LISTENER=1 이면 예전 TF 수신기
+        self.tf = None; self.odom_pose = None
+        if FRAME == 'odom' and os.environ.get('WV_TF_LISTENER', '0') != '1':
+            from nav_msgs.msg import Odometry
+            from rclpy.qos import qos_profile_sensor_data
+            node.create_subscription(Odometry, os.environ.get('WV_ODOM_TOPIC', '/odometry/filtered'),
+                                     lambda m: setattr(self, 'odom_pose', m.pose.pose), qos_profile_sensor_data)
+        else:
+            from tf2_ros import Buffer, TransformListener
+            self.tf = Buffer(); self.tfl = TransformListener(self.tf, node)
         self._load()
         node.create_timer(0.2, self.tick)
         node.create_timer(0.5, self.pub_objects)
@@ -123,6 +132,25 @@ class ObjectMarkers:
 
     # ---- 좌표 바꾸기
     def _tf(self, target, source):
+        if self.tf is None:                   # 12/11: odom <-> base_link 만 (위 __init__)
+            p = self.odom_pose
+            if p is None or {target, source} != {'odom', BASE}:
+                if time.time() - self.warn_t > 10.0:
+                    self.warn_t = time.time()
+                    self.n.get_logger().warn('확인 필요: %s → %s 자세 없음 (odom 안 옴) → 식기 위치를 base_link 로 다룸' % (source, target))
+                return None
+            from geometry_msgs.msg import Transform
+            t = Transform()
+            t.translation.x, t.translation.y, t.translation.z = p.position.x, p.position.y, p.position.z
+            t.rotation = p.orientation
+            if target == 'odom':
+                return t                          # base_link 점 → odom: 로봇 자세 그대로
+            q = p.orientation                     # odom 점 → base_link: 거꾸로 (회전 켤레, 이동은 -R^T t)
+            qi = type(q)(); qi.x, qi.y, qi.z, qi.w = -q.x, -q.y, -q.z, q.w
+            z = Transform(); z.rotation = qi
+            x, y, zz, _ = self._apply(z, -p.position.x, -p.position.y, -p.position.z, 0.0)
+            z.translation.x, z.translation.y, z.translation.z = x, y, zz
+            return z
         try:
             from rclpy.time import Time
             return self.tf.lookup_transform(target, source, Time()).transform
