@@ -1042,6 +1042,88 @@ def _spot(x, y, h, length, far, label):
 
 FURN = {'list': None, 'sig': None}
 
+# ---------------------------------------------------------------- 시연장 벽 지도로 대기 자리 당기기 (12/11) ------------------------------
+# 12/11 리드: '④ 쓸 수 있는데 제자리 회전 쓰면 되잖아'. ④ 대기 자리 (주차 자리 1 m 뒤) 가 위쪽 벽에 붙어 설 수 없었다.
+# 옆면마다 대기 자리의 제자리 회전 원 (반지름 rot_r) 과 대기→주차 줄의 몸 폭이 벽 지도 빈칸인지 보고, 막히면 대기 거리를
+# 0.1 m 씩 줄인다 (최소 stage_min_m). 다 막히면 그 옆면은 blocked. 벽 지도 = 가구를 뺀 room_1204_clean (가구는 움직임).
+# map(BT·위치 추정) ↔ room: T = home(map, poses.yaml) ∘ home(room, home_1204.json)^-1, room = T^-1 ∘ map (ts_localizer 와 같은 식)
+_ROOM = {'m': None, 'why': None}
+
+
+def _cmp(a, b):
+    c, s_ = math.cos(a[2]), math.sin(a[2])
+    return (a[0] + c * b[0] - s_ * b[1], a[1] + s_ * b[0] + c * b[1], a[2] + b[2])
+
+
+def _inv(a):
+    c, s_ = math.cos(a[2]), math.sin(a[2])
+    return (-c * a[0] - s_ * a[1], s_ * a[0] - c * a[1], -a[2])
+
+
+def _room():
+    if _ROOM['m'] is None and _ROOM['why'] is None:
+        try:
+            import numpy as _np
+            here = os.path.dirname(os.path.abspath(__file__))
+            cands = [os.environ.get('TS_ROOM_MAP_DIR') or '', os.path.expanduser('~/ts_demo/nav2/maps'),
+                     os.path.normpath(os.path.join(here, '..', '..', '..', 'ts_demo', 'nav2', 'maps'))]
+            d = next(c for c in cands if c and os.path.exists(os.path.join(c, 'room_1204_clean.yaml')))
+            meta = yaml.safe_load(open(os.path.join(d, 'room_1204_clean.yaml')))
+            raw = open(os.path.join(d, meta['image']), 'rb').read()
+            parts, i = [], 0                       # PGM (P5): 머리 4 토막 (P5, 너비, 높이, 최댓값) 뒤가 픽셀
+            while len(parts) < 4:
+                while raw[i:i + 1].isspace():
+                    i += 1
+                if raw[i:i + 1] == b'#':
+                    i = raw.index(b'\n', i) + 1
+                    continue
+                j = i
+                while not raw[j:j + 1].isspace():
+                    j += 1
+                parts.append(raw[i:j]); i = j
+            w, h = int(parts[1]), int(parts[2])
+            img = _np.frombuffer(raw[i + 1:i + 1 + w * h], dtype=_np.uint8).reshape(h, w)
+            hr = json.load(open(os.path.join(d, 'home_1204.json')))['home_in_room_1204_map']
+            hm = ((yaml.safe_load(open(os.path.expanduser('~/.config/ts_demo/poses.yaml'))) or {}).get('poses') or {}).get('home')
+            if hm is None:
+                raise ValueError('poses.yaml 에 home 없음')
+            T = _cmp(tuple(float(v) for v in hm), _inv((float(hr['x']), float(hr['y']), float(hr['yaw']))))
+            _ROOM['m'] = {'img': img, 'res': float(meta['resolution']), 'ox': float(meta['origin'][0]), 'oy': float(meta['origin'][1]),
+                          'h': h, 'w': w, 'Tinv': _inv(T)}
+        except Exception as e:  # noqa: BLE001
+            _ROOM['why'] = repr(e)
+    return _ROOM['m']
+
+
+def room_free(x, y):
+    """map 점이 벽 지도 빈칸이면 True. 벽·모르는 칸·지도 밖이면 False. 지도를 못 읽으면 True (막지 않음)."""
+    R = _room()
+    if R is None:
+        return True
+    p = _cmp(R['Tinv'], (x, y, 0.0))
+    u = int(math.floor((p[0] - R['ox']) / R['res']))
+    v = R['h'] - 1 - int(math.floor((p[1] - R['oy']) / R['res']))
+    return 0 <= u < R['w'] and 0 <= v < R['h'] and int(R['img'][v, u]) >= 250
+
+
+def stage_room(e, d):
+    """주차 자리 e 에서 대기 거리 d 일 때 막힌 이유 (없으면 None): 대기 자리 제자리 회전 원 + 대기→주차 줄의 몸 양옆."""
+    px, py, ph = park_of(e)
+    D = CFG['dock']
+    rr = float(D.get('stage_rot_r_m', 0.22))
+    sx, sy = px - d * math.cos(ph), py - d * math.sin(ph)
+    for k in range(12):
+        a = 2 * math.pi * k / 12
+        if not room_free(sx + rr * math.cos(a), sy + rr * math.sin(a)):
+            return f'대기 자리 {d:.1f} m 의 제자리 회전 원이 벽에 닿음'
+    hw = float(D['body_half_w_m']) + 0.02
+    for t in [i / 10 for i in range(0, 11)]:
+        cx, cy = px - t * d * math.cos(ph), py - t * d * math.sin(ph)
+        for sgn in (1, -1):
+            if not room_free(cx - sgn * hw * math.sin(ph), cy + sgn * hw * math.cos(ph)):
+                return f'대기 {d:.1f} m → 주차 줄이 벽에 닿음'
+    return None
+
 
 def apply_furniture(agent, lst):
     """가구 목록으로 PLACES 의 서는 자리를 다시 쓴다. 같은 목록이면 아무것도 안 한다."""
@@ -1069,6 +1151,19 @@ def apply_furniture(agent, lst):
             e.pop('approach_opposite', None)
             e['approach'], extra = _spot(s_[1], s_[2], s_[3], s_[4], s_[5], SIDE_KO.get(k))
             e.update(extra, side=k)
+            # 12/11: 대기 자리가 벽에 막히면 주차 쪽으로 당김 (거기서 제자리 회전 → 곧게 도킹). 다 막히면 이 옆면은 설 수 없음
+            e.pop('stage_m', None)
+            d0, dmin = float(D['stage_m']), float(D.get('stage_min_m', 0.4))
+            d_, why = d0, stage_room(e, d0)
+            while why and d_ - 0.1 >= dmin - 1e-9:
+                d_ = round(d_ - 0.1, 2)
+                why = stage_room(e, d_)
+            if why:
+                e['blocked'] = f'벽 지도: {why}'
+                msg.append(f'holder_s{k} 설 수 없음 ({why})')
+            elif d_ < d0:
+                e['stage_m'] = d_
+                msg.append(f'holder_s{k} 대기 자리 {d0:.1f} → {d_:.1f} m (벽)')
         msg.append(f'식기함 ({f["center"][0]:.2f}, {f["center"][1]:.2f}, {math.degrees(f["yaw"]):.0f}°)')
     for i, f in enumerate(sorted(tables, key=lambda f: (f.get('number') or 99, math.hypot(f['center'][0] - sx, f['center'][1] - sy))), 1):
         num = int(f.get('number') or i)
@@ -1168,7 +1263,7 @@ def park_of(e):
 
 def stage_of(e):
     x, y, h = park_of(e)
-    d = float(CFG['dock']['stage_m'])
+    d = float(e.get('stage_m') or CFG['dock']['stage_m'])        # 12/11: 벽 때문에 당긴 옆면은 그 거리
     return x - d * math.cos(h), y - d * math.sin(h), h
 
 
