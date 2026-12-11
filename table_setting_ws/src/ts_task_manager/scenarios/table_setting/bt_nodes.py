@@ -51,6 +51,28 @@ from modules.base_bt_nodes import (  # noqa: F401  (XML에서 이름으로 찾�
 )
 from modules.base_bt_nodes_ros import ActionWithROSAction
 from modules.utils import config
+from rclpy.action import ActionClient
+
+# 12/11: ROS 연결은 이름마다 하나만 만들어 BT 노드들이 같이 쓴다.
+# 예전에는 XML 잎 노드 하나마다 ActionClient·서비스 클라이언트를 따로 만들어 /spin 80개, /navigate_to_pose 40개 등
+# 액션 184개 + 서비스 77개 (대기 묶음 약 1,000개) 가 생겼다. rclpy 는 깨어날 때마다 이것을 전부 다시 훑어서
+# 주문이 없을 때도 BT 가 LIMO CPU 59~71 % 를 먹었다 (12/11 py-spy·스레드별 CPU). 그 부하가 Nav2·위치 추정을 늦춰 주행이 멈칫거렸다.
+# ActionClient·서비스 클라이언트는 goal·요청마다 따로 future 를 돌려주므로 같이 써도 서로 섞이지 않는다.
+_SHARED_CLIENTS = {}
+
+
+def shared_action_client(node, action_type, action_name):
+    k = ('action', action_name)
+    if k not in _SHARED_CLIENTS:
+        _SHARED_CLIENTS[k] = ActionClient(node, action_type, action_name)
+    return _SHARED_CLIENTS[k]
+
+
+def shared_service_client(node, srv_type, srv_name):
+    k = ('service', srv_name)
+    if k not in _SHARED_CLIENTS:
+        _SHARED_CLIENTS[k] = node.create_client(srv_type, srv_name)
+    return _SHARED_CLIENTS[k]
 
 BTNodeList.ACTION_NODES.extend([
     'GoTo', 'Park', 'Align', 'ClearCostmap', 'Relocalize', 'WaitFor', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'StationFailed',
@@ -2147,7 +2169,12 @@ class TimedAction(ActionWithROSAction):
     - halt() 는 기다릴 수 없어서 취소만 보내고 표를 '멈추는 중'으로 남긴다. 다음에 움직이려는 노드가 그 표가 끝날 때까지 기다린다."""
 
     def __init__(self, name, agent, spec, key):
-        super().__init__(name, agent, (spec, CFG['names'][key]))
+        # ActionWithROSAction.__init__ 은 노드마다 ActionClient 를 새로 만들어서 부르지 않고, 같은 필드를 공유 클라이언트로 채운다 (12/11, 위 _SHARED_CLIENTS)
+        Node.__init__(self, name)
+        self.ros = agent.ros_bridge
+        self.client = shared_action_client(self.ros.node, spec, CFG['names'][key])
+        self._goal_handle, self._result_future, self._phase = None, None, 'idle'
+        self.type = 'Action'
         self.key = key
         self.stage = key                  # 리플랜이 보는 실패 단계 이름 (GoTo·Align 은 nav_holder, align_seat 처럼 장소를 붙인다)
         self.timeout = float(CFG['timeouts_s'][key])
@@ -3121,7 +3148,7 @@ class ClearCostmap(Node):
     def __init__(self, name, agent):
         super().__init__(name)
         self.type = 'Action'
-        self.clients = [agent.ros_bridge.node.create_client(ClearEntireCostmap, n) for n in CFG['names']['clear']]
+        self.clients = [shared_service_client(agent.ros_bridge.node, ClearEntireCostmap, n) for n in CFG['names']['clear']]
         self._futs, self._t0 = None, None
 
     async def run(self, agent, bb):
@@ -3185,7 +3212,7 @@ class FindFurniture(Node):
     def __init__(self, name, agent):
         super().__init__(name)
         self.type = 'Action'
-        self.client = agent.ros_bridge.node.create_client(Trigger, CFG['names']['find_furniture'])
+        self.client = shared_service_client(agent.ros_bridge.node, Trigger, CFG['names']['find_furniture'])
         self._fut, self._t0, self._wait_list = None, None, None
 
     async def run(self, agent, bb):
@@ -3283,7 +3310,7 @@ class Relocalize(Node):
     def __init__(self, name, agent):
         super().__init__(name)
         self.type = 'Action'
-        self.client = agent.ros_bridge.node.create_client(Trigger, CFG['names']['relocalize'])
+        self.client = shared_service_client(agent.ros_bridge.node, Trigger, CFG['names']['relocalize'])
         self._future, self._t0, self._token = None, None, None
         self._absent_t = None   # 서버나 그 뒤 서비스가 '없음' 으로 답한 때. absent_retry_s 동안은 부르지 않고 바로 건너뜀 (11/26 리드: 가만히 있는 시간 없게)
 
@@ -3791,7 +3818,7 @@ class SafeArm(Node):
         #   집기 방법을 바꿀 때마다 앞에 둔다: 팔을 편 채 다음 시도를 기다리지 않는다 (OMX 어깨 ID12 과부하)
         self.when = when
         node = agent.ros_bridge.node
-        self.clients = {k: node.create_client(Trigger, CFG['names'][k]) for k in ('fold', 'carry')}
+        self.clients = {k: shared_service_client(node, Trigger, CFG['names'][k]) for k in ('fold', 'carry')}
         self._future = None
         self._t0 = None
         self._token = None
@@ -3885,7 +3912,7 @@ class CheckAndRequeue(Node):
     def __init__(self, name, agent):
         super().__init__(name)
         self.type = 'Action'
-        self.client = agent.ros_bridge.node.create_client(CheckSetting, CFG['names']['check'])
+        self.client = shared_service_client(agent.ros_bridge.node, CheckSetting, CFG['names']['check'])
         self._reset_state()
 
     def _reset_state(self):
