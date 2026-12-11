@@ -49,6 +49,10 @@ def h0_of(obj):
 PRE_UP = 0.06             # 접근 자세 바로 위 대기점 (m). 전체 보기 → 대기점 → 수직으로 접근 자세 (11/19 컵 집기의 '14 cm 위 → 수직' 과 같은 생각)
 DIP_TOL = 0.02            # 가는 길에서 손끝이 접근 자세보다 이만큼 넘게 낮아지면 거부 (옆 물체 위를 낮게 지나지 않게)
 ALONG_MAX = 0.40          # need_move: 옆면을 따라 앞뒤로 찾아볼 거리 (m)
+# 12/11 리드: '② 에서 충분히 닿는데 왜 안 집냐'. 표준 숙임 57° (PITCH0 1.0) 로 고정하면 팔 축에서 옆 0.31 m (컵) 까지만 풀림.
+# 덜 숙이면 (0.8 → 0.6 → 0.4 rad) 0.37 m 까지 닿는다. 표준으로 안 닿을 때만 차례로 덜 숙여 본다 (경고에 남김).
+# 위험: ACT 시범은 57° 근처에서 시작 → 덜 숙인 시작 자세는 모델이 처음 보는 자세 (실물 확인 필요). WV_PITCH_FALLBACK=0 이면 끔
+PITCH_FALLBACK = [float(v) for v in os.environ.get('WV_PITCH_FALLBACK', '0.8,0.6,0.4').split(',') if v.strip() and v.strip() != '0']
 
 
 def joint1_frame(x, y):
@@ -74,6 +78,19 @@ def _solve(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt):
     return g, AP.approach_q(g[0], g[1], g[2], yaw=yaw, h0=h0, pitch=pitch)
 
 
+def _solve_any(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt):
+    """표준 숙임 pitch 로 먼저, 안 닿으면 PITCH_FALLBACK 차례로 (표준일 때만). → (쥘 자리, 관절값, 쓴 숙임). 다 안 되면 첫 ValueError."""
+    tries = [pitch] + ([p for p in PITCH_FALLBACK if p < pitch] if abs(pitch - AP.PITCH0) < 1e-9 else [])
+    err = None
+    for p in tries:
+        try:
+            g, q = _solve(obj, obj_xy, board_z, h0, p, yaw, grasp_z, offset_rt)
+            return g, q, p
+        except ValueError as e:
+            err = err or e
+    raise err
+
+
 def need_move(obj, obj_xy, board_z, h0=None, pitch=AP.PITCH0, yaw=None, grasp_z=None, offset_rt=None):
     """안 닿는 물체 → LIMO 가 식기함 옆면을 따라 (base_link x 방향) 얼마나 가면 표준 접근 자세가 닿나.
     LIMO 가 앞으로 s 가면 물체는 팔 기준 x − s 로 보인다 (wrist_vision_node.reach_info 와 같은 약속). 1 cm 씩, 가까운 쪽 먼저."""
@@ -88,7 +105,7 @@ def need_move(obj, obj_xy, board_z, h0=None, pitch=AP.PITCH0, yaw=None, grasp_z=
         for sgn in ((1,) if k == 0 else (1, -1)):
             s = sgn * 0.01 * k
             try:
-                _solve(obj, (x - s, y), board_z, h0, pitch, yaw, grasp_z, offset_rt)
+                _solve_any(obj, (x - s, y), board_z, h0, pitch, yaw, grasp_z, offset_rt)
             except ValueError:
                 continue
             out['along_x_m'] = round(s, 3)
@@ -116,10 +133,13 @@ def plan(obj, obj_xy, board_z, q_from=None, h0=None, pitch=AP.PITCH0, yaw=None, 
     if abs(h0 - AP.H0) > 1e-9 or abs(pitch - AP.PITCH0) > 1e-9:
         warnings.append('표준과 다른 접근 자세 (h0 %.3f, 숙임 %.2f; 표준 %.3f, %.2f) → 시범 자르기 기준과 다름' % (h0, pitch, AP.H0, AP.PITCH0))
     try:
-        g, sq = _solve(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt)
+        g, sq, used = _solve_any(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt)
     except ValueError as e:
         return {'ok': False, 'why': '표준 접근 자세가 안 닿음: %s' % e,
                 'need_move': need_move(obj, obj_xy, board_z, h0, pitch, yaw, grasp_z, offset_rt)}
+    if abs(used - pitch) > 1e-9:
+        warnings.append('표준 숙임 %.2f 로는 안 닿아 %.2f rad (%.0f°) 로 덜 숙임 → ACT 시범과 다른 시작 자세 (12/11)' % (pitch, used, math.degrees(used)))
+        pitch = used
     sq = [round(float(v), 4) for v in sq]
     pre, pre_used = None, 0.0
     # 대기점: pre_up 이 안 닿으면 2/3, 1/3 로 낮춰 본다 (도달 끝에서는 위로 갈수록 안 닿음. 컵은 r 0.27~0.31 m 에서 6 cm 위가 안 닿음)
