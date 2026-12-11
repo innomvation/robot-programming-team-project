@@ -842,6 +842,41 @@ class Mover:
         acc += wrap(p[3] - last)
         return acc, p0
 
+    def go_to(self, q):
+        """12/11: 자세 q (EKF) 로 돌아가기 (후진 없음): q 쪽으로 돌고, 거리만큼 앞으로, q 방향으로 돌기. 곡선 뒤 방향이 틀어져도 제자리로."""
+        p = self.pose()
+        dx, dy = q[1] - p[1], q[2] - p[2]
+        d = math.hypot(dx, dy)
+        if d > 0.03:
+            self.stationary(); self.check_rot()
+            self.rotate(math.degrees(wrap(math.atan2(dy, dx) - p[3])), 0.6)
+            self.stationary()
+            self.check_front(0.0, need=self.P['clear_m'] + d)
+            self.drive(0.15, 0.5, min(d, self.P['max_travel']))
+            self.wait_stopped()
+        self.stationary(); self.check_rot()
+        self.rotate(math.degrees(wrap(q[3] - self.pose()[3])), 0.6)
+
+    def face_open(self, need):
+        """12/11: 앞 통로가 need 보다 짧으면 30° 마다 통로 길이를 재 가장 긴 쪽으로 제자리 회전 (회전 반경 검사)."""
+        P = self.points()
+        c0 = front_clearance(P, self.P['body_front'], self.P['half_w'])
+        if c0 >= need:
+            return c0
+        best = (c0, 0)
+        for k in range(1, 12):
+            a = math.radians(30 * k)
+            R = np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])
+            c = front_clearance(P @ R.T, self.P['body_front'], self.P['half_w'])
+            if c > best[0]:
+                best = (c, 30 * k if k <= 6 else 30 * k - 360)
+        if best[1] == 0 or best[0] < need:
+            raise Abort('어느 쪽도 앞 통로 %.2f m 가 안 됨 (가장 긴 쪽 %.2f m) -> LIMO 를 넓은 곳으로' % (need, best[0]))
+        self.log('   앞이 %.2f m 뿐 -> %+d° 돌아 통로 %.2f m 쪽을 봄' % (c0, best[1], best[0]))
+        self.stationary(); self.check_rot()
+        self.rotate(best[1], 0.6)
+        return best[0]
+
     def turn_back(self, d):
         """되돌아오기 (후진 없음): 180° 돌고, 앞으로 d, 다시 180°. 막히면 Abort -> 사람이 옮김."""
         self.stationary()
@@ -970,6 +1005,7 @@ class Trials:
         m, io, P = self.m, self.io, self.P
         v, w, d = t['v'], t['w'], t['d']
         m.stationary()
+        m.face_open(P['clear_m'] + d + m.stop_est(v) + 0.05)
         m.check_front(0.0, need=P['clear_m'] + d + m.stop_est(v))
         p0 = m.pose()
         t0 = io.now()
@@ -1008,7 +1044,7 @@ class Trials:
         self.log('   결과: 명령 v %.2f w %+.2f -> 실제 v %s w %s, 회전 추종 %s (순항 %s s)' % (
             v, w, '%.3f' % out['v_meas'] if 'v_meas' in out else '-', '%+.3f' % out['w_meas'] if 'w_meas' in out else '-',
             '%.2f' % out['ratio'] if out.get('ratio') is not None else '-', '%.1f' % out['cruise_s'] if 'cruise_s' in out else '-'))
-        self.ret(s)
+        m.go_to(p0)            # 곡선이라 '180° + 같은 거리' 로는 제자리로 안 옴 (12/11 실물: 3 번 만에 벽 0.37 m)
 
     def front_r(self):
         d = self.m.rest_scan(5)
