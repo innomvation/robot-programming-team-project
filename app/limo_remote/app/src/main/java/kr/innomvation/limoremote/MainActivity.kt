@@ -131,6 +131,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
     val armMarks by vm.armMarks.collectAsState()
     val mapToOdom by vm.mapToOdom.collectAsState()
     val locMarks by vm.locMarks.collectAsState()
+    val furn by vm.furn.collectAsState()
     val goal by vm.goal.collectAsState()
     val objects by vm.objects.collectAsState()
     val photo by vm.photo.collectAsState()
@@ -148,7 +149,8 @@ fun RemoteScreen(vm: RemoteViewModel) {
             plan = RosMsg.toOdom(plan.first, mapToOdom, pose)?.let { f -> plan.second.map { frame.apply(f.apply(it)) } } ?: emptyList(),
             goal = goal?.let(frame::apply), hasMapTf = mapToOdom != null, goalEnabled = true,
             onGoal = vm::sendGoal, onInitialPose = vm::sendInitialPose, onCancelGoal = vm::cancelGoal, fill = fill,
-            scan = if (connected && nowMs - poseAt < 2000) scan else emptyList())
+            scan = if (connected && nowMs - poseAt < 2000) scan else emptyList(),
+            furn = furn, onRelearn = vm::relearnFurniture, onFurnConfirm = vm::confirmFurniture)
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {

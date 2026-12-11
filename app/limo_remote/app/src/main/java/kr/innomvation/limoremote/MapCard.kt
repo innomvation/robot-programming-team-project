@@ -83,7 +83,9 @@ fun MapCard(pose: Pose2?, scene: Scene, live: Boolean,
             goalEnabled: Boolean = false,   // Nav2 를 안 쓰기로 함 (리드 11/22): 실행기 목표 입구가 정해질 때까지 숨김
             onGoal: (Pose2) -> Unit = {}, onInitialPose: (Pose2) -> Unit = {}, onCancelGoal: () -> Unit = {},
             fill: Boolean = false,     // true = 태블릿: 카드가 받은 높이를 지도로 꽉 채움
-            scan: List<Pair<Float, Float>> = emptyList()) {   // 라이다 점 (LIMO 기준). 지금 자세로 옮겨 옅게 그림
+            scan: List<Pair<Float, Float>> = emptyList(),   // 라이다 점 (LIMO 기준). 지금 자세로 옮겨 옅게 그림
+            furn: RemoteViewModel.FurnStatus? = null,       // 가구 다시 찾기 상태 (12/11)
+            onRelearn: () -> Unit = {}, onFurnConfirm: (Boolean) -> Unit = {}) {   // 라이다 점 (LIMO 기준). 지금 자세로 옮겨 옅게 그림
     val cs = MaterialTheme.colorScheme
     val view = remember { View() }                       // 마지막으로 그린 화면 ↔ 세계 변환 (누른 곳 찾기용)
     var picking by remember { mutableStateOf<SceneObject?>(null) }
@@ -133,8 +135,25 @@ fun MapCard(pose: Pose2?, scene: Scene, live: Boolean,
             FilterChip(selected = !initMode, onClick = { initMode = false }, label = { Text("목표 보내기") })
             FilterChip(selected = initMode, onClick = { initMode = true }, label = { Text("위치 맞추기") })
             Spacer(Modifier.weight(1f))
+            // 12/11 리드: 지금 자리에서 보이는 가구로 저장 자리를 다시 잡음 (돌지 않음). 하늘색 '(보임)' 이 지금 보이는 가구
+            OutlinedButton(onClick = onRelearn, enabled = furn?.state != "relearning") {
+                Text(if (furn?.state == "relearning") "가구 찾는 중…" else "가구 다시 찾기", fontSize = 14.sp)
+            }
             if (goal != null) OutlinedButton(onClick = onCancelGoal, colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Stop)) {
                 Text("목표 취소", fontSize = 14.sp)
+            }
+        }
+        if (furn != null && furn.state in setOf("proposal", "error", "rejected", "saved", "cancelled")) {
+            val prop = furn.state == "proposal"
+            val bad = furn.state == "error" || furn.state == "rejected"
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                .background((if (bad) Palette.Warn else Palette.Running).copy(alpha = 0.16f)).padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(furn.message, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (bad) Palette.Warn else cs.onSurface)
+                if (prop) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onFurnConfirm(true) }, modifier = Modifier.weight(1f)) { Text("이 자리로 저장", fontSize = 14.sp) }
+                    OutlinedButton(onClick = { onFurnConfirm(false) }, modifier = Modifier.weight(1f)) { Text("취소", fontSize = 14.sp) }
+                }
             }
         }
         if (goalEnabled) Text(if (initMode) "지도를 길게 눌러 LIMO 가 있는 자리를 고르고, 끌어서 LIMO 가 보는 방향을 정하세요"

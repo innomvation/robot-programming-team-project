@@ -30,6 +30,10 @@ object Topics {
     const val MAP_TO_ODOM = "/ts/localizer/map_to_odom"   // geometry_msgs/PoseStamped (frame map) = TF map→odom, 2 Hz. map 틀 경로를 odom 으로
     const val LOC_STATE = "/ts/localizer/state"   // String JSON  위치 추정 상태 (source: furniture|restore|start|initialpose, seq, lost …)
     const val ARM_STATUS = "/ts/arm/status"     // String JSON  팔 데몬 상태 (alive, busy, locked, alarm, phase, g …), 1~5 Hz
+    // 12/11: 가구 다시 찾기 (ts_furniture_finder, 지금 자리에서 보이는 것만, 돌지 않음) → 제안 → 확인해야 지도 파일에 저장
+    const val FURN_RELEARN = "/ts/furniture/relearn_req"   // String (내용 안 봄)  앱 → LIMO
+    const val FURN_CONFIRM = "/ts/furniture/confirm"       // String JSON {accept, proposal_id}  앱 → LIMO
+    const val FURN_STATUS = "/ts/furniture/status"         // String JSON {state, message, proposal_id …}  LIMO → 앱 (latched)
     const val PLAN = "/plan"                    // nav_msgs/Path  RViz 와 같은 이동 경로
 
     const val ODOM = "nav_msgs/Odometry"

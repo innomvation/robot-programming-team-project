@@ -20,6 +20,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _status = MutableStateFlow<DemoStatus?>(null)
     val status: StateFlow<DemoStatus?> = _status
+    /** 가구 다시 찾기 상태 (/ts/furniture/status): state = relearning | proposal | saved | cancelled | rejected | error … */
+    data class FurnStatus(val state: String, val message: String, val proposalId: String)
+    private val _furn = MutableStateFlow<FurnStatus?>(null)
+    val furn: StateFlow<FurnStatus?> = _furn
     private val btProgress = BtProgress()                 // BT /ts/status 문장을 진행 카드로 (BtStatus.kt)
     private val _statusAt = MutableStateFlow(0L)           // 마지막 상태를 받은 시각 (ms)
     val statusAt: StateFlow<Long> = _statusAt
@@ -89,6 +93,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             // 살아 있음 = seq 가 늘었을 때 (같은 내용 반복과 끊김을 가림). seq 가 없으면 받을 때마다
             if (st.seq < 0 || prev == null || st.seq != prev.seq) _statusAt.value = System.currentTimeMillis()
             _status.value = st
+        }
+        bridge.advertise(Topics.FURN_RELEARN, Topics.STRING)
+        bridge.advertise(Topics.FURN_CONFIRM, Topics.STRING)
+        bridge.subscribe(Topics.FURN_STATUS, Topics.STRING) { m ->
+            val o = try { JSONObject(m.optString("data")) } catch (e: Exception) { return@subscribe }
+            _furn.value = FurnStatus(o.optString("state"), o.optString("message"), if (o.isNull("proposal_id")) "" else o.optString("proposal_id"))
         }
         // 12/11: BT 진행 문장 (/ts/status). 11/26 부터 주문은 BT 가 처리하고 /ts/demo/status 를 내는 실행기는 없다
         bridge.subscribe(Topics.BT_STATUS, Topics.STRING) { m ->
@@ -247,6 +257,18 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun returnHome() {
         val ok = bridge.publish(Topics.ORDER, JSONObject().put("data", Topics.HOME_ORDER))
         _notice.value = if (ok) "${now()} 출발 자리로 복귀 보냄" else "복귀 못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    /** 가구 다시 찾기: LIMO 가 지금 자리에서 보이는 식기함·식탁으로 새 자리를 제안 (돌지 않음). 저장은 confirmFurniture */
+    fun relearnFurniture() {
+        val ok = bridge.publish(Topics.FURN_RELEARN, JSONObject().put("data", "app"))
+        _notice.value = if (ok) "${now()} 가구 다시 찾기 보냄 (지금 자리에서 보기)" else "못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
+    fun confirmFurniture(accept: Boolean) {
+        val id = _furn.value?.proposalId ?: ""
+        val ok = bridge.publish(Topics.FURN_CONFIRM, JSONObject().put("data", JSONObject().put("accept", accept).put("proposal_id", id).toString()))
+        _notice.value = if (!ok) "못 보냄: LIMO 와 연결이 끊겨 있습니다" else if (accept) "${now()} 가구 자리 저장 보냄" else "${now()} 가구 제안 취소 보냄"
     }
 
     /** 위치 맞추기: LIMO 가 지금 지도의 이 자리·방향에 있다고 /initialpose 로 알림 */
