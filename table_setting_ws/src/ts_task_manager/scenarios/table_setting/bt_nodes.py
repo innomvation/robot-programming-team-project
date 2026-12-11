@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import sys
 import threading
 import time
 from datetime import datetime
@@ -40,6 +41,8 @@ from ts_interfaces.action import PickObject as PickObject_
 from ts_interfaces.action import PlaceObject as PlaceObject_
 from ts_interfaces.srv import CheckSetting
 
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+import dock_ctrl  # noqa: E402  (우리 단순 도킹 제어기 식, 흉내 탐색과 같이 씀)
 from modules import base_bt_nodes as _base
 from modules.base_bt_nodes import (  # noqa: F401  (XML에서 이름으로 찾는다)
     AlwaysFailure,
@@ -169,6 +172,12 @@ DEFAULTS = {
         # 12/11 리드: 표준 Nav2 도킹으로 단순하게. std = 대기 자리 이동·접근을 DockRobot 하나에 맡김 (navigate_to_staging_pose,
         #   graceful controller 곡선 접근). 우리 나눠 맞추기 (iterative)·곧게 (straight_in)·위치 안정 기다리기는 안 씀. false 면 예전대로
         'std': True,
+        # 12/11 우리 단순 도킹 제어기 (feature/simple-dock-ctrl). ctrl 'simple' = Dock 노드 하나가 대기 자리 이동 (GoTo, stage_of) →
+        #   주차 줄 따라 접근 (dock_ctrl.py, /detected_dock_pose 10 Hz, 멈췄다 돌기 없음). 'std' = 위의 std 설정대로 DockRobot.
+        #   값은 ts_demo/scripts/tune_simple_dock.py 흉내에서 찾음 (0.25 m/s: 통과 314/320). 실물 확인 필요
+        'ctrl': 'simple', 'ctrl_v': 0.25, 'ctrl_v_end': 0.10, 'ctrl_k_h': 1.73, 'ctrl_k_y': 1.32, 'ctrl_w_max': 0.50, 'ctrl_slow_m': 0.52,
+        'ctrl_align_deg': 15.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
+        'ctrl_stale_s': 0.25, 'ctrl_lost_s': 0.5, 'ctrl_max_s': 30.0,    # odom 이 늦으면 명령 0, 자리 찾기가 끊기면 실패
         # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 속도는 표준 도킹 제어기 최대 (docking_server
         #   controller.v_linear_max 0.15, UndockRobot 이 쓰는 값) 와 같게 (12/11 리드: 후진을 따로 느리게 하지 않음)
         'leave_reverse': True, 'leave_back_v': 0.25,       # 12/11 리드: 빠르게 (도킹 제어기 v_linear_max 0.25 와 같게)
@@ -1090,7 +1099,7 @@ def _room():
             w, h = int(parts[1]), int(parts[2])
             img = _np.frombuffer(raw[i + 1:i + 1 + w * h], dtype=_np.uint8).reshape(h, w)
             hr = json.load(open(os.path.join(d, 'home_1204.json')))['home_in_room_1204_map']
-            hm = ((yaml.safe_load(open(os.path.expanduser('~/.config/ts_demo/poses.yaml'))) or {}).get('poses') or {}).get('home')
+            hm = ((yaml.safe_load(open(os.path.expanduser(os.environ.get('TS_POSES') or '~/.config/ts_demo/poses.yaml'))) or {}).get('poses') or {}).get('home')
             if hm is None:
                 raise ValueError('poses.yaml 에 home 없음')
             T = _cmp(tuple(float(v) for v in hm), _inv((float(hr['x']), float(hr['y']), float(hr['yaw']))))
@@ -1183,6 +1192,16 @@ def apply_furniture(agent, lst):
             e['approach'], extra = _spot(s_[1], s_[2], s_[3], s_[4], s_[5], f'{num}번 식탁 자리 {k}')
             e.update(extra)
             e['place'] = place_targets(s_[1], s_[2], s_[3])
+            # 12/11: 식탁 대기 자리도 벽 지도 (콘 포함) 에 막히면 주차 쪽으로 당김. 다 막히면 거리를 그대로 둠 (Nav2 가 판단)
+            e.pop('stage_m', None)
+            d0, dmin = float(D['stage_m']), float(D.get('stage_min_m', 0.4))
+            d_, why = d0, stage_room(e, d0)
+            while why and d_ - 0.1 >= dmin - 1e-9:
+                d_ = round(d_ - 0.1, 2)
+                why = stage_room(e, d_)
+            if not why and d_ < d0:
+                e['stage_m'] = d_
+                msg.append(f'{num}번 식탁 자리 {k} 대기 자리 {d0:.1f} → {d_:.1f} m (벽·장애물)')
         msg.append(f'{num}번 식탁 ({f["center"][0]:.2f}, {f["center"][1]:.2f}, {math.degrees(f["yaw"]):.0f}°)')
     say(agent, '가구 지도로 서는 자리 계산: ' + ', '.join(msg))
 
@@ -2837,6 +2856,106 @@ class Dock(TimedAction):
         self.name = f'Dock[{target}]'
         self.stage = f'park_{target}'
         self._hist, self._w0 = [], None
+        self._goto, self._drv, self._timer = None, None, None
+        if CFG['dock'].get('ctrl') == 'simple':
+            self._goto = GoTo(f'GoTo_{target}_stage', agent, target=f'{target}_stage')
+            self._timer = agent.ros_bridge.node.create_timer(0.05, self._ctrl_tick)
+
+    # ---- 12/11 우리 단순 도킹 제어기 (CFG dock.ctrl 'simple') ----
+    async def run(self, agent, bb):
+        if CFG['dock'].get('ctrl') != 'simple' or self._goto is None:
+            return await super().run(agent, bb)
+        d = self._drv
+        if d is None:                                          # 1) 대기 자리까지 Nav2 (지나침 다시 보내기·도착 인정은 GoTo 그대로)
+            st = await self._goto.run(agent, bb)
+            if st == Status.RUNNING:
+                self.status = Status.RUNNING
+                return self.status
+            if st != Status.SUCCESS:
+                self.status = Status.FAILURE
+                return self.status
+            why = blocked_reason(bb)
+            if why:
+                return self.fail(agent, bb, f'움직이지 않음 — {why}', 'BLOCKED')
+            if not wait_for_motion_slot(self, agent, bb):
+                self.status = Status.RUNNING
+                return self.status
+            refresh_places(agent)
+            io = robot_io(agent)
+            e = station_entry(bb, self.target)
+            self.on_send(agent, bb)                            # bb['line']: 성공·실패 어느 쪽이든 LeaveStation 이 빠짐
+            self._ask_detector(io, e, time.monotonic())
+            set_phase('drive')
+            x, y, h = park_of(e)
+            say(agent, f'{self.name}: {station_of(bb, self.target)} 주차 자리 ({x:.2f}, {y:.2f}, {math.degrees(h):.0f}°) 로 도킹')
+            now = time.monotonic()
+            self._drv = {'io': io, 'phase': 'wait', 't0': now, 'result': None, 'pose': None, 'det_t': now, 'odom': None, 'odom_t': now}
+            self.status = Status.RUNNING
+            return self.status
+        if d['result'] is None:
+            self.status = Status.RUNNING
+            return self.status
+        self._drv = None
+        if d['result'] != 'ok':
+            return self.fail(agent, bb, d['result'], 'DOCK_FAILED')
+        bb['parked'] = station_of(bb, self.target)
+        say(agent, f'{self.name}: 끝 (라이다 기준) 앞뒤 {d["end"][0] * 100:+.1f} cm, 옆 {d["end"][1] * 100:+.1f} cm, 방향 {math.degrees(d["end"][2]):+.1f}°')
+        say(agent, f'주차 완료: {bb["parked"]}')
+        self.status = Status.SUCCESS
+        return self.status
+
+    def _ctrl_tick(self):
+        d = self._drv
+        if d is None or d['result'] is not None:
+            return
+        D = CFG['dock']
+        io = d['io']
+        now = time.monotonic()
+        stop = Twist()
+
+        def end(result):
+            io['cmd'].publish(stop)
+            d['result'] = result
+
+        det = io.get('det')
+        if det is not None:
+            q = det[1].pose
+            d['pose'], d['det_t'] = (q.position.x, q.position.y, tf_yaw(q.orientation)), det[0]
+        o = io.get('odom')
+        if o is not None:
+            stamp = (o.header.stamp.sec, o.header.stamp.nanosec)
+            if stamp != d['odom']:
+                d['odom'], d['odom_t'] = stamp, now
+        if now - d['t0'] > float(D['ctrl_max_s']):
+            return end(f'접근이 {D["ctrl_max_s"]:g} s 를 넘음')
+        if d['pose'] is None or o is None:
+            if now - d['t0'] > 3.0:
+                return end('자리 찾기 (/detected_dock_pose) 가 3 s 안에 안 옴')
+            return io['cmd'].publish(stop)
+        if now - d['det_t'] > float(D['ctrl_lost_s']) and d['phase'] == 'go':
+            if now - d['det_t'] > float(D['ctrl_lost_s']) + 1.0 or now - d['odom_t'] <= float(D['ctrl_stale_s']):
+                return end(f'자리 찾기가 {now - d["det_t"]:.1f} s 끊김')
+        if now - d['odom_t'] > float(D['ctrl_stale_s']):
+            return io['cmd'].publish(stop)                     # 위치가 늦으면 선다
+        p = o.pose.pose
+        s, lat, herr = dock_ctrl.to_line(p.position.x, p.position.y, tf_yaw(p.orientation), *d['pose'])
+        if d['phase'] == 'wait':
+            d['phase'] = 'align' if abs(math.degrees(herr)) > float(D['ctrl_align_deg']) else 'go'
+        if d['phase'] == 'align':
+            if abs(math.degrees(herr)) <= 5.0:
+                d['phase'] = 'go'
+                return io['cmd'].publish(stop)
+            t = Twist()
+            t.angular.z = -math.copysign(max(0.25, min(0.8, 1.5 * abs(herr))), herr)
+            return io['cmd'].publish(t)
+        v, w, done = dock_ctrl.command(s, lat, herr, float(D['ctrl_v']), float(D['ctrl_k_h']), float(D['ctrl_k_y']),
+                                       float(D['ctrl_w_max']), float(D['ctrl_slow_m']), float(D['ctrl_v_end']))
+        d['end'] = (s, lat, herr)
+        if done:
+            return end('ok')
+        t = Twist()
+        t.linear.x, t.angular.z = float(v), float(w)
+        io['cmd'].publish(t)
 
     # ---- 11/27 리드: 판 끝까지 나눠 가며 계속 확인하는 도킹 전 접근 (CFG dock.iterative) ----
     def _ask_detector(self, io, e, now):
@@ -3212,6 +3331,11 @@ class Dock(TimedAction):
 
     def halt(self):
         self._w0 = None
+        if self._drv is not None:
+            self._drv['io']['cmd'].publish(Twist())
+            self._drv = None
+        if self._goto is not None:
+            self._goto.halt()
         super().halt()
 
 

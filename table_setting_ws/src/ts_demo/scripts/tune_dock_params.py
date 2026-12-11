@@ -6,13 +6,12 @@
 
 test_dock_approach.py (Nav2 Jazzy approachDock + SmoothControlLaw 흉내) 에 아래를 더했다.
   - 지금 설정: SlowZone 끔, Approach 0.3 s (몸 폭 11 cm), max_retries 3 (시간 초과면 대기 자리로 물러났다 다시)
-  - 스키드 미끄러짐: |v| 0.02~0.08 m/s 곡선에서 회전을 1/8~1/2 만 따라감 (판마다 무작위), 0.20 m/s 이상은 거의 다 따라감
-    (11/26 실물: 명령 w 0.27 -> 0.066 = 약 1/4. 0.08~0.20 은 잰 값이 없어 직선으로 이음)
+  - 명령 추종: limo_track_1211.py (12/11 실물 측정 표) × 판마다 0.9~1.1
   - 명령 지연 0.3 s, 바퀴 1차 지연 0.1 s, TF 멈춤 5 %
-2차 탐색: --yaw-fail --slip-lo 0.1667 --slip-mode 0.25 --v-max-hi 0.40
-3차 탐색: --yaw-fail --lat-fail --slip-lo 0.1667 --slip-mode 0.25 --fix-vmin 0.10 --fix-vmax 0.25|0.40|0.60
+2차 탐색: --yaw-fail --v-max-hi 0.40
+3차 탐색: --yaw-fail --lat-fail --fix-vmin 0.10 --fix-vmax 0.25|0.40|0.60|0.80|1.00
 점수 = -평균(걸린 시간 + 감점). 감점: 실패 100, 가구 닿음 200, 끝 옆 > 2 cm 20, 끝 방향 > 3° 20. 최악 판도 함께 본다.
-가속 한계 1.0 m/s², 3.0 rad/s² 와 0.5 m/s 넘는 속도의 미끄러짐(거의 없음)은 가정이다 (실물 확인 필요).
+가속 한계 1.0 m/s², 3.0 rad/s² 와 0.25 m/s 넘는 속도의 추종 비율은 가정이다 (실물 확인 필요).
 흉내일 뿐이다: 1등 값은 Webots·실물에서 확인하기 전에는 쓰지 않는다.
 """
 import argparse
@@ -29,6 +28,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'nav2'))
 import test_dock_approach as T  # noqa: E402
 import ts_dock_detector as dd   # noqa: E402
+import limo_track_1211 as L     # noqa: E402  (12/11 실물 추종 비율. slip 칸은 이제 그 비율의 판마다 흔들림 배수)
 
 NAMES = ('k_phi', 'k_delta', 'beta', 'lambda', 'v_linear_min', 'v_linear_max', 'v_angular_max', 'slowdown_radius', 'staging')
 LO = (1.0, 1.0, 0.05, 1.0, 0.03, 0.10, 0.30, 0.10, 0.50)
@@ -40,7 +40,7 @@ H0 = (-5, -2.5, 0, 2.5, 5)
 # 가속 한계 (가정값, 실물 LIMO 가속은 확인 필요)
 ACC_V = float(os.environ.get('ACC_V', 1.0))                  # m/s²
 ACC_W = float(os.environ.get('ACC_W', 3.0))                  # rad/s²
-OPT = {'yaw_pen': 20.0, 'lat_pen': 20.0, 'slip': (0.125, 0.5, None)}          # (--yaw-fail, --slip-mode 로 바꿈)
+OPT = {'yaw_pen': 20.0, 'lat_pen': 20.0}                       # (--yaw-fail, --lat-fail 로 바꿈)
 
 
 def episodes(per, seed, slip=None, wide=False):
@@ -50,25 +50,12 @@ def episodes(per, seed, slip=None, wide=False):
     for e0 in E0:
         for h0 in H0:
             for _ in range(per):
-                lo, hi, mode = OPT['slip']
-                s = slip if slip is not None else (r.uniform(lo, hi) if mode is None else r.triangular(lo, hi, mode))
+                s = slip if slip is not None else r.uniform(0.9, 1.1)
                 if wide:
                     out.append((r.uniform(-0.25, 0.25), r.uniform(-25, 25), s, r.randrange(10 ** 6)))
                 else:
                     out.append((e0, h0, s, r.randrange(10 ** 6)))
     return out
-
-
-def kw(av, slip):
-    if av < 0.01:
-        return 1.0
-    if av < 0.02:
-        return 1.0 + (slip - 1.0) * (av - 0.01) / 0.01
-    if av < 0.08:
-        return slip
-    if av < 0.20:
-        return slip + (0.99 - slip) * (av - 0.08) / 0.12
-    return 0.99
 
 
 def attempt(p, e0, h0, slip, rnd, limit=30.0):
@@ -100,8 +87,8 @@ def attempt(p, e0, h0, slip, rnd, limit=30.0):
         if abs(y - 0.14) < 0.20 or y > 0.0:
             k = T.approach_scale(x, y, h, v, w, T=0.3)
             v, w = v * k, w * k
-        dv = a * (v - va)
-        dw = a * (w * kw(abs(v), slip) - wa)
+        dv = a * (v * L.kv(v) - va)
+        dw = a * (w * min(1.05, L.kw(v, w) * slip) - wa)
         va += max(-ACC_V * dt, min(ACC_V * dt, dv))
         wa += max(-ACC_W * dt, min(ACC_W * dt, dw))
         for _ in range(4):
@@ -196,8 +183,6 @@ def main():
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument('--out', default='')
     ap.add_argument('--yaw-fail', action='store_true', help='끝 방향 > 3° 를 실패와 같은 감점 (100)')
-    ap.add_argument('--slip-mode', type=float, default=0.0, help='미끄러짐 중심값 (예 0.25). 0 이면 균등')
-    ap.add_argument('--slip-lo', type=float, default=0.125)
     ap.add_argument('--v-max-hi', type=float, default=0.50)
     ap.add_argument('--lat-fail', action='store_true', help='끝 옆 > 2 cm 를 실패와 같은 감점')
     ap.add_argument('--fix-vmax', type=float, default=0.0)
@@ -205,7 +190,6 @@ def main():
     A = ap.parse_args()
     global HI
     HI = HI[:5] + (A.v_max_hi,) + HI[6:]
-    OPT['slip'] = (A.slip_lo, 0.5, A.slip_mode or None)
     if A.yaw_fail:
         OPT['yaw_pen'] = 100.0
     if A.lat_fail:
@@ -218,7 +202,7 @@ def main():
         LO = LO[:4] + (A.fix_vmin,) + LO[5:]
         HI = HI[:4] + (A.fix_vmin,) + HI[5:]
     final = episodes(8, 7)                                # 최종 비교용 고정 판 (320)
-    hard = episodes(4, 8, slip=0.125)                     # 미끄러짐 1/8 만 (160)
+    hard = episodes(4, 8, slip=0.8)                       # 잰 값보다 회전을 20 % 덜 도는 경우 (160)
     wide = episodes(4, 9, wide=True)                      # 대기 자리 도착이 크게 틀린 경우 (160)
     with mp.Pool(A.jobs) as pool:
         cands = search(pool, A.gens, A.pop)
@@ -245,7 +229,7 @@ def main():
         print('   기준 통과 %d/%d | 실패 이유: 가구 닿음 %d, 지나침 %d, 시간 초과 %d, (성공 중) 방향>3° %d, 옆>2cm %d | 한 번이라도 10 cm 넘게 지나침 %d 판' % (
             o['pass'], a['n'], a['f_touch'], a['f_over'], a['f_slow'], a['yaw_bad'], a['lat_bad'], a['overshoot_any']))
         print('   성공 %d/%d (닿음 %d), 평균 %.1f s, 최악 %.1f s, 끝 옆 최대 %.1f cm, 방향 최대 %.1f°, 오차 초과 %d (방향 3° 초과 %d), 재시도 %d | '
-              '미끄러짐 1/8: %d/%d, 평균 %.1f s | 대기 자리 크게 틀림: %d/%d (닿음 %d)' % (
+              '추종 20 % 나쁨: %d/%d, 평균 %.1f s | 대기 자리 크게 틀림: %d/%d (닿음 %d)' % (
                   a['ok'], a['n'], a['touch'], a['t_mean'] or -1, a['t_max'] or -1, 100 * (a['lat_max'] or 0), a['yaw_max'] or 0,
                   a['acc_bad'], a['yaw_bad'], a['retries'], b['ok'], b['n'], b['t_mean'] or -1, w['ok'], w['n'], w['touch']))
     if A.out:

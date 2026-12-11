@@ -635,9 +635,63 @@ class Mock(Node):
         return res
 
 
+class FakeBase:
+    """12/11 우리 단순 도킹 제어기 (dock.ctrl simple) 시험용: /cmd_vel_nav 를 적분해 /odometry/filtered 를 내고,
+    /ts/dock/expected 가 오면 지금 자리 0.4 m 앞을 /detected_dock_pose (odom) 로 낸다."""
+
+    def __init__(self, node):
+        from geometry_msgs.msg import PoseStamped, Twist
+        from nav_msgs.msg import Odometry
+        from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+        self.node, self.P, self.O = node, PoseStamped, Odometry
+        self.x = self.y = self.h = self.v = self.w = 0.0
+        self.t_cmd, self.t, self.dock = 0.0, time.monotonic(), None
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        node.create_subscription(Twist, '/cmd_vel_nav', self.on_cmd, 10)
+        node.create_subscription(PoseStamped, '/ts/dock/expected', self.on_expected, latched)
+        self.odom = node.create_publisher(Odometry, '/odometry/filtered', 10)
+        self.det = node.create_publisher(PoseStamped, 'detected_dock_pose', 10)
+        self.m2o = node.create_publisher(PoseStamped, '/ts/localizer/map_to_odom', 10)     # map = odom (빠지기가 자리를 알게)
+        self.k = 0
+        node.create_timer(0.05, self.tick)
+
+    def on_cmd(self, m):
+        self.v, self.w, self.t_cmd = m.linear.x, m.angular.z, time.monotonic()
+
+    def on_expected(self, _):
+        self.dock = (self.x + 0.4 * math.cos(self.h), self.y + 0.4 * math.sin(self.h), self.h)
+
+    def tick(self):
+        now = time.monotonic()
+        dt, self.t = now - self.t, now
+        if now - self.t_cmd < 0.3:
+            self.x += self.v * dt * math.cos(self.h)
+            self.y += self.v * dt * math.sin(self.h)
+            self.h += self.w * dt
+        o = self.O()
+        o.header.stamp = self.node.get_clock().now().to_msg()
+        o.header.frame_id = 'odom'
+        o.pose.pose.position.x, o.pose.pose.position.y = self.x, self.y
+        o.pose.pose.orientation.z, o.pose.pose.orientation.w = math.sin(self.h / 2), math.cos(self.h / 2)
+        self.odom.publish(o)
+        m = self.P()
+        m.header.frame_id = 'map'
+        m.pose.orientation.w = 1.0
+        self.m2o.publish(m)
+        self.k += 1
+        if self.dock and self.k % 2 == 0:
+            d = self.P()
+            d.header.frame_id = 'odom'
+            d.pose.position.x, d.pose.position.y = self.dock[0], self.dock[1]
+            d.pose.orientation.z, d.pose.orientation.w = math.sin(self.dock[2] / 2), math.cos(self.dock[2] / 2)
+            self.det.publish(d)
+
+
 def main():
     rclpy.init()
     node = Mock()
+    if not ONLY or 'dock' in ONLY:
+        node._fake_base = FakeBase(node)
     # 실물에서 켜져 있는 것을 바로 알아보게 크게 남긴다 (11/26: 실물 LIMO 에서 흉내 팔 서버가 같이 켜졌음)
     node.get_logger().warning('##### 흉내 서버 (mock_servers.py) 켜짐: %s — 진짜 로봇·팔이 아님 #####' % (','.join(sorted(ONLY)) if ONLY else '전부'))
     ex = MultiThreadedExecutor(num_threads=8)
