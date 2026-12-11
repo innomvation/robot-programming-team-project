@@ -375,9 +375,9 @@ docking_server:
       # 11/26 저녁 실물 'Timed out approaching dock' (자리 찾기는 10 Hz·옆 -5.4 cm 로 멀쩡): 기본 3.0/2.0 은 1 m 접근에서 옆 어긋남을 늦게 지워
       # 가구 쪽 5.4 cm 가 가구 앞 모서리 (주차 자리 0.5 m 앞) 에서 2.6~3.6 cm 남음 -> collision_monitor Approach (몸 + 1 cm) 가 거기서 세우고 30 s 끝.
       # 8/4 는 같은 자리에서 0.8 cm. 흉내 (scripts/test_dock_approach.py, 명령 지연 0.3 s·SlowZone·Approach·TF 멈춤): 3/2 성공 159/240 (TF 멈춤 5 % 면 122) -> 8/4 + follow_along 240/240, 끝 방향 1.2° 안 (TF 멈춤 없을 때)
-      k_phi: 8.0                        # 목표 방향 쪽으로 붙는 세기 (클수록 옆 어긋남을 일찍 지움)
-      k_delta: 4.0                      # 조향 세기 (k_phi 에 맞춰 올림, 3 이면 끝 흔들림)
-      v_linear_min: 0.05
+      k_phi: 3.0                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
+      k_delta: 2.0                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
+      v_linear_min: 0.10                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
       v_linear_max: 0.25                # 12/11 리드: 빠르게 (예전 0.15). 가구에 붙는 구간이라 MPPI 보다 낮게
       use_collision_detection: false
       costmap_topic: "local_costmap/costmap_raw"
