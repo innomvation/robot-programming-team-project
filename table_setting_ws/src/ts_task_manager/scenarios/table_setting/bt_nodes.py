@@ -2806,6 +2806,16 @@ class Turn(TimedAction):
         say(agent, f'{self.name}: 제자리 회전 {math.degrees(self._d):+.0f}°')
         return g
 
+    def fail(self, agent, bb, reason, code=None, **extra):
+        # 12/11: 대기 자리 쪽으로 먼저 돌기 (toward=stage) 는 '돌아 두면 좋은' 단계다. 식기함에서 빠진 직후 160~180° 를 제자리에서 돌면
+        #   몸 모서리가 가구·벽 칸을 쓸어 Nav2 Spin 이 'Collision Ahead' 로 거부 (오늘 8 번) → 옆면 서기 전체가 실패했다.
+        #   거부되면 돌지 않고 다음 이동 (GoTo 대기 자리, MPPI 가 앞으로 가며 돎) 으로 넘긴다. 멈춤 확인은 TimedAction 이 이미 함
+        if self.toward == 'stage' and code not in ('STOP_UNCONFIRMED',):
+            say(agent, f'{self.name}: 제자리 회전 못 함 ({reason}) → 돌지 않고 대기 자리 이동으로 (Nav2 가 가며 돎)', 'warn')
+            self.status = Status.SUCCESS
+            return self.status
+        return super().fail(agent, bb, reason, code, **extra)
+
 
 class Dock(TimedAction):
     """주차 (Nav2 DockRobot, 대기 자리 주행 없이). 11/25 Webots 시험을 옮김: 대기 자리에서 주차 방향으로 돈 뒤
