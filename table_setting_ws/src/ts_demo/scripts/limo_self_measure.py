@@ -362,6 +362,13 @@ def build_plan(mode, args):
         for _ in range(args.repeat):
             for deg in (90, -90, 180, -180, 360, -360):
                 plan.append({'kind': 'rotate', 'deg': deg, 'w': args.rot_w})
+    if mode in ('arc', 'all'):
+        # 12/11: 도킹 곡선 접근에 필요한 '곡선 따라가기' (스키드: 회전 명령의 일부만 실제로 돔). 11/26 측정은 한 점 (v ?, w 0.27 -> 0.066)
+        for _ in range(args.repeat):
+            for v in [float(x) for x in args.arc_speeds.split(',') if x]:
+                for w in [float(x) for x in args.arc_rates.split(',') if x]:
+                    for sg in (1, -1):
+                        plan.append({'kind': 'arc', 'v': v, 'w': sg * w, 'd': args.arc_m})
     return plan
 
 
@@ -390,6 +397,9 @@ def describe_plan(plan, P):
             out.append('%2d. 직진 %.2f m (%.2f m/s, odom 닫힌 고리) -> 전후 스캔 ICP·앞 벽 거리로 거리 오차' % (i + 1, t['d'], t['v']))
         elif t['kind'] == 'rotate':
             out.append('%2d. 회전 %+d° (%.2f rad/s, EKF 각도 닫힌 고리) -> 전후 스캔 ICP·IMU 로 각도 오차' % (i + 1, t['deg'], t['w']))
+        elif t['kind'] == 'arc':
+            out.append('%2d. 곡선 v %.2f m/s, w %+.2f rad/s, odom %.2f m -> 실제 회전 속도 / 명령 (EKF·IMU), 실제 직진 속도' % (
+                i + 1, t['v'], t['w'], t['d']))
     return out
 
 
@@ -953,6 +963,53 @@ class Trials:
             '%.3f s' % l_['latency_s'] if l_ else '-', '%.3f' % l_['d_stop'] if l_ else '-'))
         self.ret(float(s[-1]) if len(s) else 0.0)
 
+    # ---- 곡선 따라가기 (12/11)
+    def arc(self, t):
+        """v, w 를 일정하게 주고 odom 길 t['d'] 만큼 간다. 가속이 끝난 구간에서 실제 회전 속도 (EKF yaw 기울기) / 명령 = 추종 비율.
+        안전: 매 주기 앞 통로 검사 (곡선이 완만해 직선 통로로 봄), 시간·이동 상한, 끝나면 0."""
+        m, io, P = self.m, self.io, self.P
+        v, w, d = t['v'], t['w'], t['d']
+        m.stationary()
+        m.check_front(0.0, need=P['clear_m'] + d + m.stop_est(v))
+        p0 = m.pose()
+        t0 = io.now()
+        v_cmd, s, prev = 0.0, 0.0, p0
+        t_cruise = None
+        try:
+            while s < d:
+                p = m.pose()
+                s += math.hypot(p[1] - prev[1], p[2] - prev[2])
+                prev = p
+                if math.hypot(p[1] - p0[1], p[2] - p0[2]) > P['max_travel']:
+                    raise Abort('이동 상한')
+                if io.now() - t0 > d / max(v, 0.02) + 5.0:
+                    raise Abort('시간 초과: 안 움직임/막힘')
+                m.check_front(max(v_cmd, p[4]))
+                v_cmd = min(v, v_cmd + 0.5 * m.dt)
+                if t_cruise is None and v_cmd >= v:
+                    t_cruise = io.now() + 0.3          # 가속 끝 + 지연 여유
+                io.send(v_cmd, w * v_cmd / v)          # 가속 중에도 같은 곡률
+                io.sleep(m.dt)
+        finally:
+            m.halt()
+        t1 = io.now()
+        m.wait_stopped()
+        h = [x for x in io.since('pose', t_cruise or t0, t1)]
+        out = {'v_cmd': v, 'w_cmd': w, 'd': d}
+        if len(h) >= 6:
+            tt = np.array([x[0] for x in h])
+            yaw = np.unwrap(np.array([x[3] for x in h]))
+            xy = np.array([[x[1], x[2]] for x in h])
+            out['w_meas'] = float(np.polyfit(tt, yaw, 1)[0])
+            out['v_meas'] = float(np.sum(np.hypot(*np.diff(xy, axis=0).T)) / max(tt[-1] - tt[0], 1e-3))
+            out['ratio'] = out['w_meas'] / w if abs(w) > 1e-6 else None
+            out['cruise_s'] = float(tt[-1] - tt[0])
+        self.res.setdefault('arc', []).append(out)
+        self.log('   결과: 명령 v %.2f w %+.2f -> 실제 v %s w %s, 회전 추종 %s (순항 %s s)' % (
+            v, w, '%.3f' % out['v_meas'] if 'v_meas' in out else '-', '%+.3f' % out['w_meas'] if 'w_meas' in out else '-',
+            '%.2f' % out['ratio'] if out.get('ratio') is not None else '-', '%.1f' % out['cruise_s'] if 'cruise_s' in out else '-'))
+        self.ret(s)
+
     def front_r(self):
         d = self.m.rest_scan(5)
         return front_range(d[0], d[1], d[2], self.P['lidar_x'])
@@ -1105,7 +1162,7 @@ class Trials:
                 continue
             try:
                 getattr(self, {'stop': 'stop_trial', 'min_linear': 'min_linear', 'min_angular': 'min_angular',
-                               'straight': 'straight', 'rotate': 'rotate'}[t['kind']])(t)
+                               'straight': 'straight', 'rotate': 'rotate', 'arc': 'arc'}[t['kind']])(t)
             except Abort as e:
                 self.m.halt()
                 self.log('   중단: %s  (바퀴 0 보냄)' % e)
@@ -1123,6 +1180,13 @@ def _vals(lst, src, key):
 
 def summarize(res, P, info):
     lines, sug = [], {}
+    if res.get('arc'):
+        lines.append('곡선 따라가기 (회전 추종 = 실제 회전 / 명령, 스키드라 1 보다 작음):')
+        lines.append('  명령 v  명령 w   실제 v   실제 w   추종')
+        for r in res['arc']:
+            lines.append('  %.2f   %+.2f   %s   %s   %s' % (r['v_cmd'], r['w_cmd'], '%.3f' % r['v_meas'] if 'v_meas' in r else '  -  ',
+                                                     '%+.3f' % r['w_meas'] if 'w_meas' in r else '  -  ',
+                                                     '%.2f' % r['ratio'] if r.get('ratio') is not None else '-'))
     st = res['stop']
     if st:
         lines.append('정지 (0 명령 -> 멈춤):')
@@ -1433,7 +1497,7 @@ def fake_check(res, P):
 # ================================================================ main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('mode', choices=['stop', 'speed', 'straight', 'rotate', 'all', 'reach-log', 'selftest', 'plan'])
+    ap.add_argument('mode', choices=['stop', 'speed', 'straight', 'rotate', 'arc', 'all', 'reach-log', 'selftest', 'plan'])
     ap.add_argument('--i-am-next-to-robot', action='store_true', help='리드가 LIMO 옆에 있음 (없으면 바퀴 명령을 만들지 않음)')
     ap.add_argument('--dry-run', action='store_true', help='계획만 출력 (ROS 연결 안 함)')
     ap.add_argument('--fake', action='store_true', help='가짜 로봇으로 (ROS 없이 시험)')
@@ -1457,6 +1521,9 @@ def main():
     ap.add_argument('--straight-m', type=float, default=0.8)
     ap.add_argument('--rot-w', type=float, default=0.5)
     ap.add_argument('--repeat', type=int, default=1)
+    ap.add_argument('--arc-speeds', default='0.10,0.15,0.25,0.40', help='arc: 직진 속도들 (m/s)')
+    ap.add_argument('--arc-rates', default='0.15,0.3,0.6', help='arc: 회전 명령들 (rad/s, 좌우 둘 다)')
+    ap.add_argument('--arc-m', type=float, default=0.30, help='arc: 한 번에 갈 odom 길 (m)')
     ap.add_argument('--return', dest='return_mode', choices=['turn', 'manual'], default='turn',
                     help='직진 시도 뒤 되돌아오기: turn = 180° 돌아 앞으로 (후진 없음), manual = 사람이 옮기고 Enter')
     ap.add_argument('--no-pause', action='store_true', help='시도마다 Enter 묻지 않음')
