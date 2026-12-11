@@ -51,7 +51,7 @@ controller_server:
       yaw_goal_tolerance: 3.14          # 11/25 리드 후진 없음: 위치만 맞춘다 (방향은 그 자리에서 Spin). 후진 없이 위치·방향을 함께 맞추려니 목표 옆에서 "Failed to make progress"
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
-      time_steps: 28
+      time_steps: 20                    # 12/11: 1 m/s 에서 28 × 0.1 s = 2.8 m 앞까지 보면 지역 지도 (반경 2 m) 밖 → 20 스텝 (2.0 s = 2 m). MPPI 계산도 약 30 % 줄어듦
       model_dt: 0.1
       batch_size: 500                   # 11/26 실물: load 8~9 로 ekf·TF 가 1~2 s 멈춤 -> MPPI 계산량 절반 (10 Hz x 500 x 28)
       ax_max: 3.0
@@ -62,12 +62,12 @@ controller_server:
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
-      vx_max: 0.60                      # 12/11 리드: 너무 느림 → LIMO PRO 최대 1 m/s (짐 없을 때) 의 60 %. 팔·짐·10 Hz 제어 지연 여유. 예전 0.35
-      vx_min: -0.60                     # 12/11 리드: 후진 허용, 앞과 같은 최대 (기본값 안 씀). LIMO 뒤에는 라이다·카메라가 없어 뒤 충돌 감시는 못 함. 앞으로 가기 선호 (PreferForwardCritic) 는 그대로
+      vx_max: 1.00                      # 12/11 리드: 너무 느림 → LIMO PRO 최대 1 m/s (짐 무게는 무시해도 됨, 리드). 예전 0.35
+      vx_min: -1.00                     # 12/11 리드: 후진 허용, 앞과 같은 최대 (기본값 안 씀). LIMO 뒤에는 라이다·카메라가 없어 뒤 충돌 감시는 못 함. 앞으로 가기 선호 (PreferForwardCritic) 는 그대로
       vy_max: 0.5
       wz_max: 1.9
       iteration_count: 1
-      prune_distance: 1.7
+      prune_distance: 2.2               # 12/11: 2.0 s × 1 m/s 보다 조금 길게
       transform_tolerance: 1.0             # 11/26 실물: load 8~9 에서 /scan·odom 지연이 최대 0.30 s (ros2 topic delay) -> 0.1 이면 "extrapolation into the future" 로 첫 계산부터 목표를 버림. 다른 부품(0.3)보다 넉넉히
       temperature: 0.3
       gamma: 0.015
@@ -100,8 +100,8 @@ local_costmap:
       transform_tolerance: 1.0   # 11/26 리드: TF 지연 최대 0.30 s
       initial_transform_timeout: 600.0  # 11/22: 전역과 같게. odom->base_link 를 내는 드라이버를 다시 켜는 동안 Nav2 를 켜면 기본 60 s 안에 안 와 활성화 실패 (Webots)
       rolling_window: true
-      width: 3
-      height: 3
+      width: 4                          # 12/11: 1 m/s × 2 s 앞을 담게 (예전 3 x 3)
+      height: 4
       resolution: 0.025                 # 11/25: 0.05 면 가구 옆 3 cm 주차에서 몸이 가구 칸에 걸쳐 보여 DriveOnHeading "Collision Ahead", MPPI "길 못 찾음". 3 x 3 m 라 120 x 120 칸
       footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"   # LIMO 322 x 220 mm
       footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
