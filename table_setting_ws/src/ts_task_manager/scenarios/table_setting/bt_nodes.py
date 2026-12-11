@@ -112,6 +112,12 @@ DEFAULTS = {
     'stage_arrive_m': 0.30,
     # 11/30 리드 "다음 단계로 넘어갈 때 대기가 너무 길다": 대기 자리 stage_arrive_m 안에서 멈춘 것은 어차피 도착으로 보므로 이만큼만 기다린다
     'stage_stuck_s': 3.0,
+    # 12/11: 대기 자리를 지나쳐 목표가 뒤로 가면 (후진 금지라 MPPI 가 앞으로 0 만 내고 102 s 멈춤, 시뮬 room_1204 식탁 대기 자리)
+    # 멈추고 '지금 자리에서 목표를 보는 방향' 을 도착 방향으로 다시 보낸다 → MPPI 가 먼저 그쪽으로 돌고 앞으로 감. 주차 방향은 다음 Turn[park] 이 맞춤
+    'overshoot_deg': 100.0,                # 목표가 로봇 앞 방향에서 이만큼 넘게 뒤
+    'overshoot_max_m': 1.0,                # 그리고 이 안 (멀리서 등 돌린 것은 지나친 게 아님)
+    'overshoot_closer_m': 0.10,            # 그리고 보낸 뒤 한 번은 이만큼 가까워졌었음 (지나쳤다는 근거)
+    'overshoot_retries': 2,
     'nav_min_progress_m': 0.05,
     'block_wait_s': 10.0,                  # 서기의 "기다렸다 다시" 가지: 길이 막혔으면 이만큼 기다린다 (사람이 지나가는 경우)
     'retry_wait_s': 3.0,                   # 11/29 리드: 막힘이 아닌 실패도 다시 하기 전에 이만큼 기다린다 (11/28 몇 초 만에 시도를 다 씀)
@@ -2374,6 +2380,7 @@ class GoTo(TimedAction):
         self.kind = 'seat' if target.startswith('seat') else 'holder' if target.startswith('holder') else target
         self.stage = 'nav_' + self.kind
         self._best = None
+        self._d0, self._ovs, self._retry, self._resend_yaw = None, None, 0, None   # 지나침 다시 보내기 (12/11)
 
     def _pose(self, bb):
         """(목표 dict, 이름). 없으면 (None, 이유)."""
@@ -2436,12 +2443,31 @@ class GoTo(TimedAction):
     def on_send(self, agent, bb):
         bb['parked'], bb['near'] = None, None          # 바퀴가 움직인다 → 주차·출발점 도착 기록을 지운다
         self._best, self._near_t, self._arrived = None, None, False
+        self._d0, self._ovs = None, None
+
+    def _overshot(self, cur, g, d):
+        """대기 자리를 지나쳤으면 설명 (그리고 다시 보낼 방향을 _ovs 에), 아니면 None."""
+        if not self.target.endswith('_stage') or self._retry >= int(CFG['overshoot_retries']):
+            return None
+        bearing = math.atan2(g[1] - cur[1], g[0] - cur[0])
+        rel = wrap(bearing - cur[2])
+        best = self._best[0] if self._best else d
+        if (d <= float(CFG['nav_arrive_now_m']) or d > float(CFG['overshoot_max_m']) or abs(rel) < math.radians(float(CFG['overshoot_deg']))
+                or self._d0 is None or self._d0 - min(d, best) < float(CFG['overshoot_closer_m'])):
+            return None
+        self._ovs = bearing
+        return f'지나침: 대기 자리가 뒤 {math.degrees(rel):+.0f}° · {d:.2f} m (후진 없음)'
 
     def check_progress(self, agent, bb, now, e):
         g, cur = getattr(self, '_goal_xy', None), map_pose(agent)
         if g is not None and cur is not None:
             # 지도 자리로 잰 거리 (Nav2 feedback 의 남은 거리는 실물에서 0.00 만 오는 때가 있다)
             d = math.hypot(g[0] - cur[0], g[1] - cur[1])
+            if self._d0 is None:
+                self._d0 = d
+            ov = self._overshot(cur, g, d)
+            if ov:
+                return ov
             if d < float(CFG['nav_arrive_now_m']):
                 self._arrived = True
                 return f'도착: 지도 자리로 목표까지 {d:.2f} m (< {CFG["nav_arrive_now_m"]:g} m) → Nav2 취소하고 도착으로 봄'
@@ -2477,6 +2503,14 @@ class GoTo(TimedAction):
                 say(agent, f'{self.name}: 대기 자리 {d:.2f} m 에서 멈춤 → 도착으로 보고 도킹 ({reason})', 'warn')
                 self.status = self.judge(None, agent, bb)
                 return self.status
+        if code == 'NO_PROGRESS' and self._ovs is not None:
+            # 지나침: 멈춤은 확인됨 (stopping 단계에서 옴). 목표를 보는 방향으로 다시 보낸다 (다음 tick 에 idle 단계가 보냄)
+            self._resend_yaw, self._ovs = self._ovs, None
+            self._retry += 1
+            say(agent, f'{self.name}: {reason} → 목표 쪽 {math.degrees(self._resend_yaw):.0f}° 를 보게 다시 보냄 '
+                       f'({self._retry}/{int(CFG["overshoot_retries"])})', 'warn')
+            self.status = Status.RUNNING
+            return self.status
         if getattr(self, '_arrived', False) and code == 'NO_PROGRESS':
             # 도착 근처에서 멈춘 Nav2 를 취소했고 멈춤도 확인됨 → 도착
             self._arrived = False
@@ -2510,6 +2544,11 @@ class GoTo(TimedAction):
             p, label = PLACES[self.target], self.target
         if p is None:
             return None
+        if self._resend_yaw is not None:
+            p = dict(p, yaw_deg=math.degrees(self._resend_yaw))    # 지나침 다시 보내기: 도착 방향만 바꿈 (자리는 그대로)
+            self._resend_yaw = None
+        else:
+            self._retry = 0                                          # 새로 보내는 이동
         if self.target != 'back':
             bb['last_goal_pose'] = dict(p)
         goal = NavigateToPose.Goal()
