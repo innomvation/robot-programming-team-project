@@ -3753,6 +3753,13 @@ class ReachHere(Cond):
                 + ' → 진짜 집기를 먼저 함')
         elif arm:
             say(agent, f'팔 닿기{arm} → 진짜 집기를 먼저 함')
+        # 12/11 리드: "멀다고 판단되면 다른 도킹 자리로 가서 바로 잡아야". 손목 노드가 찾을 때 이미 팔 IK 로 '안 닿음' (reach=no) 을
+        #   알려 주면 팔을 펴 보지 않고 바로 다른 옆면 (ChooseSide) 으로. 손목 노드 판단은 로봇 기준 상대 위치라 위치 추정 오차가 안 섞인다
+        #   (11/26 에 끈 것은 지도 기준 BT 예측). 판단이 없으면 (None) 예전처럼 진짜 집기를 먼저 함
+        if bb.get('arm_reach') is False and w is not None:
+            say(agent, f'손목 노드: 지금 {spot} 에서 팔이 안 닿음 → 팔을 펴지 않고 닿는 옆면으로 바로 옮김')
+            bb['last_fail'] = {'stage': 'pick', 'reason': '손목 노드 판단: 안 닿음', 'code': 'UNREACHABLE'}
+            return False
         return True
 
 
