@@ -2006,6 +2006,10 @@ class Vision(Node):
             return self.approach(req)
         if cmd == 'grip_check':
             return self.grip_check(req)
+        if cmd == 'held_check':   # 12/04: ACT 실행기가 쥐고 든 뒤 부른다. 접시는 그리퍼 값으로 쥠을 모르므로 손목 사진으로 본다
+            if obj not in CAM_HELD_MIN_AREA:
+                return {'ok': True, 'held': None, 'why': '%s 는 카메라 쥠 확인 기준이 없음' % obj}
+            return dict(self.held_by_camera(obj, req.get('id') or 'heldchk', 0), ok=True)
         if cmd == 'pick':
             return self.pick(req, t0)
         if cmd == 'place':
