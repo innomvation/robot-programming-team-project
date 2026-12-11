@@ -304,7 +304,9 @@ collision_monitor:
     source_timeout: 2.0            # 11/26 리드: 부하로 scan 이 1 s 넘게 늦는 순간 "invalid source" 로 멈춤
     base_shift_correction: False   # 11/26 21:4x 실물: 부하에서 odom TF 가 늦어 "laser_link->base_link extrapolation into the future"·invalid source 로 MPPI 가 한 발도 못 감. 라이다->몸은 고정 TF 만으로 바꾼다 (LIMO 는 느려 시각 보정 영향 작음)
     stop_pub_timeout: 2.0
-    polygons: ["Approach", "SlowZone"]
+    # 12/11 리드: SlowZone 끔. 앞 40 cm 안에 무엇이든 있으면 절반 속도라, 가구에 붙으러 가는 도킹·빠지기 내내 50 % (15:13 주문 155 s 중 43.7 s,
+    #   도킹·빠지기 약 +7 s). 진짜 충돌은 Approach (지금 명령으로 0.3 s 앞에 몸이 닿으면 정지) 가 막는다 (그 주문 정지 0 회)
+    polygons: ["Approach"]
     # 11/25: StopZone (몸 둘레 사각형 안에 점이 있으면 무조건 정지) 을 Approach 로 바꿈. StopZone 은 움직이는 방향을 안 봐서,
     # 가구 옆 1 cm 안에 붙으면 앞으로·뒤로 (언도킹) 모두 막혀 그 자리에서 못 빠져나옴 (Webots 식기함 ① 면 뒤 ② 도 실패).
     # Approach (Nav2 문서): 지금 명령으로 몸 (발자국 + 1 cm) 을 앞으로 그려 time_before_collision 안에 닿으면 그 전에 서도록 속도를 줄임.
