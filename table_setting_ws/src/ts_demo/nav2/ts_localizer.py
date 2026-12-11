@@ -473,7 +473,8 @@ def main():
             FW = L.get('follow') or {}
             self.fw = {'fit_min': float(FW.get('wall_fit_min', 0.70)), 'med_max': float(FW.get('wall_med_max', 0.04)),
                        'n': int(FW.get('frames', 4)), 'agree_m': float(FW.get('agree_m', 0.04)), 'agree_w': math.radians(float(FW.get('agree_deg', 4.0))),
-                       'move_m': float(FW.get('move_m', 0.03)), 'move_w': math.radians(float(FW.get('move_deg', 3.0)))}
+                       'move_m': float(FW.get('move_m', 0.03)), 'move_w': math.radians(float(FW.get('move_deg', 3.0))),
+                       'move_furniture': bool(FW.get('move_furniture', False))}
             self.wall, self.follow_buf, self.wall_fit = None, {}, None
             try:
                 import ts_wall_reloc as wr
@@ -766,7 +767,10 @@ def main():
                 target = self.target
             # 12/11 15:1x: 벽으로 로봇 위치 맞추기는 주행 중에도 늘 한다 (벽은 안 움직임). 예전에는 idle 에서만 해서 주문 중에는
             #   가구 0.3 m 문턱 (match_far) 에 걸려 아무도 위치를 안 고쳐 오차가 쌓였다 (15:09 '위치 잃음' 2 분, 도킹 어긋남). 가구 옮기기만 idle 에서
-            if self.wall is not None and self._follow(now, o, m, det, target, move_furniture=self.phase in ('idle', '')):
+            # 12/11 15:5x: 가구 옮기기는 기본으로 끔 (follow.move_furniture). 15:47 로봇 위치가 틀린 채로 쉬는 동안 식기함을 12 cm 잘못 옮겨
+            #   저장 → 다음 주문 도킹 거부·빠지기 막힘. 로봇 위치를 벽으로 맞추기와 보이는 가구 표시 (loc_seen) 는 그대로
+            if self.wall is not None and self._follow(now, o, m, det, target,
+                                                      move_furniture=self.fw['move_furniture'] and self.phase in ('idle', '')):
                 return                             # 벽으로 로봇 위치를 정함 -> 아래 '가구로 로봇 위치 고치기' 는 안 함
             if self.phase == 'idle':               # 11/28: 대기 중 (멈춰 있음) 이면 눈앞의 식기함을 기준으로
                 Q = self.core.start_fix(now, o, self.core.observations(det), self.furn)
