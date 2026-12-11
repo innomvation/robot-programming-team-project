@@ -98,7 +98,9 @@ class Finder(Node):
                       'looks': int(P('prior_looks', 2))}
         self.use_prior = bool(P('use_prior', True))
         self.view_half = math.radians(float(P('view_half_deg', 75.0)))   # 라이다 ±110° 중 이 안에 저장 자리가 있으면 돌지 않고 본다
-        self.relearn_turns = int(P('relearn_turns', 3))                  # 다시 찾기: 360/turns 씩 돌며 봄 (마지막에 처음 방향)
+        # 다시 찾기: 0 = 돌지도 다가가지도 않고 지금 자리에서 보이는 것만 (12/11 리드: "제자리에서 도는 건 의미가 없어. 지금 위치에서").
+        # 1 이상이면 예전처럼 360/turns 씩 돌며 보고, 모자라면 윤곽 옆으로 다가가 봄
+        self.relearn_turns = int(P('relearn_turns', 0))
         self.proposal_ttl = float(P('proposal_ttl_s', 600.0))
         self.save_on_find = bool(P('save_on_find', False))
         self.cb = ReentrantCallbackGroup()
@@ -128,6 +130,9 @@ class Finder(Node):
         self.proposal = None                  # 다시 찾기 제안 (확인 전)
         self.create_service(Trigger, '/ts/find_furniture', self._srv, callback_group=self.cb)
         self.create_service(Trigger, '/ts/furniture/relearn', self._srv_relearn, callback_group=self.cb)
+        # 12/11: 앱은 rosbridge 허용 목록상 서비스를 못 불러서 같은 일을 토픽으로도 받는다 (내용은 안 봄). 결과는 /ts/furniture/status 로
+        self.create_subscription(String, '/ts/furniture/relearn_req',
+                                 lambda m: self._srv_relearn(None, Trigger.Response()), 10, callback_group=self.cb)
         self.status('idle', '준비')
         self.get_logger().info('가구 찾기 준비 (/ts/find_furniture, /ts/furniture/relearn): 식기함 1 + 식탁 %d, 반사 경계 %.0f, 저장 자리 %s' % (
             self.want_tables, self.refl_split, '씀 (%.1f m, %.0f°)' % (self.prior['radius_m'], self.prior['yaw_deg']) if self.use_prior else '안 씀'))
@@ -438,9 +443,11 @@ class Finder(Node):
     def _srv_relearn(self, req, res):
         if self.phase not in ('idle', ''):
             res.success, res.message = False, 'BT 가 일하는 중 (/ts/phase=%s) → 주문이 끝난 뒤 다시 찾기' % self.phase
+            self.status('rejected', res.message)
             return res
         if not self.busy.acquire(blocking=False):
             res.success, res.message = False, '이미 찾는 중 (BUSY)'
+            self.status('rejected', res.message)
             return res
         threading.Thread(target=self._relearn_thread, daemon=True).start()
         res.success, res.message = True, '다시 찾기 시작 (결과: /ts/furniture/proposal, 상태: /ts/furniture/status)'
@@ -448,8 +455,9 @@ class Finder(Node):
 
     def _relearn_thread(self):
         try:
-            self.set_phase('drive')
-            self.status('relearning', '제자리에서 돌아보며 가구를 찾는 중')
+            if self.relearn_turns > 0:
+                self.set_phase('drive')           # 바퀴가 돌 때만 (지금 자리에서 보기만 하면 BT·팔 데몬 단계를 안 바꿈)
+            self.status('relearning', '제자리에서 돌아보며 가구를 찾는 중' if self.relearn_turns > 0 else '지금 자리에서 보이는 가구를 찾는 중')
             self.proposal = None
             prop = self.relearn()
         except Exception as e:  # noqa: BLE001
@@ -457,7 +465,8 @@ class Finder(Node):
             self.status('error', '다시 찾기 오류: %s' % e)
             self.say('다시 찾기 오류: %s' % e)
         finally:
-            self.set_phase('idle')
+            if self.phase_pub is not None:
+                self.set_phase('idle')
             self.busy.release()
         if prop:
             # 제안은 바퀴가 멈추고 (idle) 잠금을 푼 뒤에 낸다 (그 전에 온 확인을 '찾는 중' 으로 거절하지 않게)
@@ -475,6 +484,14 @@ class Finder(Node):
             self.status('error', '위치를 모름 (/ts/localizer/map_to_odom, /odometry/filtered)')
             return None
         found, pend, frames = {}, [], 0
+        if self.relearn_turns <= 0:
+            frames += self.look(found, pend)
+            S = self.settle(found)
+            items = self.numbered(S, [], start)
+            if not items:
+                self.status('error', '지금 자리에서 식기함·식탁이 안 보임 (제안 없음). 가구가 라이다에 보이는 곳에서 다시', proposal_id=None)
+                return None
+            return self._proposal(items, frames, start)
         step = 2 * math.pi / max(1, self.relearn_turns)
         for i in range(max(1, self.relearn_turns)):
             frames += self.look(found, pend)
@@ -496,6 +513,9 @@ class Finder(Node):
         if not items:
             self.status('error', '식기함·식탁을 못 찾음 (제안 없음). LIMO 를 가구가 보이는 곳에 두고 다시 찾기', proposal_id=None)
             return None
+        return self._proposal(items, frames, start)
+
+    def _proposal(self, items, frames, start):
         pid = uuid.uuid4().hex[:8]
         prop = {'id': pid, 't': time.time(), 'frame': 'map',
                 'items': [fp.proposal_item(o['key'], o['kind'], o['x'], o['y'], o['yaw'], o['dims'], o.get('frames_agreed', 0), frames,
