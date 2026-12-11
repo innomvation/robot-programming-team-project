@@ -348,7 +348,7 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay:
                 drawStopIndicator = {},
             )
             val ago = (now - at) / 1000
-            if (connected && state == "running" && ago > 5)
+            if (connected && state == "running" && ago > 5 && s?.heartbeat != false)
                 Row(
                     Modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,

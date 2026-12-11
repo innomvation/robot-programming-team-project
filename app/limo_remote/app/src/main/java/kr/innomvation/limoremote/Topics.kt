@@ -9,6 +9,7 @@ object Topics {
     const val HOME_ORDER = "home"               // /ts/order 로 보내면 BT 가 출발 자리로 돌아감
     const val STOP = "/ts/demo/stop"            // std_msgs/Empty   (실행기 demo_runner.py 가 이미 받음)
     const val STATUS = "/ts/demo/status"        // std_msgs/String  JSON (제안, 아래 DemoStatus)
+    const val BT_STATUS = "/ts/status"          // std_msgs/String  BT 진행 문장 한 줄 (12/11: 실행기 대신 BT, BtStatus.kt 가 해석)
     const val SAY = "/ts/say"                   // std_msgs/String  음성으로 말한 문장
     const val POSE = "/odometry/filtered"       // nav_msgs/Odometry  LIMO 자세 (실행기 pose_topic 과 같음, 출발 자리 home 기준)
     const val SCAN = "/scan"                    // sensor_msgs/LaserScan  라이다 (벽·장애물 점)

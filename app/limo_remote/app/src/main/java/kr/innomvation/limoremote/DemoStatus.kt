@@ -21,6 +21,7 @@ data class DemoStatus(
     val error: String = "",         // 중단 이유
     val seq: Long = -1,             // 보낸 번호 (늘어나야 살아 있음)
     val tableAssign: String = "",   // 식탁 번호: needed(지정 필요) | default(기본 규칙으로 붙임) | manual(앱에서 정함) | ""
+    val heartbeat: Boolean = true,  // 보내는 쪽이 주기적으로 보내나. BT (/ts/status, BtStatus.kt) 는 일이 있을 때만 보내서 false → "상태가 N초째 안 옵니다" 경고를 안 띄움
 ) {
     /** 진행 비율. 실행기가 done·failed·left 를 주면 그것으로, 아니면 null (화면이 단계로 대신 계산). */
     val fraction: Float?

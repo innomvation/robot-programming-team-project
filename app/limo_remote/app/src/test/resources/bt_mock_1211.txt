@@ -1,0 +1,199 @@
+<frozen importlib._bootstrap>:488: RuntimeWarning: Your system is avx2 capable but pygame was not built with support for it. The performance of some of your blits could be adversely affected. Consider enabling compile time detection with environment variables like PYGAME_DETECT_AVX2=1 if you are compiling without cross compilation.
+단계 /ts/phase: idle
+주문: 테이블 1, 2자리 → 작업 8개 (plate, cup, spoon, chopsticks, 주문에 물건 이름 없음 → 기본), 리플랜 켬 (seat_first)
+안내: 1번 테이블 2명 세팅 주문을 확인했습니다.
+안내: 1번 테이블 세팅을 시작합니다.
+팔 모드: 보통 (찾기·집기·놓기)
+작업 시작: plate → table1_seat1 (남은 작업 7개)
+Turn[holder:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: holder_s1 대기 자리 (-0.70, -0.34, 0°)
+단계 /ts/phase: drive
+Turn[holder:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[holder]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[holder]: holder_s1 주차 자리 (0.30, -0.34, 0°) 로 도킹
+주차 완료: holder_s1
+단계 /ts/phase: arm
+찾음: plate (후보 0번/4개, 확신도 0.85)
+팔 닿기 예측 (기록만, 지금 holder_s1): 물체 map (0.520, -0.340) | holder_s1 깊이 -14 cm 앞뒤 +22 cm 닿음 | holder_s2 깊이 54 cm 앞뒤 -22 cm 안 닿음 | holder_s3 깊이 8 cm 앞뒤 -34 cm 안 닿음 | holder_s4 깊이 52 cm 앞뒤 +34 cm 안 닿음 → 진짜 집기를 먼저 함
+집음: plate (이동 자세) [error_code 0, 들고 있음 plate, 판정 그리퍼]
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[seat:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: table1_seat1 대기 자리 (-1.69, -0.86, 0°)
+단계 /ts/phase: drive
+Turn[seat:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[seat]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[seat]: table1_seat1 주차 자리 (-0.69, -0.86, 0°) 로 도킹
+주차 완료: table1_seat1
+단계 /ts/phase: arm
+작업 성공: plate → table1_seat1
+작업 시작: cup → table1_seat1 (남은 작업 6개)
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[holder:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: holder_s1 대기 자리 (-0.70, -0.34, 0°)
+단계 /ts/phase: drive
+Turn[holder:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[holder]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[holder]: holder_s1 주차 자리 (0.30, -0.34, 0°) 로 도킹
+주차 완료: holder_s1
+단계 /ts/phase: arm
+찾음: cup (후보 0번/4개, 확신도 0.85)
+팔 닿기 예측 (기록만, 지금 holder_s1): 물체 map (0.520, -0.340) | holder_s1 깊이 -14 cm 앞뒤 +22 cm 닿음 | holder_s2 깊이 54 cm 앞뒤 -22 cm 안 닿음 | holder_s3 깊이 8 cm 앞뒤 -34 cm 안 닿음 | holder_s4 깊이 52 cm 앞뒤 +34 cm 안 닿음 → 진짜 집기를 먼저 함
+집음: cup (이동 자세) [error_code 0, 들고 있음 cup, 판정 그리퍼]
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[seat:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: table1_seat1 대기 자리 (-1.69, -0.86, 0°)
+단계 /ts/phase: drive
+Turn[seat:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[seat]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[seat]: table1_seat1 주차 자리 (-0.69, -0.86, 0°) 로 도킹
+주차 완료: table1_seat1
+단계 /ts/phase: arm
+작업 성공: cup → table1_seat1
+작업 시작: spoon → table1_seat1 (남은 작업 5개)
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[holder:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: holder_s1 대기 자리 (-0.70, -0.34, 0°)
+단계 /ts/phase: drive
+Turn[holder:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[holder]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[holder]: holder_s1 주차 자리 (0.30, -0.34, 0°) 로 도킹
+주차 완료: holder_s1
+단계 /ts/phase: arm
+찾음: spoon (후보 0번/4개, 확신도 0.85)
+팔 닿기 예측 (기록만, 지금 holder_s1): 물체 map (0.520, -0.340) | holder_s1 깊이 -14 cm 앞뒤 +22 cm 닿음 | holder_s2 깊이 54 cm 앞뒤 -22 cm 안 닿음 | holder_s3 깊이 8 cm 앞뒤 -34 cm 안 닿음 | holder_s4 깊이 52 cm 앞뒤 +34 cm 안 닿음 → 진짜 집기를 먼저 함
+집음: spoon (이동 자세) [error_code 0, 들고 있음 spoon, 판정 그리퍼]
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[seat:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: table1_seat1 대기 자리 (-1.69, -0.86, 0°)
+단계 /ts/phase: drive
+Turn[seat:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[seat]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[seat]: table1_seat1 주차 자리 (-0.69, -0.86, 0°) 로 도킹
+주차 완료: table1_seat1
+단계 /ts/phase: arm
+작업 성공: spoon → table1_seat1
+작업 시작: chopsticks → table1_seat1 (남은 작업 4개)
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[holder:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: holder_s1 대기 자리 (-0.70, -0.34, 0°)
+단계 /ts/phase: drive
+Turn[holder:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[holder]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[holder]: holder_s1 주차 자리 (0.30, -0.34, 0°) 로 도킹
+주차 완료: holder_s1
+단계 /ts/phase: arm
+찾음: chopsticks (후보 0번/4개, 확신도 0.85)
+팔 닿기 예측 (기록만, 지금 holder_s1): 물체 map (0.520, -0.340) | holder_s1 깊이 -14 cm 앞뒤 +22 cm 닿음 | holder_s2 깊이 54 cm 앞뒤 -22 cm 안 닿음 | holder_s3 깊이 8 cm 앞뒤 -34 cm 안 닿음 | holder_s4 깊이 52 cm 앞뒤 +34 cm 안 닿음 → 진짜 집기를 먼저 함
+집음: chopsticks (이동 자세) [error_code 0, 들고 있음 chopsticks, 판정 그리퍼]
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[seat:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: table1_seat1 대기 자리 (-1.69, -0.86, 0°)
+단계 /ts/phase: drive
+Turn[seat:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[seat]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[seat]: table1_seat1 주차 자리 (-0.69, -0.86, 0°) 로 도킹
+주차 완료: table1_seat1
+단계 /ts/phase: arm
+작업 성공: chopsticks → table1_seat1
+작업 시작: plate → table1_seat2 (남은 작업 3개)
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[holder:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: holder_s1 대기 자리 (-0.70, -0.34, 0°)
+단계 /ts/phase: drive
+Turn[holder:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[holder]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[holder]: holder_s1 주차 자리 (0.30, -0.34, 0°) 로 도킹
+주차 완료: holder_s1
+단계 /ts/phase: arm
+찾음: plate (후보 0번/3개, 확신도 0.85)
+팔 닿기 예측 (기록만, 지금 holder_s1): 물체 map (0.520, -0.340) | holder_s1 깊이 -14 cm 앞뒤 +22 cm 닿음 | holder_s2 깊이 54 cm 앞뒤 -22 cm 안 닿음 | holder_s3 깊이 8 cm 앞뒤 -34 cm 안 닿음 | holder_s4 깊이 52 cm 앞뒤 +34 cm 안 닿음 → 진짜 집기를 먼저 함
+집음: plate (이동 자세) [error_code 0, 들고 있음 plate, 판정 그리퍼]
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[seat:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: table1_seat2 대기 자리 (-1.58, -1.74, 0°)
+단계 /ts/phase: drive
+Turn[seat:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[seat]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[seat]: table1_seat2 주차 자리 (-0.58, -1.74, 0°) 로 도킹
+주차 완료: table1_seat2
+단계 /ts/phase: arm
+작업 성공: plate → table1_seat2
+작업 시작: cup → table1_seat2 (남은 작업 2개)
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[holder:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: holder_s1 대기 자리 (-0.70, -0.34, 0°)
+단계 /ts/phase: drive
+Turn[holder:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[holder]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[holder]: holder_s1 주차 자리 (0.30, -0.34, 0°) 로 도킹
+주차 완료: holder_s1
+단계 /ts/phase: arm
+찾음: cup (후보 0번/3개, 확신도 0.85)
+팔 닿기 예측 (기록만, 지금 holder_s1): 물체 map (0.520, -0.340) | holder_s1 깊이 -14 cm 앞뒤 +22 cm 닿음 | holder_s2 깊이 54 cm 앞뒤 -22 cm 안 닿음 | holder_s3 깊이 8 cm 앞뒤 -34 cm 안 닿음 | holder_s4 깊이 52 cm 앞뒤 +34 cm 안 닿음 → 진짜 집기를 먼저 함
+집음: cup (이동 자세) [error_code 0, 들고 있음 cup, 판정 그리퍼]
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[seat:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: table1_seat2 대기 자리 (-1.58, -1.74, 0°)
+단계 /ts/phase: drive
+Turn[seat:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[seat]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[seat]: table1_seat2 주차 자리 (-0.58, -1.74, 0°) 로 도킹
+주차 완료: table1_seat2
+단계 /ts/phase: arm
+작업 성공: cup → table1_seat2
+작업 시작: spoon → table1_seat2 (남은 작업 1개)
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[holder:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: holder_s1 대기 자리 (-0.70, -0.34, 0°)
+단계 /ts/phase: drive
+Turn[holder:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[holder]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[holder]: holder_s1 주차 자리 (0.30, -0.34, 0°) 로 도킹
+주차 완료: holder_s1
+단계 /ts/phase: arm
+찾음: spoon (후보 0번/3개, 확신도 0.85)
+팔 닿기 예측 (기록만, 지금 holder_s1): 물체 map (0.520, -0.340) | holder_s1 깊이 -14 cm 앞뒤 +22 cm 닿음 | holder_s2 깊이 54 cm 앞뒤 -22 cm 안 닿음 | holder_s3 깊이 8 cm 앞뒤 -34 cm 안 닿음 | holder_s4 깊이 52 cm 앞뒤 +34 cm 안 닿음 → 진짜 집기를 먼저 함
+집음: spoon (이동 자세) [error_code 0, 들고 있음 spoon, 판정 그리퍼]
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[seat:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: table1_seat2 대기 자리 (-1.58, -1.74, 0°)
+단계 /ts/phase: drive
+Turn[seat:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[seat]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[seat]: table1_seat2 주차 자리 (-0.58, -1.74, 0°) 로 도킹
+주차 완료: table1_seat2
+단계 /ts/phase: arm
+작업 성공: spoon → table1_seat2
+작업 시작: chopsticks → table1_seat2 (남은 작업 0개)
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[holder:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: holder_s1 대기 자리 (-0.70, -0.34, 0°)
+단계 /ts/phase: drive
+Turn[holder:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[holder]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[holder]: holder_s1 주차 자리 (0.30, -0.34, 0°) 로 도킹
+주차 완료: holder_s1
+단계 /ts/phase: arm
+찾음: chopsticks (후보 0번/3개, 확신도 0.85)
+팔 닿기 예측 (기록만, 지금 holder_s1): 물체 map (0.520, -0.340) | holder_s1 깊이 -14 cm 앞뒤 +22 cm 닿음 | holder_s2 깊이 54 cm 앞뒤 -22 cm 안 닿음 | holder_s3 깊이 8 cm 앞뒤 -34 cm 안 닿음 | holder_s4 깊이 52 cm 앞뒤 +34 cm 안 닿음 → 진짜 집기를 먼저 함
+집음: chopsticks (이동 자세) [error_code 0, 들고 있음 chopsticks, 판정 그리퍼]
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[seat:stage]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: table1_seat2 대기 자리 (-1.58, -1.74, 0°)
+단계 /ts/phase: drive
+Turn[seat:park]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+Dock[seat]: 위치가 3 s 안에 안 멈춤 → 그대로 도킹
+Dock[seat]: table1_seat2 주차 자리 (-0.58, -1.74, 0°) 로 도킹
+주차 완료: table1_seat2
+단계 /ts/phase: arm
+작업 성공: chopsticks → table1_seat2
+완료 확인: 모든 자리 세트 있음
+팔 천천히 접기
+LeaveStation: odom·TF 없음 (흉내 서버 시험) → 빠진 것으로 침
+Turn[home:home]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+이동: home (-0.40, 0.34, 0°)
+단계 /ts/phase: drive
+Turn[home:home_final]: 지금 방향을 몰라 (TF 없음) 돌지 않음
+안내: 1번 테이블 세팅을 완료했습니다.
+MISSION_DONE 주문 "1 2": 성공 8개, 실패 0개, 90 s, 점수 1450, 도움 요청 0회, 리플랜 0회
+단계 /ts/phase: idle

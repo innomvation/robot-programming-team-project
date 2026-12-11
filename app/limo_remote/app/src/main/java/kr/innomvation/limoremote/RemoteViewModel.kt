@@ -20,6 +20,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _status = MutableStateFlow<DemoStatus?>(null)
     val status: StateFlow<DemoStatus?> = _status
+    private val btProgress = BtProgress()                 // BT /ts/status 문장을 진행 카드로 (BtStatus.kt)
     private val _statusAt = MutableStateFlow(0L)           // 마지막 상태를 받은 시각 (ms)
     val statusAt: StateFlow<Long> = _statusAt
     private val _loc = MutableStateFlow<LocState?>(null)
@@ -88,6 +89,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             // 살아 있음 = seq 가 늘었을 때 (같은 내용 반복과 끊김을 가림). seq 가 없으면 받을 때마다
             if (st.seq < 0 || prev == null || st.seq != prev.seq) _statusAt.value = System.currentTimeMillis()
             _status.value = st
+        }
+        // 12/11: BT 진행 문장 (/ts/status). 11/26 부터 주문은 BT 가 처리하고 /ts/demo/status 를 내는 실행기는 없다
+        bridge.subscribe(Topics.BT_STATUS, Topics.STRING) { m ->
+            _status.value = btProgress.feed(m.optString("data"))
+            _statusAt.value = System.currentTimeMillis()
         }
         bridge.subscribe(Topics.LOC_STATE, Topics.STRING, throttleMs = 500) { m ->
             LocState.parse(m.optString("data"))?.let {
@@ -182,7 +188,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         _marks.value = emptyList(); _locMarks.value = emptyList(); _armMarks.value = emptyList()
         _plan.value = _plan.value.first to emptyList(); _goal.value = null
         _photo.value = null; _objects.value = ArmObjects(); _fetch.value = null
-        _status.value = null; _statusAt.value = 0L
+        _status.value = null; _statusAt.value = 0L; btProgress.reset()
         _notice.value = "${now()} 기록을 지웠어요"
     }
 
