@@ -468,6 +468,23 @@ def main():
             self.phase = ''                       # BT 단계 (/ts/phase). 'idle' 일 때만 눈앞 식기함 맞춤
             self.last_corr_t = 0.0
             self.furn, self.furn_src = [], 'none'
+            # 12/11 리드: 벽 = 로봇 위치, 가구 = 보이는 대로 바로 반영 (+ 지도 파일 저장). 쉬는 중 (BT idle) 에만.
+            # 벽 지도 표 (ts_wall_reloc 와 같은 것) 를 못 읽으면 예전 동작 (가구로 로봇 위치를 고침) 만 한다
+            FW = L.get('follow') or {}
+            self.fw = {'fit_min': float(FW.get('wall_fit_min', 0.70)), 'med_max': float(FW.get('wall_med_max', 0.04)),
+                       'n': int(FW.get('frames', 4)), 'agree_m': float(FW.get('agree_m', 0.04)), 'agree_w': math.radians(float(FW.get('agree_deg', 4.0))),
+                       'move_m': float(FW.get('move_m', 0.03)), 'move_w': math.radians(float(FW.get('move_deg', 3.0)))}
+            self.wall, self.follow_buf, self.wall_fit = None, {}, None
+            try:
+                import ts_wall_reloc as wr
+                lk = os.path.expanduser(FW.get('wall_lookup', os.path.join(HERE, 'maps', 'wall_lookup_1204.npz')))
+                if FW.get('enabled', True) and os.path.exists(lk):
+                    Lk = wr.Lookup(lk)
+                    hl = (dr.load_yaml(cfg['poses_path']).get('poses') or {}).get(cfg['start'])
+                    if hl is not None:
+                        self.wall = (wr, Lk, compose(tuple(float(v) for v in hl), inv(Lk.home_room)))
+            except Exception as e:  # noqa: BLE001
+                print('벽 지도 표를 못 읽음 -> 가구 바로 반영 끔: %s' % e, flush=True)
             self._fmap_sig = None
             self._track_t = 0.0
             self._saved_t = 0.0
@@ -481,6 +498,7 @@ def main():
             # 가구 목록 (map 틀, JSON). BT 가 식기함 네 면·식탁 자리를 여기서 계산한다 (위치 추정과 같은 가구, 11/25)
             self.flist_pub = self.create_publisher(String, '/ts/localizer/furniture_list', latched)
             self._mk_n = 0
+            self.seen = (0.0, [])                  # 12/11: 지금 라이다에 보이는 가구 (벽시계, [(kind, odom 자세, dims)]) -> 마커 loc_seen
             self.create_timer(1.0, self._pub_markers)
             self.create_subscription(Odometry, cfg['pose_topic'], self._on_odom, 20)
             self.create_subscription(LaserScan, '/scan', lambda m: setattr(self, 'scan', m), qos_profile_sensor_data)
@@ -649,7 +667,7 @@ def main():
                     self.cur = a
                 self.source = source
                 self.seq += 1
-            if source in ('furniture', 'global', 'initialpose', 'runner'):
+            if source in ('furniture', 'global', 'initialpose', 'runner', 'wall'):
                 self.confirm_t = time.time()
                 self.core.note_accept(self.confirm_t)
             self._pub_small(force=True)
@@ -740,8 +758,14 @@ def main():
             inten = np.asarray(m.intensities, float) if len(m.intensities) == len(m.ranges) else None   # ts_furniture_finder 와 같게 반사 색도
             det = gd.detect(float(m.angle_min), float(m.angle_increment), r, cfg['lidar_x'], spec, inten=inten)
             now = time.time()
+            # 12/11 리드: 지금 자리에서 보이는 가구는 앱·RViz 에 바로 보여야 한다. 위치 추정 값과 상관없게 odom 틀로 남긴다 (길 잃어도 LIMO 옆 제자리에 그려짐).
+            # 저장 자리 (map.yaml) 나 위치 고치기에는 쓰지 않는다 (그건 아래 core.update·가구 다시 찾기 확인만)
+            self.seen = (now, [(cd['kind'], compose(o, (cd['center'][0], cd['center'][1], cd['yaw'])), list(cd.get('dims') or ()))
+                               for _, _, cd in self.core.observations(det)])
             with self.lock:
                 target = self.target
+            if self.phase in ('idle', '') and self.wall is not None and self._follow(now, o, m, det, target):
+                return                             # 벽으로 로봇 위치를 정했고 가구는 보이는 대로 옮김 -> 아래 '가구로 로봇 위치 고치기' 는 안 함
             if self.phase == 'idle':               # 11/28: 대기 중 (멈춰 있음) 이면 눈앞의 식기함을 기준으로
                 Q = self.core.start_fix(now, o, self.core.observations(det), self.furn)
                 if Q is not None:
@@ -758,6 +782,72 @@ def main():
             if res['log']:
                 self.get_logger().info(res['log']) if res['source'] != 'global' else self.get_logger().warn(res['log'])
             self._set(res['map_odom'], res['source'], jump=res['jump'])
+
+        # ---- 12/11: 벽으로 로봇 위치, 보이는 가구는 바로 그 자리로
+        def _follow(self, now, o, m, det, target):
+            """벽 지도에 스캔이 잘 맞으면 (fit_min·med_max, ts_wall_reloc 와 같은 기준) 그 자세를 로봇 위치로 하고, 본 가구가
+            frames 장 연속 agree 안에서 같은 자리면 저장 자리와 move_m·move_deg 넘게 다를 때 그 자리로 옮긴다 (+ 지도 파일).
+            벽이 잘 안 맞으면 False (예전처럼 가구로 로봇 위치를 고침)."""
+            wr, Lk, T = self.wall
+            r = np.asarray(m.ranges, float)
+            ang = m.angle_min + m.angle_increment * np.arange(len(r))
+            ok = np.isfinite(r) & (r > 0.12) & (r < 8.0)
+            pts = np.stack([float(cfg['lidar_x']) + r[ok] * np.cos(ang[ok]), r[ok] * np.sin(ang[ok])], 1)
+            pts = pts[::max(1, len(pts) // 400)]
+            if len(pts) < 100:
+                return False
+            P = compose(target, o)
+            g = compose(inv(T), P)
+            x, y, t, fit, med = wr.icp(Lk, pts, g[0], g[1], g[2])
+            self.wall_fit = (round(fit, 3), round(med, 3))
+            if fit < self.fw['fit_min'] or med > self.fw['med_max']:
+                return False
+            Pw = compose(T, (x, y, t))
+            dp, dw = math.hypot(Pw[0] - P[0], Pw[1] - P[1]), abs(wrap(Pw[2] - P[2]))
+            if dp > 0.02 or dw > math.radians(1.0) or self.core.lost(now):
+                self._set(compose(Pw, inv(o)), 'wall', jump=dp > self.jump_m or dw > self.jump_w)
+            else:
+                self.core.note_accept(now)         # 벽과 맞음 = 위치 확인 (잃음 판단 초기화)
+                self.confirm_t = now
+            changed = []
+            for _, _, cd in self.core.observations(det):
+                same = [i for i, f in enumerate(self.furn) if f['kind'] == cd['kind']]
+                if not same:
+                    continue
+                w = compose(Pw, (cd['center'][0], cd['center'][1], cd['yaw']))
+                i = min(same, key=lambda j: math.hypot(self.furn[j]['center'][0] - w[0], self.furn[j]['center'][1] - w[1]))
+                f = self.furn[i]
+                yw = yaw_near(w[2], f['yaw'], SYM[cd['kind']])
+                key = f.get('key') or f['kind']
+                buf = [h for h in self.follow_buf.get(key, []) if now - h[0] < 5.0
+                       and math.hypot(h[1] - w[0], h[2] - w[1]) < self.fw['agree_m'] and abs(wrap(h[3] - yw)) < self.fw['agree_w']]
+                buf.append((now, w[0], w[1], yw))
+                self.follow_buf[key] = buf[-self.fw['n']:]
+                if len(buf) < self.fw['n']:
+                    continue
+                cx, cy = float(np.mean([h[1] for h in buf])), float(np.mean([h[2] for h in buf]))
+                cyaw = wrap(yw + float(np.mean([wrap(h[3] - yw) for h in buf])))
+                if math.hypot(cx - f['center'][0], cy - f['center'][1]) > self.fw['move_m'] or abs(wrap(cyaw - f['yaw'])) > self.fw['move_w']:
+                    changed.append('%s (%.2f, %.2f) -> (%.2f, %.2f)' % (key, f['center'][0], f['center'][1], cx, cy))
+                    f['center'], f['yaw'], f['verified'] = [cx, cy], cyaw, True
+                elif not f.get('verified'):
+                    f['verified'] = True
+            if changed:
+                self.get_logger().warn('가구 자리 바로 반영 (벽 fit %.2f): %s' % (fit, ', '.join(changed)))
+                self._pub_fmap()
+                self._save_map_file()
+            return True
+
+        def _save_map_file(self):
+            try:
+                import furniture_prior as fp
+                path = os.path.expanduser(G.get('map_path', '~/.config/ts_demo/map.yaml'))
+                H = tuple(float(v) for v in (dr.load_yaml(cfg['poses_path']).get('poses') or {}).get(cfg['start']))
+                items = [{'key': f.get('key') or f['kind'], 'kind': f['kind'], 'x': f['center'][0], 'y': f['center'][1], 'yaw': f['yaw'],
+                          'dims': f['dims'], 'number': f.get('number'), 'frames_agreed': self.fw['n']} for f in self.furn]
+                fp.save_map(path, fp.map_doc(items, H, by='ts_localizer follow (벽 기준 바로 반영)'))
+            except Exception as e:  # noqa: BLE001
+                self.get_logger().warn('지도 파일 저장 실패: %s' % e, throttle_duration_sec=30.0)
 
         # ---- 아는 가구 -> RViz·앱 마커 (실행기 marker_items 와 같은 모양, map 틀, 1 Hz)
         def _pub_markers(self):
@@ -792,6 +882,18 @@ def main():
                 label = '식기함' if f['kind'] == 'holder' else '식탁%s' % (f.get('number') or '')
                 label += '' if f.get('verified') else (' (맵)' if self.furn_src.startswith('map') else ' (확인 전)')
                 mk('loc_labels', i, Marker.TEXT_VIEW_FACING, c[0], c[1], fz + zt + 0.12, 0.0, 0.0, 0.0, 0.08, (1.0, 1.0, 1.0, 1.0), label)
+            # 지금 보이는 가구 (odom 틀, 하늘색 테두리 느낌의 옅은 상자 + '보임' 이름). 2 s 넘게 못 봤으면 안 냄 (앱은 3 s 붙잡았다 지움)
+            t_seen, seen = self.seen
+            if time.time() - t_seen < 2.0:
+                for i, (kind, w, dims) in enumerate(seen):
+                    if len(dims) < 2:
+                        dims = [0.6, 0.4] if kind == 'holder' else [0.65, 0.61]
+                    mk('loc_seen', i, Marker.CUBE, w[0], w[1], fz + 0.13, w[2], dims[0], dims[1], 0.02, (0.1, 0.75, 0.95, 0.55))
+                    mk('loc_seen_labels', i, Marker.TEXT_VIEW_FACING, w[0], w[1], fz + 0.3, 0.0, 0.0, 0.0, 0.08, (0.1, 0.75, 0.95, 1.0),
+                       ('식기함' if kind == 'holder' else '식탁') + ' (보임)')
+                for mm in arr.markers:
+                    if mm.ns in ('loc_seen', 'loc_seen_labels'):
+                        mm.header.frame_id = 'odom'
             self.mk_pub.publish(arr)
 
         # ---- 가구 윤곽 -> OccupancyGrid (nav2_client.publish_furniture 에서 옮김)
