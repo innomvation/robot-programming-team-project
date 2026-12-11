@@ -29,6 +29,25 @@ OBJ = {'cup': {'models': ROOT + '/act_cup_full_chunk600_model_1126/models', 'ref
 HORIZON, SPEED, APPROACH_SPEED = 420, 1.0, 0.6
 CACHE, JOBS = {}, {}
 CUR = {'job': None, 'stop': False}
+# 12/04: 모델 시작 자세 검사. 접근이 끝난 자세의 손끝 (base_link, m) 이 잘 되던 시작 자리에서 많이 벗어나면 모델을 돌리지 않고 need_move 로 돌려준다.
+# 접시 기준 = 12/03 성공 3번 평균 (손끝 x -0.007, y 0.271). 12/04 실패는 x -0.125 (12 cm 뒤), y 0.313 → 모델이 일찍 닫아 빈손.
+# 컵·젓가락은 모델 전에 구도 보정 (cup_refine·stick_refine) 이 있고 기록이 없어 검사하지 않는다. 끄기: ACT_START_CHECK=0
+START_REF = {'plate': {'x': -0.007, 'y': 0.271, 'tol_x': float(os.environ.get('ACT_START_TOL_X', 0.06)), 'tol_y': float(os.environ.get('ACT_START_TOL_Y', 0.05))}}
+CAM_HELD_OBJS = ('plate',)   # 12/04: 쥐고 든 뒤 손목 노드 held_check (카메라) 로 쥠 확인할 물건. 끄기: ACT_CAM_HELD=0
+
+
+def start_check(obj, q):
+    """모델 시작 자세 q 가 기준 안이면 None, 밖이면 need_move dict (브리지가 ERR_UNREACHABLE + target_map 으로 BT 에 알림)."""
+    ref = START_REF.get(obj)
+    if ref is None or not q or os.environ.get('ACT_START_CHECK', '1') == '0':
+        return None
+    x, y, _ = omx_ik.fk(list(q)[:5])
+    dx, dy = x - ref['x'], y - ref['y']
+    if abs(dx) <= ref['tol_x'] and abs(dy) <= ref['tol_y']:
+        return None
+    return {'target_base_xy': [round(x, 3), round(y, 3)], 'along_x_m': round(dx, 3), 'closer_m': round(dy, 3), 'start_q': [round(v, 3) for v in list(q)[:5]],
+            'note': '모델 시작 자세의 손끝이 학습 때 자리에서 앞뒤 %+.0f cm, 옆 %+.0f cm 벗어남 (허용 %.0f / %.0f cm). along_x_m 만큼 LIMO 가 앞(+)/뒤(-)로 가면 맞음' % (
+                dx * 100, dy * 100, ref['tol_x'] * 100, ref['tol_y'] * 100)}
 LAST = {}                       # 12/03: 마지막 집기 성공 {물건: {'qg': 닫는 웨이포인트, 'run_dir', 'time'}} — IK 놓기 (/place) 가 쓴다
 IK_CFG = '/workspace/ts_act/ik_place.json'     # 없으면 예전 동작. {"keep_pose": true} = 쥔 뒤 운반 자세로 안 들고 모델 끝 자세 그대로, {"speed": 1.4} = 놓기 속도
 RUN_ROOT = os.path.expanduser('~/lerobot_runs/act_real')
@@ -106,6 +125,13 @@ async def guarded_pub(self, topic, data):
             s0, q = CUR.get('pred_state'), (self.status or {}).get('q')
             if not s0 or not q or max(abs(a - b) for a, b in zip(s0, q)) > 0.15:
                 raise RuntimeError('예측하는 동안 팔이 움직임 (대기 시간 끝) → 모델 궤적을 안 보냄')
+            if not CUR.get('start_ok'):
+                nm = start_check(CUR.get('obj'), s0)
+                if nm is not None:
+                    CUR['start_bad'] = nm
+                    print('[runner] 시작 자세 검사: 범위 밖 → 모델을 안 돌림 (%s)' % nm['note'], flush=True)
+                    raise RuntimeError('시작 자세가 학습 범위 밖: %s' % nm['note'])
+                CUR['start_ok'] = True
             if any(w.get('g', 1.0) < 0.1 for w in data['waypoints']):
                 CUR['close_rid'] = data['id']
     await _orig_pub(self, topic, data)
@@ -156,6 +182,7 @@ async def pick(job):
     obj, cfg, rid = job['obj'], OBJ[job['obj']], job['id']
     out = {'ok': False, 'held': False, 'closed': False, 'path': 'act'}
     t_job = time.time()
+    CUR.update(obj=obj, start_ok=False, start_bad=None)
     args = argparse.Namespace(obj=obj, model_dir=cfg['models'], wait_approach=True, wait_timeout=60, refine=cfg['refine'], refine_only=False,
                               no_align=False, no_start=False, dry=False, cycles=1, horizon=HORIZON, speed=SPEED, dz=0.0, fix_j1=0.0, fix_q5=0.0,
                               stop_at_grasp=False)
@@ -220,10 +247,31 @@ async def pick(job):
             wps = visual_req.subdivide([{'q': q}, {'q': hi}, {'q': list(visual_req.CARRY_PATH[-1])}], 0.9)[1:]
             await send_wait(br, {'id': rid + '_carry', 'waypoints': wps, 'speed_scale': 0.5, 'end': 'hold', 'hold_s': 10, 'body_margin': 0.0,
                                  'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': obj, 'timeout_s': 90}, 100)
+            if held is None and obj in CAM_HELD_OBJS and os.environ.get('ACT_CAM_HELD', '1') != '0':
+                # 12/04: 접시는 그리퍼 값으로 쥠을 몰라 빈손도 성공으로 보냈다 → 운반 자세에서 손목 사진으로 확인 (11/26 손목 노드 held_by_camera, 쥐면 화면 34~51 %, 기준 12 %)
+                hid = rid + '_held'
+                await br.pub('/ts/arm/vision_req', {'cmd': 'held_check', 'object': obj, 'id': hid})
+                try:
+                    hc = await vision_wait(br, hid, 20)
+                except RuntimeError as e:
+                    hc = {'held': None, 'why': str(e)}
+                out['cam_held'] = {k: hc.get(k) for k in ('held', 'area', 'min_area', 'photo', 'why')}
+                print('[runner] 카메라 쥠 확인: %s' % out['cam_held'], flush=True)
+                if hc.get('held') is False:
+                    LAST.pop(obj, None)
+                    await send_wait(br, {'id': rid + '_empty', 'waypoints': [{'g': 0.60, 'grip_t': 0.8}], 'speed_scale': 0.5, 'end': 'fold', 'body_margin': 0.0,
+                                         'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': obj}, 60)
+                    out.update(held=False, why='빈손 (손목 카메라: %s 이 안 보임, 화면 %.0f %% < %.0f %%)' % (obj, 100 * (hc.get('area') or 0), 100 * (hc.get('min_area') or 0)))
+                    return out
+                if hc.get('held') is True:
+                    out['held'] = True
             out.update(ok=True, why='')
             return out
         except (RuntimeError, ValueError, asyncio.TimeoutError) as e:
             out['why'] = str(e) or type(e).__name__
+            if CUR.get('start_bad') and not CUR.get('close_rid'):
+                out.update(need_move=CUR['start_bad'], held=False, closed=False)   # 그리퍼를 닫지 않았음 → 빈손, 다시 서기
+                return out
             if CUR.get('close_rid'):
                 out.update(closed=True, held=None)
             return out
