@@ -63,7 +63,7 @@ controller_server:
       vy_std: 0.2
       wz_std: 0.4
       vx_max: 0.35                      # LIMO (기본 0.5). 11/22 리드 0.35
-      vx_min: -0.10                     # 12/11 리드: 후진 허용 (느리게). LIMO 뒤에는 라이다·카메라가 없어 뒤 충돌 감시는 못 함. 앞으로 가기 선호 (PreferForwardCritic) 는 그대로
+      vx_min: -0.35                     # 12/11 리드: 후진 허용, 속도는 Nav2 기본 (-0.35, 앞 0.35 와 같음). LIMO 뒤에는 라이다·카메라가 없어 뒤 충돌 감시는 못 함. 앞으로 가기 선호 (PreferForwardCritic) 는 그대로
       vy_max: 0.5
       wz_max: 1.9
       iteration_count: 1

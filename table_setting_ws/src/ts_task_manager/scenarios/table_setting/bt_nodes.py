@@ -169,8 +169,9 @@ DEFAULTS = {
         # 12/11 리드: 표준 Nav2 도킹으로 단순하게. std = 대기 자리 이동·접근을 DockRobot 하나에 맡김 (navigate_to_staging_pose,
         #   graceful controller 곡선 접근). 우리 나눠 맞추기 (iterative)·곧게 (straight_in)·위치 안정 기다리기는 안 씀. false 면 예전대로
         'std': True,
-        # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 라이다가 앞만 봐서 느리게 (leave_back_v)
-        'leave_reverse': True, 'leave_back_v': 0.10,
+        # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 속도는 표준 도킹 제어기 최대 (docking_server
+        #   controller.v_linear_max 0.15, UndockRobot 이 쓰는 값) 와 같게 (12/11 리드: 후진을 따로 느리게 하지 않음)
+        'leave_reverse': True, 'leave_back_v': 0.15,
     },
     # 물건마다 처음 서는 식기함 옆면 (11/24 팀장: 모두 ① holder_s1 에서 먼저 찾고, 안 닿으면 닿는 옆면으로). holder_spots 가 없으면 holder 하나
     'item_spot': {'plate': 'holder_s1', 'cup': 'holder_s1', 'spoon': 'holder_s1', 'chopsticks': 'holder_s1'},
