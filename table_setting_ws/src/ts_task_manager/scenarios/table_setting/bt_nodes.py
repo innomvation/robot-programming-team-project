@@ -176,6 +176,7 @@ DEFAULTS = {
         #   주차 줄 따라 접근 (dock_ctrl.py, /detected_dock_pose 10 Hz, 멈췄다 돌기 없음). 'std' = 위의 std 설정대로 DockRobot.
         #   값은 ts_demo/scripts/tune_simple_dock.py 흉내에서 찾음 (0.25 m/s: 통과 314/320). 실물 확인 필요
         'ctrl': 'simple', 'ctrl_v': 0.25, 'ctrl_v_end': 0.10, 'ctrl_k_h': 1.73, 'ctrl_k_y': 1.32, 'ctrl_w_max': 0.50, 'ctrl_slow_m': 0.52,
+        'seat_stage_m': 0.7,               # 식탁 대기 거리 (식탁 옆 콘: 0.9 m 면 Nav2 가 마지막 0.4 m 를 못 감, 12/11 Webots)
         'ctrl_align_deg': 15.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
         'ctrl_stale_s': 0.25, 'ctrl_lost_s': 0.5, 'ctrl_max_s': 30.0,    # odom 이 늦으면 명령 0, 자리 찾기가 끊기면 실패
         # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 속도는 표준 도킹 제어기 최대 (docking_server
@@ -1194,14 +1195,16 @@ def apply_furniture(agent, lst):
             e['place'] = place_targets(s_[1], s_[2], s_[3])
             # 12/11: 식탁 대기 자리도 벽 지도 (콘 포함) 에 막히면 주차 쪽으로 당김. 다 막히면 거리를 그대로 둠 (Nav2 가 판단)
             e.pop('stage_m', None)
-            d0, dmin = float(D['stage_m']), float(D.get('stage_min_m', 0.4))
+            d0, dmin = float(D.get('seat_stage_m', D['stage_m'])), float(D.get('stage_min_m', 0.4))
             d_, why = d0, stage_room(e, d0)
             while why and d_ - 0.1 >= dmin - 1e-9:
                 d_ = round(d_ - 0.1, 2)
                 why = stage_room(e, d_)
-            if not why and d_ < d0:
+            if why:
+                d_ = d0
+            if d_ < float(D['stage_m']):
                 e['stage_m'] = d_
-                msg.append(f'{num}번 식탁 자리 {k} 대기 자리 {d0:.1f} → {d_:.1f} m (벽·장애물)')
+                msg.append(f'{num}번 식탁 자리 {k} 대기 자리 {float(D["stage_m"]):.1f} → {d_:.1f} m (벽·콘)')
         msg.append(f'{num}번 식탁 ({f["center"][0]:.2f}, {f["center"][1]:.2f}, {math.degrees(f["yaw"]):.0f}°)')
     say(agent, '가구 지도로 서는 자리 계산: ' + ', '.join(msg))
 
