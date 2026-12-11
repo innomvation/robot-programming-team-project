@@ -48,7 +48,8 @@ from sensor_msgs.msg import CompressedImage  # noqa: E402
 import visual_align as va  # noqa: E402
 
 MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 학습 (메인 세션 보고: 접시 99~100 %, 숟가락 79 %, 젓가락 85 %)
-    'plate': ('white_disposable_plate_wrist_1118.pt', 640),
+    # 12/11: 쥔 접시도 보는 새 모델 (white_disposable_plate_wrist_1207_held.pt, 정후 12/10 배포 요청서) 을 환경 변수로 고름. 기본은 예전 파일 (되돌리기 쉽게)
+    'plate': (os.environ.get('WV_PLATE_MODEL', 'white_disposable_plate_wrist_1118.pt'), 640),
     # 숟가락·젓가락 방향 상자(OBB) 모델을 학습하면 파일 이름만 바꿔 넣는다 (WV_SPOON_MODEL·WV_CHOP_MODEL). 노드는 결과에 obb 가 있으면 방향을 읽는다
     # 11/19 다시 학습한 모델 (검토: robot-programming-team-project feature/wrist-yolo-review-1119 docs/status/2026-11-19-wrist-yolo-review.md):
     # 숟가락 검출 49 → 74 %, 젓가락 68 → 87 %, 종이컵 89 → 99 % (컵은 입력 960 → 640). 옛 1118 파일은 LIMO 에 남겨 둠 (환경 변수로 되돌림)
@@ -105,6 +106,7 @@ class Vision(Node):
         self.results = {}           # traj id → 결과 (거부 포함). status 의 last_result 는 마지막 것만 남아 이어 보낸 traj 의 거부를 놓친다
         self.last = {'id': None, 'ok': True, 'note': 'ready', 't': time.time()}
         self.model = None; self.model_name = None
+        self.models = {}                     # 12/11: 물건 → 올린 모델 (켤 때 다 올리고 내리지 않음, WV_ONE_MODEL=1 이면 예전처럼 하나만)
         self.state = {}                      # 물체 → servo state
         self.frame = None; self.still_since = None; self.last_motion = 0.0; self.bad = 0
         import collections
@@ -168,14 +170,15 @@ class Vision(Node):
 
     def preload(self):
         """켜질 때 모델을 미리 올린다: 안 하면 첫 집기에서 팔이 든 자세로 약 7 s 기다린다 (11/18 리드: "왜 가만히 있냐")."""
-        obj = os.environ.get('WV_PRELOAD', 'plate')
+        objs = [o.strip() for o in os.environ.get('WV_PRELOAD', 'plate,cup,chopsticks,spoon').split(',') if o.strip() in MODELS]
         with self.qlock:                     # 요청 처리와 같은 잠금 (11/19 검토 #7: 미리 올리는 중 받아 둔 요청이 버려지지 않게)
             if self.busy:
                 return
             self.busy = True
         try:
-            self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
-            self.last = {'id': None, 'ok': True, 'note': 'ready (%s 모델 올림)' % obj, 't': time.time()}
+            for obj in objs:                 # 12/11: 쓸 모델을 켤 때 다 올리고 한 번씩 돌려 둠 (TensorRT 준비까지)
+                self.feature(obj, np.zeros((480, 640, 3), np.uint8), 'yolo')
+            self.last = {'id': None, 'ok': True, 'note': 'ready (%s 모델 올림)' % ','.join(objs), 't': time.time()}
         except Exception as e:
             self.last = {'id': None, 'ok': False, 'why': '모델 미리 올리기 실패: %r' % e, 't': time.time()}
         finally:
@@ -391,14 +394,21 @@ class Vision(Node):
             f = va.plate_feature(img)
             return (dict(f, src='blob') if f else None), []
         if self.model_name != obj:
-            import torch
-            from ultralytics import YOLO
-            path, _ = MODELS[obj]
-            self.model = None; torch.cuda.empty_cache()       # 메모리가 빠듯해 (Orin Nano 8 GB) 모델은 하나만 올린다
-            mp = os.path.join(YOLO_DIR, 'models', path)
-            if mp.endswith('.engine') and not os.path.exists(mp):
-                print('엔진 %s 없음 → .pt 로' % mp, flush=True); mp = mp[:-len('.engine')] + '.pt'
-            self.model = YOLO(mp, task='detect'); self.model_name = obj
+            # 12/11: 예전에는 물건이 바뀔 때마다 앞 모델을 내리고 새로 올렸다. 주문 도중 (팔·ACT·Nav2 가 메모리를 다 쓴 때) 에 올리다가
+            # 'CUDA out of memory' 로 컵 찾기가 두 번 실패 (12/11 13:47, 빈 메모리 150 MB). YOLO11n 은 모델 하나가 몇 MB 라
+            # 켤 때 (메모리가 남을 때) 모두 올려 두고 바꿔 쓰기만 한다. WV_ONE_MODEL=1 이면 예전처럼 하나만
+            if obj not in self.models:
+                import torch
+                from ultralytics import YOLO
+                path, _ = MODELS[obj]
+                if os.environ.get('WV_ONE_MODEL', '0') == '1':
+                    self.models.clear(); self.model = None; torch.cuda.empty_cache()
+                mp = os.path.join(YOLO_DIR, 'models', path)
+                if mp.endswith('.engine') and not os.path.exists(mp):
+                    print('엔진 %s 없음 → .pt 로' % mp, flush=True); mp = mp[:-len('.engine')] + '.pt'
+                self.models[obj] = YOLO(mp, task='detect')
+                print('모델 올림: %s ← %s (지금 %d 개)' % (obj, os.path.basename(mp), len(self.models)), flush=True)
+            self.model = self.models[obj]; self.model_name = obj
         r = self.model.predict(img, imgsz=MODELS[obj][1], device=0, half=True, conf=0.25, verbose=False)[0]
         r = self.drop_huge_cup(obj, r, img, q_at or (self.arm or {}).get('q'))
         out = self.pick_box(r, obj, conf_min, near)
