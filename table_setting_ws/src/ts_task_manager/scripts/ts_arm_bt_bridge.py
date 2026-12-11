@@ -160,6 +160,14 @@ class Bridge(Node):
         self.stop_req = False
         self.create_subscription(Empty, '/ts/demo/stop', self._on_demo_stop, 10, callback_group=self.cb)
         self.create_subscription(String, '/ts/order', lambda _m: setattr(self, 'stop_req', False), 10, callback_group=self.cb)
+        # 12/11: /ts/order 한 번을 놓치면 (명령줄 pub --once 가 이 노드와 연결되기 전에 끝남) BT 는 주문을 시작했는데 여기서는 찾기를
+        #   '앱 멈춤 뒤 새 주문 전' 으로 계속 거절했다 (15:04 컵 주문). BT 가 새 주문을 받아들였다는 진행 문장 ('주문: …') 으로도 푼다
+        self.create_subscription(String, '/ts/status', self._on_bt_status, 10, callback_group=self.cb)
+
+    def _on_bt_status(self, m):
+        if self.stop_req and (m.data or '').startswith('주문:'):
+            self.stop_req = False
+            self.log('BT 가 새 주문을 시작함 (/ts/status) → 앱 멈춤 거절 풂')
 
     # ------------------------------------------------------------ 받기
     def _js(self, k, m):

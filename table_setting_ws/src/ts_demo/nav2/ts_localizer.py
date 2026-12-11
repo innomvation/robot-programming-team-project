@@ -764,8 +764,10 @@ def main():
                                for _, _, cd in self.core.observations(det)])
             with self.lock:
                 target = self.target
-            if self.phase in ('idle', '') and self.wall is not None and self._follow(now, o, m, det, target):
-                return                             # 벽으로 로봇 위치를 정했고 가구는 보이는 대로 옮김 -> 아래 '가구로 로봇 위치 고치기' 는 안 함
+            # 12/11 15:1x: 벽으로 로봇 위치 맞추기는 주행 중에도 늘 한다 (벽은 안 움직임). 예전에는 idle 에서만 해서 주문 중에는
+            #   가구 0.3 m 문턱 (match_far) 에 걸려 아무도 위치를 안 고쳐 오차가 쌓였다 (15:09 '위치 잃음' 2 분, 도킹 어긋남). 가구 옮기기만 idle 에서
+            if self.wall is not None and self._follow(now, o, m, det, target, move_furniture=self.phase in ('idle', '')):
+                return                             # 벽으로 로봇 위치를 정함 -> 아래 '가구로 로봇 위치 고치기' 는 안 함
             if self.phase == 'idle':               # 11/28: 대기 중 (멈춰 있음) 이면 눈앞의 식기함을 기준으로
                 Q = self.core.start_fix(now, o, self.core.observations(det), self.furn)
                 if Q is not None:
@@ -784,7 +786,7 @@ def main():
             self._set(res['map_odom'], res['source'], jump=res['jump'])
 
         # ---- 12/11: 벽으로 로봇 위치, 보이는 가구는 바로 그 자리로
-        def _follow(self, now, o, m, det, target):
+        def _follow(self, now, o, m, det, target, move_furniture=True):
             """벽 지도에 스캔이 잘 맞으면 (fit_min·med_max, ts_wall_reloc 와 같은 기준) 그 자세를 로봇 위치로 하고, 본 가구가
             frames 장 연속 agree 안에서 같은 자리면 저장 자리와 move_m·move_deg 넘게 다를 때 그 자리로 옮긴다 (+ 지도 파일).
             벽이 잘 안 맞으면 False (예전처럼 가구로 로봇 위치를 고침)."""
@@ -810,6 +812,8 @@ def main():
                 self.core.note_accept(now)         # 벽과 맞음 = 위치 확인 (잃음 판단 초기화)
                 self.confirm_t = now
             changed = []
+            if not move_furniture:
+                return True                        # 주문 중: 로봇 위치만 (가구 자리는 그대로)
             for _, _, cd in self.core.observations(det):
                 same = [i for i, f in enumerate(self.furn) if f['kind'] == cd['kind']]
                 if not same:
