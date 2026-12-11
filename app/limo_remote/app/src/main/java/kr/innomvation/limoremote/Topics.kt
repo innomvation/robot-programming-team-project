@@ -34,6 +34,7 @@ object Topics {
     const val FURN_RELEARN = "/ts/furniture/relearn_req"   // String (내용 안 봄)  앱 → LIMO
     const val FURN_CONFIRM = "/ts/furniture/confirm"       // String JSON {accept, proposal_id}  앱 → LIMO
     const val FURN_STATUS = "/ts/furniture/status"         // String JSON {state, message, proposal_id …}  LIMO → 앱 (latched)
+    const val HUMAN_OK = "/ts/human_ok"          // String  사람이 확인함: 든 물건을 받음·잠금 풂 (앱 → BT·팔 다리)
     const val PLAN = "/plan"                    // nav_msgs/Path  RViz 와 같은 이동 경로
 
     const val ODOM = "nav_msgs/Odometry"

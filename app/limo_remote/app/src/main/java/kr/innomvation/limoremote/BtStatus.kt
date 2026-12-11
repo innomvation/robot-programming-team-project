@@ -28,10 +28,11 @@ class BtProgress {
         var s = cur.copy(message = t, heartbeat = false)
         when {
             t.startsWith("주문 거절") -> s = s.copy(rejected = t.substringAfter(":").trim())
+            t.startsWith("사람 확인 받음") -> s = s.copy(held = false)
             t.startsWith("주문:") -> {
                 total = Regex("작업 (\\d+)개").find(t)?.groupValues?.get(1)?.toInt() ?: 0
                 done.clear(); failed.clear()
-                s = DemoStatus(state = "running", message = t, heartbeat = false)
+                s = DemoStatus(state = "running", message = t, heartbeat = false, held = cur.held)
             }
             t.startsWith("작업 시작:") -> s = s.copy(state = "running", item = itemOf(t), step = "holder", result = "")
             t.startsWith("이동: home") -> s = s.copy(step = "home")
@@ -53,6 +54,7 @@ class BtProgress {
                 )
             }
         }
+        if (t.contains("든 채")) s = s.copy(held = true)      // '작업 포기: cup 을 든 채라 …', MISSION_DONE '… 든 채 놓지 못함'
         val left = (total - done.size - failed.size).coerceAtLeast(0)
         s = s.copy(done = done.toList(), failed = failed.toList(), left = List(left) { "" })
         cur = s

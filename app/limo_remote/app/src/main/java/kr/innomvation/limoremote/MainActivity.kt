@@ -164,7 +164,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 // 태블릿: 왼쪽 = 상태·주문·배달·말 (스크롤), 오른쪽 = 지도 (세로를 꽉 채우고 고정, 스크롤 안 됨)
                 Row(Modifier.fillMaxSize().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                     Pane(Modifier.weight(0.42f)) {
-                        StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "), say)
+                        StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "), say, onHumanOk = vm::humanOk)
                         OrderCard(connected, scene.objects.filter { it.kind == "table" }, canHome = connected && (arm?.phase ?: "idle") == "idle",
                             onHome = vm::returnHome) { t, p, it -> vm.sendOrder(t, p, it) }
                         fetchCard()
@@ -173,7 +173,7 @@ fun RemoteScreen(vm: RemoteViewModel) {
                 }
             } else {
                 Pane(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                    StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "), say)
+                    StatusHero(status, statusAt, nowMs, connected, say.firstOrNull()?.substringAfter("  "), say, onHumanOk = vm::humanOk)
                     map(false)
                     OrderCard(connected, scene.objects.filter { it.kind == "table" }, canHome = connected && (arm?.phase ?: "idle") == "idle",
                             onHome = vm::returnHome) { t, p, it -> vm.sendOrder(t, p, it) }
@@ -277,7 +277,8 @@ private fun StatusChips(arm: ArmStatus?, armFresh: Boolean, signalFresh: Boolean
 
 // ───────────────────────── 진행 상태 (작은 카드) ─────────────────────────
 @Composable
-fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay: String?, history: List<String> = emptyList()) {
+fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay: String?, history: List<String> = emptyList(),
+               onHumanOk: () -> Unit = {}) {
     var open by remember { mutableStateOf(false) }   // 누르면 LIMO 가 한 지난 말을 펼침 (아래 '한 말' 칸 대신, 리드 11/26)
     val state = s?.state ?: ""
     val base = when (state) {
@@ -342,6 +343,11 @@ fun StatusHero(s: DemoStatus?, at: Long, now: Long, connected: Boolean, lastSay:
                     fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
             }
             if (!s?.message.isNullOrEmpty()) Text(s!!.message, color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, maxLines = 1)
+            // 12/11: 앞 주문이 물건을 든 채 끝났으면, 사람이 받고 누른다 → 팔 기억·잠금이 풀려 다음 주문이 다시 집는다
+            if (s?.held == true) Button(onClick = onHumanOk, enabled = connected, modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Palette.Stop)) {
+                Text("손으로 받았어요 (LIMO 가 든 물건)", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
             LinearProgressIndicator(
                 progress = { p },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),

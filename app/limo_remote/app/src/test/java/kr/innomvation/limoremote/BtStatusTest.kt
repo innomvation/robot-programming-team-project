@@ -49,5 +49,12 @@ class BtStatusTest {
         q.feed("주문: 테이블 1, 1자리 → 작업 1개 (plate)")
         val s = q.feed("MISSION_DONE 주문 \"1 1\": 성공 0개, 실패 1개, 56 s, 점수 0, 도움 요청 0회, 리플랜 0회, 중단: 팔 정리 실패(팔 접기) | 실패: plate@table1_seat1(x)")
         assertEquals("failed", s.state); assertEquals("팔 정리 실패(팔 접기)", s.error)
+        // 든 채 끝남 → 손으로 받았어요 버튼, 사람 확인 뒤 사라짐
+        val h = BtProgress()
+        h.feed("주문: 테이블 1, 1자리 → 작업 1개 (cup)")
+        var x = h.feed("MISSION_DONE 주문 \"1번 테이블 1명 cup\": 성공 0개, 실패 1개, 103 s, 점수 50, 도움 요청 0회, 리플랜 0회, 중단: cup 을 든 채 놓지 못함 → 남은 작업 끝냄")
+        assertEquals("failed", x.state); assertEquals(true, x.held)
+        x = h.feed("주문: 테이블 1, 1자리 → 작업 1개 (cup)"); assertEquals(true, x.held)
+        x = h.feed("사람 확인 받음 → 잠금 풂 (이유였던 것: x)"); assertEquals(false, x.held)
     }
 }

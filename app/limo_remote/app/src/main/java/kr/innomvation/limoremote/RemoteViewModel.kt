@@ -94,6 +94,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             if (st.seq < 0 || prev == null || st.seq != prev.seq) _statusAt.value = System.currentTimeMillis()
             _status.value = st
         }
+        bridge.advertise(Topics.HUMAN_OK, Topics.STRING)
         bridge.advertise(Topics.FURN_RELEARN, Topics.STRING)
         bridge.advertise(Topics.FURN_CONFIRM, Topics.STRING)
         bridge.subscribe(Topics.FURN_STATUS, Topics.STRING) { m ->
@@ -290,6 +291,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
      * 비상 정지: 0.1 초 간격으로 3 번 보낸다 (한 번이 와이파이에서 빠져도 멈추게).
      * 끊겨 있으면 바로 다시 붙어 보고 2 초 안에 붙으면 그때 보낸다. 그래도 안 되면 화면에 크게 알린다 — LIMO 본체 버튼으로.
      */
+    /** 사람이 LIMO 가 든 물건을 손으로 받음 → BT 잠금·팔 다리 '쥐고 있음' 기억을 지움 (/ts/human_ok) */
+    fun humanOk() {
+        val ok = bridge.publish(Topics.HUMAN_OK, JSONObject().put("data", "app"))
+        if (ok) _status.value = _status.value?.copy(held = false)
+        _notice.value = if (ok) "${now()} 손으로 받음 보냄 (팔 기억 지움)" else "못 보냄: LIMO 와 연결이 끊겨 있습니다"
+    }
+
     fun emergencyStop() {
         viewModelScope.launch(Dispatchers.IO) {
             if (bridge.conn.value != RosBridge.Conn.CONNECTED) {
