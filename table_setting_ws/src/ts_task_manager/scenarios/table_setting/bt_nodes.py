@@ -941,11 +941,34 @@ def object_world(bb):
     return (float(a['x']) + math.cos(yaw) * ox - math.sin(yaw) * oy, float(a['y']) + math.sin(yaw) * ox + math.cos(yaw) * oy)
 
 
-def side_reach(spot, w):
+_ARM_PLAN = {'mod': None, 'why': None}
+
+
+def arm_plan():
+    """실제 팔이 쓰는 표준 접근 자세 계획 (approach_plan.py, ACT 실행기·손목 노드와 같은 파일). 못 불러오면 None.
+    저장소: table_setting_ws/src/ts_webots_sim/scripts. LIMO: ~/ts_demo/bt/ts_webots_sim/scripts (같은 상대 경로, md5 같게). TS_ARM_IK_DIR 로 바꿈."""
+    if _ARM_PLAN['mod'] is None and _ARM_PLAN['why'] is None:
+        import importlib
+        import sys
+        d = os.environ.get('TS_ARM_IK_DIR') or os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..',
+                                                                              'ts_webots_sim', 'scripts'))
+        try:
+            if d not in sys.path:
+                sys.path.append(d)
+            _ARM_PLAN['mod'] = importlib.import_module('approach_plan')
+        except Exception as e:  # noqa: BLE001
+            _ARM_PLAN['why'] = f'{d}: {e!r}'
+    return _ARM_PLAN['mod']
+
+
+def side_reach(spot, w, kind='cup'):
     """옆면 spot 에 섰을 때 팔이 물체 w (map) 에 닿나 → (닿음, 깊이 m, 앞뒤 m). 판은 LIMO 왼편.
-    깊이 = 판 가장자리에서 판 안쪽으로 (LIMO 가운데에서 왼쪽 거리 - 몸 반폭 - 간격) <= reach.depth_m.
-    앞뒤 = LIMO 가운데에서 앞(+). 옆면 안에서 (길이/2 - side_end_m) 까지 옮길 수 있고, 넘친 양이 along_m 안이면 닿음.
-    실행기 demo_runner.side_reach 와 같은 규칙이다."""
+    12/11: 실제 팔과 같은 판단으로 바꿈. 예전 규칙 (깊이 <= reach.depth_m 0.16, 간격 reach.gap_m 0.03) 은 흉내 팔 값이라
+      ② 를 '깊이 12 cm 닿음' 으로 골랐는데 실제 팔은 안 닿음 (12/11 14:13 컵, 실제 도킹 간격 6 cm, 다시 잰 깊이 18 cm).
+      지금: 주차 자리 (approach) 에서 본 물체 base_link (앞, 왼) 로 approach_plan 의 표준 접근 자세 IK 를 풀고 (ACT 실행기와 같은 함수·높이),
+      옆면 안에서 (길이/2 - side_end_m + along_m) 까지 앞뒤로 옮겨 풀리면 닿음. 파일을 못 불러오면 예전 규칙.
+    깊이 = 판 가장자리에서 판 안쪽 (LIMO 가운데에서 왼쪽 거리 - 몸 반폭 - 실제 도킹 간격 dock.gap_m), 기록·정렬용.
+    앞뒤 = LIMO 가운데에서 앞(+)."""
     R = CFG['reach']
     e = PLACES['holder_spots'][spot]
     a = e['approach']
@@ -953,8 +976,21 @@ def side_reach(spot, w):
     dx, dy = w[0] - float(a['x']), w[1] - float(a['y'])
     lat = -math.sin(yaw) * dx + math.cos(yaw) * dy
     fwd = math.cos(yaw) * dx + math.sin(yaw) * dy
-    depth = lat - float(R['body_half_w_m']) - float(R['gap_m'])
+    gap = float((CFG.get('dock') or {}).get('gap_m', R['gap_m']))
+    depth = lat - float(R['body_half_w_m']) - gap
     lim = max(0.0, float(e.get('side_len_m', 0.60)) / 2 - float(R['side_end_m']))
+    ap = arm_plan()
+    if ap is not None:
+        L = lim + float(R['along_m'])
+        for k in range(0, int(round(L * 100)) + 1):          # 앞뒤로 덜 옮기는 쪽부터 1 cm 씩 (approach_plan.need_move 와 같은 약속)
+            for sgn in ((1,) if k == 0 else (1, -1)):
+                sh = sgn * 0.01 * k
+                try:
+                    ap._solve_any(kind, (fwd - sh, lat), ap.BOARD_Z_FIXED, ap.h0_of(kind), ap.AP.PITCH0, None, None, None)
+                    return True, depth, fwd
+                except ValueError:
+                    continue
+        return False, depth, fwd
     s_want = fwd - float(R['taught_x_m'])
     over = max(0.0, abs(s_want) - lim)
     return depth <= float(R['depth_m']) and over <= float(R['along_m']), depth, fwd
@@ -1841,7 +1877,14 @@ class UseMethod(Node):
             # 같은 시도 안에서 앞 방법이 실패했다 → 그 기록을 닫는다
             f = bb.get('last_fail') or {}
             last.update({'stage': f.get('stage'), 'reason': f.get('reason'), 'holding': bb.get('holding'), 'result': 'fail'})
-        plan = {'strategy': self.method, 'spot': spot_of(t['item']), 'candidate_index': first_candidate(bb, t['item'])}
+        # 12/11: 같은 작업의 다시 시도는 직전 시도가 마지막으로 선 옆면을 이어 쓴다. 예전에는 시도마다 기본 옆면 (①) 으로 되돌려,
+        #   ① 안 닿음 → ② 로 옮겨 다시 찾음 → (② 에서 실패) → 2번째 시도가 이미 안 닿는다고 확인한 ① 로 돌아갔다 (12/11 14:14 컵)
+        prev = bb.get('plan') or {}
+        same = last is not None and prev.get('task') == tkey(t) and prev.get('spot')     # 다른 작업 (미룬 뒤 돌아온 것 등) 의 옆면은 안 씀
+        spot = prev['spot'] if same else spot_of(t['item'])
+        plan = {'strategy': self.method, 'spot': spot, 'candidate_index': first_candidate(bb, t['item']), 'task': tkey(t)}
+        if prev.get('scenario') and spot == prev.get('spot'):
+            plan['scenario'] = prev['scenario']
         if self.method == 'normal' and t.get('probe'):
             plan['strategy'] = 'probe'
         if self.method == 'next_candidate':
@@ -3463,7 +3506,7 @@ class ReachHere(Cond):
         if w is not None and spot in (PLACES.get('holder_spots') or {}):
             per = []
             for n, e in side_spots():
-                ok, depth, fwd = side_reach(n, w)
+                ok, depth, fwd = side_reach(n, w, bb['task']['item'] if bb.get('task') else 'cup')
                 per.append(f'{n} 깊이 {depth * 100:.0f} cm 앞뒤 {fwd * 100:+.0f} cm {"닿음" if ok else "안 닿음"}')
             say(agent, f'팔 닿기 예측 (기록만, 지금 {spot}): 물체 map ({w[0]:.3f}, {w[1]:.3f}) | ' + ' | '.join(per) + arm
                 + ' → 진짜 집기를 먼저 함')
@@ -3516,7 +3559,7 @@ class ChooseSide(Node):
         for n, e in side_spots():
             if n == cur:
                 continue
-            ok, depth, fwd = side_reach(n, w)
+            ok, depth, fwd = side_reach(n, w, bb['task']['item'] if bb.get('task') else 'cup')
             if not e.get('blocked'):
                 far.append((depth, int(e['side']), n))
             if e.get('blocked'):
