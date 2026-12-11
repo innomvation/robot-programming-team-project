@@ -26,3 +26,31 @@ def to_line(x, y, yaw, px, py, ph):
     c, s_ = math.cos(ph), math.sin(ph)
     dx, dy = x - px, y - py
     return dx * c + dy * s_, -dx * s_ + dy * c, math.atan2(math.sin(yaw - ph), math.cos(yaw - ph))
+
+
+# 접근 시작 때 남은 거리 L (m) 에서 정확히 (옆 2 cm·방향 3°) 붙을 수 있는 옆 어긋남 한계 (m).
+# tune_simple_dock.py 흉내 (12/11 추종 표, 지금 값, 방향 ±5°). (L, 가구 쪽 +, 반대쪽 -)
+LIMIT = ((0.5, 0.00, 0.09), (0.6, 0.02, 0.12), (0.7, 0.05, 0.15), (0.8, 0.08, 0.20), (0.9, 0.12, 0.24), (1.0, 0.16, 0.29))
+
+
+def lat_limit(L):
+    """(가구 쪽 한계, 반대쪽 한계)."""
+    if L <= LIMIT[0][0]:
+        return LIMIT[0][1], LIMIT[0][2]
+    for (a, p, m), (b, q, n) in zip(LIMIT, LIMIT[1:]):
+        if L <= b:
+            k = (L - a) / (b - a)
+            return p + (q - p) * k, m + (n - m) * k
+    return LIMIT[-1][1], LIMIT[-1][2]
+
+
+def reachable(s, lat, margin=1.0):
+    plus, minus = lat_limit(-s)
+    return -minus * margin <= lat <= plus * margin
+
+
+def back_command(lat, herr, v_back, k_h, k_y, w_max):
+    """줄을 맞추며 후진 (v, w). 후진에서는 옆 = v·sin(방향) 이라 어긋난 쪽으로 코를 돌려야 줄어든다."""
+    want = max(-0.5, min(0.5, math.atan2(k_y * lat, v_back + EPS)))
+    return -v_back, max(-w_max, min(w_max, k_h * (want - herr)))
+

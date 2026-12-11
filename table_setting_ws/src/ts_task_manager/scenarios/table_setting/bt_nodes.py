@@ -176,7 +176,9 @@ DEFAULTS = {
         #   주차 줄 따라 접근 (dock_ctrl.py, /detected_dock_pose 10 Hz, 멈췄다 돌기 없음). 'std' = 위의 std 설정대로 DockRobot.
         #   값은 ts_demo/scripts/tune_simple_dock.py 흉내에서 찾음 (0.25 m/s: 통과 314/320). 실물 확인 필요
         'ctrl': 'simple', 'ctrl_v': 0.25, 'ctrl_v_end': 0.10, 'ctrl_k_h': 1.73, 'ctrl_k_y': 1.32, 'ctrl_w_max': 0.50, 'ctrl_slow_m': 0.52,
-        'seat_stage_m': 0.7,               # 식탁 대기 거리 (식탁 옆 콘: 0.9 m 면 Nav2 가 마지막 0.4 m 를 못 감, 12/11 Webots)
+        # 대기 자리 = 주차 줄 위에서 전역 costmap (inflation 포함) 비용이 낮은 가장 먼 점 (stage_pick). 콘이 어디 있든 같은 규칙
+        'stage_cost_max': 20, 'stage_pick_min_m': 0.5, 'stage_pick_step_m': 0.05,
+        'back_v': 0.12, 'back_max_m': 1.1, 'back_tries': 2,    # 접근 시작 때 옆 어긋남이 한계 (dock_ctrl.LIMIT) 를 넘으면 줄 맞추며 후진
         'ctrl_align_deg': 15.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
         'ctrl_stale_s': 0.25, 'ctrl_lost_s': 0.5, 'ctrl_max_s': 30.0,    # odom 이 늦으면 명령 0, 자리 찾기가 끊기면 실패
         # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 속도는 표준 도킹 제어기 최대 (docking_server
@@ -1122,6 +1124,57 @@ def room_free(x, y):
     return 0 <= u < R['w'] and 0 <= v < R['h'] and int(R['img'][v, u]) >= 250
 
 
+def costmap_of(agent):
+    """전역 costmap (OccupancyGrid 0~100, map 틀) 을 받아 둔다. 처음 부르면 구독만 하고 None."""
+    io = robot_io(agent)
+    if 'costmap_sub' not in io:
+        from map_msgs.msg import OccupancyGridUpdate
+        from nav_msgs.msg import OccupancyGrid
+        node = agent.ros_bridge.node
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+
+        def full(m):
+            io['costmap'] = {'w': m.info.width, 'h': m.info.height, 'res': m.info.resolution,
+                             'ox': m.info.origin.position.x, 'oy': m.info.origin.position.y, 'data': list(m.data)}
+
+        def part(m):
+            c = io.get('costmap')
+            if c is None or m.x + m.width > c['w'] or m.y + m.height > c['h']:
+                return
+            for r in range(m.height):
+                a = (m.y + r) * c['w'] + m.x
+                c['data'][a:a + m.width] = m.data[r * m.width:(r + 1) * m.width]
+
+        io['costmap_sub'] = (node.create_subscription(OccupancyGrid, '/global_costmap/costmap', full, latched),
+                             node.create_subscription(OccupancyGridUpdate, '/global_costmap/costmap_updates', part, 10))
+    return io.get('costmap')
+
+
+def cost_at(c, x, y):
+    u, v = int(math.floor((x - c['ox']) / c['res'])), int(math.floor((y - c['oy']) / c['res']))
+    return c['data'][v * c['w'] + u] if 0 <= u < c['w'] and 0 <= v < c['h'] else 100
+
+
+def stage_pick(c, e):
+    """주차 줄 위에서 갈 수 있는 가장 먼 대기 거리와 그 비용. 가운데 비용이 stage_cost_max 이하이고 회전 원 안에 막힌 칸 (99 이상) 이 없는 곳.
+    다 안 되면 가운데 비용이 가장 낮은 곳."""
+    D = CFG['dock']
+    px, py, ph = park_of(e)
+    rr, step = float(D.get('stage_rot_r_m', 0.22)), float(D['stage_pick_step_m'])
+    d, best = float(D['stage_m']), None
+    while d >= float(D['stage_pick_min_m']) - 1e-9:
+        sx, sy = px - d * math.cos(ph), py - d * math.sin(ph)
+        cost = cost_at(c, sx, sy)
+        ring = max(cost_at(c, sx + rr * math.cos(k * math.pi / 8), sy + rr * math.sin(k * math.pi / 8)) for k in range(16))
+        if 0 <= cost <= int(D['stage_cost_max']) and ring < 99:
+            return round(d, 2), cost, True
+        score = (ring >= 99, cost if cost >= 0 else 100)
+        if best is None or score < best[0]:
+            best = (score, round(d, 2), cost)
+        d -= step
+    return best[1], best[2], False
+
+
 def stage_room(e, d):
     """주차 자리 e 에서 대기 거리 d 일 때 막힌 이유 (없으면 None): 대기 자리 제자리 회전 원 + 대기→주차 줄의 몸 양옆."""
     px, py, ph = park_of(e)
@@ -1195,14 +1248,12 @@ def apply_furniture(agent, lst):
             e['place'] = place_targets(s_[1], s_[2], s_[3])
             # 12/11: 식탁 대기 자리도 벽 지도 (콘 포함) 에 막히면 주차 쪽으로 당김. 다 막히면 거리를 그대로 둠 (Nav2 가 판단)
             e.pop('stage_m', None)
-            d0, dmin = float(D.get('seat_stage_m', D['stage_m'])), float(D.get('stage_min_m', 0.4))
+            d0, dmin = float(D['stage_m']), float(D.get('stage_min_m', 0.4))
             d_, why = d0, stage_room(e, d0)
             while why and d_ - 0.1 >= dmin - 1e-9:
                 d_ = round(d_ - 0.1, 2)
                 why = stage_room(e, d_)
-            if why:
-                d_ = d0
-            if d_ < float(D['stage_m']):
+            if not why and d_ < d0:
                 e['stage_m'] = d_
                 msg.append(f'{num}번 식탁 자리 {k} 대기 자리 {float(D["stage_m"]):.1f} → {d_:.1f} m (벽·콘)')
         msg.append(f'{num}번 식탁 ({f["center"][0]:.2f}, {f["center"][1]:.2f}, {math.degrees(f["yaw"]):.0f}°)')
@@ -2859,17 +2910,58 @@ class Dock(TimedAction):
         self.name = f'Dock[{target}]'
         self.stage = f'park_{target}'
         self._hist, self._w0 = [], None
-        self._goto, self._drv, self._timer = None, None, None
+        self._goto, self._drv, self._timer, self._picked = None, None, None, None
+        self._repicks, self._repick_t = 0, 0.0
         if CFG['dock'].get('ctrl') == 'simple':
             self._goto = GoTo(f'GoTo_{target}_stage', agent, target=f'{target}_stage')
             self._timer = agent.ros_bridge.node.create_timer(0.05, self._ctrl_tick)
+            costmap_of(agent)                                  # 미리 구독
 
     # ---- 12/11 우리 단순 도킹 제어기 (CFG dock.ctrl 'simple') ----
+    def _pick_stage(self, agent, bb):
+        c = costmap_of(agent)
+        if c is None:
+            if self._picked is None:
+                self._picked = False
+                say(agent, f'{self.name}: 전역 costmap 이 아직 없음 → 지도로 정한 대기 거리 사용', 'warn')
+            return
+        refresh_places(agent)
+        e = station_entry(bb, self.target)
+        d, cost, ok = stage_pick(c, e)
+        e['stage_m'] = d
+        self._picked = True
+        say(agent, f'{self.name}: 대기 거리 {d:.2f} m (costmap 비용 {cost}' + ('' if ok else ', 낮은 곳이 없어 가장 나은 곳') + ')')
+
+    def _repick(self, agent, bb):
+        """가는 동안 새로 찍힌 장애물 (전역 costmap 은 라이다 2.5 m 안만 앎) 로 고른 대기 자리가 막혔으면 다시 골라 보냄."""
+        c, now = costmap_of(agent), time.monotonic()
+        if c is None or now - self._repick_t < 1.0 or self._repicks >= 3:
+            return
+        self._repick_t = now
+        e = station_entry(bb, self.target)
+        d0 = float(e.get('stage_m') or CFG['dock']['stage_m'])
+        px, py, ph = park_of(e)
+        cost = cost_at(c, px - d0 * math.cos(ph), py - d0 * math.sin(ph))
+        if cost <= int(CFG['dock']['stage_cost_max']) + 10:
+            return
+        d, new_cost, ok = stage_pick(c, e)
+        if abs(d - d0) < 0.04 or new_cost >= cost - 5:
+            return
+        self._repicks += 1
+        e['stage_m'] = d
+        say(agent, f'{self.name}: 대기 자리가 막힘 (비용 {cost}) → 대기 거리 {d0:.2f} → {d:.2f} m (비용 {new_cost}) 로 다시 보냄', 'warn')
+        self._goto.halt()
+
     async def run(self, agent, bb):
         if CFG['dock'].get('ctrl') != 'simple' or self._goto is None:
             return await super().run(agent, bb)
         d = self._drv
         if d is None:                                          # 1) 대기 자리까지 Nav2 (지나침 다시 보내기·도착 인정은 GoTo 그대로)
+            if self._goto.status != Status.RUNNING and station_of(bb, self.target):
+                self._repicks, self._repick_t = 0, time.monotonic()
+                self._pick_stage(agent, bb)
+            elif station_of(bb, self.target):
+                self._repick(agent, bb)
             st = await self._goto.run(agent, bb)
             if st == Status.RUNNING:
                 self.status = Status.RUNNING
@@ -2892,7 +2984,8 @@ class Dock(TimedAction):
             x, y, h = park_of(e)
             say(agent, f'{self.name}: {station_of(bb, self.target)} 주차 자리 ({x:.2f}, {y:.2f}, {math.degrees(h):.0f}°) 로 도킹')
             now = time.monotonic()
-            self._drv = {'io': io, 'phase': 'wait', 't0': now, 'result': None, 'pose': None, 'det_t': now, 'odom': None, 'odom_t': now}
+            self._drv = {'io': io, 'born': now, 'phase': 'wait', 't0': now, 'result': None, 'pose': None, 'det_t': now, 'odom': None, 'odom_t': now,
+                         'backs': 0, 'agent': agent}
             self.status = Status.RUNNING
             return self.status
         if d['result'] is None:
@@ -2900,7 +2993,7 @@ class Dock(TimedAction):
             return self.status
         self._drv = None
         if d['result'] != 'ok':
-            return self.fail(agent, bb, d['result'], 'DOCK_FAILED')
+            return self.fail(agent, bb, '도킹 실패: ' + d['result'], 'DOCK_FAILED')
         bb['parked'] = station_of(bb, self.target)
         say(agent, f'{self.name}: 끝 (라이다 기준) 앞뒤 {d["end"][0] * 100:+.1f} cm, 옆 {d["end"][1] * 100:+.1f} cm, 방향 {math.degrees(d["end"][2]):+.1f}°')
         say(agent, f'주차 완료: {bb["parked"]}')
@@ -2921,7 +3014,7 @@ class Dock(TimedAction):
             d['result'] = result
 
         det = io.get('det')
-        if det is not None:
+        if det is not None and det[0] >= d['born']:             # 앞 도킹에서 남은 감지 값은 쓰지 않음
             q = det[1].pose
             d['pose'], d['det_t'] = (q.position.x, q.position.y, tf_yaw(q.orientation)), det[0]
         o = io.get('odom')
@@ -2929,7 +3022,7 @@ class Dock(TimedAction):
             stamp = (o.header.stamp.sec, o.header.stamp.nanosec)
             if stamp != d['odom']:
                 d['odom'], d['odom_t'] = stamp, now
-        if now - d['t0'] > float(D['ctrl_max_s']):
+        if now - d['t0'] > float(D['ctrl_max_s']) * (2 if d['phase'] == 'back' else 1):
             return end(f'접근이 {D["ctrl_max_s"]:g} s 를 넘음')
         if d['pose'] is None or o is None:
             if now - d['t0'] > 3.0:
@@ -2943,10 +3036,33 @@ class Dock(TimedAction):
         p = o.pose.pose
         s, lat, herr = dock_ctrl.to_line(p.position.x, p.position.y, tf_yaw(p.orientation), *d['pose'])
         if d['phase'] == 'wait':
-            d['phase'] = 'align' if abs(math.degrees(herr)) > float(D['ctrl_align_deg']) else 'go'
+            d['phase'] = 'align' if abs(math.degrees(herr)) > float(D['ctrl_align_deg']) else 'check'
+        if d['phase'] == 'check':                               # 이 거리에서 지울 수 없는 옆 어긋남이면 후진해 더 먼 곳에서 다시
+            if dock_ctrl.reachable(s, lat) or d['backs'] >= int(D['back_tries']) or -s >= float(D['back_max_m']) - 0.05:
+                d['phase'] = 'go'
+                d['t0'] = now
+            else:
+                d['backs'] += 1
+                d['phase'], d['back_xy'], d['back_t'] = 'back', (p.position.x, p.position.y), now
+                say(d['agent'], f'{self.name}: 옆 {100 * lat:+.0f} cm 는 남은 {-s:.2f} m 로 못 맞춤 → 줄 맞추며 후진', 'warn')
+        if d['phase'] == 'back':
+            if now - d['back_t'] > 1.5 and math.hypot(p.position.x - d['back_xy'][0], p.position.y - d['back_xy'][1]) < 0.03:
+                d['phase'], d['backs'] = 'go', int(D['back_tries'])     # 뒤가 막혀 못 감 (collision_monitor) → 있는 자리에서 접근
+                d['t0'] = now
+                say(d['agent'], f'{self.name}: 뒤가 막혀 {-s:.2f} m 에서 접근', 'warn')
+                return io['cmd'].publish(stop)
+            if now - d['back_t'] > 1.5:
+                d['back_xy'], d['back_t'] = (p.position.x, p.position.y), now
+            if -s >= float(D['back_max_m']) or (-s > 0.6 and dock_ctrl.reachable(s, lat, 0.7) and abs(herr) < 0.12):
+                d['phase'] = 'check'
+                return io['cmd'].publish(stop)
+            v, w = dock_ctrl.back_command(lat, herr, float(D['back_v']), float(D['ctrl_k_h']), float(D['ctrl_k_y']), float(D['ctrl_w_max']))
+            t = Twist()
+            t.linear.x, t.angular.z = float(v), float(w)
+            return io['cmd'].publish(t)
         if d['phase'] == 'align':
             if abs(math.degrees(herr)) <= 5.0:
-                d['phase'] = 'go'
+                d['phase'] = 'check'
                 return io['cmd'].publish(stop)
             t = Twist()
             t.angular.z = -math.copysign(max(0.25, min(0.8, 1.5 * abs(herr))), herr)

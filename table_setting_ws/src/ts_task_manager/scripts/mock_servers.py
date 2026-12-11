@@ -475,6 +475,9 @@ class Mock(Node):
                 self.motion('정지', kind, gid, '(abort)')
                 return res
             self.arrive(full)
+            if getattr(self, '_fake_base', None) is not None:
+                q = g.pose.pose.orientation
+                self._fake_base.place(g.pose.pose.position.x, g.pose.pose.position.y, 2 * math.atan2(q.z, q.w))
         elif kind == 'park':
             with lock:
                 pf = self.park_left.get(g.station, 0) > 0
@@ -541,6 +544,11 @@ class Mock(Node):
                 res.pose.pose.position.x = math.cos(yaw) * dx + math.sin(yaw) * dy
                 res.pose.pose.position.y = -math.sin(yaw) * dx + math.cos(yaw) * dy
                 self.get_logger().info(f'[find] {item} 는 {self.at} 기준 앞 {res.pose.pose.position.x:+.2f} m, 왼쪽 {res.pose.pose.position.y:+.2f} m')
+                # 손목 노드처럼 닿는지 알림: 판 안쪽 깊이 (왼쪽 거리 - 반폭 0.11 - 간격 0.03) 16 cm 이하이고 앞뒤가 옆면 안
+                lim = float(spot.get('side_len_m', 0.6)) / 2 - 0.05
+                ok_ = res.pose.pose.position.y - 0.14 <= 0.16 and abs(res.pose.pose.position.x) <= lim
+                res.message = 'reach=ok' if ok_ else 'reach=no'
+                self.reach_no = None if ok_ else (OBJ_W[item][0], OBJ_W[item][1])
             if not res.found:
                 res.message = res.message or ('식기함에 없음' if res.item_absent else '후보 없음')
                 bad = True
@@ -550,6 +558,9 @@ class Mock(Node):
                 why = f'{self.at} 에서 자세가 안 맞아 못 집음 (가짜)'
             elif self.last_cand.get(g.object, 0) in BAD_CAND.get(g.object, set()):
                 why = f'후보 {self.last_cand.get(g.object, 0)}번은 집을 수 없음 (가짜)'
+            elif getattr(self, 'reach_no', None) is not None:
+                why = 'target_map=(%.3f, %.3f) 팔이 닿지 않음: need_move {"along_x_m": null} (가짜)' % self.reach_no
+                res.message = why
             if why:
                 self.get_logger().info(f'[pick] {why}')
                 bad = True
@@ -636,40 +647,89 @@ class Mock(Node):
 
 
 class FakeBase:
-    """12/11 우리 단순 도킹 제어기 (dock.ctrl simple) 시험용: /cmd_vel_nav 를 적분해 /odometry/filtered 를 내고,
-    /ts/dock/expected 가 오면 지금 자리 0.4 m 앞을 /detected_dock_pose (odom) 로 낸다."""
+    """12/11 우리 단순 도킹 제어기 (dock.ctrl simple) 시험용 바퀴·라이다 흉내 (map = odom).
+    흉내 이동이 끝나면 그 자리에 놓고, /cmd_vel_nav 를 적분해 /odometry/filtered 를 낸다. /ts/dock/expected 가 오면 그 자리를
+    /detected_dock_pose 로 낸다. MOCK_PARK_FAIL 인 자리는 감지를 안 보내 도킹이 실패한다. MOTION dock 시작·정지를 DockRobot 흉내처럼 적는다.
+    MOCK_DOCK_LAT: 접근 시작 때 로봇을 가구 쪽 (+) 으로 이만큼 옮김 (후진 보정 시험)."""
 
-    def __init__(self, node):
+    RATE = max(1.0, min(3.0, 1.0 / max(SCALE, 1e-3)))     # 흉내 동작 시간 (MOCK_TIME) 처럼 빨리 감기 (최대 3배)
+
+    def __init__(self, owner):
+        from rclpy.executors import SingleThreadedExecutor
         from geometry_msgs.msg import PoseStamped, Twist
         from nav_msgs.msg import Odometry
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-        self.node, self.P, self.O = node, PoseStamped, Odometry
+        # 흉내 동작 (잠자며 도는 콜백) 에 밀리지 않게 자기 노드·스레드를 쓴다
+        node = rclpy.create_node('ts_fake_base')
+        self.node, self.own, self.P, self.O = owner, node, PoseStamped, Odometry
+        self.gid = None
         self.x = self.y = self.h = self.v = self.w = 0.0
-        self.t_cmd, self.t, self.dock = 0.0, time.monotonic(), None
+        self.t_cmd, self.t, self.dock, self.active = 0.0, time.monotonic(), None, None
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         node.create_subscription(Twist, '/cmd_vel_nav', self.on_cmd, 10)
         node.create_subscription(PoseStamped, '/ts/dock/expected', self.on_expected, latched)
         self.odom = node.create_publisher(Odometry, '/odometry/filtered', 10)
         self.det = node.create_publisher(PoseStamped, 'detected_dock_pose', 10)
-        self.m2o = node.create_publisher(PoseStamped, '/ts/localizer/map_to_odom', 10)     # map = odom (빠지기가 자리를 알게)
+        self.m2o = node.create_publisher(PoseStamped, '/ts/localizer/map_to_odom', 10)
         self.k = 0
         node.create_timer(0.05, self.tick)
+        ex = SingleThreadedExecutor()
+        ex.add_node(node)
+        threading.Thread(target=ex.spin, daemon=True).start()
+
+    def place(self, x, y, h):
+        self.x, self.y, self.h, self.v, self.w = x, y, h, 0.0, 0.0
 
     def on_cmd(self, m):
         self.v, self.w, self.t_cmd = m.linear.x, m.angular.z, time.monotonic()
+        if self.active:                                     # 움직이다가 0 이 오면 도킹이 끝난 것 (BT 가 섬: 성공·취소·실패)
+            if m.linear.x or m.angular.z:
+                self.moved = True
+            elif self.moved:
+                self.stop_dock('(멈춤)')
 
-    def on_expected(self, _):
-        self.dock = (self.x + 0.4 * math.cos(self.h), self.y + 0.4 * math.sin(self.h), self.h)
+    def stop_dock(self, why):
+        gid, name = self.active
+        self.active = None
+        dx, dy, h = self.dock
+        if (self.x - dx) * math.cos(h) + (self.y - dy) * math.sin(h) >= -0.06:
+            self.node.arrive(name)
+            why = '(성공)'
+        self.node.motion('정지', 'dock', gid, why)
+
+    def on_expected(self, m):
+        x, y = m.pose.position.x, m.pose.position.y
+        h = 2 * math.atan2(m.pose.orientation.z, m.pose.orientation.w)
+        name = place_name(x, y)
+        if self.active:
+            self.stop_dock('(새 요청)')
+        gid = next(_ids)
+        self.node.motion('시작', 'dock', gid, name)
+        bad = fails('dock')                                 # DockRobot 흉내처럼 무작위 실패 순서를 하나 씀
+        with lock:
+            pf = self.node.park_left.get(name, 0) > 0
+            if pf:
+                self.node.park_left[name] -= 1
+        if pf or bad:
+            self.dock, self.active = None, None
+            self.node.get_logger().info(f'[dock] {name}: 도킹 실패 (가짜, 남은 {self.node.park_left[name]}번)')
+            self.node.motion('정지', 'dock', gid, '(실패)')
+            return
+        lat = float(os.environ.get('MOCK_DOCK_LAT', '0'))
+        if lat:
+            self.x, self.y = self.x - lat * math.sin(h), self.y + lat * math.cos(h)
+        self.dock, self.active, self.moved = (x, y, h), (gid, name), False
 
     def tick(self):
         now = time.monotonic()
         dt, self.t = now - self.t, now
         if now - self.t_cmd < 0.3:
+            dt *= self.RATE
             self.x += self.v * dt * math.cos(self.h)
             self.y += self.v * dt * math.sin(self.h)
             self.h += self.w * dt
         o = self.O()
-        o.header.stamp = self.node.get_clock().now().to_msg()
+        o.header.stamp = self.own.get_clock().now().to_msg()
         o.header.frame_id = 'odom'
         o.pose.pose.position.x, o.pose.pose.position.y = self.x, self.y
         o.pose.pose.orientation.z, o.pose.pose.orientation.w = math.sin(self.h / 2), math.cos(self.h / 2)
@@ -678,6 +738,10 @@ class FakeBase:
         m.header.frame_id = 'map'
         m.pose.orientation.w = 1.0
         self.m2o.publish(m)
+        if self.active:
+            dx, dy, h = self.dock
+            if (self.x - dx) * math.cos(h) + (self.y - dy) * math.sin(h) >= -0.012:
+                self.stop_dock('(성공)')
         self.k += 1
         if self.dock and self.k % 2 == 0:
             d = self.P()
