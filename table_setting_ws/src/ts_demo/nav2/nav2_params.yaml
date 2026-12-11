@@ -352,7 +352,7 @@ docking_server:
     dock_approach_timeout: 30.0         # 11/24 리드 20 s (0.7 m / 0.05 m/s = 14 s) -> 11/25 대기 거리 1.0 m 라 30 s (= Nav2 기본)
     undock_linear_tolerance: 0.05
     undock_angular_tolerance: 0.1
-    max_retries: 0                      # 11/24 리드: 다시 시도 안 함 (예전 60 s x 3 번 = 3 분). 성공 판은 늘 다시 0 번
+    max_retries: 3                      # 12/11: 표준 재시도 (Nav2 기본 3). 실패하면 대기 자리로 물러났다 다시 붙음 — 후진 허용이라 가능. 예전 11/24: 0 (60 s x 3 = 3 분 걱정)
     base_frame: "base_link"
     fixed_frame: "odom"                 # 기본값. 11/25: map 으로 하면 "base_link -> map 미래 시각" 으로 언도킹이 자주 끊김 (Webots 3 번/판). 대신 대기 자리까지 먼저 간 뒤 도킹을 보내 (navigate_to_staging_pose false) 붙기 직전에 odom 으로 바꾸게 한다
     dock_backwards: false
