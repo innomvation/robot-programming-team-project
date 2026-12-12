@@ -170,8 +170,8 @@ global_costmap:
       # 기본 60 s 안에 안 와 활성화가 실패하므로 (11/19 LIMO) 넉넉히 둔다
       initial_transform_timeout: 600.0
       rolling_window: true              # 정적 지도 없음. GPS 튜토리얼 nav2_no_map_params.yaml 과 같은 방식
-      width: 10
-      height: 10
+      width: 14                         # 12/12: 10 이면 먼 목표가 창 밖 (Nav2 오류 204 GOAL_OUTSIDE_MAP). 식기함 ② 옆면에서 빠진 로봇 x 0.24 → 식탁 대기 자리 x 5.32 가 창 끝 (로봇 ±5 m) 보다 7 cm 멀었다
+      height: 14
       resolution: 0.05
       footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"
       footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
