@@ -11,13 +11,13 @@ EPS = 0.05
 DONE_M = 0.01
 
 
-def command(s, lat, herr, v_dock, k_h, k_y, w_max, slow_m, v_end):
-    """(v, w, 끝났는지)."""
+def command(s, lat, herr, v_dock, k_h, k_y, w_max, slow_m, v_end, bias=0.0):
+    """(v, w, 끝났는지). bias (rad, + = 왼쪽): 방향 목표를 그만큼 왼쪽으로 (12/14 리드: 들어가며 오른쪽으로 흐름)."""
     rem = -s
     if rem <= DONE_M:
         return 0.0, 0.0, True
     v = v_dock if rem >= slow_m else max(min(v_end, v_dock), v_dock * rem / slow_m)
-    w = -(k_h * herr + math.atan2(k_y * lat, v + EPS))
+    w = -(k_h * (herr - bias) + math.atan2(k_y * lat, v + EPS))
     return v, max(-w_max, min(w_max, w)), False
 
 

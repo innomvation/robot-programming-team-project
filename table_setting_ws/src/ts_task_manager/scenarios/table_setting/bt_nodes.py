@@ -181,6 +181,9 @@ DEFAULTS = {
         # 대기 자리 = 주차 줄 위에서 전역 costmap (inflation 포함) 비용이 낮은 가장 먼 점 (stage_pick). 콘이 어디 있든 같은 규칙
         'stage_cost_max': 20, 'stage_pick_min_m': 0.5, 'stage_pick_step_m': 0.05,
         'back_v': 0.12, 'back_max_m': 1.1, 'back_tries': 2,    # 접근 시작 때 옆 어긋남이 한계 (dock_ctrl.LIMIT) 를 넘으면 줄 맞추며 후진
+        # 12/14 리드: 들어가며 매번 오른쪽으로 살짝 흐름 (도킹 끝 방향 식기함 -0.5~-1.6°, 식탁 -3~-4.7°) → 도킹 접근 때만 방향 목표를 왼쪽으로.
+        #   주행 (Nav2)·제자리 회전·후진·빠지기에는 안 씀. 0 이면 예전과 같음
+        'ctrl_bias_deg': 1.0,
         'ctrl_align_deg': 15.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
         'ctrl_stale_s': 0.25, 'ctrl_lost_s': 0.5, 'ctrl_max_s': 30.0,    # odom 이 늦으면 명령 0, 자리 찾기가 끊기면 실패
         # 12/12 리드: 판 옆 마지막 구간은 충돌 감시처럼 라이다 점을 바로 쓴다 (옆면 직선 찾기 대신). LIMO 왼쪽 옆 상자 (몸 길이, 옆 0~side_box_m)
@@ -3168,7 +3171,8 @@ class Dock(TimedAction):
                     say(d['agent'], f'{self.name}: 라이다 옆 간격 {g0 * 100:.1f} cm, 방향 {math.degrees(hm):+.1f}°, 칸 {nb}, 남은 {-s:.2f} m')
                 lat, herr = lat_m, herr_m
         v, w, done = dock_ctrl.command(s, lat, herr, float(D['ctrl_v']), float(D['ctrl_k_h']), float(D['ctrl_k_y']),
-                                       float(D['ctrl_w_max']), float(D['ctrl_slow_m']), float(D['ctrl_v_end']))
+                                       float(D['ctrl_w_max']), float(D['ctrl_slow_m']), float(D['ctrl_v_end']),
+                                       math.radians(float(D.get('ctrl_bias_deg', 0.0))))
         d['end'] = (s, lat, herr)
         if done:
             return end('ok')
