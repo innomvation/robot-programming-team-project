@@ -442,7 +442,8 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     torch.set_num_threads(THREADS)
-    for o in OBJ:
+    # 12/14 우주: ACT_PRELOAD=plate 면 그 모델만 미리 올림 (메모리 절약). 나머지는 부를 때 load_cpu 가 올림. 없으면 예전처럼 전부
+    for o in [x.strip() for x in os.environ.get("ACT_PRELOAD", ",".join(OBJ)).split(",") if x.strip() in OBJ]:
         load_cpu(o)
     print('[runner] 준비됨: 127.0.0.1:%d' % PORT, flush=True)
     ThreadingHTTPServer(('127.0.0.1', PORT), H).serve_forever()

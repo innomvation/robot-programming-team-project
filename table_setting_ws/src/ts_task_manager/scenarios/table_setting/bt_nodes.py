@@ -3059,6 +3059,17 @@ class Dock(TimedAction):
         bb['parked'] = station_of(bb, self.target)
         # 12/12 리드: 도킹 끝에 라이다로 잰 실제 옆 간격 (가구 옆면 ~ 몸 옆면). 놓기가 지도 대신 이 값으로 놓을 자리를 정한다
         bb['dock_gap'] = {'station': bb['parked'], 'gap': d.get('side_prev'), 'herr': (d.get('end') or (0, 0, 0))[2]}
+        try:                                                    # 12/14 리드: 도킹 끝 앞뒤를 라이다로 확인 (기록만, 동작은 안 바꿈)
+            fe = self._front_edge(d['io'])
+            line = bb.get('line') or {}
+            if fe is not None and line.get('far') is not None:
+                exp = float(line['far']) - float((d.get('end') or (0, 0, 0))[0])     # 지도로 계산한 가구 앞 끝 (몸 가운데 기준 앞으로 m)
+                say(agent, f'{self.name}: 끝 모서리 (라이다) 몸 가운데 앞 {fe[0] * 100:.1f} cm (점 {fe[1]}), 지도로는 {exp * 100:.1f} cm → '
+                           f'{(exp - fe[0]) * 100:+.1f} cm 더 앞으로 감' + (' (지도·위치 추정 쪽)' if abs(exp - fe[0]) > 0.03 else ''))
+            else:
+                say(agent, f'{self.name}: 끝 모서리 (라이다) 못 잼 (점 부족 또는 줄 정보 없음)', 'warn')
+        except Exception as e:  # noqa: BLE001
+            say(agent, f'{self.name}: 끝 모서리 재기 실패 {e!r}', 'warn')
         say(agent, f'{self.name}: 끝 (라이다 기준) 앞뒤 {d["end"][0] * 100:+.1f} cm, 옆 {d["end"][1] * 100:+.1f} cm, 방향 {math.degrees(d["end"][2]):+.1f}°'
                    + ('' if d.get('side_prev') is None else f', 라이다 옆 간격 {d["side_prev"] * 100:.1f} cm'))
         say(agent, f'주차 완료: {bb["parked"]}')
@@ -3164,6 +3175,28 @@ class Dock(TimedAction):
         t = Twist()
         t.linear.x, t.angular.z = float(v), float(w)
         io['cmd'].publish(t)
+
+    def _front_edge(self, io):
+        """가구 앞 끝 모서리: 최근 /scan 에서 몸 왼쪽 띠 (옆 몸 가장자리 ~ +0.25 m, 앞 -0.1 ~ 1.0 m) 의 점 중 가장 앞 x (몸 가운데 기준, m) 와 점 수.
+        띠 안 점이 3 개 미만이면 None. 가장 앞 점 하나는 튐일 수 있어 두 번째 것을 쓴다."""
+        sc = io.get('side_scan')
+        if sc is None or time.monotonic() - sc[0] > 0.5:
+            return None
+        m = sc[1]
+        D = CFG['dock']
+        W, lx = float(D['body_half_w_m']), float(D['side_lidar_x'])
+        xs = []
+        a = m.angle_min
+        for r in m.ranges:
+            if m.range_min < r < 1.5:
+                x, y = lx + r * math.cos(a), r * math.sin(a)
+                if W < y < W + 0.25 and -0.1 < x < 1.0:
+                    xs.append(x)
+            a += m.angle_increment
+        if len(xs) < 3:
+            return None
+        xs.sort()
+        return xs[-2], len(xs)
 
     def _side_gap(self, io):
         """12/12 리드: 충돌 감시처럼 라이다 점을 바로 쓴다. 라이다는 앞 ±110° 만 봐서 몸 바로 옆은 안 보인다 → 몸 앞쪽에 보이는 가구 옆면을 쓴다.
