@@ -43,9 +43,9 @@ PROTO LimoOmx [
           }
         ]
       }
-      # Lidar sensor (height matches AgileX official limo_four_diff.xacro: 0.111 m above ground)
+      # Lidar sensor: 0.12 m above ground (lead measured the real LIMO 11/23; was 0.111 per AgileX xacro). Robot origin is 0.145 m above ground (wheel z -0.1 + radius 0.045) -> z = 0.12 - 0.145
       Solid {
-        translation 0.103000 0.000000 -0.034000
+        translation 0.103000 0.000000 -0.025000
         children [
           Shape {
             appearance PBRAppearance {

@@ -1,0 +1,388 @@
+# ts_demo Nav2 설정 (ROS 2 Jazzy, navigation2 1.3.x). 실행기(demo_runner.py)는 "어디에 설지(목표 자세)"만 정하고,
+# 가는 길·장애물 피하기·막혔을 때 다른 길은 Nav2 가 맡는다. 마지막 평행 주차(간격 3 cm)는 실행기가 그대로 닫힌 고리로 한다.
+#
+# 구성 (근거는 docs/setup/limo_demo_nav2.md 에 출처와 같이 적음):
+#  - 위치 추정: 정적 지도·AMCL 없음 (벽 없는 강의실). 위치 추정 노드 ts_localizer.py 가 늘 map->odom TF 를 낸다 (REP-105: map->odom 은
+#    위치 추정 부품이 낸다). 20 Hz, AMCL 처럼 transform_tolerance(1.0 s = AMCL 기본, 11/26 0.2 -> 1.0) 만큼 미래 시각. 가구로 고치고, RViz 2D Pose Estimate(/initialpose)
+#    도 받는다. 실행기가 돌 때는 실행기가 가구로 고친 값을 넘긴다. odom->base_link 는 LIMO EKF(/odometry/filtered) 가 낸다.
+#  - 전역 costmap: map 틀 rolling window 10 x 10 m, 정적 지도 없음 (Nav2 GPS 튜토리얼 nav2_no_map_params.yaml 과 같은 방식).
+#    등록 가구(검은 스커트는 비스듬하면 라이다에 안 보임)는 ts_localizer 가 낸 OccupancyGrid(/ts/nav2/furniture_map, transient local,
+#    가구가 없어도 빈 판을 늘 냄) 를 StaticLayer 로 넣는다. 지역 costmap 에도 넣는다: MPPI 는 지역 costmap 만 보므로, 빼면 라이다에
+#    안 보이는 스커트에 다가간다 (11/19 'static layer, no map' 경고는 실행기가 아직 안 내서 생긴 것 -> 늘 켠 노드가 내서 없어짐).
+#  - 지역 costmap: odom 틀 rolling 3 x 3 m. 라이다 + 본체 깊이 점구름 -> VoxelLayer (낮은 의자 다리처럼 라이다 높이 아래 물체).
+#  - 지역 계획기: MPPI (DiffDrive). Jazzy nav2_bringup 기본 계획기. 4륜 차동(스키드)이라 옆으로 못 감 -> DiffDrive 모델.
+#    Jetson Orin Nano 부하 때문에 20 Hz, batch 600, 2.0 s 앞, 시각화 끔 (11/19 batch 1000 일 때 5.4~19 Hz 로 떨어짐 91 번).
+#  - 전역 계획기: NavFn (A*). Jazzy 기본.
+#  - 안전: collision_monitor (Nav2 의 마지막 단계, 라이다 + 깊이) -> /ts/nav2/cmd_vel -> ts_nav_bridge 문(실행기가 주행 중이면 실행기)이
+#    안전 검사(라이다 0.25 m 정지, 멈춤 요청, 팔 busy)를 거쳐 /cmd_vel 로 보낸다. Nav2 가 바퀴에 바로 보내지 않는다.
+#
+# 메모리: 노드를 한 프로세스(component_container_isolated)에 넣는다 (nav2_demo.launch.py). costmap 은 0.05 m 칸, 지역 60x60, 전역 200x200.
+
+controller_server:
+  ros__parameters:
+    controller_frequency: 10.0          # 11/25 실물: Jetson 부하 (팔 YOLO·카메라와 같이) 로 20 Hz 를 못 맞춰 10 Hz. MPPI model_dt 0.1 과 맞춤
+    costmap_update_timeout: 0.30
+    odom_topic: /odometry/filtered
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
+    use_realtime_priority: false
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["general_goal_checker", "staging_goal_checker"]
+    controller_plugins: ["FollowPath"]
+    # 11/24 리드: 제어기는 Nav2 기본 설정 (nav2_bringup nav2_params.yaml, Jazzy) 그대로 쓰고 LIMO 최고 속도만 넣는다.
+    # 예전에는 후진 금지 (vx_min 0)·느린 회전 (wz 0.8, az 1.2) 으로 묶고 RotationShim 과 여러 설정을 덧댔는데, 그래서 MPPI 가 목표 근처에서
+    # 물러나거나 바로 멈춰 돌지 못해 출발 회전·지나침·맴돌기가 생겼다. 기본 설정으로 Webots 식기함 도킹 3 판 연속 성공 (23~25 s).
+    # 11/25 리드: 후진은 막음 (vx_min 0). 회전 1.9 rad/s 가 팔을 실은 LIMO 에 괜찮은지는 확인 필요.
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.15   # 11/26: 0.5 면 대기 자리 10 cm 앞에서 "Failed to make progress" 로 12 s 멈춤
+      movement_time_allowance: 10.0
+    general_goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      stateful: True
+      xy_goal_tolerance: 0.25
+      yaw_goal_tolerance: 3.14          # 11/26: 후진·RotationShim 없이 MPPI 가 제자리 방향 맞추기를 못 해 거리 0 에서 30 s 멈춤 -> 방향은 BT 가 도착 뒤 Turn 으로 맞춘다
+    staging_goal_checker:               # 도킹 대기 자리 전용 (bt/navigate_staging.xml). 25 cm 면 옆으로 5 cm 어긋난 채 내려와 속도 문이 식기함 모서리에 막음 (Webots EP 12)
+      plugin: "nav2_controller::SimpleGoalChecker"
+      stateful: True
+      xy_goal_tolerance: 0.12           # 2 cm 로 하면 MPPI 가 60 s 안에 못 맞춤 (Webots ③ 면 903). 옆 오차는 도킹 제어기가 대기 거리 동안 바로잡음
+      yaw_goal_tolerance: 3.14          # 11/25 리드 후진 없음: 위치만 맞춘다 (방향은 그 자리에서 Spin). 후진 없이 위치·방향을 함께 맞추려니 목표 옆에서 "Failed to make progress"
+    FollowPath:
+      plugin: "nav2_mppi_controller::MPPIController"
+      time_steps: 20                    # 12/11: 1 m/s 에서 28 × 0.1 s = 2.8 m 앞까지 보면 지역 지도 (반경 2 m) 밖 → 20 스텝 (2.0 s = 2 m). MPPI 계산도 약 30 % 줄어듦
+      model_dt: 0.1
+      batch_size: 500                   # 11/26 실물: load 8~9 로 ekf·TF 가 1~2 s 멈춤 -> MPPI 계산량 절반 (10 Hz x 500 x 28)
+      ax_max: 3.0
+      ax_min: -3.0
+      ay_max: 3.0
+      ay_min: -3.0
+      az_max: 3.5
+      vx_std: 0.2
+      vy_std: 0.2
+      wz_std: 0.4
+      vx_max: 1.00                      # 12/11 리드: 너무 느림 → LIMO PRO 최대 1 m/s (짐 무게는 무시해도 됨, 리드). 예전 0.35
+      vx_min: -1.00                     # 12/11 리드: 후진 허용, 앞과 같은 최대 (기본값 안 씀). LIMO 뒤에는 라이다·카메라가 없어 뒤 충돌 감시는 못 함. 앞으로 가기 선호 (PreferForwardCritic) 는 그대로
+      vy_max: 0.5
+      wz_max: 1.9
+      iteration_count: 1
+      prune_distance: 2.2               # 12/11: 2.0 s × 1 m/s 보다 조금 길게
+      transform_tolerance: 1.0             # 11/26 실물: load 8~9 에서 /scan·odom 지연이 최대 0.30 s (ros2 topic delay) -> 0.1 이면 "extrapolation into the future" 로 첫 계산부터 목표를 버림. 다른 부품(0.3)보다 넉넉히
+      temperature: 0.3
+      gamma: 0.015
+      motion_model: "DiffDrive"
+      visualize: false                  # 기본 true. 그리기는 제어기를 느리게 함
+      regenerate_noises: true
+      critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "GoalAngleCritic", "PathAlignCritic",
+                "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic"]
+      ConstraintCritic: {enabled: true, cost_power: 1, cost_weight: 4.0}
+      GoalCritic: {enabled: true, cost_power: 1, cost_weight: 5.0, threshold_to_consider: 1.4}
+      GoalAngleCritic: {enabled: true, cost_power: 1, cost_weight: 3.0, threshold_to_consider: 0.5}
+      PreferForwardCritic: {enabled: true, cost_power: 1, cost_weight: 5.0, threshold_to_consider: 0.5}
+      CostCritic: {enabled: true, cost_power: 1, cost_weight: 3.81, near_collision_cost: 253, critical_cost: 300.0,
+                   consider_footprint: true, collision_cost: 1000000.0, near_goal_distance: 1.0, trajectory_point_step: 2}
+      # consider_footprint (기본 false = 로봇을 원으로 봄) -> true: LIMO 는 32x22 cm 직사각형 (costmap footprint 와 같게).
+      #   11/24 Webots: false 면 식기함 ②③④ 면 도킹에서 가구 옆을 돌 때 모서리가 닿음 (가구 최소 간격 0.000 m)
+      PathAlignCritic: {enabled: true, cost_power: 1, cost_weight: 14.0, max_path_occupancy_ratio: 0.05, trajectory_point_step: 4,
+                        threshold_to_consider: 0.5, offset_from_furthest: 20, use_path_orientations: false}
+      PathFollowCritic: {enabled: true, cost_power: 1, cost_weight: 5.0, offset_from_furthest: 5, threshold_to_consider: 1.4}
+      PathAngleCritic: {enabled: true, cost_power: 1, cost_weight: 2.0, offset_from_furthest: 4, threshold_to_consider: 0.5,
+                        max_angle_to_furthest: 1.0, mode: 0}
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 5.0
+      publish_frequency: 1.0
+      global_frame: odom
+      robot_base_frame: base_link
+      transform_tolerance: 1.0   # 11/26 리드: TF 지연 최대 0.30 s
+      initial_transform_timeout: 600.0  # 11/22: 전역과 같게. odom->base_link 를 내는 드라이버를 다시 켜는 동안 Nav2 를 켜면 기본 60 s 안에 안 와 활성화 실패 (Webots)
+      rolling_window: true
+      width: 4                          # 12/11: 1 m/s × 2 s 앞을 담게 (예전 3 x 3)
+      height: 4
+      resolution: 0.025                 # 11/25: 0.05 면 가구 옆 3 cm 주차에서 몸이 가구 칸에 걸쳐 보여 DriveOnHeading "Collision Ahead", MPPI "길 못 찾음". 3 x 3 m 라 120 x 120 칸
+      footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"   # LIMO 322 x 220 mm
+      footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
+      track_unknown_space: false
+      plugins: ["furniture_layer", "voxel_layer", "inflation_layer"]
+      furniture_layer:                  # 실행기가 등록한 식기함·식탁 윤곽 (map 틀 OccupancyGrid, 바뀔 때마다 새로)
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: /ts/nav2/furniture_map
+        map_subscribe_transient_local: True
+        subscribe_to_updates: False
+        footprint_clearing_enabled: False
+        transform_tolerance: 1.0
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: True
+        publish_voxel_map: False
+        footprint_clearing_enabled: True
+        origin_z: -0.105                # base_link 아래 바닥 (실행기 floor_z)
+        z_resolution: 0.05
+        z_voxels: 8                     # 바닥 위 0 ~ 0.40 m
+        min_obstacle_height: -0.10      # 층 전체 하한 (기본 0.0 = base_link 높이라 바닥 위 10 cm 아래 의자 다리가 다 빠짐, 의자 장면에서 확인)
+        max_obstacle_height: 0.30
+        unknown_threshold: 15
+        mark_threshold: 0
+        combination_method: 1
+        observation_sources: scan depth
+        scan:                           # 실행기가 쥔 물체가 가린 빔·carry_self_r 안을 뺀 /scan
+          topic: /ts/nav2/scan
+          data_type: "LaserScan"
+          marking: True
+          clearing: True
+          min_obstacle_height: -0.10
+          max_obstacle_height: 0.30
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          inf_is_valid: false
+        depth:                          # 본체 깊이 점구름: 바닥 위 4 cm ~ 0.40 m 만 표시·지우기. 바닥 점으로 지우면 안 됨:
+                                        #   바닥으로 가는 빔이 5 cm 칸의 낮은 칸(의자 다리)을 지나며 지운다 (의자 장면에서 확인)
+          topic: /ts/nav2/depth_points
+          data_type: "PointCloud2"
+          marking: True
+          clearing: True
+          min_obstacle_height: -0.065
+          max_obstacle_height: 0.30
+          obstacle_max_range: 2.0
+          obstacle_min_range: 0.0
+          raytrace_max_range: 2.5
+          raytrace_min_range: 0.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        inflation_radius: 0.40
+        cost_scaling_factor: 6.0
+      always_send_full_costmap: False
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 2.0
+      publish_frequency: 0.5
+      global_frame: map                 # 실행기가 map->odom 을 낸다
+      robot_base_frame: base_link
+      transform_tolerance: 0.5
+      # map->odom 은 ts_localizer 가 Nav2 보다 먼저 켜져 늘 낸다 (boot 순서). 그래도 위치 추정 노드를 다시 켜는 동안 Nav2 를 켜면
+      # 기본 60 s 안에 안 와 활성화가 실패하므로 (11/19 LIMO) 넉넉히 둔다
+      initial_transform_timeout: 600.0
+      rolling_window: true              # 정적 지도 없음. GPS 튜토리얼 nav2_no_map_params.yaml 과 같은 방식
+      width: 14                         # 12/12: 10 이면 먼 목표가 창 밖 (Nav2 오류 204 GOAL_OUTSIDE_MAP). 식기함 ② 옆면에서 빠진 로봇 x 0.24 → 식탁 대기 자리 x 5.32 가 창 끝 (로봇 ±5 m) 보다 7 cm 멀었다
+      height: 14
+      resolution: 0.05
+      footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"
+      footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
+      track_unknown_space: false
+      plugins: ["furniture_layer", "voxel_layer", "inflation_layer"]
+      furniture_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: /ts/nav2/furniture_map
+        map_subscribe_transient_local: True
+        subscribe_to_updates: False
+        footprint_clearing_enabled: False
+        transform_tolerance: 0.5
+      voxel_layer:                      # 2D ObstacleLayer 면 라이다 빔이 라이다 높이 아래(의자 다리) 표시를 지운다 -> 전역도 Voxel
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: True
+        publish_voxel_map: False
+        footprint_clearing_enabled: True
+        origin_z: -0.105
+        z_resolution: 0.05
+        z_voxels: 8
+        min_obstacle_height: -0.10      # 층 전체 하한 (기본 0.0 = base_link 높이라 바닥 위 10 cm 아래 의자 다리가 다 빠짐, 의자 장면에서 확인)
+        max_obstacle_height: 0.30
+        unknown_threshold: 15
+        mark_threshold: 0
+        combination_method: 1
+        observation_sources: scan depth
+        scan:
+          topic: /ts/nav2/scan
+          data_type: "LaserScan"
+          marking: True
+          clearing: True
+          min_obstacle_height: -0.10
+          max_obstacle_height: 0.30
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          inf_is_valid: false
+        depth:
+          topic: /ts/nav2/depth_points
+          data_type: "PointCloud2"
+          marking: True
+          clearing: True
+          min_obstacle_height: -0.065
+          max_obstacle_height: 0.30
+          obstacle_max_range: 2.0
+          obstacle_min_range: 0.0
+          raytrace_max_range: 2.5
+          raytrace_min_range: 0.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        inflation_radius: 0.40
+        cost_scaling_factor: 6.0
+      always_send_full_costmap: False
+
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 5.0
+    costmap_update_timeout: 1.0
+    planner_plugins: ["GridBased"]
+    GridBased:                          # 11/24 리드: Nav2 기본 그대로 (잠깐 Smac Lattice 를 썼으나 기본 MPPI 로는 필요 없음)
+      plugin: "nav2_navfn_planner::NavfnPlanner"
+      tolerance: 0.5
+      use_astar: false
+      allow_unknown: true
+
+behavior_server:
+  ros__parameters:
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["backup", "wait", "spin"]   # Spin: 도킹 대기 자리 (가구에서 1 m) 에서만 제자리로 주차 방향을 맞춤 (11/25, 후진 없이). 가구 옆에선 안 씀 (11/18 식기함 쓰러뜨림)
+    # 11/25: 주차 뒤 앞으로 곧게 빠지기 (DriveOnHeading) 를 시험했으나 가구 옆 3 cm 에선 지금 자리부터 '충돌' 로 봐 못 움직임 -> 뺌 (언도킹 = 후진)
+    backup:
+      plugin: "nav2_behaviors::BackUp"
+    spin:
+      plugin: "nav2_behaviors::Spin"
+    wait:
+      plugin: "nav2_behaviors::Wait"
+    local_frame: odom
+    global_frame: map
+    robot_base_frame: base_link
+    transform_tolerance: 0.2
+    simulate_ahead_time: 1.0
+    max_rotational_vel: 0.4
+    min_rotational_vel: 0.12
+    rotational_acc_lim: 1.2
+
+bt_navigator:
+  ros__parameters:
+    global_frame: map
+    robot_base_frame: base_link
+    odom_topic: /odometry/filtered
+    transform_tolerance: 0.3
+    bt_loop_duration: 10
+    default_server_timeout: 20
+    wait_for_service_timeout: 1000
+    action_server_result_timeout: 900.0
+    navigators: ["navigate_to_pose", "navigate_through_poses"]
+    navigate_to_pose:                   # /goal_pose (RViz 2D Goal Pose) 도 이 navigator 가 받는다 (Nav2 Jazzy NavigateToPoseNavigator goal_sub_)
+      plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
+    navigate_through_poses:             # RViz Nav2 패널 'Nav Through Poses' 모드
+      plugin: "nav2_bt_navigator::NavigateThroughPosesNavigator"
+    # default_nav_to_pose_bt_xml·default_nav_through_poses_bt_xml 은 launch 가 nav2/bt/ 절대 경로로 넣는다
+    error_code_names:
+      - compute_path_error_code
+      - follow_path_error_code
+
+waypoint_follower:                      # RViz Nav2 패널 'Waypoint' 모드 (follow_waypoints 액션). nav2_bringup 기본값 그대로, 멈춤만 짧게
+  ros__parameters:
+    loop_rate: 20
+    stop_on_failure: false
+    action_server_result_timeout: 900.0
+    waypoint_task_executor_plugin: "wait_at_waypoint"
+    wait_at_waypoint:
+      plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+      enabled: True
+      waypoint_pause_duration: 200
+
+collision_monitor:
+  ros__parameters:
+    base_frame_id: "base_link"
+    odom_frame_id: "odom"
+    cmd_vel_in_topic: "cmd_vel_nav"     # MPPI 출력 (controller_server cmd_vel -> cmd_vel_nav 로 바꿈)
+    cmd_vel_out_topic: "/ts/nav2/cmd_vel"   # 실행기가 받아 자기 안전 검사 뒤 /cmd_vel 로
+    state_topic: "collision_monitor_state"
+    transform_tolerance: 0.5
+    source_timeout: 2.0            # 11/26 리드: 부하로 scan 이 1 s 넘게 늦는 순간 "invalid source" 로 멈춤
+    base_shift_correction: False   # 11/26 21:4x 실물: 부하에서 odom TF 가 늦어 "laser_link->base_link extrapolation into the future"·invalid source 로 MPPI 가 한 발도 못 감. 라이다->몸은 고정 TF 만으로 바꾼다 (LIMO 는 느려 시각 보정 영향 작음)
+    stop_pub_timeout: 2.0
+    # 12/11 리드: SlowZone 끔. 앞 40 cm 안에 무엇이든 있으면 절반 속도라, 가구에 붙으러 가는 도킹·빠지기 내내 50 % (15:13 주문 155 s 중 43.7 s,
+    #   도킹·빠지기 약 +7 s). 진짜 충돌은 Approach (지금 명령으로 0.3 s 앞에 몸이 닿으면 정지) 가 막는다 (그 주문 정지 0 회)
+    polygons: ["Approach"]
+    # 11/25: StopZone (몸 둘레 사각형 안에 점이 있으면 무조건 정지) 을 Approach 로 바꿈. StopZone 은 움직이는 방향을 안 봐서,
+    # 가구 옆 1 cm 안에 붙으면 앞으로·뒤로 (언도킹) 모두 막혀 그 자리에서 못 빠져나옴 (Webots 식기함 ① 면 뒤 ② 도 실패).
+    # Approach (Nav2 문서): 지금 명령으로 몸 (발자국 + 1 cm) 을 앞으로 그려 time_before_collision 안에 닿으면 그 전에 서도록 속도를 줄임.
+    # 가구와 나란히 가거나 뒤로 빼는 명령은 몸이 가구에 안 닿으므로 막지 않음
+    Approach:
+      type: "polygon"
+      # 12/11: 좌우는 몸 폭 그대로 (0.11). 예전 0.12 (+1 cm) 면 식기함 옆에 12 cm 로 붙은 채 나란히 빠질 때 옆면 점이 상자 안이라
+      #   '0.3 s 뒤 충돌' 로 앞으로 0 → 빠지기 막힘 5번 (12/11 14:47 컵 주문, 실제 틈 1~2 cm). 앞뒤 여유 1 cm 는 그대로
+      points: "[[0.171, 0.11], [0.171, -0.11], [-0.171, -0.11], [-0.171, 0.11]]"   # LIMO 322 x 220 mm, 앞뒤만 + 1 cm
+      action_type: "approach"
+      time_before_collision: 0.3   # 11/26 실물: 1.0 이면 도킹이 판 쪽으로 옆을 고치는 순간 1 s 안 닿음으로 보고 속도를 0 가까이 깎아 'Timed out approaching dock'. 도킹 속도(<=0.15 m/s)에서 0.3 s = 4.5 cm 앞에서 섬
+      simulation_time_step: 0.05
+      min_points: 3
+      visualize: False
+      enabled: True
+    SlowZone:                           # 몸 앞 0.24 m, 옆 7 cm 안이면 절반 속도
+      type: "polygon"
+      points: "[[0.40, 0.18], [0.40, -0.18], [-0.17, -0.18], [-0.17, 0.18]]"
+      action_type: "slowdown"
+      slowdown_ratio: 0.5
+      min_points: 3
+      visualize: False
+      enabled: True
+    observation_sources: ["scan"]   # 11/25 실물: 깊이 점 시각이 TF 보다 앞서 "invalid source" 로 계속 정지 -> 라이다만 (깊이는 costmap 에 그대로)
+    scan:
+      type: "scan"
+      topic: "/ts/nav2/scan"
+      enabled: True
+    depth:
+      type: "pointcloud"
+      topic: "/ts/nav2/depth_points"
+      min_height: -0.065                # base_link 기준: 바닥(-0.105) 위 4 cm ~ 0.30 m
+      max_height: 0.30
+      enabled: True
+
+# 11/24 리드: 마지막 접근 시험용 도킹 서버 (with_docking:=true 일 때만 켬). 식기함·식탁 옆면 주차 자리 = 도킹 자리 (충전 없음).
+# 대기 자리 (staging) = 그 자리에서 옆면을 따라 뒤로 staging_x_offset, 거기서 옆면과 나란히 앞으로 들어감 (지금 옆면 따라 주차와 같은 꼴)
+docking_server:
+  ros__parameters:
+    controller_frequency: 10.0
+    initial_perception_timeout: 5.0
+    wait_charge_timeout: 1.0
+    dock_approach_timeout: 30.0         # 11/24 리드 20 s (0.7 m / 0.05 m/s = 14 s) -> 11/25 대기 거리 1.0 m 라 30 s (= Nav2 기본)
+    undock_linear_tolerance: 0.05
+    undock_angular_tolerance: 0.1
+    max_retries: 3                      # 12/11: 표준 재시도 (Nav2 기본 3). 실패하면 대기 자리로 물러났다 다시 붙음 — 후진 허용이라 가능. 예전 11/24: 0 (60 s x 3 = 3 분 걱정)
+    base_frame: "base_link"
+    fixed_frame: "odom"                 # 기본값. 11/25: map 으로 하면 "base_link -> map 미래 시각" 으로 언도킹이 자주 끊김 (Webots 3 번/판). 대신 대기 자리까지 먼저 간 뒤 도킹을 보내 (navigate_to_staging_pose false) 붙기 직전에 odom 으로 바꾸게 한다
+    dock_backwards: false
+    dock_prestaging_tolerance: 0.3
+    dock_plugins: ['nonchg']
+    nonchg:
+      plugin: 'opennav_docking::SimpleNonChargingDock'
+      docking_threshold: 0.03           # 로봇 중심이 주차 자리 3 cm 원 안이면 끝 (isDocked). 부하로 원을 건너뛰는 것은 ts_dock_detector 의 follow_along 이 막음
+      staging_x_offset: -1.0            # 11/25: 0.7 이면 가구 끝까지 0.4 m 뿐이라 대기 자리 옆 오차 (최대 5 cm) 를 못 바로잡고 앞 모서리가 가구 끝에 걸림 (재 봄: 0.19 m 에 1.7 cm 줄어듦)
+      use_external_detection_pose: true   # 11/25: ts_dock_detector.py 가 라이다 옆면을 odom 틀로 냄 (위치 추정 오차가 빠짐). 예전에 map 틀로 냈을 땐 위치 추정 흔들림이 섞여 실패
+      external_detection_timeout: 1.0      # 11/26: 그대로 둠. 도킹 서버는 지금 - 발행 시각 (= 스캔 시각) 으로 잰다. ts_dock_detector 가 매 스캔 (10 Hz) 새 장만 내 나이 0.05 s (데스크탑, CPU 1/3) -> Jetson 부하로 몇 배 늘어도 1.0 s 면 스캔 몇 장을 놓쳐도 남음. 예전 실패는 노드가 TF 를 막혀 기다려 나이가 커진 탓이라 늘리지 않음
+      filter_coef: 1.0                    # 11/25: 기본 0.1 (새 값 10 %) 이면 자리를 바꿔도 직전 자리 (+65 cm, -179°) 를 2 s 넘게 끌고 가 처음 2 s 를 엉뚱하게 조향 -> 옆 4~7 cm 틀어진 채 출발. 다듬기는 ts_dock_detector (10 장 중앙값) 가 함
+      external_detection_translation_x: 0.0   # detected_dock_pose 가 곧 주차 자리 (기본값은 카메라 마커용)
+      external_detection_translation_y: 0.0
+      external_detection_rotation_roll: 0.0
+      external_detection_rotation_pitch: 0.0
+      external_detection_rotation_yaw: 0.0
+      use_stall_detection: false
+    controller:
+      # 11/26 저녁 실물 'Timed out approaching dock' (자리 찾기는 10 Hz·옆 -5.4 cm 로 멀쩡): 기본 3.0/2.0 은 1 m 접근에서 옆 어긋남을 늦게 지워
+      # 가구 쪽 5.4 cm 가 가구 앞 모서리 (주차 자리 0.5 m 앞) 에서 2.6~3.6 cm 남음 -> collision_monitor Approach (몸 + 1 cm) 가 거기서 세우고 30 s 끝.
+      # 8/4 는 같은 자리에서 0.8 cm. 흉내 (scripts/test_dock_approach.py, 명령 지연 0.3 s·SlowZone·Approach·TF 멈춤): 3/2 성공 159/240 (TF 멈춤 5 % 면 122) -> 8/4 + follow_along 240/240, 끝 방향 1.2° 안 (TF 멈춤 없을 때)
+      k_phi: 3.0                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
+      k_delta: 2.0                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
+      v_linear_min: 0.10                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
+      v_linear_max: 0.25                # 12/11 리드: 빠르게 (예전 0.15). 가구에 붙는 구간이라 MPPI 보다 낮게
+      use_collision_detection: false
+      costmap_topic: "local_costmap/costmap_raw"
+      footprint_topic: "local_costmap/published_footprint"
+      transform_tolerance: 0.2
+      projection_time: 3.0
+      simulation_step: 0.1
+      dock_collision_threshold: 0.3
