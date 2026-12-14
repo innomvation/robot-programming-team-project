@@ -76,6 +76,28 @@ def find_grasp(obj, since=0.0):
     return None
 
 
+KEEP_WHITE_MIN = float(os.environ.get('ACT_KEEP_WHITE_MIN', 1.0))   # 12/12 리드: 쥔 자세 끝 사진 오른쪽 절반 흰 부분 % 가 이보다 작으면 빈손
+# 근거 (12/12 끝 사진): 쥠 19.4 %·2.1 %, 빈손 0.1 %, 그리퍼 열림 (식기함 위 접시 보임) 66~68 %. 끄기: ACT_KEEP_CAM=0
+
+
+def keep_pose_white(obj):
+    """쥔 자세 (keep_pose) 끝 사진 (act_try 가 실행 폴더에 남긴 end.jpg) 의 오른쪽 절반 흰 부분 %. (%, 사진 경로) 또는 None.
+    쥔 접시는 손목 카메라 오른쪽에 흰 가장자리로 보인다 (접시 인식 모델은 이 각도의 접시를 못 알아봄)."""
+    import glob
+    import cv2
+    d = (LAST.get(obj) or {}).get('run_dir')
+    if not d:
+        ds = sorted(glob.glob(os.path.join(RUN_ROOT, '*_%s' % obj)), key=os.path.getmtime, reverse=True)
+        d = ds[0] if ds else None
+    f = os.path.join(d, 'end.jpg') if d else None
+    im = cv2.imread(f) if f and os.path.exists(f) else None
+    if im is None:
+        return None
+    hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV)
+    white = (hsv[:, :, 1] < 40) & (hsv[:, :, 2] > 150)
+    return float(white[:, im.shape[1] // 2:].mean() * 100), f
+
+
 def record_grasp(obj, since):
     g = find_grasp(obj, since - 5)
     if g:
@@ -241,6 +263,24 @@ async def pick(job):
             record_grasp(obj, t_job)                       # 12/03: IK 놓기가 쓸 쥔 자세
             if os.environ.get('ACT_KEEP_POSE') == '1' or ik_cfg().get('keep_pose'):   # 12/03 사용자: 운반 자세로 안 들고 모델이 끝난 그 자세 그대로 (주행 시험)
                 print('[runner] keep_pose: 운반 자세로 안 들고 모델 끝 자세 그대로 (q %s)' % [round(v, 2) for v in q], flush=True)
+                if held is None and obj in CAM_HELD_OBJS and os.environ.get('ACT_KEEP_CAM', '1') != '0':
+                    # 12/12 리드: keep_pose 면 운반 자세 카메라 확인을 건너뛰어 빈손도 성공으로 보냈다 (21:55 실물) → 쥔 자세 끝 사진으로 확인
+                    try:
+                        wr = keep_pose_white(obj)
+                    except Exception as e:      # noqa: BLE001
+                        wr = None
+                        print('[runner] 쥔 자세 사진 확인 실패: %r' % e, flush=True)
+                    if wr is not None:
+                        out['cam_white'] = {'right_pct': round(wr[0], 1), 'min_pct': KEEP_WHITE_MIN, 'photo': wr[1]}
+                        print('[runner] 쥔 자세 손목 사진: 오른쪽 흰 부분 %.1f %% (기준 %.1f %%) → %s' % (
+                            wr[0], KEEP_WHITE_MIN, '쥠' if wr[0] >= KEEP_WHITE_MIN else '빈손'), flush=True)
+                        if wr[0] < KEEP_WHITE_MIN:
+                            LAST.pop(obj, None)
+                            await send_wait(br, {'id': rid + '_empty', 'waypoints': [{'g': 0.60, 'grip_t': 0.8}], 'speed_scale': 0.5, 'end': 'fold',
+                                                 'body_margin': 0.0, 'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'object': obj}, 60)
+                            out.update(held=False, why='빈손 (쥔 자세 손목 사진 흰 부분 %.1f %% < %.1f %%)' % (wr[0], KEEP_WHITE_MIN))
+                            return out
+                        out['held'] = True
                 out.update(ok=True, why='', kept_pose=q)
                 return out
             hi = visual_req.high_above(q)                  # 그 자리에서 곧게 높이 → 운반 자세 (손목 노드 놓기가 시작하는 자세)

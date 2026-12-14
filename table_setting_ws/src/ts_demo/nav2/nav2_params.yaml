@@ -51,7 +51,7 @@ controller_server:
       yaw_goal_tolerance: 3.14          # 11/25 리드 후진 없음: 위치만 맞춘다 (방향은 그 자리에서 Spin). 후진 없이 위치·방향을 함께 맞추려니 목표 옆에서 "Failed to make progress"
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
-      time_steps: 28
+      time_steps: 20                    # 12/11: 1 m/s 에서 28 × 0.1 s = 2.8 m 앞까지 보면 지역 지도 (반경 2 m) 밖 → 20 스텝 (2.0 s = 2 m). MPPI 계산도 약 30 % 줄어듦
       model_dt: 0.1
       batch_size: 500                   # 11/26 실물: load 8~9 로 ekf·TF 가 1~2 s 멈춤 -> MPPI 계산량 절반 (10 Hz x 500 x 28)
       ax_max: 3.0
@@ -62,12 +62,12 @@ controller_server:
       vx_std: 0.2
       vy_std: 0.2
       wz_std: 0.4
-      vx_max: 0.35                      # LIMO (기본 0.5). 11/22 리드 0.35
-      vx_min: 0.0                       # 11/25 리드: 후진 안 함 (LIMO 뒤에는 라이다·카메라가 없다). Nav2 기본 -0.35
+      vx_max: 1.00                      # 12/11 리드: 너무 느림 → LIMO PRO 최대 1 m/s (짐 무게는 무시해도 됨, 리드). 예전 0.35
+      vx_min: -1.00                     # 12/11 리드: 후진 허용, 앞과 같은 최대 (기본값 안 씀). LIMO 뒤에는 라이다·카메라가 없어 뒤 충돌 감시는 못 함. 앞으로 가기 선호 (PreferForwardCritic) 는 그대로
       vy_max: 0.5
       wz_max: 1.9
       iteration_count: 1
-      prune_distance: 1.7
+      prune_distance: 2.2               # 12/11: 2.0 s × 1 m/s 보다 조금 길게
       transform_tolerance: 1.0             # 11/26 실물: load 8~9 에서 /scan·odom 지연이 최대 0.30 s (ros2 topic delay) -> 0.1 이면 "extrapolation into the future" 로 첫 계산부터 목표를 버림. 다른 부품(0.3)보다 넉넉히
       temperature: 0.3
       gamma: 0.015
@@ -100,8 +100,8 @@ local_costmap:
       transform_tolerance: 1.0   # 11/26 리드: TF 지연 최대 0.30 s
       initial_transform_timeout: 600.0  # 11/22: 전역과 같게. odom->base_link 를 내는 드라이버를 다시 켜는 동안 Nav2 를 켜면 기본 60 s 안에 안 와 활성화 실패 (Webots)
       rolling_window: true
-      width: 3
-      height: 3
+      width: 4                          # 12/11: 1 m/s × 2 s 앞을 담게 (예전 3 x 3)
+      height: 4
       resolution: 0.025                 # 11/25: 0.05 면 가구 옆 3 cm 주차에서 몸이 가구 칸에 걸쳐 보여 DriveOnHeading "Collision Ahead", MPPI "길 못 찾음". 3 x 3 m 라 120 x 120 칸
       footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"   # LIMO 322 x 220 mm
       footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
@@ -170,8 +170,8 @@ global_costmap:
       # 기본 60 s 안에 안 와 활성화가 실패하므로 (11/19 LIMO) 넉넉히 둔다
       initial_transform_timeout: 600.0
       rolling_window: true              # 정적 지도 없음. GPS 튜토리얼 nav2_no_map_params.yaml 과 같은 방식
-      width: 10
-      height: 10
+      width: 14                         # 12/12: 10 이면 먼 목표가 창 밖 (Nav2 오류 204 GOAL_OUTSIDE_MAP). 식기함 ② 옆면에서 빠진 로봇 x 0.24 → 식탁 대기 자리 x 5.32 가 창 끝 (로봇 ±5 m) 보다 7 cm 멀었다
+      height: 14
       resolution: 0.05
       footprint: "[[0.161, 0.110], [0.161, -0.110], [-0.161, -0.110], [-0.161, 0.110]]"
       footprint_padding: 0.01            # 크게 하면 inscribed 반경이 커져 가구·의자 옆에서 MPPI 가 "모든 궤적 충돌" 로 멈춤 (씨앗 2)
@@ -352,7 +352,7 @@ docking_server:
     dock_approach_timeout: 30.0         # 11/24 리드 20 s (0.7 m / 0.05 m/s = 14 s) -> 11/25 대기 거리 1.0 m 라 30 s (= Nav2 기본)
     undock_linear_tolerance: 0.05
     undock_angular_tolerance: 0.1
-    max_retries: 0                      # 11/24 리드: 다시 시도 안 함 (예전 60 s x 3 번 = 3 분). 성공 판은 늘 다시 0 번
+    max_retries: 3                      # 12/11: 표준 재시도 (Nav2 기본 3). 실패하면 대기 자리로 물러났다 다시 붙음 — 후진 허용이라 가능. 예전 11/24: 0 (60 s x 3 = 3 분 걱정)
     base_frame: "base_link"
     fixed_frame: "odom"                 # 기본값. 11/25: map 으로 하면 "base_link -> map 미래 시각" 으로 언도킹이 자주 끊김 (Webots 3 번/판). 대신 대기 자리까지 먼저 간 뒤 도킹을 보내 (navigate_to_staging_pose false) 붙기 직전에 odom 으로 바꾸게 한다
     dock_backwards: false
@@ -375,10 +375,10 @@ docking_server:
       # 11/26 저녁 실물 'Timed out approaching dock' (자리 찾기는 10 Hz·옆 -5.4 cm 로 멀쩡): 기본 3.0/2.0 은 1 m 접근에서 옆 어긋남을 늦게 지워
       # 가구 쪽 5.4 cm 가 가구 앞 모서리 (주차 자리 0.5 m 앞) 에서 2.6~3.6 cm 남음 -> collision_monitor Approach (몸 + 1 cm) 가 거기서 세우고 30 s 끝.
       # 8/4 는 같은 자리에서 0.8 cm. 흉내 (scripts/test_dock_approach.py, 명령 지연 0.3 s·SlowZone·Approach·TF 멈춤): 3/2 성공 159/240 (TF 멈춤 5 % 면 122) -> 8/4 + follow_along 240/240, 끝 방향 1.2° 안 (TF 멈춤 없을 때)
-      k_phi: 8.0                        # 목표 방향 쪽으로 붙는 세기 (클수록 옆 어긋남을 일찍 지움)
-      k_delta: 4.0                      # 조향 세기 (k_phi 에 맞춰 올림, 3 이면 끝 흔들림)
-      v_linear_min: 0.05
-      v_linear_max: 0.15
+      k_phi: 3.0                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
+      k_delta: 2.0                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
+      v_linear_min: 0.10                       # 12/11: Jazzy 기본 로 되돌림. 11/26 값 (k_phi 8, k_delta 4, v_min 0.05) 은 스키드에서 제자리 돌기만 함 (시뮬 v 0.02, w -0.75)
+      v_linear_max: 0.25                # 12/11 리드: 빠르게 (예전 0.15). 가구에 붙는 구간이라 MPPI 보다 낮게
       use_collision_detection: false
       costmap_topic: "local_costmap/costmap_raw"
       footprint_topic: "local_costmap/published_footprint"

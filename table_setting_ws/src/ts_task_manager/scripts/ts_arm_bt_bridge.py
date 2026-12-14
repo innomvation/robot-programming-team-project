@@ -679,6 +679,16 @@ class Bridge(Node):
                 self.last_objects_note = '/ts/arm/objects 목록에 xyz 없음'
                 break
             time.sleep(0.1)
+        if objs is not None:               # 12/12 리드: 이번 스캔에서 본 것만 (손목 노드 목록에는 몇 분 전 물체도 남아 있다. 12/12 21:55 실물: 400 s 전 자리로 집으러 감)
+            lim = float(self.c.get('fresh_age_s', 5.0)) + max(0.0, time.time() - t_done)
+            old = [o for o in objs if isinstance(o.get('age_s'), (int, float)) and float(o['age_s']) > lim]
+            if old:
+                self.log('[find] 오래된 목록 %d 개 버림 (이번 스캔 것 아님): %s' % (
+                    len(old), ', '.join('%s age_s %.0f' % (o.get('id'), float(o['age_s'])) for o in old)))
+                objs = [o for o in objs if o not in old]
+            old_ids = {o.get('id') for o in old}
+        else:
+            old_ids = set()
         if objs is None:                   # 목록을 못 받음: scan 결과의 seen 으로
             objs = [{'id': i, 'kind': str(i).split('#')[0], 'state': 'seen', 'where': 'holder'} for i in out.get('seen') or []]
         reach = out.get('reach') if isinstance(out.get('reach'), dict) else {}
@@ -691,7 +701,7 @@ class Bridge(Node):
             res.append(dict(o, reach=dict(reach.get(o.get('id')) or o.get('reach') or {})))
             have.add(o.get('id'))
         for i in out.get('seen') or []:     # 11/23 실물: scan 의 seen 에는 있는데 목록에 없는 물체도 넣는다
-            if str(i).split('#')[0] == want and i not in have:
+            if str(i).split('#')[0] == want and i not in have and i not in old_ids:
                 res.append({'id': i, 'kind': want, 'reach': dict(reach.get(i) or {})})
                 have.add(i)
         counts = out.get('counts') or {}

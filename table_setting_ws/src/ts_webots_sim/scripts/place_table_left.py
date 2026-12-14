@@ -21,13 +21,13 @@ RETRACT = [-0.147, 0.105, 1.132]                                 # 데몬 접기
 TOL = [0.12, 0.15, 0.12, 0.2, 0.15]
 
 
-def build(q_now, deg, radius, z_top, release_up, arc_n, speed, high_up=0.14, peak=0.0):
+def build(q_now, deg, radius, z_top, release_up, arc_n, speed, high_up=0.14, peak=0.0, pitch_relax=0.0):
     xg, yg, zg = K.fk(QG)
     jx, jy = K.J1[0], K.J1_Y
     r_t = radius if radius else math.hypot(xg - jx, yg - jy)
     a_t = math.radians(deg)
     x_t, y_t = jx + r_t * math.cos(a_t), jy + r_t * math.sin(a_t)
-    q5t, pitch_t = QG[4], QG[1] + QG[2] + QG[3]
+    q5t, pitch_t = QG[4], QG[1] + QG[2] + QG[3] - float(pitch_relax)   # 12/12 리드: 멀리 놓을 때 손목을 덜 숙임 (rad)
     z_surf = zg + (z_top - HOLDER_TOP)                           # 쥔 높이를 식탁 면에 옮긴 손끝 높이 (닿는 높이)
     z_rel, z_p8, z_hi = z_surf + release_up, z_surf + release_up + 0.08, z_surf + high_up
     R = lambda q: [round(float(v), 4) for v in q]

@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 12/11 리드: 대기 자리 쪽으로 먼저 돌기 (Turn stage) 를 뺐다. 가구에서 빠진 직후 제자리 160~180° 가 Nav2 Spin 에
+<!-- 12/11 표준 도킹 (feature/std-docking): Nav2 DockRobot 하나가 대기 자리 이동 (navigate_to_staging_pose) → 곡선 접근 (graceful)
+     까지 한다 (CFG dock.std). 빠지기는 LeaveStation 이 주차 줄 따라 대기 자리까지 후진 (UndockRobot 과 같은 동작, dock.leave_reverse).
+     12/11 리드: 대기 자리 쪽으로 먼저 돌기 (Turn stage) 를 뺐다. 가구에서 빠진 직후 제자리 160~180° 가 Nav2 Spin 에
      'Collision Ahead' 로 8 번 거부됨 → 대기 자리 이동 (MPPI) 이 가며 돈다. 주차 방향 돌기는 가구에서 1 m 떨어진 대기 자리라 남김.
      식기함: 대기 자리 → 도킹 (11/25 Webots 시험 순서). 대기 자리 쪽이 60° 넘게 다르면 먼저 돌고, 대기 자리 위치까지 Nav2 (방향은 안 봄),
      주차 방향으로 제자리 회전, 위치 안정을 기다린 뒤 DockRobot. 후진 없음. -->
 <root BTCPP_format="4">
   <BehaviorTree ID="dock_holder">
     <Sequence label="대기 자리 → 도킹">
-      <GoTo target="holder_stage"/>
-      <Turn target="holder" toward="park"/>
       <Dock target="holder"/>
     </Sequence>
   </BehaviorTree>

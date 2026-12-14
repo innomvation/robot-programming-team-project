@@ -28,7 +28,18 @@ def build(kind, qg, q_now, x, y, z_top=0.162, speed=1.4, obstacles=None, release
     if kind == 'plate':
         jx, jy = K.J1[0], K.J1_Y
         deg, r = math.degrees(math.atan2(y - jy, x - jx)), math.hypot(x - jx, y - jy)
-        req, info = PT.build(q_now, deg, r, float(z_top), 0.025 if release_up is None else float(release_up), 4, speed, peak=0.30)
+        # 12/12 리드: 안 닿으면 손목을 5° 씩 최대 15° 덜 숙여 (접시가 그만큼 기운 채 내려감) 더 멀리 놓는다. 쥔 각도 그대로 손끝 최대 약 0.22 m → 15° 면 약 0.30 m
+        err = None
+        for relax_deg in (0, 5, 10, 15):
+            try:
+                req, info = PT.build(q_now, deg, r, float(z_top), 0.025 if release_up is None else float(release_up), 4, speed, peak=0.30,
+                                     pitch_relax=math.radians(relax_deg))
+                info['pitch_relax_deg'] = relax_deg
+                break
+            except ValueError as e:
+                err = e
+        else:
+            raise err
     elif kind == 'cup':
         if not qg:
             raise ValueError('컵: 쥔 자세 기록 (qg) 없음')

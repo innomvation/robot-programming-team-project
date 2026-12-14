@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import sys
 import threading
 import time
 from datetime import datetime
@@ -29,7 +30,7 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, Twist
 from nav_msgs.msg import Odometry
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from nav2_msgs.action import DockRobot, NavigateToPose, Spin
+from nav2_msgs.action import BackUp, DockRobot, NavigateToPose, Spin
 from nav2_msgs.srv import ClearEntireCostmap
 from std_msgs.msg import Bool, Empty, Float32, String
 from std_srvs.srv import Trigger
@@ -40,6 +41,9 @@ from ts_interfaces.action import PickObject as PickObject_
 from ts_interfaces.action import PlaceObject as PlaceObject_
 from ts_interfaces.srv import CheckSetting
 
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+import dock_ctrl  # noqa: E402  (우리 단순 도킹 제어기 식, 흉내 탐색과 같이 씀)
+import furniture_check  # noqa: E402  (12/12 대기 자리에서 가구 찾기 계산, ROS 없음)
 from modules import base_bt_nodes as _base
 from modules.base_bt_nodes import (  # noqa: F401  (XML에서 이름으로 찾는다)
     AlwaysFailure,
@@ -77,7 +81,7 @@ def shared_service_client(node, srv_type, srv_name):
 BTNodeList.ACTION_NODES.extend([
     'GoTo', 'Park', 'Align', 'ClearCostmap', 'Relocalize', 'WaitFor', 'FindObject', 'PickObject', 'PlaceObject', 'SafeArm', 'StationFailed',
     'CheckAndRequeue', 'ReportDone', 'UseMethod', 'ChooseSide', 'ShiftAlong', 'NoteResult', 'Decide', 'DropLowPriority', 'SortQueue',
-    'Turn', 'Dock', 'LeaveStation', 'FindFurniture',
+    'Turn', 'Dock', 'LeaveStation', 'FindFurniture', 'CheckFurniture',
 ])
 BTNodeList.CONDITION_NODES.extend([
     'OrderReceived', 'AllSeatsDone', 'NoEStop', 'BatteryOk', 'WaitPersonClear', 'ItemAtSeat', 'Holding', 'AtStation', 'NearStation',
@@ -100,7 +104,8 @@ DEFAULTS = {
     # 옆면 따라 주차 (11/19 실물): 목표 간격과 성공 범위. 서버가 성공이라고 해도 BT 가 이 범위로 한 번 더 본다
     'park': {'target_gap_m': 0.03, 'gap_min_m': 0.005, 'gap_max_m': 0.08, 'along_tol_m': 0.05, 'yaw_tol_deg': 5.0},
     # Nav2 제자리걸음 판정: nav_progress_s 동안 남은 거리가 nav_min_progress_m 이상 줄지 않으면 취소하고 실패 (11/19 실물: 2분 제자리)
-    'nav_progress_s': 12.0,                # 11/26 실물: 30 s 는 너무 길었다 (도착 근처에서 30 s 씩 제자리걸음)
+    'nav_progress_s': 12.0,
+    'nav_recovery_stuck_s': 12.0,          # 12/12: 4 s 로 했다가 Nav2 가 식기함을 돌아가려 도는 중에 끊음 → 12 s (예전과 같음)                # 11/26 실물: 30 s 는 너무 길었다 (도착 근처에서 30 s 씩 제자리걸음)
     # 도착 근처 멈춤 = 도착 (11/26 실물 4차: Nav2 는 위치만 맞추고 (rpt-demo 4374ad4, goal checker yaw 3.14), 남은 거리가 0 근처에서 멈춘 채 안 끝남).
     #   남은 거리가 nav_arrive_m 안에서 nav_arrive_s 동안 머물면 Nav2 를 취소하고 도착으로 본다. 방향은 뒤따르는 Turn 이 맞춘다
     'nav_arrive_m': 0.10, 'nav_arrive_s': 5.0,
@@ -166,6 +171,30 @@ DEFAULTS = {
         #   빈 값이면 기본 트리 (도착 기준 25 cm) 라 도킹 시작 자리가 틀어진다. 실물 LIMO 경로는 확인 필요
         'stage_bt': '~/rpt-demo/table_setting_ws/src/ts_demo/nav2/bt/navigate_staging.xml',
         'dock_type': 'nonchg',
+        # 12/11 리드: 표준 Nav2 도킹으로 단순하게. std = 대기 자리 이동·접근을 DockRobot 하나에 맡김 (navigate_to_staging_pose,
+        #   graceful controller 곡선 접근). 우리 나눠 맞추기 (iterative)·곧게 (straight_in)·위치 안정 기다리기는 안 씀. false 면 예전대로
+        'std': True,
+        # 12/11 우리 단순 도킹 제어기 (feature/simple-dock-ctrl). ctrl 'simple' = Dock 노드 하나가 대기 자리 이동 (GoTo, stage_of) →
+        #   주차 줄 따라 접근 (dock_ctrl.py, /detected_dock_pose 10 Hz, 멈췄다 돌기 없음). 'std' = 위의 std 설정대로 DockRobot.
+        #   값은 ts_demo/scripts/tune_simple_dock.py 흉내에서 찾음 (0.25 m/s: 통과 314/320). 실물 확인 필요
+        'ctrl': 'simple', 'ctrl_v': 0.25, 'ctrl_v_end': 0.10, 'ctrl_k_h': 1.73, 'ctrl_k_y': 1.32, 'ctrl_w_max': 0.50, 'ctrl_slow_m': 0.52,
+        # 대기 자리 = 주차 줄 위에서 전역 costmap (inflation 포함) 비용이 낮은 가장 먼 점 (stage_pick). 콘이 어디 있든 같은 규칙
+        'stage_cost_max': 20, 'stage_pick_min_m': 0.5, 'stage_pick_step_m': 0.05,
+        'back_v': 0.12, 'back_max_m': 1.1, 'back_tries': 2,    # 접근 시작 때 옆 어긋남이 한계 (dock_ctrl.LIMIT) 를 넘으면 줄 맞추며 후진
+        'ctrl_align_deg': 15.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
+        'ctrl_stale_s': 0.25, 'ctrl_lost_s': 0.5, 'ctrl_max_s': 30.0,    # odom 이 늦으면 명령 0, 자리 찾기가 끊기면 실패
+        # 12/12 리드: 판 옆 마지막 구간은 충돌 감시처럼 라이다 점을 바로 쓴다 (옆면 직선 찾기 대신). LIMO 왼쪽 옆 상자 (몸 길이, 옆 0~side_box_m)
+        #   의 몸 앞쪽 가구 옆면 (라이다가 앞 ±110° 만 봐서 몸 바로 옆은 안 보임) 직선 → 간격 (gap_m 목표) 과 평행 (직선 기울기). 남은 거리 side_start_m 안에서 켬. 끄기: side_mode False
+        'side_mode': True, 'side_start_m': 0.50, 'side_box_m': 0.20, 'side_x0': 0.05, 'side_x1': 0.55, 'side_min_bins': 4, 'side_lidar_x': 0.103,
+        'side_too_close_m': 0.012, 'side_jump_m': 0.02, 'side_close_n': 3,   # 12/12: 앞 장보다 2 cm 넘게 튄 장은 버림, 너무 가까움은 3 장 연속일 때만
+        # 12/12 리드: 물건 자리 기억 (스캔·집기로 본 map 자리). 다음 주문에서 처음부터 닿는 옆면으로 감. memo_s 지나면 안 씀
+        'memo_s': 3600.0,
+        # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 속도는 표준 도킹 제어기 최대 (docking_server
+        #   controller.v_linear_max 0.15, UndockRobot 이 쓰는 값) 와 같게 (12/11 리드: 후진을 따로 느리게 하지 않음)
+        'leave_reverse': True, 'leave_back_v': 0.25,
+        # 12/12 리드: 후진 빠지기는 Nav2 BackUp (지역 costmap 으로 뒤 충돌 검사; 라이다는 뒤를 못 봐도 지나오며 본 벽이 남아 있음).
+        #   거리 = 몸이 가구 옆에서 빠져나올 만큼 (대기 자리까지 아님). 시작부터 막히면 (가구 옆 '충돌') 앞으로 빠지기로 바꿈 (앞은 라이다가 봄)
+        'leave_backup': True,       # 12/11 리드: 빠르게 (도킹 제어기 v_linear_max 0.25 와 같게)
     },
     # 물건마다 처음 서는 식기함 옆면 (11/24 팀장: 모두 ① holder_s1 에서 먼저 찾고, 안 닿으면 닿는 옆면으로). holder_spots 가 없으면 holder 하나
     'item_spot': {'plate': 'holder_s1', 'cup': 'holder_s1', 'spoon': 'holder_s1', 'chopsticks': 'holder_s1'},
@@ -196,6 +225,9 @@ DEFAULTS = {
     # 서는 자리를 어디서 얻나. map = 가구 지도 (/ts/localizer/furniture_list, 없으면 FindFurniture 가 찾음, 실물 기본).
     #   places = places.yaml 값 그대로, 가구 찾기 안 함 (흉내 서버 시험 전용, TS_FURNITURE=places. 실물 실행 스크립트는 켜지 않는다)
     'furniture_source': 'map',
+    # 12/12 대기 자리에서 가구 찾기 (CheckFurniture, 계산은 furniture_check.py). 키 뜻은 furniture_check.DEFAULTS 와 같다 (여기서 덮어씀).
+    #   enabled false 면 CheckFurniture 는 아무것도 안 보고 바로 성공 (XML 을 안 고치고 끄는 길)
+    'furniture_check': {'enabled': True},
     # 팔 모드 (11/26 리드). pick_skip = 집기·놓기 건너뜀: 찾기(scan)는 하고, 집기·놓기는 "건너뜀" 으로 남기고 식탁·홈까지 그대로 간다.
     #   arm_off = 팔 끔: 찾기·집기·놓기·팔 정리를 모두 안 부른다 (팔에 아무것도 안 보냄, 실행기 --no-arm). 주행만 시험할 때.
     #   환경 변수 SKIP_PICK=1 (TS_PICK_SKIP=1), ARM_OFF=1 (TS_ARM_OFF=1). 둘 다 켜면 arm_off
@@ -226,6 +258,7 @@ DEFAULTS = {
         'clear': ['/global_costmap/clear_entirely_global_costmap', '/local_costmap/clear_entirely_local_costmap'],
         'dock': '/dock_robot', 'spin': '/spin', 'cmd_vel': '/cmd_vel_nav', 'odom': '/odometry/filtered',
         'furniture': '/ts/localizer/furniture_list', 'dock_expected': '/ts/dock/expected', 'map_to_odom': '/ts/localizer/map_to_odom',
+        'scan': '/scan',                   # 12/12 CheckFurniture 가 대기 자리에서 잠깐 구독 (가구 확인 동안만)
         'find_furniture': '/ts/find_furniture',  # 가구 찾기 (ts_furniture_finder, std_srvs/Trigger, LIMO 가 돌아보고 다가가 봄)
         'relocalize': '/ts/relocalize',    # 위치 다시 맞추기 + 가구(식기함·식탁 옆면) 다시 찾기 (std_srvs/Trigger, 실행기 담당)
         'say': '/ts/say',                  # 스피커로 말할 문장 (std_msgs/String). ts_voice 의 say_node 가 받아 소리로 낸다
@@ -901,11 +934,55 @@ def last_stage(bb):
     return (bb.get('last_fail') or {}).get('stage') or ''
 
 
+MEMO_PATH = os.path.expanduser('~/.config/ts_demo/item_memo.json')   # 12/12 리드: BT 를 다시 켜도 남게
+try:
+    ITEM_MEMO = {k: tuple(v) for k, v in json.load(open(MEMO_PATH)).items()}
+except Exception:
+    ITEM_MEMO = {}      # 물건 → (map x, y, 본 시각 time.time(), 어떻게 봤나)
+
+
+def memo_item(bb, w, how):
+    """물건 자리를 기억한다 (map x, y)."""
+    if w is not None and bb.get('task'):
+        ITEM_MEMO[bb['task']['item']] = (float(w[0]), float(w[1]), time.time(), how)
+        try:
+            os.makedirs(os.path.dirname(MEMO_PATH), exist_ok=True)
+            json.dump(ITEM_MEMO, open(MEMO_PATH, 'w'), ensure_ascii=False)
+        except Exception:
+            pass
+
+
+def memo_spot(bb):
+    """기억한 자리에 닿는 옆면 (판 안쪽이 가장 얕은 것). 기억이 없거나 오래됐거나 닿는 옆면이 없으면 None."""
+    item = bb['task']['item']
+    m = ITEM_MEMO.get(item)
+    if m is None or time.time() - m[2] > float(CFG['dock'].get('memo_s', 3600.0)):
+        return None
+    cands = []
+    for n, e in side_spots():
+        if e.get('blocked'):
+            continue
+        ok, depth, _ = side_reach(n, (m[0], m[1]), item)
+        if ok:
+            cands.append((depth, n))
+    return min(cands)[1] if cands else None
+
+
 def station_of(bb, kind):
-    """지금 작업의 서는 곳 이름: kind=holder → holder_s1~s4 (없으면 holder), seat → table1_seat1 …"""
+    """지금 작업의 서는 곳 이름: kind=holder → holder_s1~s4 (없으면 holder), seat → table1_seat1 …
+    12/12 리드: 정한 옆면이 없으면, 기억한 물건 자리에 닿는 옆면부터 (처음부터 ① 로 갔다가 ② 로 옮기는 왕복을 줄임)."""
     if kind == 'seat':
         return bb['task']['seat']
-    return (bb.get('plan') or {}).get('spot') or spot_of(bb['task']['item'])
+    pl = bb.get('plan') or {}
+    if pl.get('spot'):
+        return pl['spot']
+    n = memo_spot(bb)
+    if n is not None:
+        m = ITEM_MEMO[bb['task']['item']]
+        bb['plan'] = dict(pl, spot=n, candidate_index=0)
+        print(f'[기억] {bb["task"]["item"]} 를 ({m[0]:.2f}, {m[1]:.2f}) 에서 봄 ({m[3]}, {time.time() - m[2]:.0f} s 전) → 처음부터 {side_label(n)}', flush=True)
+        return n
+    return spot_of(bb['task']['item'])
 
 
 # ---------------------------------------------------------------- 식기함 옆면 (물건 위치 시나리오 ①~④, 11/24 팀장) ------------------
@@ -1084,7 +1161,7 @@ def _room():
             w, h = int(parts[1]), int(parts[2])
             img = _np.frombuffer(raw[i + 1:i + 1 + w * h], dtype=_np.uint8).reshape(h, w)
             hr = json.load(open(os.path.join(d, 'home_1204.json')))['home_in_room_1204_map']
-            hm = ((yaml.safe_load(open(os.path.expanduser('~/.config/ts_demo/poses.yaml'))) or {}).get('poses') or {}).get('home')
+            hm = ((yaml.safe_load(open(os.path.expanduser(os.environ.get('TS_POSES') or '~/.config/ts_demo/poses.yaml'))) or {}).get('poses') or {}).get('home')
             if hm is None:
                 raise ValueError('poses.yaml 에 home 없음')
             T = _cmp(tuple(float(v) for v in hm), _inv((float(hr['x']), float(hr['y']), float(hr['yaw']))))
@@ -1104,6 +1181,57 @@ def room_free(x, y):
     u = int(math.floor((p[0] - R['ox']) / R['res']))
     v = R['h'] - 1 - int(math.floor((p[1] - R['oy']) / R['res']))
     return 0 <= u < R['w'] and 0 <= v < R['h'] and int(R['img'][v, u]) >= 250
+
+
+def costmap_of(agent):
+    """전역 costmap (OccupancyGrid 0~100, map 틀) 을 받아 둔다. 처음 부르면 구독만 하고 None."""
+    io = robot_io(agent)
+    if 'costmap_sub' not in io:
+        from map_msgs.msg import OccupancyGridUpdate
+        from nav_msgs.msg import OccupancyGrid
+        node = agent.ros_bridge.node
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+
+        def full(m):
+            io['costmap'] = {'w': m.info.width, 'h': m.info.height, 'res': m.info.resolution,
+                             'ox': m.info.origin.position.x, 'oy': m.info.origin.position.y, 'data': list(m.data)}
+
+        def part(m):
+            c = io.get('costmap')
+            if c is None or m.x + m.width > c['w'] or m.y + m.height > c['h']:
+                return
+            for r in range(m.height):
+                a = (m.y + r) * c['w'] + m.x
+                c['data'][a:a + m.width] = m.data[r * m.width:(r + 1) * m.width]
+
+        io['costmap_sub'] = (node.create_subscription(OccupancyGrid, '/global_costmap/costmap', full, latched),
+                             node.create_subscription(OccupancyGridUpdate, '/global_costmap/costmap_updates', part, 10))
+    return io.get('costmap')
+
+
+def cost_at(c, x, y):
+    u, v = int(math.floor((x - c['ox']) / c['res'])), int(math.floor((y - c['oy']) / c['res']))
+    return c['data'][v * c['w'] + u] if 0 <= u < c['w'] and 0 <= v < c['h'] else 100
+
+
+def stage_pick(c, e):
+    """주차 줄 위에서 갈 수 있는 가장 먼 대기 거리와 그 비용. 가운데 비용이 stage_cost_max 이하이고 회전 원 안에 막힌 칸 (99 이상) 이 없는 곳.
+    다 안 되면 가운데 비용이 가장 낮은 곳."""
+    D = CFG['dock']
+    px, py, ph = park_of(e)
+    rr, step = float(D.get('stage_rot_r_m', 0.22)), float(D['stage_pick_step_m'])
+    d, best = float(D['stage_m']), None
+    while d >= float(D['stage_pick_min_m']) - 1e-9:
+        sx, sy = px - d * math.cos(ph), py - d * math.sin(ph)
+        cost = cost_at(c, sx, sy)
+        ring = max(cost_at(c, sx + rr * math.cos(k * math.pi / 8), sy + rr * math.sin(k * math.pi / 8)) for k in range(16))
+        if 0 <= cost <= int(D['stage_cost_max']) and ring < 99:
+            return round(d, 2), cost, True
+        score = (ring >= 99, cost if cost >= 0 else 100)
+        if best is None or score < best[0]:
+            best = (score, round(d, 2), cost)
+        d -= step
+    return best[1], best[2], False
 
 
 def stage_room(e, d):
@@ -1177,6 +1305,16 @@ def apply_furniture(agent, lst):
             e['approach'], extra = _spot(s_[1], s_[2], s_[3], s_[4], s_[5], f'{num}번 식탁 자리 {k}')
             e.update(extra)
             e['place'] = place_targets(s_[1], s_[2], s_[3])
+            # 12/11: 식탁 대기 자리도 벽 지도 (콘 포함) 에 막히면 주차 쪽으로 당김. 다 막히면 거리를 그대로 둠 (Nav2 가 판단)
+            e.pop('stage_m', None)
+            d0, dmin = float(D['stage_m']), float(D.get('stage_min_m', 0.4))
+            d_, why = d0, stage_room(e, d0)
+            while why and d_ - 0.1 >= dmin - 1e-9:
+                d_ = round(d_ - 0.1, 2)
+                why = stage_room(e, d_)
+            if not why and d_ < d0:
+                e['stage_m'] = d_
+                msg.append(f'{num}번 식탁 자리 {k} 대기 자리 {float(D["stage_m"]):.1f} → {d_:.1f} m (벽·콘)')
         msg.append(f'{num}번 식탁 ({f["center"][0]:.2f}, {f["center"][1]:.2f}, {math.degrees(f["yaw"]):.0f}°)')
     say(agent, '가구 지도로 서는 자리 계산: ' + ', '.join(msg))
 
@@ -2626,6 +2764,9 @@ class GoTo(TimedAction):
             self._best = (d, now)
             return None
         lim = float(CFG['nav_progress_s'])
+        fb = (e or {}).get('feedback')
+        if fb is not None and int(getattr(fb, 'number_of_recoveries', 0) or 0) > 0:
+            lim = min(lim, float(CFG['nav_recovery_stuck_s']))     # 12/12: Nav2 가 길을 못 만들어 복구 중 → 12 s 기다리지 않음
         if self.target.endswith('_stage') and g is not None and cur is not None and d < float(CFG['stage_arrive_m']):
             lim = float(CFG['stage_stuck_s'])
         if now - self._best[1] > lim:
@@ -2831,6 +2972,235 @@ class Dock(TimedAction):
         self.name = f'Dock[{target}]'
         self.stage = f'park_{target}'
         self._hist, self._w0 = [], None
+        self._goto, self._drv, self._timer, self._picked = None, None, None, None
+        self._repicks, self._repick_t = 0, 0.0
+        if CFG['dock'].get('ctrl') == 'simple':
+            self._goto = GoTo(f'GoTo_{target}_stage', agent, target=f'{target}_stage')
+            self._timer = agent.ros_bridge.node.create_timer(0.05, self._ctrl_tick)
+            costmap_of(agent)                                  # 미리 구독
+
+    # ---- 12/11 우리 단순 도킹 제어기 (CFG dock.ctrl 'simple') ----
+    def _pick_stage(self, agent, bb):
+        c = costmap_of(agent)
+        if c is None:
+            if self._picked is None:
+                self._picked = False
+                say(agent, f'{self.name}: 전역 costmap 이 아직 없음 → 지도로 정한 대기 거리 사용', 'warn')
+            return
+        refresh_places(agent)
+        e = station_entry(bb, self.target)
+        d, cost, ok = stage_pick(c, e)
+        e['stage_m'] = d
+        self._picked = True
+        say(agent, f'{self.name}: 대기 거리 {d:.2f} m (costmap 비용 {cost}' + ('' if ok else ', 낮은 곳이 없어 가장 나은 곳') + ')')
+
+    def _repick(self, agent, bb):
+        """가는 동안 새로 찍힌 장애물 (전역 costmap 은 라이다 2.5 m 안만 앎) 로 고른 대기 자리가 막혔으면 다시 골라 보냄."""
+        c, now = costmap_of(agent), time.monotonic()
+        if c is None or now - self._repick_t < 1.0 or self._repicks >= 3:
+            return
+        self._repick_t = now
+        e = station_entry(bb, self.target)
+        d0 = float(e.get('stage_m') or CFG['dock']['stage_m'])
+        px, py, ph = park_of(e)
+        cost = cost_at(c, px - d0 * math.cos(ph), py - d0 * math.sin(ph))
+        if cost <= int(CFG['dock']['stage_cost_max']) + 10:
+            return
+        d, new_cost, ok = stage_pick(c, e)
+        if abs(d - d0) < 0.04 or new_cost >= cost - 5:
+            return
+        self._repicks += 1
+        e['stage_m'] = d
+        say(agent, f'{self.name}: 대기 자리가 막힘 (비용 {cost}) → 대기 거리 {d0:.2f} → {d:.2f} m (비용 {new_cost}) 로 다시 보냄', 'warn')
+        self._goto.halt()
+
+    async def run(self, agent, bb):
+        if CFG['dock'].get('ctrl') != 'simple' or self._goto is None:
+            return await super().run(agent, bb)
+        d = self._drv
+        if d is None:                                          # 1) 대기 자리까지 Nav2 (지나침 다시 보내기·도착 인정은 GoTo 그대로)
+            if self._goto.status != Status.RUNNING and station_of(bb, self.target):
+                self._repicks, self._repick_t = 0, time.monotonic()
+                self._pick_stage(agent, bb)
+            elif station_of(bb, self.target):
+                self._repick(agent, bb)
+            st = await self._goto.run(agent, bb)
+            if st == Status.RUNNING:
+                self.status = Status.RUNNING
+                return self.status
+            if st != Status.SUCCESS:
+                self.status = Status.FAILURE
+                return self.status
+            why = blocked_reason(bb)
+            if why:
+                return self.fail(agent, bb, f'움직이지 않음 — {why}', 'BLOCKED')
+            if not wait_for_motion_slot(self, agent, bb):
+                self.status = Status.RUNNING
+                return self.status
+            refresh_places(agent)
+            io = robot_io(agent)
+            e = station_entry(bb, self.target)
+            self.on_send(agent, bb)                            # bb['line']: 성공·실패 어느 쪽이든 LeaveStation 이 빠짐
+            self._ask_detector(io, e, time.monotonic())
+            set_phase('drive')
+            x, y, h = park_of(e)
+            say(agent, f'{self.name}: {station_of(bb, self.target)} 주차 자리 ({x:.2f}, {y:.2f}, {math.degrees(h):.0f}°) 로 도킹')
+            now = time.monotonic()
+            self._drv = {'io': io, 'born': now, 'phase': 'wait', 't0': now, 'result': None, 'pose': None, 'det_t': now, 'odom': None, 'odom_t': now,
+                         'backs': 0, 'agent': agent}
+            self.status = Status.RUNNING
+            return self.status
+        if d['result'] is None:
+            self.status = Status.RUNNING
+            return self.status
+        self._drv = None
+        if d['result'] != 'ok':
+            return self.fail(agent, bb, '도킹 실패: ' + d['result'], 'DOCK_FAILED')
+        bb['parked'] = station_of(bb, self.target)
+        # 12/12 리드: 도킹 끝에 라이다로 잰 실제 옆 간격 (가구 옆면 ~ 몸 옆면). 놓기가 지도 대신 이 값으로 놓을 자리를 정한다
+        bb['dock_gap'] = {'station': bb['parked'], 'gap': d.get('side_prev'), 'herr': (d.get('end') or (0, 0, 0))[2]}
+        say(agent, f'{self.name}: 끝 (라이다 기준) 앞뒤 {d["end"][0] * 100:+.1f} cm, 옆 {d["end"][1] * 100:+.1f} cm, 방향 {math.degrees(d["end"][2]):+.1f}°'
+                   + ('' if d.get('side_prev') is None else f', 라이다 옆 간격 {d["side_prev"] * 100:.1f} cm'))
+        say(agent, f'주차 완료: {bb["parked"]}')
+        self.status = Status.SUCCESS
+        return self.status
+
+    def _ctrl_tick(self):
+        d = self._drv
+        if d is None or d['result'] is not None:
+            return
+        D = CFG['dock']
+        io = d['io']
+        now = time.monotonic()
+        stop = Twist()
+
+        def end(result):
+            io['cmd'].publish(stop)
+            d['result'] = result
+
+        det = io.get('det')
+        if det is not None and det[0] >= d['born']:             # 앞 도킹에서 남은 감지 값은 쓰지 않음
+            q = det[1].pose
+            d['pose'], d['det_t'] = (q.position.x, q.position.y, tf_yaw(q.orientation)), det[0]
+        o = io.get('odom')
+        if o is not None:
+            stamp = (o.header.stamp.sec, o.header.stamp.nanosec)
+            if stamp != d['odom']:
+                d['odom'], d['odom_t'] = stamp, now
+        if now - d['t0'] > float(D['ctrl_max_s']) * (2 if d['phase'] == 'back' else 1):
+            return end(f'접근이 {D["ctrl_max_s"]:g} s 를 넘음')
+        if d['pose'] is None or o is None:
+            if now - d['t0'] > 3.0:
+                return end('자리 찾기 (/detected_dock_pose) 가 3 s 안에 안 옴')
+            return io['cmd'].publish(stop)
+        if now - d['det_t'] > float(D['ctrl_lost_s']) and d['phase'] == 'go':
+            if now - d['det_t'] > float(D['ctrl_lost_s']) + 1.0 or now - d['odom_t'] <= float(D['ctrl_stale_s']):
+                return end(f'자리 찾기가 {now - d["det_t"]:.1f} s 끊김')
+        if now - d['odom_t'] > float(D['ctrl_stale_s']):
+            return io['cmd'].publish(stop)                     # 위치가 늦으면 선다
+        p = o.pose.pose
+        s, lat, herr = dock_ctrl.to_line(p.position.x, p.position.y, tf_yaw(p.orientation), *d['pose'])
+        if d['phase'] == 'wait':
+            d['phase'] = 'align' if abs(math.degrees(herr)) > float(D['ctrl_align_deg']) else 'check'
+        if d['phase'] == 'check':                               # 이 거리에서 지울 수 없는 옆 어긋남이면 후진해 더 먼 곳에서 다시
+            if dock_ctrl.reachable(s, lat) or d['backs'] >= int(D['back_tries']) or -s >= float(D['back_max_m']) - 0.05:
+                d['phase'] = 'go'
+                d['t0'] = now
+            else:
+                d['backs'] += 1
+                d['phase'], d['back_xy'], d['back_t'] = 'back', (p.position.x, p.position.y), now
+                say(d['agent'], f'{self.name}: 옆 {100 * lat:+.0f} cm 는 남은 {-s:.2f} m 로 못 맞춤 → 줄 맞추며 후진', 'warn')
+        if d['phase'] == 'back':
+            if now - d['back_t'] > 1.5 and math.hypot(p.position.x - d['back_xy'][0], p.position.y - d['back_xy'][1]) < 0.03:
+                d['phase'], d['backs'] = 'go', int(D['back_tries'])     # 뒤가 막혀 못 감 (collision_monitor) → 있는 자리에서 접근
+                d['t0'] = now
+                say(d['agent'], f'{self.name}: 뒤가 막혀 {-s:.2f} m 에서 접근', 'warn')
+                return io['cmd'].publish(stop)
+            if now - d['back_t'] > 1.5:
+                d['back_xy'], d['back_t'] = (p.position.x, p.position.y), now
+            if -s >= float(D['back_max_m']) or (-s > 0.6 and dock_ctrl.reachable(s, lat, 0.7) and abs(herr) < 0.12):
+                d['phase'] = 'check'
+                return io['cmd'].publish(stop)
+            v, w = dock_ctrl.back_command(lat, herr, float(D['back_v']), float(D['ctrl_k_h']), float(D['ctrl_k_y']), float(D['ctrl_w_max']))
+            t = Twist()
+            t.linear.x, t.angular.z = float(v), float(w)
+            return io['cmd'].publish(t)
+        if d['phase'] == 'align':
+            if abs(math.degrees(herr)) <= 5.0:
+                d['phase'] = 'check'
+                return io['cmd'].publish(stop)
+            t = Twist()
+            t.angular.z = -math.copysign(max(0.25, min(0.8, 1.5 * abs(herr))), herr)
+            return io['cmd'].publish(t)
+        if D.get('side_mode') and -s <= float(D['side_start_m']):
+            sm = self._side_gap(io)
+            if sm is not None and d.get('side_prev') is not None and abs(sm[0] - d['side_prev']) > float(D['side_jump_m']):
+                d['side_drop'] = d.get('side_drop', 0) + 1
+                if d['side_drop'] <= 2:                          # 튄 장: 버림 (3 장 연속 튀면 새 값으로 받아들임)
+                    say(d['agent'], f'{self.name}: 라이다 옆 간격 {sm[0] * 100:.1f} cm 가 앞 장 {d["side_prev"] * 100:.1f} cm 에서 튐 → 이 장 버림', 'warn')
+                    sm = None
+            if sm is not None:
+                g0, hm, nb = sm
+                d['side_prev'], d['side_drop'] = g0, 0
+                tgt = float(D['gap_m'])
+                d['close_n'] = d.get('close_n', 0) + 1 if g0 < float(D['side_too_close_m']) else 0
+                if d['close_n'] >= int(D['side_close_n']):
+                    say(d['agent'], f'{self.name}: 라이다 옆 간격 {g0 * 100:.1f} cm (너무 가까움, {d["close_n"]} 장 연속) → 멈춤', 'warn')
+                    return end(f'옆 간격 {g0 * 100:.1f} cm 너무 가까움')
+                lat_m, herr_m = tgt - g0, hm                         # lat + = 가구 쪽 (너무 가까움)
+                if not d.get('side_on'):
+                    d['side_on'] = True
+                    say(d['agent'], f'{self.name}: 판 옆 (남은 {-s:.2f} m) → 라이다 옆 간격으로 들어감 (간격 {g0 * 100:.1f} cm, 방향 {math.degrees(hm):+.1f}°, '
+                                    f'칸 {nb}, 목표 {tgt * 100:.0f} cm; 감지기 기준 옆 {lat * 100:+.1f} cm·방향 {math.degrees(herr):+.1f}°)')
+                if now - d.get('side_log', 0.0) > 1.0:
+                    d['side_log'] = now
+                    say(d['agent'], f'{self.name}: 라이다 옆 간격 {g0 * 100:.1f} cm, 방향 {math.degrees(hm):+.1f}°, 칸 {nb}, 남은 {-s:.2f} m')
+                lat, herr = lat_m, herr_m
+        v, w, done = dock_ctrl.command(s, lat, herr, float(D['ctrl_v']), float(D['ctrl_k_h']), float(D['ctrl_k_y']),
+                                       float(D['ctrl_w_max']), float(D['ctrl_slow_m']), float(D['ctrl_v_end']))
+        d['end'] = (s, lat, herr)
+        if done:
+            return end('ok')
+        t = Twist()
+        t.linear.x, t.angular.z = float(v), float(w)
+        io['cmd'].publish(t)
+
+    def _side_gap(self, io):
+        """12/12 리드: 충돌 감시처럼 라이다 점을 바로 쓴다. 라이다는 앞 ±110° 만 봐서 몸 바로 옆은 안 보인다 → 몸 앞쪽에 보이는 가구 옆면을 쓴다.
+        최근 0.3 s 안 /scan 한 장에서 base_link 앞 side_x0~side_x1, 왼쪽 몸 가장자리 ~ +side_box_m 상자 점을 5 cm 칸마다 가장 가까운 것만 골라
+        직선 y = a + b·x 로 맞춘다 → (몸 중심 옆 간격 a - 반폭, 방향 오차 -atan(b)). 칸이 side_min_bins 보다 적으면 None."""
+        D = CFG['dock']
+        if 'side_scan' not in io:
+            from rclpy.qos import qos_profile_sensor_data
+            from sensor_msgs.msg import LaserScan
+            io['side_scan'] = None
+            io['node'].create_subscription(LaserScan, CFG['names']['scan'], lambda m: io.__setitem__('side_scan', (time.monotonic(), m)),
+                                           qos_profile_sensor_data)
+            return None
+        sc = io.get('side_scan')
+        if sc is None or time.monotonic() - sc[0] > 0.3:
+            return None
+        m = sc[1]
+        W, lx, box = float(D['body_half_w_m']), float(D['side_lidar_x']), float(D['side_box_m'])
+        x0, x1 = float(D['side_x0']), float(D['side_x1'])
+        bins = {}
+        a = m.angle_min
+        for r in m.ranges:
+            if m.range_min < r < 1.2:
+                x, y = lx + r * math.cos(a), r * math.sin(a)
+                if x0 <= x <= x1 and W < y < W + box:
+                    k = int((x - x0) / 0.05)
+                    if k not in bins or y < bins[k][1]:
+                        bins[k] = (x, y)
+            a += m.angle_increment
+        if len(bins) < int(D['side_min_bins']):
+            return None
+        xs = [v[0] for v in bins.values()]; ys = [v[1] for v in bins.values()]
+        n = len(xs); mx, my = sum(xs) / n, sum(ys) / n
+        sxx = sum((x - mx) ** 2 for x in xs)
+        b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx > 1e-6 else 0.0
+        a0 = my - b * mx
+        return a0 - W, -math.atan(b), n
 
     # ---- 11/27 리드: 판 끝까지 나눠 가며 계속 확인하는 도킹 전 접근 (CFG dock.iterative) ----
     def _ask_detector(self, io, e, now):
@@ -3118,6 +3488,8 @@ class Dock(TimedAction):
 
     def ready(self, agent, bb):
         D = CFG['dock']
+        if D.get('std'):
+            return True                         # 12/11: 표준 — 대기 자리 이동부터 DockRobot 이 함
         now = time.monotonic()
         if self._w0 is None:
             self._w0, self._hist = now, []
@@ -3169,7 +3541,8 @@ class Dock(TimedAction):
         x, y, h = park_of(station_entry(bb, self.target))
         e = station_entry(bb, self.target)
         bb['line'] = {'station': station_of(bb, self.target), 'x': x, 'y': y, 'h': h,
-                      'far': float(e.get('far_m', float(e.get('side_len_m', 0.6)) / 2))}
+                      'far': float(e.get('far_m', float(e.get('side_len_m', 0.6)) / 2)),
+                      'stage_m': float(e.get('stage_m') or CFG['dock']['stage_m'])}
 
     def _build_goal(self, agent, bb):
         refresh_places(agent)
@@ -3182,7 +3555,7 @@ class Dock(TimedAction):
         g.dock_pose.pose.orientation.z, g.dock_pose.pose.orientation.w = math.sin(h / 2), math.cos(h / 2)
         g.dock_type = CFG['dock']['dock_type']
         g.max_staging_time = float(self.timeout)
-        g.navigate_to_staging_pose = False
+        g.navigate_to_staging_pose = bool(CFG['dock'].get('std'))      # 12/11: 표준이면 서버가 대기 자리까지 Nav2 로 감
         robot_io(agent)['expected'].publish(g.dock_pose)
         say(agent, f'{self.name}: {station_of(bb, self.target)} 주차 자리 ({x:.2f}, {y:.2f}, {math.degrees(h):.0f}°) 로 도킹')
         return g
@@ -3203,6 +3576,11 @@ class Dock(TimedAction):
 
     def halt(self):
         self._w0 = None
+        if self._drv is not None:
+            self._drv['io']['cmd'].publish(Twist())
+            self._drv = None
+        if self._goto is not None:
+            self._goto.halt()
         super().halt()
 
 
@@ -3218,6 +3596,7 @@ class LeaveStation(Node):
         self.type = 'Action'
         self.io = robot_io(agent)
         self._drv = None
+        self._bk = None
         # 20 Hz 주행 고리는 노드 하나에 타이머 하나만 (11/25 실물: LeaveStation 마다 타이머를 만들면 트리 안 10 여 개가 초당 수백 번 깨어나 Jetson CPU 를 먹음)
         if 'leave_timer' not in self.io:
             self.io['leave_active'] = None
@@ -3239,7 +3618,7 @@ class LeaveStation(Node):
         if p is None:
             return
         now = time.monotonic()
-        s = (p[0] - d['x0']) * math.cos(d['h0']) + (p[1] - d['y0']) * math.sin(d['h0'])
+        s = d.get('sign', 1.0) * ((p[0] - d['x0']) * math.cos(d['h0']) + (p[1] - d['y0']) * math.sin(d['h0']))   # 지나온 거리 (후진이면 뒤로 간 거리)
         if s >= d['dist']:
             d['result'] = 'ok'
         elif s > d['best'] + 0.01:
@@ -3250,7 +3629,7 @@ class LeaveStation(Node):
             self.io['cmd'].publish(Twist())
             return
         cmd = Twist()
-        cmd.linear.x = float(CFG['dock']['exit_v'])
+        cmd.linear.x = float(CFG['dock']['exit_v']) if d.get('sign', 1.0) > 0 else -float(CFG['dock']['leave_back_v'])
         cmd.angular.z = max(-0.2, min(0.2, 1.5 * wrap(d['h0'] - p[2])))
         self.io['cmd'].publish(cmd)
         d['s'] = s
@@ -3285,20 +3664,48 @@ class LeaveStation(Node):
             s = dx * math.cos(line['h']) + dy * math.sin(line['h'])
             lat = -dx * math.sin(line['h']) + dy * math.cos(line['h'])
             D = CFG['dock']
-            dist = line['far'] - s + float(D['body_half_l_m']) + float(D['exit_margin_m'])
+            back = bool(D.get('leave_reverse'))
+            # 12/11: 후진 빠지기 = UndockRobot 과 같은 동작 (주차 줄 따라 대기 자리까지). 앞 빠지기 = 가구 끝을 지나칠 때까지
+            if back and D.get('leave_backup'):
+                # 몸 앞 끝이 가구 뒤 끝 (주차 줄 -far) 을 지날 만큼 + 여유 (대기 자리까지는 아님)
+                dist = s + float(line['far']) + float(D['body_half_l_m']) + float(D['exit_margin_m'])
+            else:
+                dist = (s + float(line.get('stage_m') or D['stage_m'])) if back else \
+                    line['far'] - s + float(D['body_half_l_m']) + float(D['exit_margin_m'])
             if abs(lat) > float(D['exit_near_m']) or dist < 0.02:
                 bb['line'] = None
                 self.status = Status.SUCCESS
                 return self.status
+            if back and D.get('leave_backup'):
+                cl = shared_action_client(agent.ros_bridge.node, BackUp, 'backup')
+                if cl.server_is_ready():
+                    g = BackUp.Goal()
+                    g.target.x = float(dist)
+                    g.speed = float(D['leave_back_v'])
+                    g.time_allowance.sec = int(CFG['timeouts_s']['leave'])
+                    self._bk = {'fb': 0.0, 'handle': None, 'res': None, 't0': time.monotonic(), 'dist': dist, 'line': line, 's': s}
+                    fut = cl.send_goal_async(g, feedback_callback=lambda m: self._bk and self._bk.__setitem__('fb', float(m.feedback.distance_traveled)))
+                    fut.add_done_callback(lambda f: self._bk and self._bk.__setitem__('handle', f.result()))
+                    self._drv = {'backup': True, 'dist': dist, 'result': None, 's': 0.0, 't0': time.monotonic()}
+                    bb['parked'], bb['near'] = None, None
+                    set_phase('drive')
+                    say(agent, f'뒤로 빠짐 (Nav2 BackUp, 뒤 충돌 검사): {line["station"]} 에서 {dist:.2f} m')
+                    self.status = Status.RUNNING
+                    return self.status
+                say(agent, 'LeaveStation: Nav2 BackUp 서버 없음 → 앞으로 빠지기', 'warn')
+                back = False
+                dist = line['far'] - s + float(D['body_half_l_m']) + float(D['exit_margin_m'])
             self._drv = {'x0': odom[0], 'y0': odom[1], 'h0': odom[2], 'dist': dist, 'best': 0.0, 't_best': time.monotonic(),
-                         't0': time.monotonic(), 'result': None, 's': 0.0}
+                         't0': time.monotonic(), 'result': None, 's': 0.0, 'sign': -1.0 if back else 1.0}
             bb['parked'], bb['near'] = None, None
             self.io['leave_active'] = self
             set_phase('drive')     # MOTION 을 안 거치는 주행 (cmd_vel)
-            say(agent, f'앞으로 곧게 빠짐: {line["station"]} 에서 {dist:.2f} m')
+            say(agent, f'{"뒤로 곧게 빠짐 (대기 자리까지)" if back else "앞으로 곧게 빠짐"}: {line["station"]} 에서 {dist:.2f} m')
             self.status = Status.RUNNING
             return self.status
         d = self._drv
+        if d.get('backup'):
+            return self._backup_step(agent, bb, d)
         if d['result'] is None and time.monotonic() - d['t0'] > float(CFG['timeouts_s']['leave']):
             d['result'] = 'timeout'
             self.io['cmd'].publish(Twist())
@@ -3320,7 +3727,64 @@ class LeaveStation(Node):
         self.status = Status.FAILURE
         return self.status
 
+    def _backup_step(self, agent, bb, d):
+        """Nav2 BackUp 결과 기다림. 다 가면 성공, 뒤가 막혀 (COLLISION_AHEAD) 일부만 가면 그 자리에서 성공 (뒤 벽 앞에서 멈춘 것),
+        시작부터 못 가면 (가구 옆 '충돌' 로 봄) 앞으로 빠지기로 바꿈."""
+        bk = self._bk
+        h = bk.get('handle')
+        if h is not None and not h.accepted:
+            bk['res'] = ('rejected', None)
+        elif h is not None and bk.get('rf') is None:
+            bk['rf'] = h.get_result_async()
+        if bk.get('rf') is not None and bk['rf'].done():
+            r = bk['rf'].result()
+            bk['res'] = (r.status, r.result)
+        if bk['res'] is None:
+            if time.monotonic() - bk['t0'] > float(CFG['timeouts_s']['leave']) + 5.0:
+                if h is not None:
+                    h.cancel_goal_async()
+                bk['res'] = ('timeout', None)
+            else:
+                self.status = Status.RUNNING
+                return self.status
+        st, res = bk['res']
+        code = int(getattr(res, 'error_code', 0) or 0) if res is not None else -1
+        moved = float(bk.get('fb') or 0.0)
+        self._drv, self._bk = None, None
+        if st == GoalStatus.STATUS_SUCCEEDED:
+            say(agent, f'빠짐 완료 (Nav2 BackUp {bk["dist"]:.2f} m)')
+            bb['line'] = None
+            self.status = Status.SUCCESS
+            return self.status
+        if moved >= 0.15:
+            # 일부 가다가 멈춤 (뒤 막힘 등): 몸이 가구에서 어느 정도 빠졌으므로 그 자리에서 다음으로 (Nav2 가 돌아서 앞으로)
+            say(agent, f'뒤로 빠지다 멈춤 ({moved:.2f}/{bk["dist"]:.2f} m, Nav2 오류 {code} {getattr(res, "error_msg", "") if res is not None else st}) '
+                       f'→ 뒤가 막혀 여기서 멈춤, 다음 이동으로', 'warn')
+            bb['line'] = None
+            self.status = Status.SUCCESS
+            return self.status
+        # 시작부터 못 감 → 앞으로 빠지기 (앞은 라이다·충돌 감시가 봄)
+        line = bk['line']
+        odom = self._pose()
+        D = CFG['dock']
+        dist = line['far'] - bk['s'] + float(D['body_half_l_m']) + float(D['exit_margin_m'])
+        say(agent, f'Nav2 BackUp 이 시작부터 못 감 ({moved:.2f} m, 오류 {code} {getattr(res, "error_msg", "") if res is not None else st}) '
+                   f'→ 앞으로 곧게 빠짐 {dist:.2f} m', 'warn')
+        if odom is None or dist < 0.02:
+            bb['last_fail'] = {'stage': 'leave', 'reason': 'BackUp 못 감, 앞 빠지기 불가', 'code': 'LEAVE_BLOCKED'}
+            self.status = Status.FAILURE
+            return self.status
+        self._drv = {'x0': odom[0], 'y0': odom[1], 'h0': odom[2], 'dist': dist, 'best': 0.0, 't_best': time.monotonic(),
+                     't0': time.monotonic(), 'result': None, 's': 0.0, 'sign': 1.0}
+        self.io['leave_active'] = self
+        self.status = Status.RUNNING
+        return self.status
+
     def halt(self):
+        bk = getattr(self, '_bk', None)
+        if bk and bk.get('handle') is not None:
+            bk['handle'].cancel_goal_async()
+        self._bk = None
         if self._drv is not None:
             self._drv['result'] = 'halt'
             self.io['cmd'].publish(Twist())
@@ -3454,6 +3918,131 @@ class FindFurniture(Node):
 
     def halt(self):
         self._fut, self._t0, self._wait_list = None, None, None
+
+
+class CheckFurniture(Node):
+    """대기 자리에서 가구 찾기 (12/12 리드: "식기 예상 지점으로 가서 식기함을 찾고 그곳에 도킹". 식탁도 같게).
+    target = holder | table (식탁은 이 작업 자리의 번호). GoTo[*_stage] 로 대기 자리에 선 뒤, 도킹 (Dock) 앞에 둔다.
+    제자리에서 라이다 looks 장을 판별해 (furniture_check.NearCheck = ts_demo/scripts 의 geom_detect·furniture_prior 그대로) 가구 목록의 예상 자리
+    근처 (1.0 m, 20°) 에 그 가구가 정말 있는지 본다. 바퀴·팔은 안 움직인다 (돌지도 다가가지도 않음. 못 찾으면 FAILURE).
+      찾음 → 찾은 자리가 예상보다 3 cm·2° 넘게 다르면 BT 의 가구 목록 사본만 찾은 자리로 바꿔 서는 자리·주차 자리를 다시 계산 → SUCCESS
+             (위치 추정 노드·가구 지도 파일은 고치지 않는다: 로봇 자세 오차가 가구 자리에 실려 저장되는 12/11 15:47 사고를 피함.
+              위치 추정 노드가 새 가구 목록을 내면 그 값으로 돌아간다)
+      못 찾음 → FAILURE, bb['last_fail'] = {'stage': 'check_furniture', 'code': 'FURNITURE_ABSENT'} → 서기 Fallback 의 다음 가지
+    움직이는 동안 (0.03 m/s·0.06 rad/s 넘게) 의 장은 세지 않는다. 라이다 구독은 이 노드가 도는 동안만."""
+
+    def __init__(self, name, agent, target='holder'):
+        super().__init__(f'CheckFurniture[{target}]')
+        self.type = 'Action'
+        self.target = target
+        self.kind = 'holder' if target == 'holder' else 'table'
+        self._node = agent.ros_bridge.node
+        self._chk, self._item, self._t0, self._sub, self._latest, self._last = None, None, None, None, None, None
+
+    def _stop(self):
+        if self._sub is not None:
+            try:
+                self._node.destroy_subscription(self._sub)
+            except Exception:  # noqa: BLE001
+                pass
+        self._chk, self._item, self._t0, self._sub, self._latest, self._last = None, None, None, None, None, None
+
+    def _fail(self, bb, code, reason, level='warn', agent=None):
+        if agent is not None:
+            say(agent, f'{self.name}: {reason}', level)
+        bb['last_fail'] = {'stage': 'check_furniture', 'reason': reason, 'code': code}
+        self._stop()
+        self.status = Status.FAILURE
+        return self.status
+
+    async def run(self, agent, bb):
+        o = CFG.get('furniture_check') or {}
+        if not o.get('enabled', True):
+            self.status = Status.SUCCESS
+            return self.status
+        now = time.monotonic()
+        io = robot_io(agent)
+        if self._chk is None:
+            refresh_places(agent)
+            lst = io.get('furn_msg') or []
+            num = furniture_check.table_number(bb) if self.kind == 'table' else None
+            item = furniture_check.pick_item(lst, self.kind, num)
+            ko = '식기함' if self.kind == 'holder' else f'{num}번 식탁' if num is not None else '식탁'
+            if item is None:
+                return self._fail(bb, 'NO_FURNITURE', f'{ko}이 가구 목록에 없음', agent=agent)
+            try:
+                mods = furniture_check.load_mods([o['scripts_dir']] if o.get('scripts_dir') else [])
+                self._chk = furniture_check.NearCheck(item, o, mods)
+            except Exception as e:  # noqa: BLE001
+                return self._fail(bb, 'NO_DETECTOR', f'가구 판별 모듈을 못 불러옴: {e}', 'error', agent)
+            self._item, self._t0, self._ko = item, now, ko
+            self._face_t0 = now                       # 12/12 리드: 가구를 등지고 서 있으면 (라이다 앞 ±110°) 먼저 가구 쪽으로 돈다
+
+            def on_scan(m):
+                self._latest = (map_pose(agent), m)
+            from rclpy.qos import qos_profile_sensor_data
+            from sensor_msgs.msg import LaserScan
+            self._sub = self._node.create_subscription(LaserScan, CFG['names']['scan'], on_scan, qos_profile_sensor_data)
+            c = item['center']
+            say(agent, f'{self.name}: {ko} 예상 자리 ({c[0]:.2f}, {c[1]:.2f}, {math.degrees(item["yaw"]):.0f}°) 근처를 라이다 '
+                       f'{int(self._chk.o["looks"])} 장으로 확인 (창 {self._chk.o["radius_m"]:g} m·{self._chk.o["yaw_deg"]:g}°)')
+        if getattr(self, '_face_t0', None) is not None:
+            cur = map_pose(agent)
+            c = self._item['center']
+            if cur is not None:
+                e = wrap(math.atan2(c[1] - cur[1], c[0] - cur[0]) - cur[2])
+                lim = math.radians(float(o.get('face_deg', 60.0)))
+                if getattr(self, '_facing', False) is False and abs(e) > lim:
+                    self._facing = True
+                    say(agent, f'{self.name}: {self._ko} 이 로봇 {math.degrees(e):+.0f}° 쪽 (라이다 앞 ±110° 밖일 수 있음) → 제자리에서 그쪽으로 돌고 확인', 'warn')
+                if getattr(self, '_facing', False):
+                    if abs(e) > math.radians(10.0) and now - self._face_t0 < 12.0:
+                        t = Twist()
+                        t.angular.z = math.copysign(max(0.25, min(0.6, 1.2 * abs(e))), e)
+                        io['cmd'].publish(t)
+                        self.status = Status.RUNNING
+                        return self.status
+                    io['cmd'].publish(Twist())
+                    say(agent, f'{self.name}: {self._ko} 쪽으로 돎 (남은 {math.degrees(e):+.0f}°) → 확인 시작')
+                    self._t0 = time.monotonic()
+                    chk = self._chk
+            self._face_t0, self._facing = None, False
+        chk, lat = self._chk, self._latest
+        if lat is not None and lat[1] is not self._last:
+            self._last = lat[1]
+            rp, m = lat
+            od = io.get('odom')
+            moving = od is not None and (abs(od.twist.twist.linear.x) > float(chk.o['still_v'])
+                                         or abs(od.twist.twist.angular.z) > float(chk.o['still_w']))
+            if rp is not None and not moving:
+                chk.add(rp, m.angle_min, m.angle_increment, m.ranges, list(m.intensities))
+        if chk.frames < int(chk.o['looks']) and now - self._t0 < float(chk.o['timeout_s']):
+            self.status = Status.RUNNING
+            return self.status
+        ko, item, r = self._ko, self._item, chk.result()
+        if chk.frames == 0:
+            return self._fail(bb, 'NO_SCAN', f'{ko} 확인: 라이다 장·로봇 자세를 못 받음 ({float(chk.o["timeout_s"]):g} s)', 'error', agent)
+        if r is None or not r['confirmed']:
+            n = r['frames_agreed'] if r else 0
+            return self._fail(bb, 'FURNITURE_ABSENT', f'{ko}이 예상 자리 근처에 없음 (맞은 장 {n}/{chk.frames}, 창 {chk.o["radius_m"]:g} m·{chk.o["yaw_deg"]:g}°)'
+                                                      f' → 이 자리로 도킹하지 않음', agent=agent)
+        info = {'moved_m': r['moved_m'], 'dyaw_deg': r['dyaw_deg'], 'frames': f'{r["frames_agreed"]}/{r["frames_looked"]}', 'how': r['how'],
+                'applied': False}
+        if chk.worth_applying(r):
+            io['furn_msg'] = furniture_check.corrected_list(io.get('furn_msg') or [], item, r)
+            refresh_places(agent)
+            info['applied'] = True
+            say(agent, f'{self.name}: {ko} 찾음 (맞은 장 {info["frames"]}): 예상보다 {r["moved_m"] * 100:.0f} cm·{r["dyaw_deg"]:.1f}° 어긋남 '
+                       f'→ 찾은 자리 ({r["x"]:.2f}, {r["y"]:.2f}, {math.degrees(r["yaw"]):.0f}°) 로 서는 자리·주차 자리를 다시 계산')
+        else:
+            say(agent, f'{self.name}: {ko} 찾음 (맞은 장 {info["frames"]}): 예상과 같음 (어긋남 {r["moved_m"] * 100:.1f} cm·{r["dyaw_deg"]:.1f}°) → 그대로')
+        bb.setdefault('furn_check', {})[self.target] = info
+        self._stop()
+        self.status = Status.SUCCESS
+        return self.status
+
+    def halt(self):
+        self._stop()
 
 
 class WaitFor(Node):
@@ -3617,6 +4206,13 @@ class ReachHere(Cond):
                 + ' → 진짜 집기를 먼저 함')
         elif arm:
             say(agent, f'팔 닿기{arm} → 진짜 집기를 먼저 함')
+        # 12/11 리드: "멀다고 판단되면 다른 도킹 자리로 가서 바로 잡아야". 손목 노드가 찾을 때 이미 팔 IK 로 '안 닿음' (reach=no) 을
+        #   알려 주면 팔을 펴 보지 않고 바로 다른 옆면 (ChooseSide) 으로. 손목 노드 판단은 로봇 기준 상대 위치라 위치 추정 오차가 안 섞인다
+        #   (11/26 에 끈 것은 지도 기준 BT 예측). 판단이 없으면 (None) 예전처럼 진짜 집기를 먼저 함
+        if bb.get('arm_reach') is False and w is not None:
+            say(agent, f'손목 노드: 지금 {spot} 에서 팔이 안 닿음 → 팔을 펴지 않고 닿는 옆면으로 바로 옮김')
+            bb['last_fail'] = {'stage': 'pick', 'reason': '손목 노드 판단: 안 닿음', 'code': 'UNREACHABLE'}
+            return False
         return True
 
 
@@ -3906,6 +4502,7 @@ class PickObject(TimedAction):
             m = re.match(r'target_map=\(([-\d.]+), ([-\d.]+)\)', result.message or '')
             if m:
                 bb['object_pose'] = make_pose({'x': float(m.group(1)), 'y': float(m.group(2))}, 'map')
+                memo_item(bb, (float(m.group(1)), float(m.group(2))), '안 닿음 때 팔이 본 자리')
             return self.fail(agent, bb, f'집기 실패: 지금 옆면에서 팔이 안 닿음 ({result.message}){_result_note(result)}', 'UNREACHABLE',
                              target=bool(m))
         if not result.success:
@@ -3913,6 +4510,7 @@ class PickObject(TimedAction):
             return self.fail(agent, bb, f'집기 실패 ({result.message}, 쥐고 있음={result.holding_object}){_result_note(result)}')
         if not result.holding_object:
             return self.fail(agent, bb, '집기 성공이라는데 쥐고 있지 않다고 보고함')
+        memo_item(bb, object_world(bb), '집은 자리')
         say(agent, f'집음: {bb["task"]["item"]} (이동 자세){_result_note(result)}')
         return Status.SUCCESS
 
@@ -3961,6 +4559,19 @@ class PlaceObject(TimedAction):
         goal.object = t['item']
         goal.seat = t['seat']
         goal.target = make_pose(seat_entry(t['seat'])['place'][t['item']])
+        # 12/12 리드: 놓을 자리를 지도 좌표 대신 '도킹 끝에 라이다로 잰 실제 식탁 옆면' 기준으로 (지도·위치 추정 오차로 21~32 cm 로 흔들림)
+        dg, L, cur = bb.get('dock_gap') or {}, (CFG.get('place_layout') or {}).get(t['item']), map_pose(agent)
+        if L is not None and cur is not None and dg.get('station') == t['seat'] and isinstance(dg.get('gap'), (int, float)) \
+                and 0.0 < float(dg['gap']) < 0.15:
+            x, y, h = cur
+            side = float(CFG['dock']['body_half_w_m']) + float(dg['gap']) + float(L['v'])
+            u = float(L['u'])
+            yaw = h + (math.pi / 2 if L.get('yaw') == 'inward' else 0.0)
+            p = {'x': x + math.cos(h) * u - math.sin(h) * side, 'y': y + math.sin(h) * u + math.cos(h) * side, 'yaw_deg': math.degrees(wrap(yaw))}
+            goal.target = make_pose(p)
+            say(agent, f'놓을 자리: 라이다 옆 간격 {float(dg["gap"]) * 100:.1f} cm 기준 → 몸 옆 {side * 100:.1f} cm (식탁 가장자리에서 {float(L["v"]) * 100:.0f} cm 안쪽)')
+        else:
+            say(agent, f'놓을 자리: 라이다 옆 간격이 없어 지도 자리 그대로 ({dg.get("station")}·{dg.get("gap")})', 'warn')
         goal.task_id = bb['task_id'] = new_task_id(bb, 'place')
         return goal
 
