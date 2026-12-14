@@ -181,14 +181,15 @@ DEFAULTS = {
         # 대기 자리 = 주차 줄 위에서 전역 costmap (inflation 포함) 비용이 낮은 가장 먼 점 (stage_pick). 콘이 어디 있든 같은 규칙
         'stage_cost_max': 20, 'stage_pick_min_m': 0.5, 'stage_pick_step_m': 0.05,
         'back_v': 0.12, 'back_max_m': 1.1, 'back_tries': 2,    # 접근 시작 때 옆 어긋남이 한계 (dock_ctrl.LIMIT) 를 넘으면 줄 맞추며 후진
-        # 12/14 리드: 들어가며 매번 오른쪽으로 살짝 흐름 (도킹 끝 방향 식기함 -0.5~-1.6°, 식탁 -3~-4.7°) → 도킹 접근 때만 방향 목표를 왼쪽으로.
-        #   주행 (Nav2)·제자리 회전·후진·빠지기에는 안 씀. 0 이면 예전과 같음
-        'ctrl_bias_deg': 1.0,
         'ctrl_align_deg': 15.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
         'ctrl_stale_s': 0.25, 'ctrl_lost_s': 0.5, 'ctrl_max_s': 30.0,    # odom 이 늦으면 명령 0, 자리 찾기가 끊기면 실패
         # 12/12 리드: 판 옆 마지막 구간은 충돌 감시처럼 라이다 점을 바로 쓴다 (옆면 직선 찾기 대신). LIMO 왼쪽 옆 상자 (몸 길이, 옆 0~side_box_m)
         #   의 몸 앞쪽 가구 옆면 (라이다가 앞 ±110° 만 봐서 몸 바로 옆은 안 보임) 직선 → 간격 (gap_m 목표) 과 평행 (직선 기울기). 남은 거리 side_start_m 안에서 켬. 끄기: side_mode False
         'side_mode': True, 'side_start_m': 0.50, 'side_box_m': 0.20, 'side_x0': 0.05, 'side_x1': 0.55, 'side_min_bins': 4, 'side_lidar_x': 0.103,
+        # 12/14 리드: 앞 구간 (감지기, 5~10 cm 틀림) 은 gap_m (6 cm) 여유로 오고, 직진 구간 (남은 side_start_m 안, 라이다로 정확) 에서만
+        #   이 간격으로 붙인다. 오늘 3 cm 판 실패는 직진 구간에 들어설 때 이미 0 cm 아래였기 때문 (docs/status/2026-12-14-docking-trials.md).
+        #   식기함만 먼저 3 cm (흰 식탁은 충돌 감시에 먼저 걸림, 18:31). 가구 이름이 없으면 gap_m
+        'side_gap_m': {'holder': 0.03, 'seat': 0.06},
         'side_too_close_m': 0.012, 'side_jump_m': 0.02, 'side_close_n': 3,   # 12/12: 앞 장보다 2 cm 넘게 튄 장은 버림, 너무 가까움은 3 장 연속일 때만
         # 12/12 리드: 물건 자리 기억 (스캔·집기로 본 map 자리). 다음 주문에서 처음부터 닿는 옆면으로 감. memo_s 지나면 안 씀
         'memo_s': 3600.0,
@@ -3156,7 +3157,8 @@ class Dock(TimedAction):
             if sm is not None:
                 g0, hm, nb = sm
                 d['side_prev'], d['side_drop'] = g0, 0
-                tgt = float(D['gap_m'])
+                sg = D.get('side_gap_m')                         # 12/14 리드: 직진 구간 (라이다 옆 간격) 만 따로 붙이는 목표
+                tgt = float((sg.get(self.target) if isinstance(sg, dict) else sg) or D['gap_m']) if sg is not None else float(D['gap_m'])
                 d['close_n'] = d.get('close_n', 0) + 1 if g0 < float(D['side_too_close_m']) else 0
                 if d['close_n'] >= int(D['side_close_n']):
                     say(d['agent'], f'{self.name}: 라이다 옆 간격 {g0 * 100:.1f} cm (너무 가까움, {d["close_n"]} 장 연속) → 멈춤', 'warn')
@@ -3171,8 +3173,7 @@ class Dock(TimedAction):
                     say(d['agent'], f'{self.name}: 라이다 옆 간격 {g0 * 100:.1f} cm, 방향 {math.degrees(hm):+.1f}°, 칸 {nb}, 남은 {-s:.2f} m')
                 lat, herr = lat_m, herr_m
         v, w, done = dock_ctrl.command(s, lat, herr, float(D['ctrl_v']), float(D['ctrl_k_h']), float(D['ctrl_k_y']),
-                                       float(D['ctrl_w_max']), float(D['ctrl_slow_m']), float(D['ctrl_v_end']),
-                                       math.radians(float(D.get('ctrl_bias_deg', 0.0))))
+                                       float(D['ctrl_w_max']), float(D['ctrl_slow_m']), float(D['ctrl_v_end']))
         d['end'] = (s, lat, herr)
         if done:
             return end('ok')
