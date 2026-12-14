@@ -325,7 +325,7 @@ class DockDetector(Node):
         return out
 
     def on_scan(self, m):
-        if self.phase == 'arm':                          # 팔이 일하는 동안: 구독은 두고 계산만 건너뜀
+        if self.phase in ('arm', 'idle'):              # 팔이 일하는 동안·주문 없을 때 (12/14 리드: CPU): 구독은 두고 계산만 건너뜀
             return
         self.take_pending()
         if self.expect is None or time.time() - self.expect[3] > self.active_s:

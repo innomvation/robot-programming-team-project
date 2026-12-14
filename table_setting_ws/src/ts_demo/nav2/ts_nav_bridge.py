@@ -72,9 +72,10 @@ def main():
             from rclpy.callback_groups import MutuallyExclusiveCallbackGroup as _G
             self.g_scan, self.g_depth, self.g_cmd = _G(), _G(), _G()
             self.create_subscription(LaserScan, '/scan', self._on_scan, qos_profile_sensor_data, callback_group=self.g_scan)
-            self.create_subscription(Image, cfg['depth_topic'], self._on_depth, qos_profile_sensor_data, callback_group=self.g_depth)
-            self.create_subscription(CameraInfo, cfg['depth_info_topic'], lambda m: setattr(self, 'K', list(m.k)), qos_profile_sensor_data,
-                                     callback_group=self.g_depth)
+            if cfg.get('depth_enabled', True):          # 12/14 리드: 깊이 카메라 안 씀 → demo_runner.yaml depth_enabled: false 면 구독 안 함 (CPU)
+                self.create_subscription(Image, cfg['depth_topic'], self._on_depth, qos_profile_sensor_data, callback_group=self.g_depth)
+                self.create_subscription(CameraInfo, cfg['depth_info_topic'], lambda m: setattr(self, 'K', list(m.k)), qos_profile_sensor_data,
+                                         callback_group=self.g_depth)
             self.create_subscription(String, '/ts/nav2/self_mask', self._on_mask, 10)
             self.create_subscription(String, '/ts/arm/status', lambda m: setattr(self, 'arm', (time.time(), self._js(m))), 10)
             self.create_subscription(String, '/ts/arm/vision', lambda m: setattr(self, 'vision', (time.time(), self._js(m))), 10)

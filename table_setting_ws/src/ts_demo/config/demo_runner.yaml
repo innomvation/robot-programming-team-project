@@ -90,6 +90,7 @@ yaw_tol_deg: 2.0
 search_deg: [25, -50, 25]      # 다리가 안 보이면 제자리에서 이만큼씩 돌며 찾기 (마지막에 원래 방향)
 
 # 본체 깊이 카메라 (/camera/depth/image_raw 는 color 에 맞춰진 16UC1 mm, frame camera_color_optical_frame)
+depth_enabled: false           # 12/14 리드: 깊이 카메라 안 씀 (ts_nav_bridge 구독 안 함)
 depth_topic: /camera/depth/image_raw
 depth_info_topic: /camera/depth/camera_info
 cam_xyz: [0.230, 0.020, 0.060]  # base_link -> camera_color_optical_frame (LIMO tf 11/18). 방향은 표준 optical (기울기 없음)
@@ -442,3 +443,7 @@ say:                           # ~/.local/share/ts_voice/manifest.json 에 있�
   check: 안내 내용을 확인해 주세요
   pick_skip: 집기 건너뜀
   place_skip: 놓기 건너뜀
+
+# 12/11 (정후 요청, 도킹만 시험): 벽 맞춤 위치 덮어쓰기를 끈다. 되돌리려면 이 블록을 지우거나 ~/ts_backup/demo_runner_1211_before_nowall.yaml 로 복원 후 loc-down·loc-up
+localizer:
+  follow: {enabled: false}

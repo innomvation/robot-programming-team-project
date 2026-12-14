@@ -105,7 +105,7 @@ class Finder(Node):
         self.save_on_find = bool(P('save_on_find', False))
         self.cb = ReentrantCallbackGroup()
         self.scan = None
-        self.create_subscription(LaserScan, '/scan', lambda m: setattr(self, 'scan', m), qos_profile_sensor_data, callback_group=self.cb)
+        self._scan_sub = None                 # 12/14 리드 (CPU): 라이다는 찾는 동안만 구독 (_scan_on/_scan_off)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.known_map = []
         self.create_subscription(String, '/ts/localizer/furniture_list', self._on_list, latched, callback_group=self.cb)
@@ -273,15 +273,28 @@ class Finder(Node):
         return len(S.get('holder', [])) >= 1 and len(S.get('table', [])) >= self.want_tables
 
     # ---------------------------------------------------------------- 서비스: 주문 때 찾기
+    def _scan_on(self):
+        if self._scan_sub is None:
+            self.scan = None
+            self._scan_sub = self.create_subscription(LaserScan, '/scan', lambda m: setattr(self, 'scan', m), qos_profile_sensor_data,
+                                                      callback_group=self.cb)
+
+    def _scan_off(self):
+        if self._scan_sub is not None:
+            self.destroy_subscription(self._scan_sub)
+            self._scan_sub = None
+
     def _srv(self, req, res):
         if not self.busy.acquire(blocking=False):
             res.success, res.message = False, '이미 찾는 중 (BUSY)'
             return res
         try:
+            self._scan_on()
             res.success, res.message = self.run()
         except Exception as e:  # noqa: BLE001
             res.success, res.message = False, '오류: %s' % e
         finally:
+            self._scan_off()
             self.busy.release()
         self.say(('가구 찾기 끝: ' if res.success else '가구 찾기 실패: ') + res.message)
         return res
@@ -454,6 +467,7 @@ class Finder(Node):
         return res
 
     def _relearn_thread(self):
+        self._scan_on()
         try:
             if self.relearn_turns > 0:
                 self.set_phase('drive')           # 바퀴가 돌 때만 (지금 자리에서 보기만 하면 BT·팔 데몬 단계를 안 바꿈)
@@ -465,6 +479,7 @@ class Finder(Node):
             self.status('error', '다시 찾기 오류: %s' % e)
             self.say('다시 찾기 오류: %s' % e)
         finally:
+            self._scan_off()
             if self.phase_pub is not None:
                 self.set_phase('idle')
             self.busy.release()
