@@ -100,6 +100,16 @@ bash limo_jazzy.sh loc-up
 7. `ts_wall_reloc.py` 와 `maps/` 를 LIMO `~/ts_demo/nav2/` 로 복사하고 노드를 다시 켠다.
 8. 노트북에서 지도 보기: `bash ../../../../../tools/wall_map/view_map.sh` (도메인 77, LIMO와 안 섞임).
 
+## 7-1. 12/14 부터: 스크립트로 다시 만들기 (5분)
+배치가 바뀌면 (가구가 지도와 수십 cm 다르면 위치 추정이 '위치 잃음') 아래 순서. LIMO 는 리모컨으로 사람이 몬다.
+1. LIMO: `bash ~/ts_demo/remap.sh start 1217` → BT·Nav2·위치 추정 끔, 스캔 중계 + slam_toolbox 켬
+2. 천천히 몰기: 식기함·식탁 둘레 한 바퀴 (붙을 면은 가까이), 가벽 둘레. **끝에 출발 자리·출발 방향에 세운다**
+3. LIMO: `bash ~/ts_demo/remap.sh save` → `~/maps/room_1217.*` + 그 순간 LIMO 자세 (= 출발 자리)
+4. 노트북: `python3 tools/limo_boot/remap_furniture.py 1217` → 식기함·식탁 자리 뽑기 + 그림 `~/maps/remap_1217/remap_1217.png`.
+   이름이 뒤바뀌었으면 `--swap`. 짝짓기는 지금 map.yaml 의 가구 자리에 가까운 쪽 (크기는 라이다가 한두 변만 보면 틀려서 안 씀)
+5. 그림이 맞으면 LIMO: `bash ~/ts_demo/remap.sh apply ~/maps/furniture_map_1217.yaml` → map.yaml 백업·교체, 다시 켬. 그만두려면 `remap.sh cancel`
+- 라이다 빔 수가 하나 모자라 slam_toolbox 가 스캔을 버린다 ("248 readings, expected 249") → 스크립트가 /scan → /scan_slam 중계를 같이 켠다.
+
 ## 8. 남은 일
 - [ ] `ts_wall_reloc.py` 를 `limo_jazzy.sh loc-up` 에 묶어 자동으로 켜기 (지금은 손으로 켬)
 - [ ] 바닥에 출발 자리 테이프 표시
