@@ -6,6 +6,7 @@
 odom->base_link TF 는 limo_sensors.py 가 이미 낸다 (실물 EKF 가 내는 것과 같은 틀). EKF 를 시뮬에서 따로 돌리지 않는 이유:
 /odom 이 이미 바퀴 거리 + IMU 방향을 합친 값이라 EKF 가 하는 일(같은 두 입력 합치기)과 같다.
 """
+import os
 import rclpy
 from geometry_msgs.msg import Twist, TwistStamped
 from nav_msgs.msg import Odometry
@@ -27,7 +28,17 @@ def main():
         last['t'] = n.get_clock().now()
 
     n.create_subscription(Twist, '/cmd_vel', on_vel, 10)
-    n.create_subscription(Odometry, '/odom', lambda m: odo.publish(m), 10)
+    dly = float(os.environ.get('SIM_ODOM_DELAY', 0.065))      # 12/12 실물: odom 이 지금보다 0.065 s 늦음 (stamp 는 그대로). 0 이면 끔
+
+    def on_odom(m):
+        if dly <= 0:
+            odo.publish(m); return
+        box = {}
+
+        def fire():
+            box['t'].cancel(); odo.publish(m)
+        box['t'] = n.create_timer(dly, fire)
+    n.create_subscription(Odometry, '/odom', on_odom, 10)
     try:
         rclpy.spin(n)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):

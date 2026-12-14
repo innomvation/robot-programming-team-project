@@ -1,0 +1,52 @@
+--- /tmp/claude-1000/-home-hyeokshin-kwon/e70d5e1d-2d31-4ed0-889a-b2eeaaf4c76f/scratchpad/bt_fix4.py	2026-12-12 21:45:45.489939836 +0900
++++ src/table_setting_ws/src/ts_task_manager/scenarios/table_setting/bt_nodes.py	2026-12-12 22:28:02.034408705 +0900
+@@ -3911,18 +3911,46 @@
+         ko, item, r = self._ko, self._item, chk.result()
+         if chk.frames == 0:
+             return self._fail(bb, 'NO_SCAN', f'{ko} 확인: 라이다 장·로봇 자세를 못 받음 ({float(chk.o["timeout_s"]):g} s)', 'error', agent)
++        robust = os.environ.get('TS_CHECK_ROBUST') != '0' and o.get('robust', True)
+         if r is None or not r['confirmed']:
+             n = r['frames_agreed'] if r else 0
++            if robust and not o.get('absent_fails', False):
++                # 12/12: 못 찾음으로 도킹을 막지 않는다 (다른 옆면에서도 0/10 으로 막히던 것). 예상 자리 (이미 한 번 확인한 가구면 그 값) 그대로 진행. 도킹이 라이다로 다시 잰다
++                prev = (bb.get('furn_check') or {}).get(self.target)
++                say(agent, f'{self.name}: {ko} 확인 못 함 (맞은 장 {n}/{chk.frames}) → ' + ('이미 확인한 자리 그대로' if prev and prev.get('applied') else '예상 자리 그대로') + ' 진행', 'warn')
++                bb.setdefault('furn_check', {}).setdefault(self.target, {'applied': False})
++                self._stop()
++                self.status = Status.SUCCESS
++                return self.status
+             return self._fail(bb, 'FURNITURE_ABSENT', f'{ko}이 예상 자리 근처에 없음 (맞은 장 {n}/{chk.frames}, 창 {chk.o["radius_m"]:g} m·{chk.o["yaw_deg"]:g}°)'
+                                                       f' → 이 자리로 도킹하지 않음', agent=agent)
+         info = {'moved_m': r['moved_m'], 'dyaw_deg': r['dyaw_deg'], 'frames': f'{r["frames_agreed"]}/{r["frames_looked"]}', 'how': r['how'],
+                 'applied': False}
+-        if chk.worth_applying(r):
+-            io['furn_msg'] = furniture_check.corrected_list(io.get('furn_msg') or [], item, r)
++        acc, why = furniture_check.accept_check(chk.o, r)
++        if acc and chk.worth_applying(r):
++            old_lst = io.get('furn_msg') or []
++            io['furn_msg'] = furniture_check.corrected_list(old_lst, item, r)
+             refresh_places(agent)
++            c = costmap_of(agent)
++            if robust and c is not None:                       # 3) 고친 자리의 대기 자리가 costmap 상 못 가는 곳이면 고침을 버리고 이전 값 유지
++                try:
++                    _d, _cost, _ok = stage_pick(c, station_entry(bb, 'seat' if self.kind == 'table' else 'holder'))
++                except Exception:  # noqa: BLE001
++                    _ok, _cost = True, 0
++                if not _ok:
++                    io['furn_msg'] = old_lst
++                    refresh_places(agent)
++                    say(agent, f'{self.name}: {ko} 찾은 자리로 계산한 대기 자리가 갈 수 없는 곳 (비용 {_cost}) → 고침을 버리고 이전 값 유지', 'warn')
++                    bb.setdefault('furn_check', {})[self.target] = dict(info, rejected='costmap')
++                    self._stop()
++                    self.status = Status.SUCCESS
++                    return self.status
+             info['applied'] = True
+-            say(agent, f'{self.name}: {ko} 찾음 (맞은 장 {info["frames"]}): 예상보다 {r["moved_m"] * 100:.0f} cm·{r["dyaw_deg"]:.1f}° 어긋남 '
++            say(agent, f'{self.name}: {ko} 찾음 (맞은 장 {info["frames"]}, 근거 {r["how"]}): 예상보다 {r["moved_m"] * 100:.0f} cm·{r["dyaw_deg"]:.1f}° 어긋남 '
+                        f'→ 찾은 자리 ({r["x"]:.2f}, {r["y"]:.2f}, {math.degrees(r["yaw"]):.0f}°) 로 서는 자리·주차 자리를 다시 계산')
++        elif not acc:
++            info['rejected'] = why
++            say(agent, f'{self.name}: {ko} 찾은 값을 안 받아들임 ({why}; 예상보다 {r["moved_m"] * 100:.0f} cm·{r["dyaw_deg"]:.1f}° 어긋남으로 봤음) → 예상 자리 그대로', 'warn')
+         else:
+             say(agent, f'{self.name}: {ko} 찾음 (맞은 장 {info["frames"]}): 예상과 같음 (어긋남 {r["moved_m"] * 100:.1f} cm·{r["dyaw_deg"]:.1f}°) → 그대로')
+         bb.setdefault('furn_check', {})[self.target] = info
