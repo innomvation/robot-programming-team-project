@@ -129,8 +129,9 @@ class Vision(Node):
             self.phase = ph
 
     def lean(self):
-        """주행 중이고 요청을 처리하지 않을 때만 가볍게."""
-        return self.phase == 'drive' and not self.busy
+        """주행 중·대기 중이고 요청을 처리하지 않을 때만 가볍게.
+        12/15 리드: 주문 없을 때 (idle) 도 YOLO 자동 찍기를 쉼 (대기 중 CPU 16 %). 요청이 오면 phase 와 상관없이 바로 처리"""
+        return self.phase in ('drive', 'idle') and not self.busy
 
     # ---- 카메라: 계속 읽으며 마지막 사진과 '멈춘 지 얼마나 됐나' 를 갖고 있다
     def cam_loop(self):

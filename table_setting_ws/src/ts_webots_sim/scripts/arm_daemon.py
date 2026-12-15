@@ -287,8 +287,9 @@ class ArmDaemon:
         return bool(self.maybe_holding or (lr is not None and lr.get('holding_object') is True))
 
     def want_lean(self):
-        """빈손으로 drive 이고, 실행 중·바쁨이 아닐 때만 가볍게."""
-        return (self.phase == 'drive' and not self.running and not self.busy.locked() and not self.holding_now())
+        """빈손으로 drive·idle 이고, 실행 중·바쁨이 아닐 때만 가볍게.
+        12/15 리드: 주문 없을 때 (idle) 도 가볍게. 대기 중에 joint_states 72 Hz·경보를 파이썬에서 다 받아 CPU 41 % 쓰던 것"""
+        return (self.phase in ('drive', 'idle') and not self.running and not self.busy.locked() and not self.holding_now())
 
     def _power_tick(self):
         """drive 이고 놀 때만 가볍게. run·traj 가 오면(바쁨) 바로 원래대로 (다음 틱 0.2 s 안)."""
