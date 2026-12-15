@@ -128,9 +128,12 @@ class Bridge(Node):
         def on_m2o(m):
             self.d['m2o'] = (m.pose.position.x, m.pose.position.y, yaw_of(m.pose.orientation))
             self.t_pose['m2o'] = time.time()
-        self.create_subscription(Odometry, cfg['odom_topic'], on_odom, 20, callback_group=self.cb)
-        self.create_subscription(PoseStamped, cfg['map_to_odom_topic'], on_m2o, 10, callback_group=self.cb)
+        # 12/15 리드: 대기 (/ts/phase = idle) 이고 일이 없으면 odom·map→odom 구독을 지운다 (대기 중 CPU 17~18 %, py-spy: 시간 대부분이
+        # rclpy 가 깨어나 메시지를 보는 곳). 일 (찾기·집기·놓기) 이 오면 pose_on() 이 다시 만들고 새 값을 잠깐 기다린다
+        self._pose_cb = (on_odom, on_m2o); self._pose_topics = (cfg['odom_topic'], cfg['map_to_odom_topic']); self.pose_subs = None; self.pose_lock = threading.Lock(); self.n_jobs = 0
+        self.pose_on()
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(String, '/ts/phase', self._on_phase_lean, latched, callback_group=self.cb)
         self.create_subscription(String, cfg['furniture_topic'], js('furn'), latched, callback_group=self.cb)
         # 팔 끔이면 팔 명령 토픽은 만들지도 않는다 (실행기 --no-arm 과 같음)
         self.req_pub = self.traj_pub = self.stop_pub = None
@@ -569,7 +572,49 @@ class Bridge(Node):
             self.active = None
             self.task_running.discard(tid)
 
+    def pose_on(self):
+        with self.pose_lock:
+            if self.pose_subs is None:
+                on_odom, on_m2o = self._pose_cb
+                self.pose_subs = (self.create_subscription(Odometry, self._pose_topics[0], on_odom, 20, callback_group=self.cb),
+                                  self.create_subscription(PoseStamped, self._pose_topics[1], on_m2o, 10, callback_group=self.cb))
+                return True
+        return False
+
+    def pose_off(self):
+        with self.pose_lock:
+            if self.pose_subs is not None and self.n_jobs == 0:
+                for sub in self.pose_subs:
+                    self.destroy_subscription(sub)
+                self.pose_subs = None
+
+    def _on_phase_lean(self, m):
+        if m.data == 'idle':
+            self.pose_off()
+        else:
+            self.pose_on()
+
+    def job_begin(self):
+        """찾기·집기·놓기 시작: 구독이 꺼져 있었으면 켜고 새 odom·map→odom 을 최대 1 s 기다린다"""
+        with self.pose_lock:
+            self.n_jobs += 1
+        if self.pose_on():
+            t0 = time.time()
+            while time.time() - t0 < 1.0 and not all(self.t_pose[k] and self.t_pose[k] > t0 for k in ('odom', 'm2o')):
+                time.sleep(0.02)
+
+    def job_end(self):
+        with self.pose_lock:
+            self.n_jobs = max(0, self.n_jobs - 1)
+
     def task(self, gh, kind, fn):
+        self.job_begin()
+        try:
+            return self._task(gh, kind, fn)
+        finally:
+            self.job_end()
+
+    def _task(self, gh, kind, fn):
         """집기·놓기 공통: task_id 규칙 (pick-place-contract) + 팔 잠금 풀기."""
         tid = gh.request.task_id
         typ = PickObject if kind == 'pick' else PlaceObject
@@ -591,6 +636,13 @@ class Bridge(Node):
 
     # ------------------------------------------------------------ 찾기 = scan → 물체 고르기
     def find(self, gh):
+        self.job_begin()
+        try:
+            return self._find(gh)
+        finally:
+            self.job_end()
+
+    def _find(self, gh):
         g, res = gh.request, FindObject.Result()
         try:
             if self.off:
