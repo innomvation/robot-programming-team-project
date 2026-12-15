@@ -45,7 +45,7 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_pointcloud', default_value='false'),   # 12/15 리드: 몸통 카메라는 컬러만 (점구름 받는 노드 0 개)
         DeclareLaunchArgument('camera_depth', default_value='false', description='깊이 (12/15: 받는 노드 0 개라 끔. 깊이 도구 쓸 때 true)'),
         DeclareLaunchArgument('camera_ir', default_value='false', description='적외선 (12/15: 끔)'),
-        DeclareLaunchArgument('camera_color_fps', default_value='10', description='컬러 fps (12/15: 30 -> 10, 식기함·식탁 YOLO 용)'),
+        DeclareLaunchArgument('camera_color_fps', default_value='30', description='컬러 fps (12/15 리드: 30 그대로)'),
         DeclareLaunchArgument('ekf', default_value='true'),
         DeclareLaunchArgument('ekf_params', default_value=os.path.join(share, 'config', 'ekf.yaml')),
         DeclareLaunchArgument('rsp', default_value='true', description='robot_state_publisher'),
@@ -84,7 +84,7 @@ def generate_launch_description():
     )
 
     # 3) Orbbec: 호스트 teleop_launch.py 와 같은 astra_stereo_u3.launch.py, 인자 없이 기본값 (호스트도 인자 없음):
-    #    색 640x480 MJPG, depth_registration=false, camera_name=camera. 12/15 리드: 기본은 컬러만 10 fps (깊이·적외선·점구름 끔).
+    #    색 640x480 MJPG, depth_registration=false, camera_name=camera. 12/15 리드: 기본은 컬러만 30 fps (깊이·적외선·점구름 끔).
     #    예전처럼 다 켜려면 camera_depth:=true camera_ir:=true camera_pointcloud:=true camera_color_fps:=30
     camera = GroupAction(condition=IfCondition(LC('camera')), actions=[
         IncludeLaunchDescription(
