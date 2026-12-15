@@ -36,7 +36,7 @@ def main():
         box = {}
 
         def fire():
-            box['t'].cancel(); odo.publish(m)
+            n.destroy_timer(box['t']); odo.publish(m)      # 12/15 하민: cancel 만 하면 타이머가 쌓여 갈수록 느려짐 (5 분에 CPU 98 %, 위치·바퀴 명령이 늦음)
         box['t'] = n.create_timer(dly, fire)
     n.create_subscription(Odometry, '/odom', on_odom, 10)
     try:
