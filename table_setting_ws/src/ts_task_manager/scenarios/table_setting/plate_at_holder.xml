@@ -13,6 +13,7 @@
         <Fallback label="식기함 옆에 서기 방법">
           <Sequence label="빠지기 → 예상 자리 → 식기함 찾기 → 도킹">
             <LeaveStation/>
+            <Turn target="holder" toward="stage"/>  <!-- 12/15 리드: 대기 자리 쪽으로 먼저 돌기 다시 연결 (turn_first_deg 60° 넘게 다를 때만) -->
             <GoTo target="holder_stage"/>
             <CheckFurniture target="holder"/>
             <SubTree ID="dock_holder"/>

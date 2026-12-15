@@ -97,7 +97,7 @@ BTNodeList.CONTROL_NODES.extend(['ForEachTask'])
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULTS = {
     'places_file': os.path.join(HERE, '..', '..', 'config', 'places.yaml'),
-    'items': ['plate', 'cup', 'spoon', 'chopsticks'],   # 1인 4개 (11/26 리드). 우선순위 순서 (피드백 11: plate → cup → spoon → chopsticks)
+    'items': ['plate', 'cup', 'chopsticks'],   # 12/15 리드: 숟가락 뺌 (규모 줄임).   # 1인 4개 (11/26 리드). 우선순위 순서 (피드백 11: plate → cup → spoon → chopsticks)
     'max_attempts': 3,                     # 작업 하나를 몇 번까지 해 보나 (실패하면 건너뛰고 다음 작업). 시도마다 방법을 바꾼다 (replan)
     'recheck_rounds': 1,                   # 완료 확인 뒤 빠진 것을 다시 가져오는 횟수
     'use_align': True,                     # (예전 트리용) 마지막 맞추기 AlignToStation. 새 트리는 Park(옆면 따라 주차)를 쓴다
@@ -186,9 +186,13 @@ DEFAULTS = {
         # 12/12 리드: 판 옆 마지막 구간은 충돌 감시처럼 라이다 점을 바로 쓴다 (옆면 직선 찾기 대신). LIMO 왼쪽 옆 상자 (몸 길이, 옆 0~side_box_m)
         #   의 몸 앞쪽 가구 옆면 (라이다가 앞 ±110° 만 봐서 몸 바로 옆은 안 보임) 직선 → 간격 (gap_m 목표) 과 평행 (직선 기울기). 남은 거리 side_start_m 안에서 켬. 끄기: side_mode False
         'side_mode': True, 'side_start_m': 0.50, 'side_box_m': 0.20, 'side_x0': 0.05, 'side_x1': 0.55, 'side_min_bins': 4, 'side_lidar_x': 0.103,
+        # 12/14 리드: 앞 구간 (감지기, 5~10 cm 틀림) 은 gap_m (6 cm) 여유로 오고, 직진 구간 (남은 side_start_m 안, 라이다로 정확) 에서만
+        #   이 간격으로 붙인다. 오늘 3 cm 판 실패는 직진 구간에 들어설 때 이미 0 cm 아래였기 때문 (docs/status/2026-12-14-docking-trials.md).
+        #   식기함만 먼저 3 cm (흰 식탁은 충돌 감시에 먼저 걸림, 18:31). 가구 이름이 없으면 gap_m
+        'side_gap_m': {'holder': 0.03, 'seat': 0.06},
         'side_too_close_m': 0.012, 'side_jump_m': 0.02, 'side_close_n': 3,   # 12/12: 앞 장보다 2 cm 넘게 튄 장은 버림, 너무 가까움은 3 장 연속일 때만
         # 12/12 리드: 물건 자리 기억 (스캔·집기로 본 map 자리). 다음 주문에서 처음부터 닿는 옆면으로 감. memo_s 지나면 안 씀
-        'memo_s': 3600.0,
+        'memo_s': 3600.0,   # 12/15 리드: 기억은 쓰고, 지우려면 /ts/memo/reset (std_msgs/Empty)
         # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 속도는 표준 도킹 제어기 최대 (docking_server
         #   controller.v_linear_max 0.15, UndockRobot 이 쓰는 값) 와 같게 (12/11 리드: 후진을 따로 느리게 하지 않음)
         'leave_reverse': True, 'leave_back_v': 0.25,
@@ -941,6 +945,17 @@ except Exception:
     ITEM_MEMO = {}      # 물건 → (map x, y, 본 시각 time.time(), 어떻게 봤나)
 
 
+def memo_reset():
+    """12/15 리드: 물건 자리 기억을 모두 지운다 (/ts/memo/reset)."""
+    n = len(ITEM_MEMO)
+    ITEM_MEMO.clear()
+    try:
+        json.dump(ITEM_MEMO, open(MEMO_PATH, 'w'), ensure_ascii=False)
+    except Exception as e:  # noqa: BLE001
+        print(f'[기억] 리셋: 파일 못 씀 {e!r}', flush=True)
+    print(f'[기억] 리셋: {n} 개 지움 → 다음 작업은 처음 옆면 ① 부터', flush=True)
+
+
 def memo_item(bb, w, how):
     """물건 자리를 기억한다 (map x, y)."""
     if w is not None and bb.get('task'):
@@ -1486,6 +1501,7 @@ class OrderReceived(Node):
         if STOP['req']:
             say(agent, '앞 정지 요청을 지움 (새 주문)')
             STOP['req'] = False
+        memo_reset()                           # 12/15 리드: 새 주문마다 물건 자리 기억 리셋 → 처음 옆면 ① 부터
         items, unknown = parse_order_items(msg.data)
         if unknown:
             say(agent, f'주문 글에서 모르는 낱말 무시: {", ".join(unknown)}', 'warn')
@@ -2008,6 +2024,8 @@ class NoEStop(Cond):
         if CFG['names'].get('stop'):
             # 앱 멈춤 (11/26 실물: 세 번 보내도 BT 가 다음 시도를 시작해 BT 를 죽여야 했다)
             agent.ros_bridge.node.create_subscription(Empty, CFG['names']['stop'], lambda _m: STOP.__setitem__('req', True), 10)
+        # 12/15 리드: 물건 자리 기억 리셋 버튼. 받으면 기억 (ITEM_MEMO, item_memo.json) 을 모두 지운다 → 다음 작업은 처음 옆면 ① 부터
+        agent.ros_bridge.node.create_subscription(Empty, '/ts/memo/reset', lambda _m: memo_reset(), 10)
 
     def _on_msg(self, msg):
         self._on = bool(msg.data)                  # 풀려도 잠금(LATCH)은 사람 확인(/ts/human_ok) 전까지 남는다
@@ -3059,6 +3077,17 @@ class Dock(TimedAction):
         bb['parked'] = station_of(bb, self.target)
         # 12/12 리드: 도킹 끝에 라이다로 잰 실제 옆 간격 (가구 옆면 ~ 몸 옆면). 놓기가 지도 대신 이 값으로 놓을 자리를 정한다
         bb['dock_gap'] = {'station': bb['parked'], 'gap': d.get('side_prev'), 'herr': (d.get('end') or (0, 0, 0))[2]}
+        try:                                                    # 12/14 리드: 도킹 끝 앞뒤를 라이다로 확인 (기록만, 동작은 안 바꿈)
+            fe = self._front_edge(d['io'])
+            line = bb.get('line') or {}
+            if fe is not None and line.get('far') is not None:
+                exp = float(line['far']) - float((d.get('end') or (0, 0, 0))[0])     # 지도로 계산한 가구 앞 끝 (몸 가운데 기준 앞으로 m)
+                say(agent, f'{self.name}: 끝 모서리 (라이다) 몸 가운데 앞 {fe[0] * 100:.1f} cm (점 {fe[1]}), 지도로는 {exp * 100:.1f} cm → '
+                           f'{(exp - fe[0]) * 100:+.1f} cm 더 앞으로 감' + (' (지도·위치 추정 쪽)' if abs(exp - fe[0]) > 0.03 else ''))
+            else:
+                say(agent, f'{self.name}: 끝 모서리 (라이다) 못 잼 (점 부족 또는 줄 정보 없음)', 'warn')
+        except Exception as e:  # noqa: BLE001
+            say(agent, f'{self.name}: 끝 모서리 재기 실패 {e!r}', 'warn')
         say(agent, f'{self.name}: 끝 (라이다 기준) 앞뒤 {d["end"][0] * 100:+.1f} cm, 옆 {d["end"][1] * 100:+.1f} cm, 방향 {math.degrees(d["end"][2]):+.1f}°'
                    + ('' if d.get('side_prev') is None else f', 라이다 옆 간격 {d["side_prev"] * 100:.1f} cm'))
         say(agent, f'주차 완료: {bb["parked"]}')
@@ -3142,7 +3171,8 @@ class Dock(TimedAction):
             if sm is not None:
                 g0, hm, nb = sm
                 d['side_prev'], d['side_drop'] = g0, 0
-                tgt = float(D['gap_m'])
+                sg = D.get('side_gap_m')                         # 12/14 리드: 직진 구간 (라이다 옆 간격) 만 따로 붙이는 목표
+                tgt = float((sg.get(self.target) if isinstance(sg, dict) else sg) or D['gap_m']) if sg is not None else float(D['gap_m'])
                 d['close_n'] = d.get('close_n', 0) + 1 if g0 < float(D['side_too_close_m']) else 0
                 if d['close_n'] >= int(D['side_close_n']):
                     say(d['agent'], f'{self.name}: 라이다 옆 간격 {g0 * 100:.1f} cm (너무 가까움, {d["close_n"]} 장 연속) → 멈춤', 'warn')
@@ -3164,6 +3194,28 @@ class Dock(TimedAction):
         t = Twist()
         t.linear.x, t.angular.z = float(v), float(w)
         io['cmd'].publish(t)
+
+    def _front_edge(self, io):
+        """가구 앞 끝 모서리: 최근 /scan 에서 몸 왼쪽 띠 (옆 몸 가장자리 ~ +0.25 m, 앞 -0.1 ~ 1.0 m) 의 점 중 가장 앞 x (몸 가운데 기준, m) 와 점 수.
+        띠 안 점이 3 개 미만이면 None. 가장 앞 점 하나는 튐일 수 있어 두 번째 것을 쓴다."""
+        sc = io.get('side_scan')
+        if sc is None or time.monotonic() - sc[0] > 0.5:
+            return None
+        m = sc[1]
+        D = CFG['dock']
+        W, lx = float(D['body_half_w_m']), float(D['side_lidar_x'])
+        xs = []
+        a = m.angle_min
+        for r in m.ranges:
+            if m.range_min < r < 1.5:
+                x, y = lx + r * math.cos(a), r * math.sin(a)
+                if W < y < W + 0.25 and -0.1 < x < 1.0:
+                    xs.append(x)
+            a += m.angle_increment
+        if len(xs) < 3:
+            return None
+        xs.sort()
+        return xs[-2], len(xs)
 
     def _side_gap(self, io):
         """12/12 리드: 충돌 감시처럼 라이다 점을 바로 쓴다. 라이다는 앞 ±110° 만 봐서 몸 바로 옆은 안 보인다 → 몸 앞쪽에 보이는 가구 옆면을 쓴다.
@@ -4500,7 +4552,22 @@ class PickObject(TimedAction):
         if not result.success and getattr(result, 'error_code', None) == PickObject_.Result.ERR_UNREACHABLE and not result.holding_object:
             # 팔이 지금 옆면에서 안 닿음 (need_move). 다리가 팔이 본 물체 자리를 target_map=(x, y) 로 주면 그 자리로 다른 옆면을 고른다
             m = re.match(r'target_map=\(([-\d.]+), ([-\d.]+)\)', result.message or '')
-            if m:
+            mb = re.search(r'"target_base_xy": \[([-\d.]+), ([-\d.]+)\]', result.message or '')
+            sp = bb.get('parked')
+            if mb and sp in (PLACES.get('holder_spots') or {}):
+                # 12/15 리드: 다리의 map 자리 (위치 추정으로 바꿈, 19:48 에 13 cm 틀림) 대신 식기함 기준으로 계산한다.
+                #   주차 자리 (approach) 는 라이다로 찾은 식기함에서 계산했고 도킹이 라이다로 붙였으므로, 주차 자리 + 팔이 본 base_link (앞, 왼) = 식기함 기준 물체 자리
+                a = spot_pose(sp)
+                yaw = math.radians(float(a.get('yaw_deg', 0.0)))
+                bx, by = float(mb.group(1)), float(mb.group(2))
+                wx = float(a['x']) + math.cos(yaw) * bx - math.sin(yaw) * by
+                wy = float(a['y']) + math.sin(yaw) * bx + math.cos(yaw) * by
+                say(agent, f'물체 자리: 식기함 기준 ({wx:.3f}, {wy:.3f}) 로 씀 (주차 자리 {sp} + 팔이 본 앞 {bx:.3f}·왼 {by:.3f}; 다리 map 값 '
+                           + (f'({m.group(1)}, {m.group(2)})' if m else '없음') + ' 은 안 씀)')
+                m = re.match(r'(.*)', f'{wx:.3f}, {wy:.3f}')
+                bb['object_pose'] = make_pose({'x': wx, 'y': wy}, 'map')
+                memo_item(bb, (wx, wy), '안 닿음 때 팔이 본 자리 (식기함 기준)')
+            elif m:
                 bb['object_pose'] = make_pose({'x': float(m.group(1)), 'y': float(m.group(2))}, 'map')
                 memo_item(bb, (float(m.group(1)), float(m.group(2))), '안 닿음 때 팔이 본 자리')
             return self.fail(agent, bb, f'집기 실패: 지금 옆면에서 팔이 안 닿음 ({result.message}){_result_note(result)}', 'UNREACHABLE',

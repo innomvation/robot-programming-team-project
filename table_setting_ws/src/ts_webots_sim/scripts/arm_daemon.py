@@ -287,41 +287,27 @@ class ArmDaemon:
         return bool(self.maybe_holding or (lr is not None and lr.get('holding_object') is True))
 
     def want_lean(self):
-        """빈손으로 drive 이고, 실행 중·바쁨이 아닐 때만 가볍게."""
-        return (self.phase == 'drive' and not self.running and not self.busy.locked() and not self.holding_now())
+        """빈손으로 drive·idle 이고, 실행 중·바쁨이 아닐 때만 가볍게.
+        12/15 리드: 주문 없을 때 (idle) 도 가볍게. 대기 중에 joint_states 72 Hz·경보를 파이썬에서 다 받아 CPU 41 % 쓰던 것"""
+        return (self.phase in ('drive', 'idle') and not self.running and not self.busy.locked() and not self.holding_now())
 
     def _power_tick(self):
-        """drive 이고 놀 때만 가볍게. run·traj 가 오면(바쁨) 바로 원래대로 (다음 틱 0.2 s 안)."""
+        """drive·idle 이고 놀 때만 가볍게. run·traj 가 오면(바쁨) 바로 원래대로 (다음 틱 0.2 s 안).
+        12/15 리드 (밤): 구독을 지웠다 다시 만들지 않는다 (실행기가 쓰는 중인 구독을 지우면 InvalidHandle 로 죽을 수 있음,
+        다리·rosbridge 에서 같은 오류). 구독은 늘 두고, 가벼울 때는 _on_js 가 버리고 _on_djs 가 drive_alarm_period_s 마다 한 번만 푼다."""
         lean = self.want_lean()
         if lean != self.lean:
             self.lean = lean
+            if self.js_sub is None:
+                self.js_sub = self.node.create_subscription(self.JointState, self.d['joint_states_topic'], self._on_js, 10)
+            if self.djs_sub is None and self.d['alarm_topic']:
+                self.djs_sub = self.node.create_subscription(self.DynamicJointState, self.d['alarm_topic'], self._on_djs, 10)
+            self.alarm_next = 0.0
             if lean:
-                # joint_states 는 그리퍼 값(g)이 controller_state 에 있는 arm_joint 방식일 때만 끈다.
-                # action/forward 방식은 g 가 joint_states 에만 있으므로 구독을 유지 (CPU 를 크게 쓰는 건 경보 파싱)
-                if self.js_sub is not None and self.grip_kind == 'arm_joint':
-                    self.node.destroy_subscription(self.js_sub); self.js_sub = None
-                if self.djs_sub is not None:
-                    self.node.destroy_subscription(self.djs_sub); self.djs_sub = None
-                self.alarm_next = 0.0
-                self.log('가볍게(빈손): joint_states %s, 경보는 %.1f s 마다 한 번' % ('끔' if self.js_sub is None else '유지', float(self.d['drive_alarm_period_s'])))
+                self.log('가볍게(빈손): joint_states %s, 경보는 %.1f s 마다 한 번 (구독은 유지)' % (
+                    '무시' if self.grip_kind == 'arm_joint' else '유지', float(self.d['drive_alarm_period_s'])))
             else:
-                if self.js_sub is None:
-                    self.js_sub = self.node.create_subscription(self.JointState, self.d['joint_states_topic'], self._on_js, 10)
-                if self.djs_sub is not None:        # 표본용(한 개만 받는) 구독이 열려 있으면 바꾼다
-                    self.node.destroy_subscription(self.djs_sub); self.djs_sub = None
-                if self.d['alarm_topic']:
-                    self.djs_sub = self.node.create_subscription(self.DynamicJointState, self.d['alarm_topic'], self._on_djs, 10)
-                self.log('원래대로: 모든 구독 켬')
-            return
-        if lean and self.d['alarm_topic']:
-            # 경보 표본: 구독을 켜서 한 개 받으면 끈다 (DynamicJointState 를 100 Hz 로 파이썬에서 푸는 것이 대기 중 부하의 큰 몫)
-            now = time.monotonic()
-            if self.djs_sub is not None and self.djs_got:
-                self.node.destroy_subscription(self.djs_sub); self.djs_sub = None
-                self.alarm_next = now + float(self.d['drive_alarm_period_s'])
-            elif self.djs_sub is None and now >= self.alarm_next:
-                self.djs_got = False
-                self.djs_sub = self.node.create_subscription(self.DynamicJointState, self.d['alarm_topic'], self._on_djs_sample, 10)
+                self.log('원래대로: 모든 값 씀')
 
     def _on_djs_sample(self, m):
         if not self.djs_got:
@@ -366,6 +352,8 @@ class ArmDaemon:
                 self.grip_ref = (now, ref[GRIP])
 
     def _on_js(self, m):
+        if self.lean and self.grip_kind == 'arm_joint':
+            return
         self._store('js', m.name, m.position)
 
     def state(self):
@@ -399,6 +387,11 @@ class ArmDaemon:
     def _on_djs(self, m):
         """모터 온도·Hardware Error Status 를 받는다. 이 인터페이스가 하나도 없으면 아무것도 안 함 (경보 = 모름).
         경보가 켜져 있고 run 이 실행 중이면 stop (팀장 결정 11/17: 매번 읽지 말고 넘을 때만 멈추고 알림)."""
+        if self.lean:
+            now = time.monotonic()
+            if now < self.alarm_next:
+                return
+            self.alarm_next = now + float(self.d['drive_alarm_period_s'])
         ti, ei, si = set(self.d['temp_interfaces']), set(self.d['hw_error_interfaces']), set(self.d['show_interfaces'])
         temps, errs, show = {}, {}, {}
         for name, iv in zip(m.joint_names, m.interface_values):
@@ -996,11 +989,13 @@ class ArmDaemon:
             elif st['op'] == 'A':
                 self._step_arm(st, scale, r, conn)
             elif st['op'] == 'G':
+                _, g_before, _, _ = self.state()
                 self._step_grip(st, r, conn)
-                # 12/11: 단계 실행 (/ts/arm/run "G …") 으로 그리퍼를 열어도 maybe_holding 이 남아, 스캔 뒤 접기마다 '쥔 채라 접지 않음'
-                #   → 손목 노드가 '직전 접기 실패' 로 접근을 계속 막았다 (15:32 컵 끝부분 집기 이후). traj 의 열기와 같게 연다 = 놓았다
-                if r.get('ok') and st.get('g') is not None and float(st['g']) >= float(self.d.get('run_open_g', 0.5)):
+                # 12/15 리드: run 의 G 로 연 것도 '놓았다' 로 본다. 예전에는 traj 안의 열기만 maybe_holding 을 지워서,
+                # traj 로 쥔 뒤 run G 로 열면 빈손인데도 계속 '쥔 채' → 팔을 안 접고 다음 집기가 '직전 접기 실패' 로 거부됨 (12/15 19:13 실물)
+                if r.get('ok') and g_before is not None and st.get('g') is not None and float(st['g']) > g_before + 0.02:
                     self.maybe_holding = False
+                    r['released'] = True
             elif st['op'] == 'C':
                 _, g, _, _ = self.state()
                 r['min'] = st['min']
@@ -1256,7 +1251,7 @@ class ArmDaemon:
                 'age_controller_state_s': ages['cs'], 'age_joint_states_s': ages['js'],
                 'q': None if q is None else [round(v, 4) for v in q], 'g': None if g is None else round(g, 4),
                 'grip_goal': self.grip_goal, 'zero_msgs_dropped': zd, 'enabled': self.enabled, 'busy': self.busy.locked(),
-            'phase': getattr(self, 'phase', 'arm'), 'lean': getattr(self, 'lean', False),
+            'phase': getattr(self, 'phase', 'arm'), 'lean': getattr(self, 'lean', False), 'holding': self.holding_now(),   # 12/15 리드: 다리가 자기 기억 대신 이 값을 봄
                 'locked': bool(locks), 'lock_reasons': locks,
                 'ros_entry': bool(self.d['ros_entry']), 'ros_run_id': self.ros_run_id, 'alarm': self.alarm_state(),
                 'chain_open': self.chain_open, 'chain_queued': self._chain_id(),

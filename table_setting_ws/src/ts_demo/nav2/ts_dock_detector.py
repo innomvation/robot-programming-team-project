@@ -253,8 +253,13 @@ class DockDetector(Node):
         # 11/26: 가장 새 장 1 장만 (예전 sensor_data 5 장 큐는 늦을 때 옛 장부터 풀어 시각이 밀림 -> 도킹 서버의 시각 검사에 걸림)
         newest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT,
                             durability=DurabilityPolicy.VOLATILE)
-        self.create_subscription(LaserScan, '/scan', self.on_scan, newest)
-        # BT 단계 (11/26): "arm" 이면 on_scan 이 바로 돌아간다. 늦게 떠도 마지막 단계를 받는다 (transient_local)
+        # 12/15 리드: 대기·팔 단계에서는 /scan 구독 자체를 지운다. 예전 (12/14) 에는 받은 장을 바로 버렸는데, 파이썬은 받는 것만으로도
+        # CPU 를 써서 대기 중 23~25 % 였다. 주행 (drive 등) 이 오면 바로 다시 만든다. 만들기·지우기는 on_phase (실행기 스레드) 에서만
+        self.scan_qos = newest
+        # 12/15 리드 (밤): 구독을 지웠다 다시 만들면 실행기가 쓰는 중인 구독을 지워 InvalidHandle 로 죽을 수 있다 (다리에서 오늘 2 번).
+        #   구독은 한 번만 만들고, 대기·팔 단계에서는 on_scan 이 바로 버린다 (12/14 방식). TF 듣기도 계속 둔다
+        self.scan_sub = self.create_subscription(LaserScan, '/scan', self.on_scan, self.scan_qos)
+        # BT 단계 (11/26): 늦게 떠도 마지막 단계를 받는다 (transient_local). 처음엔 idle 로 보고 구독 없이 시작
         self.phase = 'idle'
         self.create_subscription(String, '/ts/phase', self.on_phase, latched)
         self.last_warn = 0.0
@@ -264,9 +269,24 @@ class DockDetector(Node):
         self.get_logger().info('ts_dock_detector: /ts/dock/expected + /scan -> /detected_dock_pose')
 
     def on_phase(self, m):
+        rest = m.data in ('arm', 'idle')
         if m.data != self.phase:
-            self.get_logger().info('BT 단계 %s -> %s%s' % (self.phase, m.data, ' (라이다 계산 쉼)' if m.data == 'arm' else ''))
+            self.get_logger().info('BT 단계 %s -> %s%s' % (self.phase, m.data, ' (라이다 값 무시)' if rest else ' (라이다 씀)'))
         self.phase = m.data
+
+    def set_tf(self, on):
+        """12/15 리드: 대기·팔 단계에서는 TF 듣기 (/tf·/tf_static) 도 끊는다. py-spy: /scan 을 끊은 뒤에도 대기 중 23 % 였고
+        시간 대부분이 rclpy 가 깨어나 '메시지 왔나' 보는 곳 → /tf (초당 수십~수백 번) 가 깨움. 듣기 노드·스레드는 그대로 두고
+        구독만 지웠다 다시 만든다 (tf2_ros unregister 와 같은 구독). 다시 켜면 /tf_static (transient_local) 도 다시 받는다"""
+        L = self.tfl
+        if not on and getattr(L, 'tf_sub', None) is not None:
+            self.tf_qos = (L.tf_sub.qos_profile, L.tf_static_sub.qos_profile)
+            L.node.destroy_subscription(L.tf_sub); L.node.destroy_subscription(L.tf_static_sub)
+            L.tf_sub = L.tf_static_sub = None
+        elif on and getattr(L, 'tf_sub', None) is None and getattr(self, 'tf_qos', None):
+            from tf2_msgs.msg import TFMessage
+            L.tf_sub = L.node.create_subscription(TFMessage, '/tf', L.callback, self.tf_qos[0], callback_group=L.group)
+            L.tf_static_sub = L.node.create_subscription(TFMessage, '/tf_static', L.static_callback, self.tf_qos[1], callback_group=L.group)
 
     def on_expected(self, m):
         """도킹을 보내기 직전에 받는 이번 주차 자리. 11/25: 예전엔 도킹 서버의 /staging_pose 를 썼는데, 언도킹 때도 나오고
@@ -325,7 +345,7 @@ class DockDetector(Node):
         return out
 
     def on_scan(self, m):
-        if self.phase == 'arm':                          # 팔이 일하는 동안: 구독은 두고 계산만 건너뜀
+        if self.phase in ('arm', 'idle'):              # 팔이 일하는 동안·주문 없을 때 (12/14 리드: CPU): 구독은 두고 계산만 건너뜀
             return
         self.take_pending()
         if self.expect is None or time.time() - self.expect[3] > self.active_s:

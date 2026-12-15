@@ -38,8 +38,8 @@ holder_spots:
     side: 4
     side_len_m: 0.4
 home:
-  x: -0.3952
-  y: 0.8595
+  x: -0.4642
+  y: 0.8475
   yaw_deg: 9.900710699860626
 tables:
   1:

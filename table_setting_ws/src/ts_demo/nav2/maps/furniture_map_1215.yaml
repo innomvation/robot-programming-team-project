@@ -1,0 +1,32 @@
+frame: home
+home_in_map:
+- -0.4642
+- 0.8475
+- 0.1728
+furniture:
+- id: holder
+  kind: holder
+  x: 1.2914
+  y: 0.4528
+  yaw: -0.5935
+  w: 0.6
+  h: 0.4
+  map_x: 0.7301
+  map_y: 1.5156
+  map_yaw: -0.4207
+  hits: 6
+- id: table1
+  kind: table
+  x: 0.6777
+  y: -0.7742
+  yaw: -0.6349
+  w: 0.65
+  h: 0.61
+  map_x: 0.3365
+  map_y: 0.2014
+  map_yaw: -0.4621
+  hits: 10
+  number: 1
+saved: 2026-12-15T18:27:26+0900
+saved_unix: 1797326846.7
+by: ts_furniture_finder relearn

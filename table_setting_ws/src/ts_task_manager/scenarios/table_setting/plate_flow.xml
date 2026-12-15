@@ -38,6 +38,16 @@
               </Fallback>
               <SubTree ID="plate_at_seat"/>
               <PlaceObject/>
+              <Fallback label="놓은 뒤 원위치 (12/14 사용자: 내려놓고 나면 원위치). 못 가도 놓은 일은 성공으로 둔다">
+                <Sequence label="팔 접고 → 식탁에서 빠져 → 홈">
+                  <SafeArm when="unfolded"/>
+                  <LeaveStation/>
+                  <Turn target="home" toward="home"/>
+                  <GoTo target="home"/>
+                  <Turn target="home" toward="home_final"/>
+                </Sequence>
+                <AlwaysSuccess/>
+              </Fallback>
             </Sequence>
             <Sequence label="빈손이면 원상복귀 (팔 접고 홈으로)">
               <HoldingIs state="no"/>
