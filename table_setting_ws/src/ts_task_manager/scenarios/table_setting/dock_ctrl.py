@@ -9,6 +9,7 @@ import math
 
 EPS = 0.05
 DONE_M = 0.01
+MAX_IN = math.radians(15)
 
 
 def command(s, lat, herr, v_dock, k_h, k_y, w_max, slow_m, v_end):
@@ -17,7 +18,8 @@ def command(s, lat, herr, v_dock, k_h, k_y, w_max, slow_m, v_end):
     if rem <= DONE_M:
         return 0.0, 0.0, True
     v = v_dock if rem >= slow_m else max(min(v_end, v_dock), v_dock * rem / slow_m)
-    w = -(k_h * herr + math.atan2(k_y * lat, v + EPS))
+    t = k_h * MAX_IN                                     # 붙는 각도 한계
+    w = -(k_h * herr + max(-t, min(t, math.atan2(k_y * lat, v + EPS))))
     return v, max(-w_max, min(w_max, w)), False
 
 

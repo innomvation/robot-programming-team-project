@@ -181,7 +181,7 @@ DEFAULTS = {
         # 대기 자리 = 주차 줄 위에서 전역 costmap (inflation 포함) 비용이 낮은 가장 먼 점 (stage_pick). 콘이 어디 있든 같은 규칙
         'stage_cost_max': 20, 'stage_pick_min_m': 0.5, 'stage_pick_step_m': 0.05,
         'back_v': 0.12, 'back_max_m': 1.1, 'back_tries': 2,    # 접근 시작 때 옆 어긋남이 한계 (dock_ctrl.LIMIT) 를 넘으면 줄 맞추며 후진
-        'ctrl_align_deg': 15.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
+        'ctrl_align_deg': 8.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
         'ctrl_stale_s': 0.25, 'ctrl_lost_s': 0.5, 'ctrl_max_s': 30.0,    # odom 이 늦으면 명령 0, 자리 찾기가 끊기면 실패
         # 12/12 리드: 판 옆 마지막 구간은 충돌 감시처럼 라이다 점을 바로 쓴다 (옆면 직선 찾기 대신). LIMO 왼쪽 옆 상자 (몸 길이, 옆 0~side_box_m)
         #   의 몸 앞쪽 가구 옆면 (라이다가 앞 ±110° 만 봐서 몸 바로 옆은 안 보임) 직선 → 간격 (gap_m 목표) 과 평행 (직선 기울기). 남은 거리 side_start_m 안에서 켬. 끄기: side_mode False
@@ -1353,9 +1353,9 @@ def robot_io(agent):
         except ValueError:
             pass
     node.create_subscription(String, CFG['names']['furniture'], on_furn, latched)
-    node.create_subscription(Odometry, CFG['names']['odom'], lambda m: ROBOT.__setitem__('odom', m), 20)
+    node.create_subscription(Odometry, CFG['names']['odom'], lambda m: ROBOT.__setitem__('odom', m), 1)
     node.create_subscription(PoseStamped, CFG['names']['map_to_odom'], lambda m: ROBOT.__setitem__(
-        'm2o', (m.pose.position.x, m.pose.position.y, tf_yaw(m.pose.orientation))), 10)
+        'm2o', (m.pose.position.x, m.pose.position.y, tf_yaw(m.pose.orientation))), 1)
     return ROBOT
 
 
@@ -3056,6 +3056,17 @@ class Dock(TimedAction):
         self._drv = None
         if d['result'] != 'ok':
             return self.fail(agent, bb, '도킹 실패: ' + d['result'], 'DOCK_FAILED')
+        e_, q_ = station_entry(bb, self.target), map_pose(agent)
+        bad = []
+        if abs(d['end'][1]) > 0.05 or abs(math.degrees(d['end'][2])) > 20.0:
+            bad.append(f'옆 {100 * d["end"][1]:+.0f} cm 방향 {math.degrees(d["end"][2]):+.0f}°')
+        if q_ is not None and e_ is not None:
+            gx, gy, gh = park_of(e_)
+            off, dh = math.hypot(q_[0] - gx, q_[1] - gy), abs(math.degrees(wrap(q_[2] - gh)))
+            if off > 0.10 or dh > 12.0:
+                bad.append(f'추정 위치가 주차 자리에서 {100 * off:.0f} cm, {dh:.0f}°')
+        if bad:
+            return self.fail(agent, bb, '도킹 실패: 잘못 섬 (' + ', '.join(bad) + ')', 'DOCK_FAILED')
         bb['parked'] = station_of(bb, self.target)
         # 12/12 리드: 도킹 끝에 라이다로 잰 실제 옆 간격 (가구 옆면 ~ 몸 옆면). 놓기가 지도 대신 이 값으로 놓을 자리를 정한다
         bb['dock_gap'] = {'station': bb['parked'], 'gap': d.get('side_prev'), 'herr': (d.get('end') or (0, 0, 0))[2]}
@@ -3100,6 +3111,15 @@ class Dock(TimedAction):
             return io['cmd'].publish(stop)                     # 위치가 늦으면 선다
         p = o.pose.pose
         s, lat, herr = dock_ctrl.to_line(p.position.x, p.position.y, tf_yaw(p.orientation), *d['pose'])
+        if d['phase'] != 'go' or now - d.get('tick_t', 0.0) > 0.5:
+            d['mv'] = None
+        d['tick_t'] = now
+        if d['phase'] == 'go' and (d.get('mv') is None or now - d['mv_t'] > 3.0):
+            q = map_pose(d['agent'])
+            if q is not None:
+                if d.get('mv') is not None and math.hypot(q[0] - d['mv'][0], q[1] - d['mv'][1]) < 0.06:
+                    return end(f'접근하다 걸림 (3 s 동안 {100 * math.hypot(q[0] - d["mv"][0], q[1] - d["mv"][1]):.0f} cm, 방향 {math.degrees(herr):+.0f}°)')
+                d['mv'], d['mv_t'] = q, now
         if d['phase'] == 'wait':
             d['phase'] = 'align' if abs(math.degrees(herr)) > float(D['ctrl_align_deg']) else 'check'
         if d['phase'] == 'check':                               # 이 거리에서 지울 수 없는 옆 어긋남이면 후진해 더 먼 곳에서 다시
@@ -3212,7 +3232,7 @@ class Dock(TimedAction):
         if 'det' not in io:
             io['det'] = None
             io['node'].create_subscription(PoseStamped, 'detected_dock_pose',
-                                           lambda m: io.__setitem__('det', (time.monotonic(), m)), 10)
+                                           lambda m: io.__setitem__('det', (time.monotonic(), m)), 1)
         io['det'] = None
         io['expected'].publish(ex)
         self._det_t0 = now
@@ -3419,7 +3439,7 @@ class Dock(TimedAction):
                 if 'det' not in io:
                     io['det'] = None
                     io['node'].create_subscription(PoseStamped, 'detected_dock_pose',
-                                                   lambda m: io.__setitem__('det', (time.monotonic(), m)), 10)
+                                                   lambda m: io.__setitem__('det', (time.monotonic(), m)), 1)
                 io['det'] = None
                 io['expected'].publish(ex)
                 self._det_t0 = now
@@ -3763,7 +3783,34 @@ class LeaveStation(Node):
             bb['line'] = None
             self.status = Status.SUCCESS
             return self.status
-        # 시작부터 못 감 → 앞으로 빠지기 (앞은 라이다·충돌 감시가 봄)
+        # 12/15 하민: 시작부터 못 감 → 빠져나오기 (ts_unstick) 에 먼저 부탁. 길이 없거나 노드가 없으면 예전처럼 앞으로 빠지기
+        if not bk.get('asked'):
+            io = self.io
+            if 'un_pub' not in io:
+                n = agent.ros_bridge.node
+                io['un_pub'] = n.create_publisher(String, '/ts/unstick/request', 10)
+                io['un_sub'] = n.create_subscription(String, '/ts/unstick/state', lambda m: io.__setitem__('un_ans', json.loads(m.data)), 10)
+            bk['asked'], bk['id'] = time.monotonic(), f'leave-{time.monotonic():.3f}'
+            io['un_ans'] = None
+            say(agent, f'후진 거부됨 ({moved:.2f} m, 오류 {code}) → 빠져나오기 부탁', 'warn')
+            self._drv, self._bk = {'backup': True}, bk
+            self.status = Status.RUNNING
+            return self.status
+        a, el = self.io.get('un_ans') or {}, time.monotonic() - bk['asked']
+        if a.get('id') != bk['id'] and el < 20.0:
+            if not bk.get('sent') and self.io['un_pub'].get_subscription_count():
+                self.io['un_pub'].publish(String(data=json.dumps({'id': bk['id']})))
+                bk['sent'] = True
+            if bk.get('sent') or el < 2.0:
+                self._drv, self._bk = {'backup': True}, bk
+                self.status = Status.RUNNING
+                return self.status
+        if a.get('id') == bk['id'] and a.get('ok'):
+            say(agent, f'빠져나옴 ({a.get("msg")}) → 다음 이동으로')
+            bb['line'] = None
+            self.status = Status.SUCCESS
+            return self.status
+        say(agent, f'빠져나오기 안 됨 ({a.get("msg") or "답 없음"}) → 앞으로 빠지기', 'warn')
         line = bk['line']
         odom = self._pose()
         D = CFG['dock']
