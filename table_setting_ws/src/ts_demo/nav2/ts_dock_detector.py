@@ -260,6 +260,7 @@ class DockDetector(Node):
         # BT 단계 (11/26): 늦게 떠도 마지막 단계를 받는다 (transient_local). 처음엔 idle 로 보고 구독 없이 시작
         self.phase = 'idle'
         self.create_subscription(String, '/ts/phase', self.on_phase, latched)
+        self.set_tf(False)                        # 처음은 idle 로 보고 TF 도 끊은 채 시작 (단계가 오면 on_phase 가 맞춤)
         self.last_warn = 0.0
         self.last_log = 0.0
         self.n_pub = 0                            # 지난 로그 뒤 발행 수 (실제 빈도 확인용)
@@ -275,6 +276,21 @@ class DockDetector(Node):
             self.destroy_subscription(self.scan_sub); self.scan_sub = None
         elif not rest and self.scan_sub is None:
             self.scan_sub = self.create_subscription(LaserScan, '/scan', self.on_scan, self.scan_qos)
+        self.set_tf(not rest)
+
+    def set_tf(self, on):
+        """12/15 리드: 대기·팔 단계에서는 TF 듣기 (/tf·/tf_static) 도 끊는다. py-spy: /scan 을 끊은 뒤에도 대기 중 23 % 였고
+        시간 대부분이 rclpy 가 깨어나 '메시지 왔나' 보는 곳 → /tf (초당 수십~수백 번) 가 깨움. 듣기 노드·스레드는 그대로 두고
+        구독만 지웠다 다시 만든다 (tf2_ros unregister 와 같은 구독). 다시 켜면 /tf_static (transient_local) 도 다시 받는다"""
+        L = self.tfl
+        if not on and getattr(L, 'tf_sub', None) is not None:
+            self.tf_qos = (L.tf_sub.qos_profile, L.tf_static_sub.qos_profile)
+            L.node.destroy_subscription(L.tf_sub); L.node.destroy_subscription(L.tf_static_sub)
+            L.tf_sub = L.tf_static_sub = None
+        elif on and getattr(L, 'tf_sub', None) is None and getattr(self, 'tf_qos', None):
+            from tf2_msgs.msg import TFMessage
+            L.tf_sub = L.node.create_subscription(TFMessage, '/tf', L.callback, self.tf_qos[0], callback_group=L.group)
+            L.tf_static_sub = L.node.create_subscription(TFMessage, '/tf_static', L.static_callback, self.tf_qos[1], callback_group=L.group)
 
     def on_expected(self, m):
         """도킹을 보내기 직전에 받는 이번 주차 자리. 11/25: 예전엔 도킹 서버의 /staging_pose 를 썼는데, 언도킹 때도 나오고
