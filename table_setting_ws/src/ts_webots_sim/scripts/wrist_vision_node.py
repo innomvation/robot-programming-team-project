@@ -49,7 +49,7 @@ import visual_align as va  # noqa: E402
 
 MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 학습 (메인 세션 보고: 접시 99~100 %, 숟가락 79 %, 젓가락 85 %)
     # 12/11: 쥔 접시도 보는 새 모델 (white_disposable_plate_wrist_1207_held.pt, 정후 12/10 배포 요청서) 을 환경 변수로 고름. 기본은 예전 파일 (되돌리기 쉽게)
-    'plate': (os.environ.get('WV_PLATE_MODEL', 'white_disposable_plate_wrist_1118.pt'), 640),
+    'plate': (os.environ.get('WV_PLATE_MODEL', 'white_disposable_plate_wrist_1207_held.pt'), 640),
     # 숟가락·젓가락 방향 상자(OBB) 모델을 학습하면 파일 이름만 바꿔 넣는다 (WV_SPOON_MODEL·WV_CHOP_MODEL). 노드는 결과에 obb 가 있으면 방향을 읽는다
     # 11/19 다시 학습한 모델 (검토: robot-programming-team-project feature/wrist-yolo-review-1119 docs/status/2026-11-19-wrist-yolo-review.md):
     # 숟가락 검출 49 → 74 %, 젓가락 68 → 87 %, 종이컵 89 → 99 % (컵은 입력 960 → 640). 옛 1118 파일은 LIMO 에 남겨 둠 (환경 변수로 되돌림)

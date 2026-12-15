@@ -997,10 +997,6 @@ class ArmDaemon:
                 self._step_arm(st, scale, r, conn)
             elif st['op'] == 'G':
                 self._step_grip(st, r, conn)
-                # 12/11: 단계 실행 (/ts/arm/run "G …") 으로 그리퍼를 열어도 maybe_holding 이 남아, 스캔 뒤 접기마다 '쥔 채라 접지 않음'
-                #   → 손목 노드가 '직전 접기 실패' 로 접근을 계속 막았다 (15:32 컵 끝부분 집기 이후). traj 의 열기와 같게 연다 = 놓았다
-                if r.get('ok') and st.get('g') is not None and float(st['g']) >= float(self.d.get('run_open_g', 0.5)):
-                    self.maybe_holding = False
             elif st['op'] == 'C':
                 _, g, _, _ = self.state()
                 r['min'] = st['min']
