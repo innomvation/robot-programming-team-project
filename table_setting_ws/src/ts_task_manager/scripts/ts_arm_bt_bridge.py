@@ -1000,7 +1000,9 @@ def main():
         node.get_logger().warning('##### 팔-BT 다리: 팔 끔 (ARM_OFF) — /ts/arm/* 에 아무것도 안 보냄 #####')
     else:
         node.get_logger().info('팔-BT 다리 켜짐: 진짜 팔 (arm_daemon·손목 노드) 로 찾기·집기·놓기·접기')
-    ex = MultiThreadedExecutor(num_threads=8)
+    # 12/15 리드: 8 → 3. py-spy 로 대기 중 시간의 88 % 가 실행기 일꾼 스레드 (rclpy MultiThreadedExecutor 는 스레드가 많을수록
+    # 깨어날 때마다 비용이 큼). 동시에 필요한 것: 긴 액션 1 개 (집기·놓기) + 그 안에서 부르는 서비스 응답 대기 1 개 + 구독 처리 1 개
+    ex = MultiThreadedExecutor(num_threads=int(os.environ.get('ARM_BRIDGE_THREADS', '3')))
     ex.add_node(node)
     try:
         ex.spin()
