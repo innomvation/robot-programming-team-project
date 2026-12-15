@@ -253,8 +253,11 @@ class DockDetector(Node):
         # 11/26: 가장 새 장 1 장만 (예전 sensor_data 5 장 큐는 늦을 때 옛 장부터 풀어 시각이 밀림 -> 도킹 서버의 시각 검사에 걸림)
         newest = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT,
                             durability=DurabilityPolicy.VOLATILE)
-        self.create_subscription(LaserScan, '/scan', self.on_scan, newest)
-        # BT 단계 (11/26): "arm" 이면 on_scan 이 바로 돌아간다. 늦게 떠도 마지막 단계를 받는다 (transient_local)
+        # 12/15 리드: 대기·팔 단계에서는 /scan 구독 자체를 지운다. 예전 (12/14) 에는 받은 장을 바로 버렸는데, 파이썬은 받는 것만으로도
+        # CPU 를 써서 대기 중 23~25 % 였다. 주행 (drive 등) 이 오면 바로 다시 만든다. 만들기·지우기는 on_phase (실행기 스레드) 에서만
+        self.scan_qos = newest
+        self.scan_sub = None
+        # BT 단계 (11/26): 늦게 떠도 마지막 단계를 받는다 (transient_local). 처음엔 idle 로 보고 구독 없이 시작
         self.phase = 'idle'
         self.create_subscription(String, '/ts/phase', self.on_phase, latched)
         self.last_warn = 0.0
@@ -264,9 +267,14 @@ class DockDetector(Node):
         self.get_logger().info('ts_dock_detector: /ts/dock/expected + /scan -> /detected_dock_pose')
 
     def on_phase(self, m):
+        rest = m.data in ('arm', 'idle')
         if m.data != self.phase:
-            self.get_logger().info('BT 단계 %s -> %s%s' % (self.phase, m.data, ' (라이다 계산 쉼)' if m.data == 'arm' else ''))
+            self.get_logger().info('BT 단계 %s -> %s%s' % (self.phase, m.data, ' (라이다 구독 끔)' if rest else ' (라이다 구독 켬)'))
         self.phase = m.data
+        if rest and self.scan_sub is not None:
+            self.destroy_subscription(self.scan_sub); self.scan_sub = None
+        elif not rest and self.scan_sub is None:
+            self.scan_sub = self.create_subscription(LaserScan, '/scan', self.on_scan, self.scan_qos)
 
     def on_expected(self, m):
         """도킹을 보내기 직전에 받는 이번 주차 자리. 11/25: 예전엔 도킹 서버의 /staging_pose 를 썼는데, 언도킹 때도 나오고
