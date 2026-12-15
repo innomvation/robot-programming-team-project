@@ -26,9 +26,21 @@ function mark(name,cls){const ns=byName[name];if(!ns)return;ns.forEach(n=>{state
  setNow((cls=='fail'?'❌ ':cls=='ok'?'✅ ':'▶ ')+name,cls=='fail'?'#822':cls=='ok'?'#264':'#850');}
 const act={};const LOGMAP=[['nav2',/./,'Nav2'],['arm',/ACT[<>]/,'모방학습 실행기 (ACT)'],['arm',/ARM[<>]|vision/,'팔 데몬'],['bt',/GoTo|이동:|Dock|도킹|회전/,'Nav2'],['bt',/./,'BT (main.py)'],['bt',/Dock|도킹/,'도킹 감지기'],['bt',/위치|Relocal/,'위치 추정 (ts_localizer)'],['bt',/집기|스캔|팔/,'팔-BT 다리']];
 function poke(k,l){LOGMAP.forEach(([kk,re,n])=>{if(k==kk&&re.test(l))act[n]=Date.now()})}
+
+// 데이터 흐름: 브라우저가 rosbridge 에 직접 붙어 마지막 수신 시각만 본다 (LIMO 는 안 바꿈)
+const LIMO_IP=new URLSearchParams(location.search).get('ip')||'100.74.196.60';
+const FLOWS=[['팔 상태 (9092)',9092,'/ts/arm/status','std_msgs/String',3],['관절 (9092)',9092,'/joint_states','sensor_msgs/JointState',3],
+ ['라이다 /scan',9091,'/scan','sensor_msgs/LaserScan',2],['odom',9091,'/odom','nav_msgs/Odometry',2],['지도 /map',9091,'/map','nav_msgs/OccupancyGrid',600]];
+const last={},conn={};
+[9091,9092].forEach(port=>{function go(){const ws=new WebSocket('ws://'+LIMO_IP+':'+port);
+ ws.onopen=()=>{conn[port]=true;FLOWS.filter(f=>f[1]==port).forEach(f=>ws.send(JSON.stringify({op:'subscribe',topic:f[2],type:f[3],throttle_rate:500,queue_length:1})))};
+ ws.onmessage=e=>{try{last[JSON.parse(e.data).topic+port]=Date.now()}catch(_){}};
+ ws.onclose=()=>{conn[port]=false;setTimeout(go,3000)};ws.onerror=()=>{}}go()});
+function flowHtml(){return '<div class=grp><b>데이터 흐름</b>'+FLOWS.map(([n,port,t,ty,lim])=>{const a=last[t+port];const age=a?(Date.now()-a)/1000:null;
+ const ok=conn[port]&&age!==null&&age<lim;return '<span class="tool '+(ok?'on':'')+'">'+(ok?'● ':'○ ')+n+'<small>'+(!conn[port]?'연결 안 됨':age===null?'안 들어옴':age.toFixed(0)+'초 전')+'</small></span>'}).join('')+'</div>'}
 async function pollTools(){try{const s=await (await fetch('/status')).json();const g={};(s.items||[]).forEach(i=>(g[i.g]=g[i.g]||[]).push(i));
  document.getElementById('tools').innerHTML=Object.entries(g).map(([k,v])=>'<div class=grp><b>'+k+'</b>'+v.map(i=>{const busy=i.on&&(Date.now()-(act[i.n]||0)<4000);
-  return '<span class="tool '+(i.on?'on':'')+(busy?' busy':'')+'">'+(i.on?(busy?'▶ ':'● '):'○ ')+i.n+'<small>'+(i.on?i.cpu.toFixed(0)+'%':'꺼짐')+'</small></span>'}).join('')+'</div>').join('')+(s.ok===false?' <span style=color:#f66>LIMO 연결 안 됨</span>':'');}catch(e){}}
+  return '<span class="tool '+(i.on?'on':'')+(busy?' busy':'')+'">'+(i.on?(busy?'▶ ':'● '):'○ ')+i.n+'<small>'+(i.on?i.cpu.toFixed(0)+'%':'꺼짐')+'</small></span>'}).join('')+'</div>').join('')+flowHtml()+(s.ok===false?' <span style=color:#f66>LIMO 연결 안 됨</span>':'');}catch(e){}}
 setInterval(pollTools,1000);pollTools();
 const es=new EventSource('/events');
 es.onmessage=e=>{const {k,l}=JSON.parse(e.data);poke(k,l);if(k!='bt')return;const box=document.getElementById('log');const d=document.createElement('div');d.textContent=l;
