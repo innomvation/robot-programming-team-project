@@ -997,7 +997,13 @@ class ArmDaemon:
             elif st['op'] == 'A':
                 self._step_arm(st, scale, r, conn)
             elif st['op'] == 'G':
+                _, g_before, _, _ = self.state()
                 self._step_grip(st, r, conn)
+                # 12/15 리드: run 의 G 로 연 것도 '놓았다' 로 본다. 예전에는 traj 안의 열기만 maybe_holding 을 지워서,
+                # traj 로 쥔 뒤 run G 로 열면 빈손인데도 계속 '쥔 채' → 팔을 안 접고 다음 집기가 '직전 접기 실패' 로 거부됨 (12/15 19:13 실물)
+                if r.get('ok') and g_before is not None and st.get('g') is not None and float(st['g']) > g_before + 0.02:
+                    self.maybe_holding = False
+                    r['released'] = True
             elif st['op'] == 'C':
                 _, g, _, _ = self.state()
                 r['min'] = st['min']
