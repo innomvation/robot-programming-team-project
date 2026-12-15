@@ -1,0 +1,41 @@
+<!doctype html><meta charset=utf-8><title>LIMO BT 그래프</title>
+<style>body{margin:0;font:15px sans-serif;background:#1e1e1e;color:#ddd;display:grid;grid-template-rows:auto auto 1fr 25%;height:100vh}
+#now{background:#333;padding:10px 14px;font-size:24px;font-weight:bold}#now small{font-size:16px;color:#aaa;font-weight:normal;margin-left:12px}
+#g{overflow:auto}#log{overflow:auto;font:13px monospace;white-space:pre-wrap;padding:4px;border-top:1px solid #444}.w{color:#fc6}.e{color:#f66}
+svg text{font:14px sans-serif;fill:#eee;pointer-events:none}rect{rx:6;stroke:#777;fill:#2c2c2c;cursor:pointer}
+rect.run{fill:#c80;stroke:#fc0}rect.ok{fill:#2a6}rect.fail{fill:#a33}rect.ctl{fill:#263a55}path{fill:none;stroke:#666}#tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px;background:#252525}.grp{display:flex;gap:4px;align-items:center;margin-right:14px}.grp b{color:#8cf;margin-right:4px}.tool{padding:6px 10px;border-radius:6px;font-size:15px;background:#3a2222;color:#c88}.tool.on{background:#1f3d2a;color:#cfc}.tool.busy{background:#e8a000;color:#000;font-weight:bold;box-shadow:0 0 10px #fb0}.tool small{opacity:.7;margin-left:4px}</style>
+<div id=now>대기 중<small></small></div><div id=tools>불러오는 중…</div><div id=g><svg id=svg></svg></div><div id=log></div>
+<script>
+const CTL=/^(Sequence|Fallback|ReactiveSequence|ReactiveFallback|Parallel|SubTree|root|RetryUntilSuccessful|Repeat|Inverter|ForceSuccess|ForceFailure|KeepRunningUntilFailure|IfThenElse|WhileDoElse)$/;
+let T,byName={},state={},open=new Set(),W=230,H=30,GX=50,GY=10,uid=0;
+const sym={Sequence:'→ ',ReactiveSequence:'⇒ ',Fallback:'? ',ReactiveFallback:'?! ',SubTree:'▣ ',Parallel:'⇉ '};
+function prep(n,par){n.id=uid++;n.par=par;(byName[n.name]=byName[n.name]||[]).push(n);(n.kids||[]).forEach(k=>prep(k,n));}
+fetch('/tree').then(r=>r.json()).then(t=>{T=t;prep(T,null);open.add(T.id);T.kids.forEach(k=>open.add(k.id));render();});
+function lay(n,d,y){n.x=d*(W+GX);const ks=open.has(n.id)?(n.kids||[]):[];if(!ks.length){n.y=y.v;y.v+=H+GY;return}ks.forEach(k=>lay(k,d+1,y));n.y=(ks[0].y+ks[ks.length-1].y)/2;}
+function render(){const y={v:10};lay(T,0,y);const s=document.getElementById('svg');let maxX=0,out='';
+ (function walk(n){maxX=Math.max(maxX,n.x+W);const ks=open.has(n.id)?(n.kids||[]):[];
+  ks.forEach(k=>{out+=`<path d="M${n.x+W} ${n.y+H/2} C${n.x+W+GX/2} ${n.y+H/2},${k.x-GX/2} ${k.y+H/2},${k.x} ${k.y+H/2}"/>`;walk(k)});
+  const c=(state[n.id]||'')+(CTL.test(n.tag)?' ctl':'');const more=(n.kids&&n.kids.length&&!open.has(n.id))?' ▸':'';
+  let lab=(sym[n.tag]||'')+n.name;if(lab.length>17)lab=lab.slice(0,16)+'…';
+  out+=`<g onclick="tog(${n.id})"><title>${n.tag}: ${n.name}</title><rect class="${c}" x="${n.x}" y="${n.y}" width="${W}" height="${H}"></rect><text x="${n.x+8}" y="${n.y+20}">${lab}${more}</text></g>`;})(T);
+ s.setAttribute('width',maxX+20);s.setAttribute('height',y.v+10);s.innerHTML=out;}
+function tog(id){(function f(n){if(n.id==id){open.has(id)?open.delete(id):open.add(id)}(n.kids||[]).forEach(f)})(T);render();}
+function setNow(t,c){const e=document.getElementById('now');e.firstChild.textContent=t;e.style.background=c;}
+function mark(name,cls){const ns=byName[name];if(!ns)return;ns.forEach(n=>{state[n.id]=cls;let p=n.par;while(p){open.add(p.id);p=p.par}});render();
+ const r=document.querySelector('rect.'+cls);if(r)r.scrollIntoView({block:'center',inline:'center'});
+ setNow((cls=='fail'?'❌ ':cls=='ok'?'✅ ':'▶ ')+name,cls=='fail'?'#822':cls=='ok'?'#264':'#850');}
+const act={};const LOGMAP=[['nav2',/./,'Nav2'],['arm',/ACT[<>]/,'모방학습 실행기 (ACT)'],['arm',/ARM[<>]|vision/,'팔 데몬'],['bt',/GoTo|이동:|Dock|도킹|회전/,'Nav2'],['bt',/./,'BT (main.py)'],['bt',/Dock|도킹/,'도킹 감지기'],['bt',/위치|Relocal/,'위치 추정 (ts_localizer)'],['bt',/집기|스캔|팔/,'팔-BT 다리']];
+function poke(k,l){LOGMAP.forEach(([kk,re,n])=>{if(k==kk&&re.test(l))act[n]=Date.now()})}
+async function pollTools(){try{const s=await (await fetch('/status')).json();const g={};(s.items||[]).forEach(i=>(g[i.g]=g[i.g]||[]).push(i));
+ document.getElementById('tools').innerHTML=Object.entries(g).map(([k,v])=>'<div class=grp><b>'+k+'</b>'+v.map(i=>{const busy=i.on&&(Date.now()-(act[i.n]||0)<4000);
+  return '<span class="tool '+(i.on?'on':'')+(busy?' busy':'')+'">'+(i.on?(busy?'▶ ':'● '):'○ ')+i.n+'<small>'+(i.on?i.cpu.toFixed(0)+'%':'꺼짐')+'</small></span>'}).join('')+'</div>').join('')+(s.ok===false?' <span style=color:#f66>LIMO 연결 안 됨</span>':'');}catch(e){}}
+setInterval(pollTools,1000);pollTools();
+const es=new EventSource('/events');
+es.onmessage=e=>{const {k,l}=JSON.parse(e.data);poke(k,l);if(k!='bt')return;const box=document.getElementById('log');const d=document.createElement('div');d.textContent=l;
+ if(/WARN/.test(l))d.className='w';if(/ERROR|실패/.test(l))d.className='e';box.appendChild(d);if(box.childNodes.length>300)box.removeChild(box.firstChild);box.scrollTop=box.scrollHeight;let m;
+ if(m=l.match(/단계 \/ts\/phase: (\w+)/))document.querySelector('#now small').textContent='단계: '+m[1];
+ if(/주문: /.test(l)){state={};open=new Set([T.id,...T.kids.map(k=>k.id)]);render();}
+ if(m=l.match(/가지\[([^\]]+)\] (.*)/)){const r=m[2];if(/모든 가지 실패/.test(r))mark(m[1],'fail');
+  const a=r.match(/^(.+?) 실패 → (.+)$/);if(a){mark(a[1],'fail');mark(a[2].trim(),'run')}else if(!/모든 가지/.test(r))mark(r.trim(),'run');}
+ if(m=l.match(/\b((?:GoTo|Dock|Turn|PickObject|PlaceObject|Scan\w*|Check\w+)\[[^\]]+\])/))mark(m[1],/실패/.test(l)?'fail':/끝|성공|도착/.test(l)?'ok':'run');};
+</script>
