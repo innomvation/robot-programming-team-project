@@ -53,15 +53,15 @@ def judge(F):
     out['loose']=loose
     gs=[f[2] for f in F]
     out['rim']=(rim_held(gs),RIM_MIN)                 # 접시: 오른쪽 구역 꺾임 위치 고정 수
-    out['obj']=(obj_held(gs),OBJ_MIN)                 # 컵: 물체 면 양쪽 테두리 고정 줄 수
+    out['obj']=(cup_held(gs),OBJ_MIN)                 # 컵: 물체 면 양쪽 테두리 고정 줄 수
     held=(any(n>=MIN_ROWS and ok>=FRAC*n for k,(ok,n) in out.items() if k in ('band',) or k.startswith('center'))
           or out['loose'][0]>=LOOSE_ROWS or out['rim'][0]>=RIM_MIN or out['obj'][0]>=OBJ_MIN)
     return ('held' if held else 'empty'),out
 
 
 # ---- 12/16 저녁 리드: 밝기 값이 아니라 꺾임 '위치'만 (밝은 바닥 16:08·16:22 접시 놓침 수정) ----
-RIM_MIN=20   # 접시 쥠 20~84, 움직이는 빈손 최대 7 (12/16 기록 13 판)
-OBJ_MIN=6
+RIM_MIN=12   # 접시 쥠 창 13~84 (림이 구석에만 보이는 16:43 은 13~18), 움직이는 빈손 최대 7 (12/16 기록 15 판)
+OBJ_MIN=4    # 컵: 아래쪽 기준점, 쥔 컵 4~5 줄 (흔들림), 빈손 0
 
 RROWS=list(range(10,240,10))
 def rim_edges(g, x0=170, EDGE=20):
@@ -100,6 +100,26 @@ def obj_seg(g, x0=110, x1=230, TOL=22):
 
 def obj_held(gs, TOL=8):
     S=[obj_seg(g) for g in gs]; ok=0
+    for i in range(len(OROWS)):
+        v=[s[i] for s in S]
+        if any(x is None for x in v): continue
+        ok+=(max(a for a,b in v)-min(a for a,b in v)<=TOL and max(b for a,b in v)-min(b for a,b in v)<=TOL)
+    return ok
+
+def cup_seg(g, TOL=22):
+    """12/16 리드: 컵 기준점 = 화면 아래쪽(y 200~235, 그리퍼가 무는 쪽)에서 세로 평균이 가장 밝은 열.
+    그 열에서 줄마다 좌우로 물체 면을 넓히고, 아래에서부터 끊기지 않고 이어진 줄만 컵으로 본다 (위쪽 밝은 바닥 제외)."""
+    col=g[200:236,40:300].mean(0); sx=40+int(np.argmax(np.convolve(col,np.ones(15)/15,'same'))); out=[None]*len(OROWS); on=True
+    for i in range(len(OROWS)-1,-1,-1):
+        line=g[OROWS[i]]; ref=np.median(line[max(0,sx-3):sx+4]); L=R=sx
+        while L>0 and abs(line[L-1]-ref)<TOL: L-=1
+        while R<319 and abs(line[R+1]-ref)<TOL: R+=1
+        ok=40<=R-L<=300 and ref>90
+        if not ok: on=False
+        out[i]=(L,R) if (ok and on) else None
+    return out
+def cup_held(gs, TOL=8):
+    S=[cup_seg(g) for g in gs]; ok=0
     for i in range(len(OROWS)):
         v=[s[i] for s in S]
         if any(x is None for x in v): continue
