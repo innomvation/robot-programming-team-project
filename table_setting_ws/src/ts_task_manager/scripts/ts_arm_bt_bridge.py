@@ -553,6 +553,11 @@ class Bridge(Node):
         x = min(cands, key=lambda x: math.hypot(x['center'][0] - p[0], x['center'][1] - p[1]))
         rel = compose(inv(p), (float(x['center'][0]), float(x['center'][1]), 0.0))
         out['board_bearing_deg'] = round(math.degrees(math.atan2(rel[1], rel[0])), 1)
+        if kind == 'holder':
+            # 12/16 리드: 식기함 옆면 도킹이면 스캔 방향을 옆 90° 로 고정 (가운데 방향 계산은 110° 까지 넘어가 팔이 과하게 돎)
+            calc = out['board_bearing_deg']
+            out['board_bearing_deg'] = 90.0 if out['side'] == 'left' else -90.0
+            self.log(f'[side] 식기함 방향 계산 {calc:+.1f}° → 옆면 고정 {out["board_bearing_deg"]:+.1f}°')
         return out
 
     # ------------------------------------------------------------ goal 받기 (팔은 하나)
