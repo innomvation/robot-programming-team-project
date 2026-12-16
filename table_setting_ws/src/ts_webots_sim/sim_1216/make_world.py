@@ -5,7 +5,7 @@
 
 - Webots 세상 틀 = map 틀 (sim_truth_localizer 와 같은 가정). 가구 자리는 지도 파일의 map_x·map_y·map_yaw, 크기는 w·h.
 - LIMO 는 지도의 home_in_map (출발 자리) 에 둔다.
-- 12/04 시연장 울타리·꼬깔콘은 뺀다 (12/16 실물 방에는 없음).
+- 12/04 시연장 울타리·꼬깔콘은 뺀다 (12/16 실물 방에는 없음). 바닥·벽 그림은 room_1204_swap 처럼 floor.jpg·fence.jpg.
 - 벽 = 실물 SLAM 지도 room_1214b (데스크탑 ~/maps/remap_1214b) 의 벽 칸, 실제 크기. 가구 덩어리로 map 틀에 맞춤 (1b 설명).
   room_1216b·room_1215c 는 못 씀 (1216b 없음, 1215c 는 가구 배치가 달라 맞출 수 없음). 마킹 칸 = 가구 자리 바닥 테이프
 - 식기함 위에 접시·컵·젓가락 (DEF ITEM_PLATE·ITEM_CUP·ITEM_CHOPSTICKS) 을 둔다. 물리 없음 (감독이 자리만 옮김).
@@ -66,8 +66,9 @@ wall_txt = ''
 for k, w in enumerate(WJ):
     box = 'Box { size %.3f %.3f 0.5 }' % (w['sx'], w['sy'])
     wall_txt += ('Solid {\n  translation %.4f %.4f 0.25\n  rotation 0 0 1 %.4f\n  name "wall_%d"\n'
-                 '  children [ Shape { appearance PBRAppearance { baseColor 0.8 0.8 0.78 roughness 0.9 metalness 0 } geometry %s } ]\n'
-                 '  boundingObject %s\n}\n') % (w['x'], w['y'], w['yaw'], k, box, box)
+                 '  children [ Shape { appearance PBRAppearance { baseColorMap ImageTexture { url [ "../textures/room_1204/fence.jpg" ] } roughness 0.75 metalness 0'
+                 ' textureTransform TextureTransform { scale %.2f 2 } } geometry %s } ]\n'
+                 '  boundingObject %s\n}\n') % (w['x'], w['y'], w['yaw'], k, max(1.0, max(w['sx'], w['sy']) / 0.3), box, box)
 # 마킹 칸 = 가구 놓을 자리 바닥 테이프 (live_layout.py 자홍 상자와 같은 자리·크기). 충돌 없음, 두께 2 mm
 for fid in ('holder', 'table1'):
     f = F[fid]
@@ -85,8 +86,9 @@ cx, cy = 0.6, -0.4
 s = re.sub(r'translation 3\.346 -0\.881 0\n  name "floor"', 'translation %.3f %.3f 0\n  name "floor"' % (cx, cy), s)
 s = re.sub(r'PointLight \{ location [-\d.]+ [-\d.]+', 'PointLight { location %.3f %.3f' % (cx, cy), s)
 s = re.sub(r'Camera \{ translation [-\d.]+ [-\d.]+ [-\d.]+', 'Camera { translation %.3f %.3f 3.6' % (cx, cy), s)
-s = re.sub(r'baseColorMap ImageTexture \{ url \[ "\.\./textures/room_1204/floor\.jpg" \] \} roughness 0\.35 metalness 0 textureTransform TextureTransform \{ scale [\d.]+ [\d.]+ \}',
-           'baseColor 0.72 0.68 0.62 roughness 0.5 metalness 0', s)
+# 바닥·벽 모양 = 유하민 room_1204_swap 월드 (PR #83) 와 같은 그림: 바닥 floor.jpg (원본 그대로 둠), 벽 상자에 fence.jpg.
+#   그 월드의 가구 모델 (검은 윗면·스커트, 파란 다리 컵 / 흰 다리) 은 원본 gen_room_1204 와 같아서 이미 들어 있음.
+#   그 월드의 12/04 울타리 자리·식탁 자리는 안 씀 (오늘 방과 다름) — 벽 자리는 room_1214b 지도, 가구 자리는 furniture_map_1216.
 if gui:
     s = re.sub(r'Viewpoint \{.*?\n\}', 'Viewpoint {\n  orientation -0.38 0.38 0.84 1.74\n  position %.3f %.3f 4.6\n}' % (cx + 0.2, cy - 3.6), s, count=1, flags=re.S)
 
