@@ -71,11 +71,19 @@ class GripRecorder(Node):
         if g is None:
             return
         g = float(g)
+        now = time.time()
         with self.lock:
-            if self.__dict__.get('g_hi') and g < 0.1 and self.sess is None:
+            # 12/16 리드: 컵은 몸통이 넓어 그리퍼가 0.4 근처에서 멈춘다 (16:51 기록 빠짐).
+            # 0.3 위에 있던 그리퍼가 0.1 아래로 가거나, 내려가다가 1 초 동안 0.03 안에서 멈추면 (0.6 아래) 닫힘으로 본다.
+            hist = [(t0, g0) for t0, g0 in self.__dict__.get('g_hist', []) if now - t0 <= 1.0] + [(now, g)]
+            self.g_hist = hist
+            stopped = (len(hist) >= 3 and now - hist[0][0] >= 0.8 and g < 0.6
+                       and max(x for _, x in hist) - min(x for _, x in hist) <= 0.03)
+            if self.__dict__.get('g_hi') and (g < 0.1 or stopped) and self.sess is None:
                 self.start('그리퍼 닫힘 g %.2f' % g, 'grasp')
                 self.sess['until'] = time.time() + GRASP_S
-            if g > 0.3:
+                self.g_hi = False
+            if g > 0.3 and not stopped:
                 self.g_hi = True
             elif g < 0.1:
                 self.g_hi = False
@@ -134,6 +142,11 @@ class GripRecorder(Node):
         cv2.imwrite(os.path.join(s['dir'], fid), img)
         t = time.time()
         st = self.still(img)
+        if len(self.feats) == edge_judge.WIN:          # 12/16 리드: 판정 선 그린 사진도 같이 저장 (20 px 간격)
+            try:
+                cv2.imwrite(os.path.join(s['dir'], 'judge_' + fid), edge_judge.overlay(self.feats, img, st.get('judge', '')))
+            except Exception as e:  # noqa: BLE001  그림 실패가 기록을 막지 않게
+                print('[grip_rec] 판정 그림 실패: %s' % e, flush=True)
         if self.yolo is None:
             row = {'k': int(fid.rsplit('_', 1)[-1].split('.')[0]), 't': time.strftime('%T'), 'phase_s': round(t - s['t0'], 1),
                    'seen': '', 'conf': '', 'cx': '', 'cy': '', 'w': '', 'h': '', 'move': '', 'g': self.g, 'n_boxes': '', 'infer_ms': '', 'photo': fid}

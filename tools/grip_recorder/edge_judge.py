@@ -125,3 +125,34 @@ def cup_held(gs, TOL=8):
         if any(x is None for x in v): continue
         ok+=(max(a for a,b in v)-min(a for a,b in v)<=TOL and max(b for a,b in v)-min(b for a,b in v)<=TOL)
     return ok
+
+
+def overlay(F, img, verdict=''):
+    """판정 선 그림 (20 px 간격). 접시 = 오른쪽 구역 고정 꺾임 사이, 컵 = 아래 기준점 물체 면, 젓가락 = 기준점 왼쪽 테두리.
+    초록 = 4 장 연속 같은 자리, 빨강 선 = 그 사이 물체."""
+    v = cv2.resize(img, (320, 240)); gs = [f[2] for f in F]
+    Ed = [rim_edges(g) for g in gs]
+    cv2.line(v, (170, 0), (170, 239), (255, 200, 0), 1)
+    for i, r in enumerate(RROWS):
+        if r % 20:
+            continue
+        st = [x for x, sg in Ed[-1][i] if all(any(abs(x - x2) <= 6 and sg == s2 for x2, s2 in e[i]) for e in Ed[:-1])]
+        if st:
+            L = min(st); R = max(st) if len(st) > 1 else 319
+            cv2.line(v, (L, r), (R, r), (0, 0, 255), 2); cv2.circle(v, (L, r), 4, (0, 255, 0), -1); cv2.circle(v, (R, r), 4, (0, 255, 0), -1)
+    S = [cup_seg(g) for g in gs]
+    for i, r in enumerate(OROWS):
+        if r % 20 or S[-1][i] is None:
+            continue
+        vv = [q[i] for q in S]
+        if None in vv or max(a for a, b in vv) - min(a for a, b in vv) > 8 or max(b for a, b in vv) - min(b for a, b in vv) > 8:
+            continue
+        L, R = S[-1][i]; cv2.line(v, (L, r), (R, r), (255, 0, 255), 2); cv2.circle(v, (L, r), 4, (0, 255, 0), -1); cv2.circle(v, (R, r), 4, (0, 255, 0), -1)
+    sx = max(SEEDS, key=lambda q: present([f[0][q] for f in F], q)[0])
+    for i, r in enumerate(ROWS):
+        x = F[-1][0][sx][i]
+        if x is not None and all(f[0][sx][i] is not None and sx - LOOSE - 10 <= f[0][sx][i] < sx for f in F):
+            cv2.circle(v, (x, r), 4, (0, 255, 255), -1)
+    cv2.rectangle(v, (0, 0), (319, 20), (0, 0, 0), -1)
+    cv2.putText(v, verdict or '-', (4, 15), 0, 0.5, (0, 255, 255), 1)
+    return v
