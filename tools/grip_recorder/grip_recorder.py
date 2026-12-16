@@ -21,6 +21,7 @@ YOLO_DIR = os.environ.get('WV_YOLO_DIR', '/tmp/wy_yolo')
 sys.path.insert(0, os.path.join(YOLO_DIR, 'pylib'))   # 손목 노드와 같은 ultralytics
 MODEL = os.environ.get('GREC_MODEL', os.path.join(YOLO_DIR, 'models', 'white_disposable_plate_wrist_1207_held.pt'))
 PERIOD = float(os.environ.get('GREC_PERIOD', 1.0))
+USE_YOLO = os.environ.get('GREC_YOLO', '0') == '1'   # 12/16 실물: LIMO GPU 메모리 부족 (CUDA OOM) → 기본은 사진·g 만, YOLO 는 데스크탑 (analyze.py)
 CONF = float(os.environ.get('GREC_CONF', 0.25))
 OUT = os.environ.get('GREC_OUT', '/workspace/ts_grip_rec/out')
 COLS = ['k', 't', 'phase_s', 'seen', 'conf', 'cx', 'cy', 'w', 'h', 'move', 'g', 'n_boxes', 'infer_ms', 'photo']
@@ -29,17 +30,21 @@ COLS = ['k', 't', 'phase_s', 'seen', 'conf', 'cx', 'cy', 'w', 'h', 'move', 'g', 
 class GripRecorder(Node):
     def __init__(self):
         super().__init__('grip_recorder')
-        from ultralytics import YOLO
-        self.yolo = YOLO(MODEL, task='detect')
+        self.yolo = None
+        if USE_YOLO:
+            from ultralytics import YOLO
+            self.yolo = YOLO(MODEL, task='detect')
         self.req = self.create_publisher(String, '/ts/arm/vision_req', 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, '/ts/phase', self.on_phase, latched)
         self.create_subscription(String, '/ts/arm/status', self.on_arm, 10)
         self.create_subscription(CompressedImage, '/ts/arm/wrist_photo', self.on_photo, 10)
+        # 12/16 리드: 주행 없이 팔만 쓸 때 손으로 켜고 끔. data "start 이름" (예: start held) / "stop"
+        self.create_subscription(String, '/ts/grip_rec/cmd', self.on_cmd, 10)
         self.phase, self.g, self.sess, self.k, self.prev, self.rows = None, None, None, 0, None, []
         self.lock = threading.Lock()
         self.create_timer(PERIOD, self.tick)
-        self.say('켜짐: 모델 %s, %.1f 초마다, 기록 %s' % (os.path.basename(MODEL), PERIOD, OUT))
+        self.say('켜짐: YOLO %s, %.1f 초마다, 기록 %s' % (os.path.basename(MODEL) if USE_YOLO else '끔 (사진만)', PERIOD, OUT))
 
     def say(self, s):
         print('[grip_rec] ' + s, flush=True)
@@ -53,6 +58,22 @@ class GripRecorder(Node):
         except ValueError:
             pass
 
+    def start(self, why, label=''):
+        name = time.strftime('%m%d_%H%M%S') + ('_' + label if label else '')
+        d = os.path.join(OUT, name); os.makedirs(d, exist_ok=True)
+        self.sess, self.k, self.prev, self.rows = {'name': name, 'dir': d, 't0': time.time(), 'manual': why == '손'}, 0, None, []
+        self.say('시작 %s (%s)' % (name, why))
+
+    def on_cmd(self, m):
+        w = m.data.split()
+        with self.lock:
+            if w and w[0] == 'start':
+                if self.sess is not None:
+                    self.finish('새 start')
+                self.start('손', w[1] if len(w) > 1 else '')
+            elif w and w[0] == 'stop' and self.sess is not None:
+                self.finish('stop')
+
     def on_phase(self, m):
         p = m.data
         if p == self.phase:
@@ -60,11 +81,8 @@ class GripRecorder(Node):
         self.phase = p
         with self.lock:
             if p == 'drive' and self.sess is None:
-                name = time.strftime('%m%d_%H%M%S')
-                d = os.path.join(OUT, name); os.makedirs(d, exist_ok=True)
-                self.sess, self.k, self.prev, self.rows = {'name': name, 'dir': d, 't0': time.time()}, 0, None, []
-                self.say('시작 %s (단계 drive)' % name)
-            elif p != 'drive' and self.sess is not None:
+                self.start('단계 drive')
+            elif p != 'drive' and self.sess is not None and not self.sess.get('manual'):
                 self.finish(p)
 
     def tick(self):
@@ -88,6 +106,10 @@ class GripRecorder(Node):
             return
         cv2.imwrite(os.path.join(s['dir'], fid), img)
         t = time.time()
+        if self.yolo is None:
+            row = {'k': int(fid.rsplit('_', 1)[-1].split('.')[0]), 't': time.strftime('%T'), 'phase_s': round(t - s['t0'], 1),
+                   'seen': '', 'conf': '', 'cx': '', 'cy': '', 'w': '', 'h': '', 'move': '', 'g': self.g, 'n_boxes': '', 'infer_ms': '', 'photo': fid}
+            return self.write(s, row)
         r = self.yolo.predict(img, imgsz=640, device=0, half=True, conf=CONF, verbose=False)[0]
         ms = (time.time() - t) * 1000
         H, W = img.shape[:2]
@@ -105,6 +127,9 @@ class GripRecorder(Node):
             self.prev = box
         else:
             self.prev = None
+        self.write(s, row)
+
+    def write(self, s, row):
         with self.lock:
             if self.sess is not s:
                 return
@@ -120,6 +145,10 @@ class GripRecorder(Node):
         s, rows = self.sess, self.rows
         n = len(rows); seen = [r for r in rows if r['seen']]
         mv = [r['move'] for r in rows if r['move'] != '']
+        if self.yolo is None:
+            self.say('끝 %s (%s): 사진 %d 장, %.0f 초' % (s['name'], why, n, time.time() - s['t0']))
+            self.sess = None
+            return
         self.say('끝 %s (단계 %s): %d 장 중 %d 장 접시 인식 (%.0f %%), 확신도 평균 %s, 상자 이동 평균 %s (화면 비율), %.0f 초' % (
             s['name'], why, n, len(seen), 100.0 * len(seen) / n if n else 0,
             round(float(np.mean([r['conf'] for r in seen])), 2) if seen else '-',
