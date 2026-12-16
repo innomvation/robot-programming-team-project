@@ -378,35 +378,16 @@ private fun Color.compositeOver(bg: Color): Color {
 @Composable
 fun OrderCard(enabled: Boolean, tables: List<SceneObject>, canHome: Boolean = false, onHome: () -> Unit = {},
               onSend: (Int, Int, Set<String>) -> Unit) {
-    var table by remember { mutableIntStateOf(1) }
-    // 가져올 물건 (게임 주문표처럼 아이콘 칸을 켜고 끔). 처음엔 네 개 모두
+    // 12/16 리드: 시연은 식탁 1개·1명 고정 → 테이블·인원 고르기 없앰 (주문은 늘 "1번 테이블 1명")
+    val table = 1
+    val people = 1
+    // 가져올 물건 (게임 주문표처럼 아이콘 칸을 켜고 끔). 처음엔 모두
     var items by remember { mutableStateOf(Topics.ITEMS.map { it.key }.toSet()) }
-    var people by remember { mutableIntStateOf(1) }   // 실행기는 지금 1번 식탁 1명만 (다른 주문은 거절하고 이유를 상태로 알림)
-    // 지도(scene)에 번호 붙은 식탁이 오면 그 번호만 고를 수 있다 (두 개를 붙이면 큰 번호가 없어짐).
-    // 아직 scene 이 없으면 기본 지도대로 1~2 번 모두.
-    val numbered = tables.filter { it.number != null }
-    val tableOk = { t: Int -> numbered.isEmpty() || numbered.any { it.number == t } }
-    if (!tableOk(table)) (1..Topics.MAX_TABLE).firstOrNull(tableOk)?.let { table = it }
     SectionCard("새 주문") {
-        Label("테이블")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            (1..Topics.MAX_TABLE).forEach { t ->
-                val merged = numbered.firstOrNull { it.number == t }?.merged == true
-                SelectTile(selected = t == table, modifier = Modifier.weight(1f), enabled = tableOk(t), onClick = { table = t }) { sel ->
-                    Text("$t", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = tileText(sel))
-                    Text(if (!tableOk(t)) "합쳐져 없음" else if (merged) "번 (합쳐짐)" else "번 테이블",
-                        fontSize = 12.sp, color = tileText(sel).copy(alpha = 0.8f))
-                }
-            }
-        }
-        Label("인원")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Topics.PEOPLE.forEach { n ->
-                SelectTile(selected = n == people, modifier = Modifier.weight(1f), onClick = { people = n }) { sel ->
-                    Row { repeat(n) { Icon(Icons.Filled.Person, null, tint = tileText(sel), modifier = Modifier.size(26.dp)) } }
-                    Text("${n}명", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = tileText(sel))
-                }
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Person, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("1번 테이블 · 1명", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Label("가져올 물건")
@@ -422,12 +403,12 @@ fun OrderCard(enabled: Boolean, tables: List<SceneObject>, canHome: Boolean = fa
                 SelectTile(selected = on, modifier = Modifier.weight(1f),
                     // 마지막 하나는 끌 수 없음 (빈 주문 방지)
                     onClick = { items = if (on) (if (items.size > 1) items - it0.key else items) else items + it0.key }) { sel ->
-                    Text(it0.icon, fontSize = 26.sp, modifier = Modifier.alpha(if (sel) 1f else 0.45f))
-                    Text(it0.ko, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = tileText(sel))
+                    Text(it0.icon, fontSize = 34.sp, modifier = Modifier.alpha(if (sel) 1f else 0.45f))
+                    Text(it0.ko, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = tileText(sel))
                 }
             }
         }
-        Text("왕복 ${items.size * people}번 (자리 ${people}개 × 물건 ${items.size}개)", fontSize = 13.sp,
+        Text("왕복 ${items.size}번 (물건 ${items.size}개)", fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(2.dp))
         // 드론 이륙처럼 밀어서 출발 (실수로 눌러 움직이지 않게). 확인 창 대신
