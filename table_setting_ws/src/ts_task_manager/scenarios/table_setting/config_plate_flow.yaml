@@ -13,8 +13,8 @@ bt_runner:
 # 우리 설정. 빠진 값은 bt_nodes.py 의 DEFAULTS 를 쓴다
 table_setting:
   places_file: ../../config/places.yaml   # 이 파일 기준 상대 경로. TS_PLACES 환경 변수로 바꿀 수 있음
-  items: [plate, cup, spoon, chopsticks]  # 1인 세팅 = 4개, 왕복 4번 (11/26 리드). 우선순위 순 (피드백 11). 컵만: TS_ITEMS=cup
-  max_attempts: 3                         # 시도마다 방법을 바꾼다 (replan.strategies)
+  items: [plate, cup, chopsticks]  # 1인 세팅 = 4개, 왕복 4번 (11/26 리드). 우선순위 순 (피드백 11). 컵만: TS_ITEMS=cup
+  max_attempts: 5                         # 시도마다 방법을 바꾼다 (replan.strategies)
   recheck_rounds: 1
   use_align: true                         # (예전 트리) 맞추기 서버. 새 트리는 Park(옆면 따라 주차)를 쓴다
   # 옆면 따라 주차 (11/19 실물): 목표 간격 3 cm, 성공 = 간격 0.5~8 cm · 앞뒤 ±5 cm · 방향 ±5°
@@ -58,5 +58,5 @@ table_setting:
     time_target_s_per_seat: 180.0         # 목표 2명 6분. 늦어지면 남은 순서를 물건 우선순위 순으로
     home_reserve_s: 20.0                  # 확인 필요
     battery_drop_v: null                  # battery_min_v 보다 높게. null 이면 안 봄
-    rules: {empty: true, seat: true, budget: true, requeue: true, defer: true}
-    max_defers: 1                         # 방법을 다 써도 안 된 작업을 뒤로 미루는 횟수 (다른 작업 뒤 한 번 더, 또 안 되면 포기하고 계속)
+    rules: {empty: true, seat: true, budget: false, requeue: true, defer: true}   # 12/16 리드: 시간 상한 끔
+    max_defers: 2                         # 방법을 다 써도 안 된 작업을 뒤로 미루는 횟수 (다른 작업 뒤 한 번 더, 또 안 되면 포기하고 계속)
