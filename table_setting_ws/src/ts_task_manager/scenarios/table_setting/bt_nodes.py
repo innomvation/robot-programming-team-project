@@ -97,7 +97,7 @@ BTNodeList.CONTROL_NODES.extend(['ForEachTask'])
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULTS = {
     'places_file': os.path.join(HERE, '..', '..', 'config', 'places.yaml'),
-    'items': ['plate', 'cup', 'spoon', 'chopsticks'],   # 1인 4개 (11/26 리드). 우선순위 순서 (피드백 11: plate → cup → spoon → chopsticks)
+    'items': ['plate', 'cup', 'chopsticks'],   # 12/15 리드: 숟가락 뺌 (규모 줄임).   # 1인 4개 (11/26 리드). 우선순위 순서 (피드백 11: plate → cup → spoon → chopsticks)
     'max_attempts': 3,                     # 작업 하나를 몇 번까지 해 보나 (실패하면 건너뛰고 다음 작업). 시도마다 방법을 바꾼다 (replan)
     'recheck_rounds': 1,                   # 완료 확인 뒤 빠진 것을 다시 가져오는 횟수
     'use_align': True,                     # (예전 트리용) 마지막 맞추기 AlignToStation. 새 트리는 Park(옆면 따라 주차)를 쓴다
@@ -945,6 +945,17 @@ except Exception:
     ITEM_MEMO = {}      # 물건 → (map x, y, 본 시각 time.time(), 어떻게 봤나)
 
 
+def memo_reset():
+    """12/15 리드: 물건 자리 기억을 모두 지운다 (/ts/memo/reset)."""
+    n = len(ITEM_MEMO)
+    ITEM_MEMO.clear()
+    try:
+        json.dump(ITEM_MEMO, open(MEMO_PATH, 'w'), ensure_ascii=False)
+    except Exception as e:  # noqa: BLE001
+        print(f'[기억] 리셋: 파일 못 씀 {e!r}', flush=True)
+    print(f'[기억] 리셋: {n} 개 지움 → 다음 작업은 처음 옆면 ① 부터', flush=True)
+
+
 def memo_item(bb, w, how):
     """물건 자리를 기억한다 (map x, y)."""
     if w is not None and bb.get('task'):
@@ -1490,6 +1501,7 @@ class OrderReceived(Node):
         if STOP['req']:
             say(agent, '앞 정지 요청을 지움 (새 주문)')
             STOP['req'] = False
+        memo_reset()                           # 12/15 리드: 새 주문마다 물건 자리 기억 리셋 → 처음 옆면 ① 부터
         items, unknown = parse_order_items(msg.data)
         if unknown:
             say(agent, f'주문 글에서 모르는 낱말 무시: {", ".join(unknown)}', 'warn')
@@ -2012,6 +2024,8 @@ class NoEStop(Cond):
         if CFG['names'].get('stop'):
             # 앱 멈춤 (11/26 실물: 세 번 보내도 BT 가 다음 시도를 시작해 BT 를 죽여야 했다)
             agent.ros_bridge.node.create_subscription(Empty, CFG['names']['stop'], lambda _m: STOP.__setitem__('req', True), 10)
+        # 12/15 리드: 물건 자리 기억 리셋 버튼. 받으면 기억 (ITEM_MEMO, item_memo.json) 을 모두 지운다 → 다음 작업은 처음 옆면 ① 부터
+        agent.ros_bridge.node.create_subscription(Empty, '/ts/memo/reset', lambda _m: memo_reset(), 10)
 
     def _on_msg(self, msg):
         self._on = bool(msg.data)                  # 풀려도 잠금(LATCH)은 사람 확인(/ts/human_ok) 전까지 남는다
@@ -4559,7 +4573,22 @@ class PickObject(TimedAction):
         if not result.success and getattr(result, 'error_code', None) == PickObject_.Result.ERR_UNREACHABLE and not result.holding_object:
             # 팔이 지금 옆면에서 안 닿음 (need_move). 다리가 팔이 본 물체 자리를 target_map=(x, y) 로 주면 그 자리로 다른 옆면을 고른다
             m = re.match(r'target_map=\(([-\d.]+), ([-\d.]+)\)', result.message or '')
-            if m:
+            mb = re.search(r'"target_base_xy": \[([-\d.]+), ([-\d.]+)\]', result.message or '')
+            sp = bb.get('parked')
+            if mb and sp in (PLACES.get('holder_spots') or {}):
+                # 12/15 리드: 다리의 map 자리 (위치 추정으로 바꿈, 19:48 에 13 cm 틀림) 대신 식기함 기준으로 계산한다.
+                #   주차 자리 (approach) 는 라이다로 찾은 식기함에서 계산했고 도킹이 라이다로 붙였으므로, 주차 자리 + 팔이 본 base_link (앞, 왼) = 식기함 기준 물체 자리
+                a = spot_pose(sp)
+                yaw = math.radians(float(a.get('yaw_deg', 0.0)))
+                bx, by = float(mb.group(1)), float(mb.group(2))
+                wx = float(a['x']) + math.cos(yaw) * bx - math.sin(yaw) * by
+                wy = float(a['y']) + math.sin(yaw) * bx + math.cos(yaw) * by
+                say(agent, f'물체 자리: 식기함 기준 ({wx:.3f}, {wy:.3f}) 로 씀 (주차 자리 {sp} + 팔이 본 앞 {bx:.3f}·왼 {by:.3f}; 다리 map 값 '
+                           + (f'({m.group(1)}, {m.group(2)})' if m else '없음') + ' 은 안 씀)')
+                m = re.match(r'(.*)', f'{wx:.3f}, {wy:.3f}')
+                bb['object_pose'] = make_pose({'x': wx, 'y': wy}, 'map')
+                memo_item(bb, (wx, wy), '안 닿음 때 팔이 본 자리 (식기함 기준)')
+            elif m:
                 bb['object_pose'] = make_pose({'x': float(m.group(1)), 'y': float(m.group(2))}, 'map')
                 memo_item(bb, (float(m.group(1)), float(m.group(2))), '안 닿음 때 팔이 본 자리')
             return self.fail(agent, bb, f'집기 실패: 지금 옆면에서 팔이 안 닿음 ({result.message}){_result_note(result)}', 'UNREACHABLE',

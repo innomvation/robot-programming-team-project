@@ -116,7 +116,7 @@ local_costmap:
         footprint_clearing_enabled: False
         transform_tolerance: 1.0
       voxel_layer:
-        plugin: "nav2_costmap_2d::VoxelLayer"
+        plugin: "nav2_costmap_2d::ObstacleLayer"   # 12/14 리드: 깊이 안 씀 → 3D 칸(voxel) 대신 2D (CPU)
         enabled: True
         publish_voxel_map: False
         footprint_clearing_enabled: True
@@ -128,7 +128,7 @@ local_costmap:
         unknown_threshold: 15
         mark_threshold: 0
         combination_method: 1
-        observation_sources: scan depth
+        observation_sources: scan          # 12/14 리드: 깊이 카메라 안 씀 (CPU), 라이다만
         scan:                           # 실행기가 쥔 물체가 가린 빔·carry_self_r 안을 뺀 /scan
           topic: /ts/nav2/scan
           data_type: "LaserScan"
@@ -162,7 +162,7 @@ local_costmap:
 global_costmap:
   global_costmap:
     ros__parameters:
-      update_frequency: 2.0
+      update_frequency: 1.0             # 12/14 리드: 2 → 1 Hz (CPU, 전역 경로는 5 Hz 로 다시 계산하지만 지도는 1 Hz 면 충분)
       publish_frequency: 0.5
       global_frame: map                 # 실행기가 map->odom 을 낸다
       robot_base_frame: base_link
@@ -186,7 +186,7 @@ global_costmap:
         footprint_clearing_enabled: False
         transform_tolerance: 0.5
       voxel_layer:                      # 2D ObstacleLayer 면 라이다 빔이 라이다 높이 아래(의자 다리) 표시를 지운다 -> 전역도 Voxel
-        plugin: "nav2_costmap_2d::VoxelLayer"
+        plugin: "nav2_costmap_2d::ObstacleLayer"   # 12/14 리드: 깊이 안 씀 → 3D 칸(voxel) 대신 2D (CPU)
         enabled: True
         publish_voxel_map: False
         footprint_clearing_enabled: True
@@ -198,7 +198,7 @@ global_costmap:
         unknown_threshold: 15
         mark_threshold: 0
         combination_method: 1
-        observation_sources: scan depth
+        observation_sources: scan          # 12/14 리드: 깊이 카메라 안 씀 (CPU), 라이다만
         scan:
           topic: /ts/nav2/scan
           data_type: "LaserScan"

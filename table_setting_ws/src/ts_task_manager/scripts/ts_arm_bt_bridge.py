@@ -170,7 +170,7 @@ class Bridge(Node):
         # 앱 멈춤: 팔 동작을 바로 멈추고 (/ts/arm/stop), 새 주문 (/ts/order) 이 올 때까지 새 팔 goal 을 거절한다
         self.stop_req = False
         self.create_subscription(Empty, '/ts/demo/stop', self._on_demo_stop, 10, callback_group=self.cb)
-        self.create_subscription(String, '/ts/order', lambda _m: setattr(self, 'stop_req', False), 10, callback_group=self.cb)
+        self.create_subscription(String, '/ts/order', self._on_order_reset, 10, callback_group=self.cb)
         # 12/11: /ts/order 한 번을 놓치면 (명령줄 pub --once 가 이 노드와 연결되기 전에 끝남) BT 는 주문을 시작했는데 여기서는 찾기를
         #   '앱 멈춤 뒤 새 주문 전' 으로 계속 거절했다 (15:04 컵 주문). BT 가 새 주문을 받아들였다는 진행 문장 ('주문: …') 으로도 푼다
         self.create_subscription(String, '/ts/status', self._on_bt_status, 10, callback_group=self.cb)
@@ -191,6 +191,17 @@ class Bridge(Node):
         self.stop_req = True
         if self.stop_pub is not None:
             self.stop_arm('앱 멈춤 /ts/demo/stop')
+
+    def _on_order_reset(self, _m):
+        """새 주문: 앱 멈춤을 풀고, 12/15 리드: 팔 데몬이 빈손이면 다리의 '쥐고 있음' 기억도 자동으로 지운다."""
+        self.stop_req = False
+        if self.held:
+            a = self.status() or {}
+            if a.get('holding') is False:
+                self.log(f'새 주문: 다리는 {self.held} 를 쥐었다고 기억하지만 팔 데몬은 빈손 → 다리 기억 지움')
+                self.held = None
+            else:
+                self.log(f'새 주문: {self.held} 를 쥔 채 (팔 데몬 holding={a.get("holding")}) → 기억 유지', 'warning')
 
     def _on_human_ok(self, _m):
         if self.held:
@@ -804,6 +815,12 @@ class Bridge(Node):
             gh.succeed()
             return res
         if self.held:
+            a = self.status() or {}
+            if a.get('holding') is False:
+                # 12/15 리드: 쥐고 있음 판단은 팔 데몬 (실제 그리퍼) 기준. 데몬이 빈손이면 다리 기억을 지우고 집기 진행
+                self.log(f'[pick] 다리는 {self.held} 를 쥐었다고 기억하지만 팔 데몬은 빈손 → 다리 기억 지우고 집기 진행')
+                self.held = None
+        if self.held:
             res.holding_object, res.held_object_id = True, self.held
             res.error_code, res.message = PickObject.Result.ERR_INTERNAL, f'이미 {self.held} 를 쥐고 있음 → 집지 않음 (사람이 받은 뒤 /ts/human_ok)'
             self.log(f'[pick] {res.message}', 'warning')
@@ -864,6 +881,13 @@ class Bridge(Node):
         if not isinstance(out.get('grip_pos'), (int, float)):
             g_now = (self.status() or {}).get('g')
             res.gripper_position = float(g_now) if isinstance(g_now, (int, float)) else float('nan')
+        if res.success:
+            # 12/15 리드: ACT 집기 궤적·쥔 채 유지가 끝나기 전에 BT 가 빠지기를 보내면 주행 다리가 '팔 바쁨' 으로 버려
+            #   빠지기 3 번 0 m → 포기 (20:58 컵). 팔이 쉴 때까지 기다린 뒤 결과를 돌려준다
+            try:
+                self.wait_ready('집기 뒤 주행', limit=40.0)
+            except Stopped as e:
+                self.log(f'[pick] 집기 뒤 팔이 안 쉼 ({e}) → 그대로 결과 돌려줌', 'warning')
         self.log(f'[pick] {g.object}: success={res.success} holding={res.holding_object} code={res.error_code} {res.message}')
         gh.succeed()
         return res
@@ -1063,7 +1087,9 @@ def main():
         node.get_logger().warning('##### 팔-BT 다리: 팔 끔 (ARM_OFF) — /ts/arm/* 에 아무것도 안 보냄 #####')
     else:
         node.get_logger().info('팔-BT 다리 켜짐: 진짜 팔 (arm_daemon·손목 노드) 로 찾기·집기·놓기·접기')
-    ex = MultiThreadedExecutor(num_threads=8)
+    # 12/15 리드: 8 → 3. py-spy 로 대기 중 시간의 88 % 가 실행기 일꾼 스레드 (rclpy MultiThreadedExecutor 는 스레드가 많을수록
+    # 깨어날 때마다 비용이 큼). 동시에 필요한 것: 긴 액션 1 개 (집기·놓기) + 그 안에서 부르는 서비스 응답 대기 1 개 + 구독 처리 1 개
+    ex = MultiThreadedExecutor(num_threads=int(os.environ.get('ARM_BRIDGE_THREADS', '3')))
     ex.add_node(node)
     try:
         ex.spin()
