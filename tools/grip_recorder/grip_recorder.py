@@ -30,6 +30,7 @@ OUT = os.environ.get('GREC_OUT', '/workspace/ts_grip_rec/out')
 STILL_N = int(os.environ.get('GREC_STILL_N', 5))
 STILL_T = float(os.environ.get('GREC_STILL_T', 18))
 BG_MIN = float(os.environ.get('GREC_BG_MIN', 40))
+GRASP_S = float(os.environ.get('GREC_GRASP_S', 15))   # 12/16 리드: 주행 없이 '집기 + 쥠 판정' 만. 그리퍼가 닫히면 (g 0.3 위 → 0.1 아래) 이 초만큼 자동 기록
 HELD_MIN = float(os.environ.get('GREC_HELD_MIN', 8))
 COLS = ['k', 't', 'phase_s', 'still_pct', 'bg_pct', 'judge', 'seen', 'conf', 'cx', 'cy', 'w', 'h', 'move', 'g', 'n_boxes', 'infer_ms', 'photo']
 
@@ -62,9 +63,21 @@ class GripRecorder(Node):
 
     def on_arm(self, m):
         try:
-            self.g = json.loads(m.data).get('g')
+            g = json.loads(m.data).get('g')
         except ValueError:
-            pass
+            return
+        if g is None:
+            return
+        g = float(g)
+        with self.lock:
+            if self.__dict__.get('g_hi') and g < 0.1 and self.sess is None:
+                self.start('그리퍼 닫힘 g %.2f' % g, 'grasp')
+                self.sess['until'] = time.time() + GRASP_S
+            if g > 0.3:
+                self.g_hi = True
+            elif g < 0.1:
+                self.g_hi = False
+        self.g = g
 
     def start(self, why, label=''):
         name = time.strftime('%m%d_%H%M%S') + ('_' + label if label else '')
@@ -91,12 +104,15 @@ class GripRecorder(Node):
         with self.lock:
             if p == 'drive' and self.sess is None:
                 self.start('단계 drive')
-            elif p != 'drive' and self.sess is not None and not self.sess.get('manual'):
+            elif p != 'drive' and self.sess is not None and not self.sess.get('manual') and not self.sess.get('until'):
                 self.finish(p)
 
     def tick(self):
         with self.lock:
             if self.sess is None:
+                return
+            if self.sess.get('until') and time.time() > self.sess['until']:
+                self.finish('집기 기록 %.0f 초 끝' % GRASP_S)
                 return
             self.k += 1
             rid = 'grec_%s_%03d' % (self.sess['name'], self.k)
@@ -175,6 +191,10 @@ class GripRecorder(Node):
             self.say('끝 %s (%s): 사진 %d 장, %.0f 초, 안 바뀜 %% 중앙 %s, 판정 held %d · empty %d · 배경 정지 %d' % (
                 s['name'], why, n, time.time() - s['t0'], round(float(np.median(sv)), 1) if sv else '-',
                 js.count('held'), js.count('empty'), len(sv) - len(js)))
+            if js:
+                self.say('→ 쥠 판정: %s (held %d / empty %d)' % ('쥠' if js.count('held') > js.count('empty') else '빈손', js.count('held'), js.count('empty')))
+            else:
+                self.say('→ 쥠 판정: 못 함 (배경이 거의 안 움직임)')
             self.sess = None
             return
         self.say('끝 %s (단계 %s): %d 장 중 %d 장 접시 인식 (%.0f %%), 확신도 평균 %s, 상자 이동 평균 %s (화면 비율), %.0f 초' % (
