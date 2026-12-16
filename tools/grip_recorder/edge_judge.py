@@ -1,0 +1,42 @@
+"""쥠 판정: 기준점 테두리 (12/16 리드). 젓가락·컵 = 가운데 기준점들 (x 140~200) 에서 줄별 왼쪽 테두리, 접시 = 오른쪽 아래 꼭지 ~ 오른쪽 위 대각선 띠의 왼쪽 테두리.
+최근 WIN 장에서 대비가 충분한 줄의 테두리가 TOL px 안으로 같은 자리면 held. 배경이 안 움직이면 (grip_recorder 의 bg_pct < BG_MIN) 판정 안 함."""
+import cv2,numpy as np
+ROWS=list(range(20,240,20)); CON=25; TOL=6; WIN=4; MIN_ROWS=4; FRAC=0.6
+SEEDS=(140,160,180,200)
+def feats(img):
+    g=cv2.GaussianBlur(cv2.cvtColor(cv2.resize(img,(320,240)),cv2.COLOR_BGR2GRAY),(7,7),0).astype(int)
+    cen={sx:[] for sx in SEEDS}; band=[]
+    for r in ROWS:
+        line=g[r]
+        # 가운데 기준점들 (젓가락·컵, 손가락 사이): 기준점과 양옆 배경의 중간 = 테두리, 왼쪽 테두리 위치
+        bg=np.median(np.r_[line[:60],line[-60:]])
+        for sx in SEEDS:
+            c=line[sx-3:sx+4].mean()
+            if abs(c-bg)>CON:
+                ins=(line>(c+bg)/2) if c>bg else (line<(c+bg)/2); l=sx
+                while l>0 and ins[l-1]: l-=1
+                cen[sx].append(l)
+            else: cen[sx].append(None)
+        # 오른쪽 띠 (접시: 오른쪽 아래 꼭지 ~ 오른쪽 위 대각선): x 180~319 에서 배경보다 밝은 띠의 왼쪽 테두리
+        bgl=np.median(line[:150]); pk=line[180:].max()
+        if pk-bgl>CON:
+            band.append(int(np.where(line[180:]>(bgl+pk)/2)[0].min())+180)
+        else: band.append(None)
+    return cen,band
+def stable(hist):
+    """hist: 최근 WIN 장의 줄별 위치 목록. (안정 줄 수, 쓸 수 있는 줄 수)"""
+    ok=n=0
+    for i in range(len(ROWS)):
+        v=[h[i] for h in hist]
+        if any(x is None for x in v): continue
+        if all(x==180 for x in v): continue          # 띠가 왼쪽 끝 (180) 에 붙음 = 띠 아님
+        n+=1; ok+= (max(v)-min(v))<=TOL
+    return ok,n
+def judge(F):
+    """F: 최근 WIN 장의 feats. 'held'·'empty' 와 근거."""
+    out={}
+    for sx in SEEDS:
+        out['center%d'%sx]=stable([f[0][sx] for f in F])
+    out['band']=stable([f[1] for f in F])
+    held=any(n>=MIN_ROWS and ok>=FRAC*n for ok,n in out.values())
+    return ('held' if held else 'empty'),out

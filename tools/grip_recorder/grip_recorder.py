@@ -16,6 +16,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, DurabilityPolicy
 from std_msgs.msg import String
 from sensor_msgs.msg import CompressedImage
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import edge_judge   # noqa: E402  (12/16 리드: 기준점 테두리 판정)
 
 YOLO_DIR = os.environ.get('WV_YOLO_DIR', '/tmp/wy_yolo')
 sys.path.insert(0, os.path.join(YOLO_DIR, 'pylib'))   # 손목 노드와 같은 ultralytics
@@ -32,7 +34,7 @@ STILL_T = float(os.environ.get('GREC_STILL_T', 18))
 BG_MIN = float(os.environ.get('GREC_BG_MIN', 40))
 GRASP_S = float(os.environ.get('GREC_GRASP_S', 15))   # 12/16 리드: 주행 없이 '집기 + 쥠 판정' 만. 그리퍼가 닫히면 (g 0.3 위 → 0.1 아래) 이 초만큼 자동 기록
 HELD_MIN = float(os.environ.get('GREC_HELD_MIN', 8))
-COLS = ['k', 't', 'phase_s', 'still_pct', 'bg_pct', 'judge', 'seen', 'conf', 'cx', 'cy', 'w', 'h', 'move', 'g', 'n_boxes', 'infer_ms', 'photo']
+COLS = ['k', 't', 'phase_s', 'still_pct', 'bg_pct', 'judge', 'why', 'seen', 'conf', 'cx', 'cy', 'w', 'h', 'move', 'g', 'n_boxes', 'infer_ms', 'photo']
 
 
 class GripRecorder(Node):
@@ -82,7 +84,7 @@ class GripRecorder(Node):
     def start(self, why, label=''):
         name = time.strftime('%m%d_%H%M%S') + ('_' + label if label else '')
         d = os.path.join(OUT, name); os.makedirs(d, exist_ok=True)
-        self.small = []
+        self.small, self.feats = [], []
         self.sess, self.k, self.prev, self.rows = {'name': name, 'dir': d, 't0': time.time(), 'manual': why == '손'}, 0, None, []
         self.say('시작 %s (%s)' % (name, why))
 
@@ -161,13 +163,18 @@ class GripRecorder(Node):
         g = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(img, (160, 120)), cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.int16)
         self.small = (self.small + [g])[-STILL_N:]
         if len(self.small) < STILL_N:
-            return {'still_pct': '', 'bg_pct': '', 'judge': ''}
+            self.feats = (self.feats + [edge_judge.feats(img)])[-edge_judge.WIN:]
+            return {'still_pct': '', 'bg_pct': '', 'judge': '', 'why': ''}
         a = np.stack(self.small)
         rng = a.max(0) - a.min(0)
         still = float((rng < STILL_T).mean() * 100)
         bg = 100.0 - still
-        judge = '' if bg < BG_MIN else ('held' if still >= HELD_MIN else 'empty')
-        return {'still_pct': round(still, 1), 'bg_pct': round(bg, 1), 'judge': judge}
+        self.feats = (self.feats + [edge_judge.feats(img)])[-edge_judge.WIN:]
+        judge, why = '', ''
+        if bg >= BG_MIN and len(self.feats) == edge_judge.WIN:      # 배경이 움직였을 때만 (안 움직이면 빈손도 '같은 자리')
+            judge, o = edge_judge.judge(self.feats)
+            why = ' '.join('%s %d/%d' % (k, v[0], v[1]) for k, v in o.items() if v[1])
+        return {'still_pct': round(still, 1), 'bg_pct': round(bg, 1), 'judge': judge, 'why': why}
 
     def write(self, s, row):
         with self.lock:
@@ -191,8 +198,8 @@ class GripRecorder(Node):
             self.say('끝 %s (%s): 사진 %d 장, %.0f 초, 안 바뀜 %% 중앙 %s, 판정 held %d · empty %d · 배경 정지 %d' % (
                 s['name'], why, n, time.time() - s['t0'], round(float(np.median(sv)), 1) if sv else '-',
                 js.count('held'), js.count('empty'), len(sv) - len(js)))
-            if js:
-                self.say('→ 쥠 판정: %s (held %d / empty %d)' % ('쥠' if js.count('held') > js.count('empty') else '빈손', js.count('held'), js.count('empty')))
+            if js:   # 12/16: 쥔 채 움직이면 같은 자리 테두리가 2 창 이상 나온다 (팔이 빨리 움직이는 창은 흔들려 empty 가 섞임)
+                self.say('→ 쥠 판정: %s (held %d / empty %d, 기준 held 2 창 이상)' % ('쥠' if js.count('held') >= 2 else '빈손', js.count('held'), js.count('empty')))
             else:
                 self.say('→ 쥠 판정: 못 함 (배경이 거의 안 움직임)')
             self.sess = None
