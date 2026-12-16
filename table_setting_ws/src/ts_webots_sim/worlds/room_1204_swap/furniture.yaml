@@ -1,0 +1,30 @@
+by: 'PR #62 gen_room_1204.py'
+frame: home
+furniture:
+- h: 0.4
+  hits: 4
+  id: holder
+  kind: holder
+  map_x: 1.6778
+  map_y: 0.9861
+  map_yaw: 0.1361
+  w: 0.6
+  x: 1.6778
+  y: 0.9861
+  yaw: 0.1361
+- h: 0.61
+  hits: 4
+  id: table1
+  kind: table
+  map_x: 2.231
+  map_y: -0.1628
+  map_yaw: 0.1261
+  number: 1
+  w: 0.65
+  x: 2.231
+  y: -0.1628
+  yaw: 0.1261
+home_in_map:
+- 0.0
+- 0.0
+- 0.0
