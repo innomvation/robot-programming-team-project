@@ -122,15 +122,26 @@ class Bridge(Node):
         self.t_pose = {'odom': None, 'm2o': None}      # 받은 시각 (기록용: 물체 map 자리를 어느 자세로 바꿨나)
 
         def on_odom(m):
+            if not self.pose_active:
+                return
             self.d['odom'] = (m.pose.pose.position.x, m.pose.pose.position.y, yaw_of(m.pose.pose.orientation))
             self.t_pose['odom'] = time.time()
 
         def on_m2o(m):
+            if not self.pose_active:
+                return
             self.d['m2o'] = (m.pose.position.x, m.pose.position.y, yaw_of(m.pose.orientation))
             self.t_pose['m2o'] = time.time()
-        self.create_subscription(Odometry, cfg['odom_topic'], on_odom, 20, callback_group=self.cb)
-        self.create_subscription(PoseStamped, cfg['map_to_odom_topic'], on_m2o, 10, callback_group=self.cb)
+        # 12/15 리드: 대기 (/ts/phase = idle) 이고 일이 없으면 odom·map→odom 구독을 지운다 (대기 중 CPU 17~18 %, py-spy: 시간 대부분이
+        # rclpy 가 깨어나 메시지를 보는 곳). 일 (찾기·집기·놓기) 이 오면 pose_on() 이 다시 만들고 새 값을 잠깐 기다린다
+        self._pose_cb = (on_odom, on_m2o); self._pose_topics = (cfg['odom_topic'], cfg['map_to_odom_topic']); self.pose_subs = None; self.pose_lock = threading.Lock(); self.n_jobs = 0
+        # 12/15 리드: 구독을 지웠다 다시 만들면 실행기가 쓰는 중인 구독을 지워 InvalidHandle 로 다리가 죽음 (오늘 2 번).
+        #   구독은 한 번만 만들고 대기 중에는 받은 값만 무시한다 (pose_active)
+        self.pose_active = True
+        self.pose_subs = (self.create_subscription(Odometry, self._pose_topics[0], on_odom, 20, callback_group=self.cb),
+                          self.create_subscription(PoseStamped, self._pose_topics[1], on_m2o, 10, callback_group=self.cb))
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(String, '/ts/phase', self._on_phase_lean, latched, callback_group=self.cb)
         self.create_subscription(String, cfg['furniture_topic'], js('furn'), latched, callback_group=self.cb)
         # 팔 끔이면 팔 명령 토픽은 만들지도 않는다 (실행기 --no-arm 과 같음)
         self.req_pub = self.traj_pub = self.stop_pub = None
@@ -569,7 +580,47 @@ class Bridge(Node):
             self.active = None
             self.task_running.discard(tid)
 
+    def pose_on(self):
+        """받은 값 쓰기 켬. 꺼져 있었으면 True (새 값을 기다려야 함)."""
+        with self.pose_lock:
+            if not self.pose_active:
+                self.pose_active = True
+                return True
+        return False
+
+    def pose_off(self):
+        """대기: 구독은 두고 받은 값만 무시 (구독을 지우지 않음)."""
+        with self.pose_lock:
+            if self.pose_active and self.n_jobs == 0:
+                self.pose_active = False
+
+    def _on_phase_lean(self, m):
+        if m.data == 'idle':
+            self.pose_off()
+        else:
+            self.pose_on()
+
+    def job_begin(self):
+        """찾기·집기·놓기 시작: 구독이 꺼져 있었으면 켜고 새 odom·map→odom 을 최대 1 s 기다린다"""
+        with self.pose_lock:
+            self.n_jobs += 1
+        if self.pose_on():
+            t0 = time.time()
+            while time.time() - t0 < 1.0 and not all(self.t_pose[k] and self.t_pose[k] > t0 for k in ('odom', 'm2o')):
+                time.sleep(0.02)
+
+    def job_end(self):
+        with self.pose_lock:
+            self.n_jobs = max(0, self.n_jobs - 1)
+
     def task(self, gh, kind, fn):
+        self.job_begin()
+        try:
+            return self._task(gh, kind, fn)
+        finally:
+            self.job_end()
+
+    def _task(self, gh, kind, fn):
         """집기·놓기 공통: task_id 규칙 (pick-place-contract) + 팔 잠금 풀기."""
         tid = gh.request.task_id
         typ = PickObject if kind == 'pick' else PlaceObject
@@ -591,6 +642,13 @@ class Bridge(Node):
 
     # ------------------------------------------------------------ 찾기 = scan → 물체 고르기
     def find(self, gh):
+        self.job_begin()
+        try:
+            return self._find(gh)
+        finally:
+            self.job_end()
+
+    def _find(self, gh):
         g, res = gh.request, FindObject.Result()
         try:
             if self.off:

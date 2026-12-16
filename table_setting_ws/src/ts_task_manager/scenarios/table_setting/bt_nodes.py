@@ -3920,6 +3920,23 @@ class FindFurniture(Node):
         self._fut, self._t0, self._wait_list = None, None, None
 
 
+# 12/16: CheckFurniture 들이 같이 쓰는 라이다 구독 하나. 확인 중인 노드 (owner) 가 없으면 받자마자 버린다 (위치 조회도 안 함)
+_SCAN_SHARED = {'sub': None, 'owner': None}
+
+
+def _shared_scan_sub(node, agent):
+    if _SCAN_SHARED['sub'] is not None:
+        return
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import LaserScan
+
+    def on_scan(m):
+        o = _SCAN_SHARED['owner']
+        if o is not None:
+            o._latest = (map_pose(agent), m)
+    _SCAN_SHARED['sub'] = node.create_subscription(LaserScan, CFG['names']['scan'], on_scan, qos_profile_sensor_data)
+
+
 class CheckFurniture(Node):
     """대기 자리에서 가구 찾기 (12/12 리드: "식기 예상 지점으로 가서 식기함을 찾고 그곳에 도킹". 식탁도 같게).
     target = holder | table (식탁은 이 작업 자리의 번호). GoTo[*_stage] 로 대기 자리에 선 뒤, 도킹 (Dock) 앞에 둔다.
@@ -3940,11 +3957,10 @@ class CheckFurniture(Node):
         self._chk, self._item, self._t0, self._sub, self._latest, self._last = None, None, None, None, None, None
 
     def _stop(self):
-        if self._sub is not None:
-            try:
-                self._node.destroy_subscription(self._sub)
-            except Exception:  # noqa: BLE001
-                pass
+        # 12/16: 구독을 지우지 않는다 (지우는 순간 spin 스레드가 그 구독을 쓰고 있으면 rclpy 가 'destruction was requested' 를 내고
+        # BT 의 spin 스레드가 죽어 BT 가 아무 메시지도 못 받음 — 12/16 19:39·20:0x 두 번). 공유 구독의 주인만 놓는다
+        if _SCAN_SHARED['owner'] is self:
+            _SCAN_SHARED['owner'] = None
         self._chk, self._item, self._t0, self._sub, self._latest, self._last = None, None, None, None, None, None
 
     def _fail(self, bb, code, reason, level='warn', agent=None):
@@ -3978,11 +3994,10 @@ class CheckFurniture(Node):
             self._item, self._t0, self._ko = item, now, ko
             self._face_t0 = now                       # 12/12 리드: 가구를 등지고 서 있으면 (라이다 앞 ±110°) 먼저 가구 쪽으로 돈다
 
-            def on_scan(m):
-                self._latest = (map_pose(agent), m)
-            from rclpy.qos import qos_profile_sensor_data
-            from sensor_msgs.msg import LaserScan
-            self._sub = self._node.create_subscription(LaserScan, CFG['names']['scan'], on_scan, qos_profile_sensor_data)
+            _shared_scan_sub(self._node, agent)     # 12/16: BT 전체에서 라이다 구독 하나 (처음 한 번 만들고 지우지 않음)
+            self._latest = None
+            _SCAN_SHARED['owner'] = self
+            self._sub = True
             c = item['center']
             say(agent, f'{self.name}: {ko} 예상 자리 ({c[0]:.2f}, {c[1]:.2f}, {math.degrees(item["yaw"]):.0f}°) 근처를 라이다 '
                        f'{int(self._chk.o["looks"])} 장으로 확인 (창 {self._chk.o["radius_m"]:g} m·{self._chk.o["yaw_deg"]:g}°)')
