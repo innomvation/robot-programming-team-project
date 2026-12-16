@@ -22,7 +22,8 @@ def feats(img):
         if pk-bgl>CON:
             band.append(int(np.where(line[180:]>(bgl+pk)/2)[0].min())+180)
         else: band.append(None)
-    return cen,band
+    g5=cv2.GaussianBlur(cv2.cvtColor(cv2.resize(img,(320,240)),cv2.COLOR_BGR2GRAY),(5,5),0).astype(int)
+    return cen,band,g5
 LOOSE_ROWS=5
 LOOSE=30   # 젓가락: 물린 점을 축으로 기울어도 (12/16 15:34 실물 약 25 px) 테두리가 기준점 근처에 계속 있으면 쥠
 def present(hist, sx):
@@ -50,5 +51,57 @@ def judge(F):
     out['band']=stable([f[1] for f in F])
     loose=max((present([f[0][sx] for f in F],sx) for sx in SEEDS), key=lambda t:t[0])
     out['loose']=loose
-    held=any(n>=MIN_ROWS and ok>=FRAC*n for k,(ok,n) in out.items() if k!='loose') or out['loose'][0]>=LOOSE_ROWS
+    gs=[f[2] for f in F]
+    out['rim']=(rim_held(gs),RIM_MIN)                 # 접시: 오른쪽 구역 꺾임 위치 고정 수
+    out['obj']=(obj_held(gs),OBJ_MIN)                 # 컵: 물체 면 양쪽 테두리 고정 줄 수
+    held=(any(n>=MIN_ROWS and ok>=FRAC*n for k,(ok,n) in out.items() if k in ('band',) or k.startswith('center'))
+          or out['loose'][0]>=LOOSE_ROWS or out['rim'][0]>=RIM_MIN or out['obj'][0]>=OBJ_MIN)
     return ('held' if held else 'empty'),out
+
+
+# ---- 12/16 저녁 리드: 밝기 값이 아니라 꺾임 '위치'만 (밝은 바닥 16:08·16:22 접시 놓침 수정) ----
+RIM_MIN=20   # 접시 쥠 20~84, 움직이는 빈손 최대 7 (12/16 기록 13 판)
+OBJ_MIN=6
+
+RROWS=list(range(10,240,10))
+def rim_edges(g, x0=170, EDGE=20):
+    """오른쪽 구역(x>=170) 줄마다 밝기 꺾임 위치들 (6 px 차이 20 이상, 같은 꺾임은 하나로). 밝기 값이 아니라 위치만 씀."""
+    out=[]
+    for r in RROWS:
+        line=g[r]; d=line[x0+6:]-line[x0:-6]; xs=[]
+        for i in np.where(np.abs(d)>=EDGE)[0]:
+            x=x0+int(i)+3; sg=int(np.sign(d[i]))
+            if xs and x-xs[-1][0]<=6 and xs[-1][1]==sg: continue
+            xs.append((x,sg))
+        out.append(xs)
+    return out
+def rim_held(gs, TOL=6):
+    """4 장 내내 같은 방향 꺾임이 ±TOL 안에 있는 (줄, 꺾임) 수"""
+    E=[rim_edges(g) for g in gs]; ok=0
+    for i in range(len(RROWS)):
+        for x,sg in E[-1][i]:
+            if all(any(abs(x-x2)<=TOL and sg==s2 for x2,s2 in e[i]) for e in E[:-1]): ok+=1
+    return ok
+
+
+OROWS=list(range(10,240,10))
+def obj_seg(g, x0=110, x1=230, TOL=22):
+    """줄마다 가운데 구간에서 가장 밝은 점(흰 컵·젓가락 위)을 기준점으로, 좌우로 기준 밝기와 TOL 안인 데까지 = 물체 폭.
+    흐린 테두리도 '밝기가 물체 면에서 벗어나는 곳'으로 끊는다 (꺾임 크기에 의존하지 않음)."""
+    out=[]
+    for r in OROWS:
+        line=g[r]; sx=x0+int(np.argmax(line[x0:x1])); ref=np.median(line[max(0,sx-3):sx+4])
+        L=sx
+        while L>0 and abs(line[L-1]-ref)<TOL: L-=1
+        R=sx
+        while R<319 and abs(line[R+1]-ref)<TOL: R+=1
+        out.append((L,R) if 8<=R-L<=300 else None)
+    return out
+
+def obj_held(gs, TOL=8):
+    S=[obj_seg(g) for g in gs]; ok=0
+    for i in range(len(OROWS)):
+        v=[s[i] for s in S]
+        if any(x is None for x in v): continue
+        ok+=(max(a for a,b in v)-min(a for a,b in v)<=TOL and max(b for a,b in v)-min(b for a,b in v)<=TOL)
+    return ok
