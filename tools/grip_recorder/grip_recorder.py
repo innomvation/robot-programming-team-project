@@ -24,7 +24,14 @@ PERIOD = float(os.environ.get('GREC_PERIOD', 1.0))
 USE_YOLO = os.environ.get('GREC_YOLO', '0') == '1'   # 12/16 실물: LIMO GPU 메모리 부족 (CUDA OOM) → 기본은 사진·g 만, YOLO 는 데스크탑 (analyze.py)
 CONF = float(os.environ.get('GREC_CONF', 0.25))
 OUT = os.environ.get('GREC_OUT', '/workspace/ts_grip_rec/out')
-COLS = ['k', 't', 'phase_s', 'seen', 'conf', 'cx', 'cy', 'w', 'h', 'move', 'g', 'n_boxes', 'infer_ms', 'photo']
+# 12/16 리드: '움직여도 안 바뀌는 부분' 판정. 최근 N 장 (160x120 흑백, 살짝 흐림) 에서 픽셀마다 최대-최소 < STILL_T 면 '안 바뀜'.
+#   still_pct = 안 바뀐 픽셀 % (쥔 물건이 있으면 높음), bg_pct = 바뀐 픽셀 % (배경이 충분히 움직였나).
+#   bg_pct < BG_MIN 이면 배경이 거의 안 움직여 빈손도 '안 바뀜' 으로 보이므로 판정 안 함 (judge 빈칸). 아직 시험값, 보내지 않음
+STILL_N = int(os.environ.get('GREC_STILL_N', 5))
+STILL_T = float(os.environ.get('GREC_STILL_T', 18))
+BG_MIN = float(os.environ.get('GREC_BG_MIN', 40))
+HELD_MIN = float(os.environ.get('GREC_HELD_MIN', 8))
+COLS = ['k', 't', 'phase_s', 'still_pct', 'bg_pct', 'judge', 'seen', 'conf', 'cx', 'cy', 'w', 'h', 'move', 'g', 'n_boxes', 'infer_ms', 'photo']
 
 
 class GripRecorder(Node):
@@ -43,6 +50,7 @@ class GripRecorder(Node):
         self.create_subscription(String, '/ts/grip_rec/cmd', self.on_cmd, 10)
         self.phase, self.g, self.sess, self.k, self.prev, self.rows = None, None, None, 0, None, []
         self.lock = threading.Lock()
+        self.small = []
         self.create_timer(PERIOD, self.tick)
         self.say('켜짐: YOLO %s, %.1f 초마다, 기록 %s' % (os.path.basename(MODEL) if USE_YOLO else '끔 (사진만)', PERIOD, OUT))
 
@@ -61,6 +69,7 @@ class GripRecorder(Node):
     def start(self, why, label=''):
         name = time.strftime('%m%d_%H%M%S') + ('_' + label if label else '')
         d = os.path.join(OUT, name); os.makedirs(d, exist_ok=True)
+        self.small = []
         self.sess, self.k, self.prev, self.rows = {'name': name, 'dir': d, 't0': time.time(), 'manual': why == '손'}, 0, None, []
         self.say('시작 %s (%s)' % (name, why))
 
@@ -106,9 +115,11 @@ class GripRecorder(Node):
             return
         cv2.imwrite(os.path.join(s['dir'], fid), img)
         t = time.time()
+        st = self.still(img)
         if self.yolo is None:
             row = {'k': int(fid.rsplit('_', 1)[-1].split('.')[0]), 't': time.strftime('%T'), 'phase_s': round(t - s['t0'], 1),
                    'seen': '', 'conf': '', 'cx': '', 'cy': '', 'w': '', 'h': '', 'move': '', 'g': self.g, 'n_boxes': '', 'infer_ms': '', 'photo': fid}
+            row.update(st)
             return self.write(s, row)
         r = self.yolo.predict(img, imgsz=640, device=0, half=True, conf=CONF, verbose=False)[0]
         ms = (time.time() - t) * 1000
@@ -116,6 +127,7 @@ class GripRecorder(Node):
         row = {'k': int(fid.rsplit('_', 1)[-1].split('.')[0]), 't': time.strftime('%T'), 'phase_s': round(t - s['t0'], 1),
                'seen': 0, 'conf': '', 'cx': '', 'cy': '', 'w': '', 'h': '', 'move': '', 'g': self.g,
                'n_boxes': len(r.boxes), 'infer_ms': round(ms), 'photo': fid}
+        row.update(st)
         if len(r.boxes):
             i = int(r.boxes.conf.argmax())
             x1, y1, x2, y2 = [float(v) for v in r.boxes.xyxy[i]]
@@ -128,6 +140,18 @@ class GripRecorder(Node):
         else:
             self.prev = None
         self.write(s, row)
+
+    def still(self, img):
+        g = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(img, (160, 120)), cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.int16)
+        self.small = (self.small + [g])[-STILL_N:]
+        if len(self.small) < STILL_N:
+            return {'still_pct': '', 'bg_pct': '', 'judge': ''}
+        a = np.stack(self.small)
+        rng = a.max(0) - a.min(0)
+        still = float((rng < STILL_T).mean() * 100)
+        bg = 100.0 - still
+        judge = '' if bg < BG_MIN else ('held' if still >= HELD_MIN else 'empty')
+        return {'still_pct': round(still, 1), 'bg_pct': round(bg, 1), 'judge': judge}
 
     def write(self, s, row):
         with self.lock:
@@ -146,7 +170,11 @@ class GripRecorder(Node):
         n = len(rows); seen = [r for r in rows if r['seen']]
         mv = [r['move'] for r in rows if r['move'] != '']
         if self.yolo is None:
-            self.say('끝 %s (%s): 사진 %d 장, %.0f 초' % (s['name'], why, n, time.time() - s['t0']))
+            js = [r['judge'] for r in rows if r.get('judge')]
+            sv = [r['still_pct'] for r in rows if r.get('still_pct') != '']
+            self.say('끝 %s (%s): 사진 %d 장, %.0f 초, 안 바뀜 %% 중앙 %s, 판정 held %d · empty %d · 배경 정지 %d' % (
+                s['name'], why, n, time.time() - s['t0'], round(float(np.median(sv)), 1) if sv else '-',
+                js.count('held'), js.count('empty'), len(sv) - len(js)))
             self.sess = None
             return
         self.say('끝 %s (단계 %s): %d 장 중 %d 장 접시 인식 (%.0f %%), 확신도 평균 %s, 상자 이동 평균 %s (화면 비율), %.0f 초' % (
