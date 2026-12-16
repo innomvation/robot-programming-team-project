@@ -181,14 +181,18 @@ DEFAULTS = {
         # 대기 자리 = 주차 줄 위에서 전역 costmap (inflation 포함) 비용이 낮은 가장 먼 점 (stage_pick). 콘이 어디 있든 같은 규칙
         'stage_cost_max': 20, 'stage_pick_min_m': 0.5, 'stage_pick_step_m': 0.05,
         'back_v': 0.12, 'back_max_m': 1.1, 'back_tries': 2,    # 접근 시작 때 옆 어긋남이 한계 (dock_ctrl.LIMIT) 를 넘으면 줄 맞추며 후진
-        'ctrl_align_deg': 15.0,            # 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
+        'ctrl_align_deg': 5.0,             # 12/16 리드 15→5° (대기 자리에서 -13~-14° 로 비스듬히 들어가 식탁 너무 가까움). 대기 자리에서 방향이 이보다 틀리면 접근 전에 한 번만 제자리 회전 (접근 중에는 안 멈춤)
         'ctrl_stale_s': 0.25, 'ctrl_lost_s': 0.5, 'ctrl_max_s': 30.0,    # odom 이 늦으면 명령 0, 자리 찾기가 끊기면 실패
         # 12/12 리드: 판 옆 마지막 구간은 충돌 감시처럼 라이다 점을 바로 쓴다 (옆면 직선 찾기 대신). LIMO 왼쪽 옆 상자 (몸 길이, 옆 0~side_box_m)
         #   의 몸 앞쪽 가구 옆면 (라이다가 앞 ±110° 만 봐서 몸 바로 옆은 안 보임) 직선 → 간격 (gap_m 목표) 과 평행 (직선 기울기). 남은 거리 side_start_m 안에서 켬. 끄기: side_mode False
         'side_mode': True, 'side_start_m': 0.50, 'side_box_m': 0.20, 'side_x0': 0.05, 'side_x1': 0.55, 'side_min_bins': 4, 'side_lidar_x': 0.103,
-        'side_too_close_m': 0.012, 'side_jump_m': 0.02, 'side_close_n': 3,   # 12/12: 앞 장보다 2 cm 넘게 튄 장은 버림, 너무 가까움은 3 장 연속일 때만
+        # 12/14 리드: 앞 구간 (감지기, 5~10 cm 틀림) 은 gap_m (6 cm) 여유로 오고, 직진 구간 (남은 side_start_m 안, 라이다로 정확) 에서만
+        #   이 간격으로 붙인다. 오늘 3 cm 판 실패는 직진 구간에 들어설 때 이미 0 cm 아래였기 때문 (docs/status/2026-12-14-docking-trials.md).
+        #   식기함만 먼저 3 cm (흰 식탁은 충돌 감시에 먼저 걸림, 18:31). 가구 이름이 없으면 gap_m
+        'side_gap_m': {'holder': 0.03, 'seat': 0.06},
+        'side_too_close_m': 0.005, 'side_jump_m': 0.02, 'side_close_n': 3,   # 12/16 리드: 1.2 → 0.5 cm (정확히 붙었는데 너무 가까움으로 재도킹, 주차 성공 하한 gap_min_m 과 같게). 12/12: 앞 장보다 2 cm 넘게 튄 장은 버림, 너무 가까움은 3 장 연속일 때만
         # 12/12 리드: 물건 자리 기억 (스캔·집기로 본 map 자리). 다음 주문에서 처음부터 닿는 옆면으로 감. memo_s 지나면 안 씀
-        'memo_s': 3600.0,
+        'memo_s': 3600.0,   # 12/15 리드: 기억은 쓰고, 지우려면 /ts/memo/reset (std_msgs/Empty)
         # 빠지기를 뒤로 (UndockRobot 과 같은 동작: 주차 줄 따라 대기 자리까지 후진). 속도는 표준 도킹 제어기 최대 (docking_server
         #   controller.v_linear_max 0.15, UndockRobot 이 쓰는 값) 와 같게 (12/11 리드: 후진을 따로 느리게 하지 않음)
         'leave_reverse': True, 'leave_back_v': 0.25,
@@ -2915,8 +2919,14 @@ class Turn(TimedAction):
         e = station_entry(bb, self.target)
         if self.toward == 'stage':
             sx, sy, sh = stage_of(e)
-            if math.hypot(sx - cur[0], sy - cur[1]) < float(D['short_goal_m']):
+            dist = math.hypot(sx - cur[0], sy - cur[1])
+            toward = math.atan2(sy - cur[1], sx - cur[0])
+            if dist < float(D['short_goal_m']) and not (dist > 0.15 and abs(wrap(toward - cur[2])) > math.radians(90.0)):
                 want = sh                   # 대기 자리 근처: 대기 자리 방향 (= 주차 방향) 으로 먼저 돈다
+            elif dist < float(D['short_goal_m']):
+                # 12/16 리드: 가까워도 대기 자리가 뒤쪽 (90° 넘게) 이면 그쪽을 먼저 본다. 후진 없는 MPPI 는 가까운 뒤 목표에서
+                # 제자리걸음 (Failed to make progress) 으로 끝남 (12/16 18:41·20:38). 도착 뒤 주차 방향은 도킹 제어기가 맞춘다
+                want = toward
             else:
                 want = math.atan2(sy - cur[1], sx - cur[0])
         else:
@@ -3059,6 +3069,17 @@ class Dock(TimedAction):
         bb['parked'] = station_of(bb, self.target)
         # 12/12 리드: 도킹 끝에 라이다로 잰 실제 옆 간격 (가구 옆면 ~ 몸 옆면). 놓기가 지도 대신 이 값으로 놓을 자리를 정한다
         bb['dock_gap'] = {'station': bb['parked'], 'gap': d.get('side_prev'), 'herr': (d.get('end') or (0, 0, 0))[2]}
+        try:                                                    # 12/14 리드: 도킹 끝 앞뒤를 라이다로 확인 (기록만, 동작은 안 바꿈)
+            fe = self._front_edge(d['io'])
+            line = bb.get('line') or {}
+            if fe is not None and line.get('far') is not None:
+                exp = float(line['far']) - float((d.get('end') or (0, 0, 0))[0])     # 지도로 계산한 가구 앞 끝 (몸 가운데 기준 앞으로 m)
+                say(agent, f'{self.name}: 끝 모서리 (라이다) 몸 가운데 앞 {fe[0] * 100:.1f} cm (점 {fe[1]}), 지도로는 {exp * 100:.1f} cm → '
+                           f'{(exp - fe[0]) * 100:+.1f} cm 더 앞으로 감' + (' (지도·위치 추정 쪽)' if abs(exp - fe[0]) > 0.03 else ''))
+            else:
+                say(agent, f'{self.name}: 끝 모서리 (라이다) 못 잼 (점 부족 또는 줄 정보 없음)', 'warn')
+        except Exception as e:  # noqa: BLE001
+            say(agent, f'{self.name}: 끝 모서리 재기 실패 {e!r}', 'warn')
         say(agent, f'{self.name}: 끝 (라이다 기준) 앞뒤 {d["end"][0] * 100:+.1f} cm, 옆 {d["end"][1] * 100:+.1f} cm, 방향 {math.degrees(d["end"][2]):+.1f}°'
                    + ('' if d.get('side_prev') is None else f', 라이다 옆 간격 {d["side_prev"] * 100:.1f} cm'))
         say(agent, f'주차 완료: {bb["parked"]}')
@@ -3142,7 +3163,8 @@ class Dock(TimedAction):
             if sm is not None:
                 g0, hm, nb = sm
                 d['side_prev'], d['side_drop'] = g0, 0
-                tgt = float(D['gap_m'])
+                sg = D.get('side_gap_m')                         # 12/14 리드: 직진 구간 (라이다 옆 간격) 만 따로 붙이는 목표
+                tgt = float((sg.get(self.target) if isinstance(sg, dict) else sg) or D['gap_m']) if sg is not None else float(D['gap_m'])
                 d['close_n'] = d.get('close_n', 0) + 1 if g0 < float(D['side_too_close_m']) else 0
                 if d['close_n'] >= int(D['side_close_n']):
                     say(d['agent'], f'{self.name}: 라이다 옆 간격 {g0 * 100:.1f} cm (너무 가까움, {d["close_n"]} 장 연속) → 멈춤', 'warn')
@@ -3164,6 +3186,28 @@ class Dock(TimedAction):
         t = Twist()
         t.linear.x, t.angular.z = float(v), float(w)
         io['cmd'].publish(t)
+
+    def _front_edge(self, io):
+        """가구 앞 끝 모서리: 최근 /scan 에서 몸 왼쪽 띠 (옆 몸 가장자리 ~ +0.25 m, 앞 -0.1 ~ 1.0 m) 의 점 중 가장 앞 x (몸 가운데 기준, m) 와 점 수.
+        띠 안 점이 3 개 미만이면 None. 가장 앞 점 하나는 튐일 수 있어 두 번째 것을 쓴다."""
+        sc = io.get('side_scan')
+        if sc is None or time.monotonic() - sc[0] > 0.5:
+            return None
+        m = sc[1]
+        D = CFG['dock']
+        W, lx = float(D['body_half_w_m']), float(D['side_lidar_x'])
+        xs = []
+        a = m.angle_min
+        for r in m.ranges:
+            if m.range_min < r < 1.5:
+                x, y = lx + r * math.cos(a), r * math.sin(a)
+                if W < y < W + 0.25 and -0.1 < x < 1.0:
+                    xs.append(x)
+            a += m.angle_increment
+        if len(xs) < 3:
+            return None
+        xs.sort()
+        return xs[-2], len(xs)
 
     def _side_gap(self, io):
         """12/12 리드: 충돌 감시처럼 라이다 점을 바로 쓴다. 라이다는 앞 ±110° 만 봐서 몸 바로 옆은 안 보인다 → 몸 앞쪽에 보이는 가구 옆면을 쓴다.
