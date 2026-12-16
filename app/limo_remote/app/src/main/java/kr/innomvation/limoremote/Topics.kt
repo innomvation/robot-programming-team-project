@@ -58,13 +58,13 @@ object Topics {
         return "${table}번 테이블 ${people}명"
     }
 
-    /** 차릴 수 있는 물건. 순서 = BT 우선순위 (접시 → 컵 → 숟가락 → 젓가락). key 는 BT 의 영어 이름. */
+    /** 차릴 수 있는 물건. 순서 = BT 우선순위 (접시 → 컵 → 젓가락, 12/16 리드: 숟가락 뺌). key 는 BT 의 영어 이름. */
     data class Item(val key: String, val ko: String, val icon: String)
-    val ITEMS = listOf(Item("plate", "접시", "🍽️"), Item("cup", "컵", "🥤"), Item("spoon", "숟가락", "🥄"), Item("chopsticks", "젓가락", "🥢"))
+    val ITEMS = listOf(Item("plate", "접시", "🍽️"), Item("cup", "컵", "🥤"), Item("chopsticks", "젓가락", "🥢"))
 
     /**
      * 물건을 골라 보내는 주문: "1번 테이블 1명 plate,cup". BT 는 숫자 뒤의 물건 이름만 차린다 (11/26 메인 세션 형식).
-     * 고른 순서와 상관없이 우선순위 순서로 붙이고, 모두 고르면 네 개를 다 적는다 (BT 기본 목록이 줄어 있어도 네 개를 하게).
+     * 고른 순서와 상관없이 우선순위 순서로 붙이고, 모두 고르면 세 개를 다 적는다.
      * 물건 이름을 모르는 옛 BT 는 숫자만 읽으므로 그대로 동작한다.
      */
     fun orderText(table: Int, people: Int, items: Set<String>): String {

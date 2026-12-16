@@ -11,7 +11,7 @@ class TopicsTest {
 
     @Test fun orderWithItemsInPriorityOrder() {
         assertEquals("1번 테이블 1명 plate,cup", Topics.orderText(1, 1, setOf("cup", "plate")))
-        assertEquals("2번 테이블 2명 plate,cup,spoon,chopsticks", Topics.orderText(2, 2, setOf("chopsticks", "spoon", "cup", "plate")))
+        assertEquals("2번 테이블 2명 plate,cup,chopsticks", Topics.orderText(2, 2, setOf("chopsticks", "cup", "plate")))
         assertEquals("컵·젓가락", Topics.itemsKo(setOf("chopsticks", "cup")))
     }
 

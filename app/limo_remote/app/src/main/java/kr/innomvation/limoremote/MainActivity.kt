@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // 시연 순서 (실행기 objects 기본 순서). 상태의 item 이 이 중 몇 번째인지로 진행 막대를 그린다.
-private val ITEMS = listOf("plate" to "접시", "cup" to "컵", "spoon" to "숟가락", "chopsticks" to "젓가락")
+private val ITEMS = listOf("plate" to "접시", "cup" to "컵", "chopsticks" to "젓가락")
 private val STEPS = listOf("holder" to "이동", "pick" to "집기", "table" to "식탁", "place" to "놓기")
 
 @Composable

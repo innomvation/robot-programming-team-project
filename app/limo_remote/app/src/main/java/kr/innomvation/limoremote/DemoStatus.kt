@@ -53,7 +53,7 @@ data class DemoStatus(
             "failed" to "실패", "stopped" to "정지됨")
         private val STEP_KO = mapOf("holder" to "식기함으로 이동", "pick" to "집기", "table" to "식탁으로 이동",
             "place" to "놓기", "home" to "복귀")
-        private val ITEM_KO = mapOf("plate" to "접시", "cup" to "컵", "spoon" to "숟가락", "chopsticks" to "젓가락")
+        private val ITEM_KO = mapOf("plate" to "접시", "cup" to "컵", "chopsticks" to "젓가락")
 
         fun ko(map: Map<String, String>, v: String) = map[v] ?: v
 
