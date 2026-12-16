@@ -4,7 +4,9 @@
 #   월드 = furniture_map_1216 배치 (make_world.py), BT·Nav2·팔 다리는 저장소 파일 그대로 (설정 파일·값 안 바꿈).
 #   실물과 같게 켜는 것: Nav2 (nav2_demo.launch.py, 도킹), ts_nav_bridge, ts_arm_bt_bridge (진짜 팔 다리), BT config_plate_flow.yaml,
 #     run_bt_plate_flow.sh 와 같은 TS_CFG·TS_ARM_BRIDGE_CFG·places (home 을 poses 에서).
-#   시뮬로 바꾼 것: 위치 추정 = sim_truth_localizer (Webots 참값, ts_localizer 대신), 팔 = sim_act_runner (fake_arm_daemon + ACT HTTP 흉내),
+#   위치 추정 = 진짜 ts_localizer (실물과 같은 demo_runner.yaml 값, 맵 = furniture_map_1216, 출발 자리 = home_in_map). 참값은 기록만 (loc_err_rec).
+#   월드 벽 4 개 = room_1214.wbt (make_world.py 설명).
+#   시뮬로 바꾼 것: 팔 = sim_act_runner (fake_arm_daemon + ACT HTTP 흉내),
 #     라이다 = sim_scan_degrade (실물처럼 빠짐·튐), 베이스 = sim_robot_io·sim_cmd_vel_shaper.
 #   환경 변수: GUI=1 (화면), SIM_MOVIE=경로.mp4 (Webots 녹화), FAKE_ARM_TIME (팔 시간 배율, 기본 1.0 = 실물 시간)
 G=$(cd "$(dirname "$0")" && pwd); S=$(cd "$G/../.." && pwd); W=$S/ts_webots_sim; SCR=$W/scripts; DEMO=$S/ts_demo; B=$DEMO/bt; TM=$S/ts_task_manager
@@ -20,7 +22,11 @@ case "$1" in
   pgrep -u $USER -x "webots-bi""n" >/dev/null && { echo "Webots 가 이미 떠 있음"; exit 1; }
   [ -n "$(timeout 12 ros2 node list --no-daemon --spin-time 3 2>/dev/null | grep '^/')" ] && { echo "도메인 83 에 노드가 있음"; exit 1; }
   : > $PIDS; rm -rf /tmp/webots/$USER/$TS_WEBOTS_PORT; rm -f /tmp/ts_sim1216_movie_stop
-  CFG=$(python3 $SCR/webots_demo_episodes.py --state $STATE --prepare) || exit 1; echo "$CFG" > $D/results/cfg.txt
+  CFG=$(SIM_MAP=both python3 $SCR/webots_demo_episodes.py --state $STATE --prepare) || exit 1; echo "$CFG" > $D/results/cfg.txt
+  # 실물 LIMO ~/ts_demo/config/demo_runner.yaml 끝의 'localizer: follow: {enabled: false}' (12/11 부터, limo_snapshot_1212_2030 에 있음,
+  #   저장소 demo_runner.yaml 에는 없음) 를 시뮬 설정에도 넣는다. LOC_FOLLOW=1 이면 저장소 값 그대로 (벽 맞춤 켬, wall_lookup_1204)
+  [ "${LOC_FOLLOW:-0}" = 1 ] || python3 -c "import yaml,sys;p=sys.argv[1];c=yaml.safe_load(open(p));c.setdefault('localizer',{})['follow']={'enabled':False};yaml.safe_dump(c,open(p,'w'),allow_unicode=True,sort_keys=False)" "$CFG" || exit 1
+  echo "위치 추정 벽 맞춤 (follow): $([ "${LOC_FOLLOW:-0}" = 1 ] && echo 켬 || echo '끔 (실물과 같게)')" 
   WBT=$W/worlds/generated/limo_demo_runner.wbt
   python3 $G/make_world.py $G/limo_demo_runner.before_h167.wbt $WBT $FMAP $([ "${GUI:-0}" = 1 ] && echo --gui) || exit 1
   python3 $G/raise_furniture.py $WBT $WBT || exit 1; echo "가구 높이 16.7/16.2 cm"
@@ -33,6 +39,8 @@ p = yaml.safe_load(open(sys.argv[2])); p['home'] = {'x': float(h[0]), 'y': float
 yaml.safe_dump(p, open(sys.argv[3] + '/places_sim.yaml', 'w'), allow_unicode=True)
 print('홈 (map): %.4f, %.4f, %.1f°' % (h[0], h[1], math.degrees(h[2])))
 PY
+  # 위치 추정 노드가 읽는 자리·맵 (실물 ~/.config/ts_demo/poses.yaml·map.yaml 자리): 출발 자리 = home_in_map, 맵 = furniture_map_1216 그대로
+  cp $D/poses_sim.yaml $STATE/poses.yaml; cp $FMAP $STATE/map.yaml; rm -f $STATE/localizer_state.yaml
   bg webots ros2 launch $W/launch/demo_webots_launch.py; sleep 8
   bg supervisor env SIM_MOVIE=${SIM_MOVIE:-} $WEBOTS_HOME/webots-controller --port=$TS_WEBOTS_PORT --robot-name=ts_demo_sup $G/room_supervisor_1216.py
   export SIM_SCAN_TOPIC=/scan_raw PYTHONPATH=$G/shadow:$PYTHONPATH SIM_TRACK_DIR=$SCR SIM_SEED=${SIM_SEED:-12}
@@ -45,8 +53,10 @@ PY
   bg sim_robot_io env RIO_MAX_LINEAR=1.0 python3 -u $SCR/sim_robot_io.py --ros-args -r /cmd_vel:=/ts/sim/cmd_vel_shaped
   bg cmd_shaper python3 -u $SCR/sim_cmd_vel_shaper.py
   bg camera_tf ros2 run tf2_ros static_transform_publisher --x 0.096 --y 0.015 --z 0.03 --frame-id base_link --child-frame-id camera_link
-  bg truth_loc env SIM_MAPNOISE=0 SIM_LOC_DRIFT=0 python3 -u $SCR/sim_truth_localizer.py
   bg scan_degrade env SIM_REFL_SCALE=${SIM_REFL_SCALE:-0.6} python3 -u $G/sim_scan_degrade.py
+  # 위치 추정: 실물 limo_jazzy.sh loc-up 과 같은 명령 (설정만 시뮬 경로)
+  bg localizer env TS_NAV_DIR=$STATE/nav python3 -u $DEMO/nav2/ts_localizer.py --config "$CFG" --ros-args -p use_sim_time:=true
+  bg loc_err python3 -u $G/loc_err_rec.py $D/results/proc/loc_err.jsonl
   bg nav_bridge python3 -u $DEMO/nav2/ts_nav_bridge.py --config "$CFG" --ros-args -p use_sim_time:=true
   bg nav2 ros2 launch $DEMO/nav2/nav2_demo.launch.py use_sim_time:=true with_docking:=true
   for i in $(seq 90); do grep -q 'Managed nodes are active' $LOGS/nav2.log && break; sleep 2; done

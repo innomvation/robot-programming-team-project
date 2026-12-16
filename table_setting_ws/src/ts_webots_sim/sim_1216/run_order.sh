@@ -34,7 +34,7 @@ echo "끝 ($(date +%T))"; sleep 5
 touch /tmp/ts_sim1216_movie_stop; systemctl --user stop ts-sim1216-rec.service
 for i in $(seq 120); do [ -s $R/webots.mp4 ] && break; sleep 2; done; sleep 10   # Webots 가 녹화를 다 쓸 때까지
 kill -INT $T; wait $T 2>/dev/null
-for l in bt arm_bridge sim_arm nav2 nav_bridge truth_loc supervisor; do cp $D/results/proc/$l.log $R/$l.log; done
+for l in bt arm_bridge sim_arm nav2 nav_bridge localizer supervisor scan_degrade; do cp $D/results/proc/$l.log $R/$l.log; done; cp $D/results/proc/loc_err.jsonl $R/ 2>/dev/null
 cp -r $D/results/runs $R/ 2>/dev/null
 [ "${KEEP:-0}" = 1 ] || { bash $G/bring.sh down > /dev/null; systemctl --user stop ts-sim1216.scope; }
 echo "결과 $R"; ls -la $R/*.mp4
