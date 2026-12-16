@@ -588,3 +588,8 @@ ROBOTIS `open_manipulator` (jazzy) `open_manipulator_description/ros2_control/om
 - 실측: 식기함 60×40, 식탁 65×61, 배치 좌표. **확인 필요(추정값)**: 식기함·식탁 높이(0.114), 펜스 지름(0.30), 꼬깔콘 크기(높이 0.70)
 - 미리보기: `worlds/room_1204/preview_top.png`, 식탁 `preview_table.png` (윗면 검정 + 흰 스커트) / 실물 사진 `real_photo_f000.jpg`
 - 열기: `webots worlds/room_1204.wbt` (LIMO 컨트롤러는 `<extern>`)
+
+### 식탁 옮긴 시험용 배치 `worlds/room_1204_swap.wbt` (12/15 하민, 실제 시연장 배치 아님)
+- `room_1204.wbt` 에서 고깔 2개를 지우고 식탁을 출발 자리 앞 2.23 m, 오른쪽 0.16 m (지운 고깔 자리) 로 옮김. 식기함·펜스·출발 자리는 그대로
+- `worlds/room_1204_swap/`: 벽 지도 `walls.yaml`·`walls.pgm` (방 지도 좌표), 출발 자리 `home.json`, 가구 자리 `furniture.yaml` (출발 자리 기준)
+- 열기: `webots worlds/room_1204_swap.wbt`. `gen_room_1204.py` 는 이 월드를 만들지 않는다 (원본만 만듦)
