@@ -5,7 +5,7 @@
 #   실물과 같게 켜는 것: Nav2 (nav2_demo.launch.py, 도킹), ts_nav_bridge, ts_arm_bt_bridge (진짜 팔 다리), BT config_plate_flow.yaml,
 #     run_bt_plate_flow.sh 와 같은 TS_CFG·TS_ARM_BRIDGE_CFG·places (home 을 poses 에서).
 #   위치 추정 = 진짜 ts_localizer (실물과 같은 demo_runner.yaml 값, 맵 = furniture_map_1216, 출발 자리 = home_in_map). 참값은 기록만 (loc_err_rec).
-#   월드 벽 4 개 = room_1214.wbt (make_world.py 설명).
+#   월드 벽 = room_1214b 지도 벽 칸 (make_world.py 설명).
 #   시뮬로 바꾼 것: 팔 = sim_act_runner (fake_arm_daemon + ACT HTTP 흉내),
 #     라이다 = sim_scan_degrade (실물처럼 빠짐·튐), 베이스 = sim_robot_io·sim_cmd_vel_shaper.
 #   환경 변수: GUI=1 (화면), SIM_MOVIE=경로.mp4 (Webots 녹화), FAKE_ARM_TIME (팔 시간 배율, 기본 1.0 = 실물 시간)
