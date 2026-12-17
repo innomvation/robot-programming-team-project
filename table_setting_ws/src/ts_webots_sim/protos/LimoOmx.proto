@@ -207,6 +207,7 @@ PROTO LimoOmx [
           RotationalMotor {
             name "front_left_wheel"
             maxTorque 10000
+            maxVelocity 30  # 바퀴 반지름 0.045 -> 1.35 m/s. 기본값 10 rad/s(0.45 m/s)는 실물 최대 1 m/s 보다 낮았다 (11/18)
           }
           PositionSensor {
             name "front_left_wheel_sensor"
@@ -252,6 +253,7 @@ PROTO LimoOmx [
           RotationalMotor {
             name "front_right_wheel"
             maxTorque 10000
+            maxVelocity 30  # 바퀴 반지름 0.045 -> 1.35 m/s. 기본값 10 rad/s(0.45 m/s)는 실물 최대 1 m/s 보다 낮았다 (11/18)
           }
           PositionSensor {
             name "front_right_wheel_sensor"
@@ -296,6 +298,7 @@ PROTO LimoOmx [
           RotationalMotor {
             name "rear_left_wheel"
             maxTorque 10000
+            maxVelocity 30  # 바퀴 반지름 0.045 -> 1.35 m/s. 기본값 10 rad/s(0.45 m/s)는 실물 최대 1 m/s 보다 낮았다 (11/18)
           }
           PositionSensor {
             name "rear_left_wheel_sensor"
@@ -339,6 +342,7 @@ PROTO LimoOmx [
           RotationalMotor {
             name "rear_right_wheel"
             maxTorque 10000
+            maxVelocity 30  # 바퀴 반지름 0.045 -> 1.35 m/s. 기본값 10 rad/s(0.45 m/s)는 실물 최대 1 m/s 보다 낮았다 (11/18)
           }
           PositionSensor {
             name "rear_right_wheel_sensor"
@@ -381,7 +385,7 @@ PROTO LimoOmx [
     }
     physics Physics {
       density -1
-      mass 2.155700
+      mass 2.590000  # 11/18: 바퀴 4 x 0.5 + 센서 0.21 과 합쳐 몸체 4.8 kg (LIMO PRO 사양 4.8 kg, Weston Robot 문서). 전: 2.1557
       centerOfMass [ 0.000000 0.000000 0.000000 ]
       inertiaMatrix [
         2.400000e-01 9.600000e-01 9.600000e-01
