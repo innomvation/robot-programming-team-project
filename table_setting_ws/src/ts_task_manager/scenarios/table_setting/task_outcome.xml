@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 작업 결과 처리 (11/19, 예전 Replan 노드를 나눔). ForEachTask 가 set_one_item 을 한 번 돌릴 때마다 부른다.
+     bb['last_result'] = {task, ok, attempt, allowed, fail}. 조건 노드는 읽기만 하고 Decide 가 고른 결과를 bb['decision'] 에 적는다.
+     ① 세계 모델 고치기 (NoteResult: 자리 막힘 표시)
+     ② 다음 할 일 = Fallback: 위에서부터 조건이 맞는 첫 가지
+        성공 / 중단 / 쥔 채 실패(막힌 자리면 다른 자리로 넘김, 횟수 남으면 놓기만 다시, 아니면 포기) / 쥐었는지 모름 /
+        갈 수 없는 자리 포기 / 막힌 자리 미룸 / 식기함에 없음(확인 중이면 포기, 비었으면 미룸 또는 포기) /
+        시도 횟수 남음 → 다시 / 미룸(R-defer: 다른 작업을 끝낸 뒤 한 번 더) / 포기 (기록하고 남은 작업 계속)
+        사람에게 도움을 요청하는 가지는 없다 (11/19 팀장 결정). 쥐었는지 모르면 NoteResult 가 쥔 것으로 보고 놓기를 시도한다.
+     ③ 남은 시간 충분? 아니면 우선순위 낮은 물건부터 뺌 (시간 상한: 2명 10분)
+     ④ 남은 순서 정렬 (seat_first, 시간 목표 2명 6분보다 늦으면 물건 우선순위 순) -->
+<root BTCPP_format="4">
+  <BehaviorTree ID="task_outcome">
+    <Sequence label="작업 결과 처리">
+      <NoteResult/>
+      <Fallback label="다음 할 일" quiet="true">
+        <Sequence label="성공">
+          <TaskSucceeded/>
+          <Decide do="done"/>
+        </Sequence>
+        <Sequence label="중단">
+          <MissionAborted/>
+          <Decide do="abort"/>
+        </Sequence>
+        <Sequence label="쥔 채 실패">
+          <HoldingIs state="yes"/>
+          <Fallback label="쥔 채 다음 할 일" quiet="true">
+            <Sequence label="막힌 자리 → 다른 자리로 넘김">
+              <SeatBlocked/>
+              <OtherSeatWantsItem/>
+              <Decide do="retarget"/>
+            </Sequence>
+            <Sequence label="놓기만 다시">
+              <AttemptsLeft/>
+              <Decide do="retry"/>
+            </Sequence>
+            <Decide do="giveup"/>
+          </Fallback>
+        </Sequence>
+        <Sequence label="쥐었는지 모름">
+          <HoldingIs state="unknown"/>
+          <Decide do="abort"/>
+        </Sequence>
+        <Sequence label="갈 수 없는 자리 포기">
+          <SeatGaveUp/>
+          <Decide do="giveup_seat"/>
+        </Sequence>
+        <Sequence label="막힌 자리 미룸">
+          <SeatBlocked/>
+          <OtherWorkLeft differ="seat"/>
+          <Decide do="defer"/>
+        </Sequence>
+        <Sequence label="식기함에 없음">
+          <LastFindAbsent/>
+          <Fallback label="없는 물건 처리" quiet="true">
+            <Sequence label="확인해 봤는데 없음 → 포기">
+              <IsProbe/>
+              <Decide do="giveup_item"/>
+            </Sequence>
+            <Sequence label="비었음">
+              <ItemEmpty/>
+              <Fallback label="빈 물건 미룸 또는 포기" quiet="true">
+                <Sequence label="다른 물건 먼저">
+                  <OtherWorkLeft differ="item"/>
+                  <Decide do="defer"/>
+                </Sequence>
+                <Decide do="giveup_item"/>
+              </Fallback>
+            </Sequence>
+          </Fallback>
+        </Sequence>
+        <Sequence label="식기함 옆에 못 섬 → 미룸 또는 포기">
+          <FailedAt stage="station_holder"/>
+          <Fallback label="못 선 작업" quiet="true">
+            <Sequence label="다른 작업 먼저 (나중에 한 번 더)">
+              <CanDefer/>
+              <Decide do="defer"/>
+            </Sequence>
+            <!-- 12/16 리드: 남은 작업이 없어도 시도 횟수 (max_attempts) 안에서 식기함 서기를 다시 -->
+            <Sequence label="시도 횟수 남음 → 다시">
+              <AttemptsLeft/>
+              <RetryAllowed/>
+              <Decide do="retry"/>
+            </Sequence>
+            <Decide do="giveup"/>
+          </Fallback>
+        </Sequence>
+        <Sequence label="다시 시도">
+          <AttemptsLeft/>
+          <RetryAllowed/>
+          <Decide do="retry"/>
+        </Sequence>
+        <Sequence label="방법을 다 씀 → 미룸 (나중에 한 번 더)">
+          <RetryAllowed/>
+          <CanDefer/>
+          <Decide do="defer"/>
+        </Sequence>
+        <Decide do="giveup"/>
+      </Fallback>
+      <Fallback label="시간 충분?" quiet="true">
+        <TimeEnough/>
+        <DropLowPriority/>
+      </Fallback>
+      <SortQueue/>
+    </Sequence>
+  </BehaviorTree>
+</root>

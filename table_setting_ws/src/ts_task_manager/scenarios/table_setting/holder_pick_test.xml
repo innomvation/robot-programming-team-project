@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 12/11 시험용: 식기함 도킹 → 찾기(스캔·탐지) → 집기. 집기까지만 하고 끝낸다 (놓기·식탁 이동 없음). 실패하면 팔을 접고 끝낸다.
+     원본 table_setting.xml·set_one_item.xml 은 건드리지 않았다. 도킹 서브트리 at_holder, 찾기·집기 서브트리 pick_side 를 그대로 쓴다. -->
+<root BTCPP_format="4">
+  <BehaviorTree ID="holder_pick_test">
+    <Sequence label="식기함 도킹 → 찾기 → 집기 (12/11 시험)">
+      <OrderReceived/>
+      <ReactiveSequence label="매 tick 안전 확인">
+        <NoEStop/>
+        <BatteryOk/>
+        <SortQueue/>
+        <ForEachTask>
+          <Fallback label="집기 시험 (실패하면 팔 접고 끝)">
+            <Sequence label="도킹 → 찾기 → 집기">
+              <SafeArm when="unfolded"/>
+              <SubTree ID="at_holder"/>
+              <SubTree ID="pick_side"/>
+            </Sequence>
+            <Sequence label="팔 정리하고 실패">
+              <SafeArm/>
+              <AlwaysFailure/>
+            </Sequence>
+          </Fallback>
+        </ForEachTask>
+      </ReactiveSequence>
+    </Sequence>
+  </BehaviorTree>
+</root>

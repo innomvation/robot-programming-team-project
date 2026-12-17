@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 식기함 옆에 선 뒤 "찾기 → 닿는 옆면에서 집기" (11/24 팀장, 물건 위치 시나리오 ①~④). 어느 옆면이든 판이 LIMO 왼편이다.
+     ① 처음 옆면(판 오른쪽 긴 옆면)에서 찾고, 팔이 닿으면 (ReachHere) 그대로 집는다.
+     ②③④ 안 닿으면 간격을 다시 줄이지 않고, 닿는 옆면으로 바로 옮긴다 (ChooseSide):
+        ② 반대 긴 옆면 (물체가 판 안쪽 깊이 멀 때), ③ 위 짧은 옆면, ④ 아래 짧은 옆면 (물체가 판 끝 쪽일 때).
+        설 수 없는 옆면 (places.yaml blocked, 예: 벽까지 10 cm) 은 고르지 않는다. 닿는 옆면이 없으면 실패 → 집기 방법 다음 가지.
+     팔 닿기 예측 값은 config.yaml reach (가짜 팔 값, 실물 확인 필요).
+     집기가 "지금 옆면에서 안 닿음" (팔 need_move) 이면 다리가 준 물체 자리 (map) 로 닿는 옆면을 골라 옮긴 뒤 다시 찾고 집는다 (11/26 실물 2차). -->
+<root BTCPP_format="4">
+  <BehaviorTree ID="pick_side">
+    <Sequence label="찾기 → 닿는 옆면에서 집기">
+      <Fallback label="찾기 (못 찾으면 반대편으로 옮겨 한 번 더)">
+        <FindObject/>
+        <Sequence label="못 찾음 → 반대편 옆면에서 다시 찾기">
+          <SafeArm when="unfolded"/>
+          <ChooseSide/>
+          <SubTree ID="at_holder"/>
+          <FindObject/>
+        </Sequence>
+      </Fallback>
+      <Fallback label="물건 위치에 맞는 옆면 (①~④)">
+        <ReachHere/>
+        <Sequence label="②③④ 닿는 옆면으로 바로 옮김">
+          <SafeArm when="unfolded"/>
+          <ChooseSide/>
+          <SubTree ID="at_holder"/>
+          <FindObject/>
+        </Sequence>
+      </Fallback>
+      <Fallback label="집기 (안 닿으면 팔이 본 자리로 옆면 바꿔 한 번 더)">
+        <PickObject/>
+        <Sequence label="need_move → 같은 면에서 앞뒤로 옮겨 다시 찾고 집기">
+          <PickUnreachable/>
+          <SafeArm when="unfolded"/>
+          <ShiftAlong/>
+          <FindObject/>
+          <PickObject/>
+        </Sequence>
+        <Sequence label="need_move → 닿는 옆면으로 옮겨 다시 찾고 집기">
+          <PickUnreachable/>
+          <SafeArm when="unfolded"/>
+          <ChooseSide/>
+          <SubTree ID="at_holder"/>
+          <FindObject/>
+          <PickObject/>
+        </Sequence>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+</root>

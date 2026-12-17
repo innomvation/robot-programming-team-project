@@ -1,0 +1,6 @@
+train: ./train_list.txt
+val: ./val_list.txt
+names:
+  0: holder
+  1: table
+  2: distractor
