@@ -296,8 +296,8 @@ Solid {
 }
 """,
              'DEF LIMO LimoOmx {\n  translation 0 0 %s\n  name "LIMO"\n  selfCollision TRUE\n  controller "<extern>"\n'
-             '  armMount %s %s %s   # config D1-D3\n  armSlot [ OmxFArm { } ]\n}\n' % (
-                 f(d['limo_z']), f(d['mount_x']), f(d['mount_y']), f(d['mount_z']))]
+             '  armMount %s %s %s   # config D1-D3\n  armSlot [ OmxFArm { cameraBracketExtension %s } ]\n}\n' % (
+                 f(d['limo_z']), f(d['mount_x']), f(d['mount_y']), f(d['mount_z']), f(c['robot']['camera_bracket_extension']))]
     if d['holder_type'] in ('tray', 'stand'):
         parts.append(tray_solid(c, d))
         parts.extend(cup_solids(c, d))

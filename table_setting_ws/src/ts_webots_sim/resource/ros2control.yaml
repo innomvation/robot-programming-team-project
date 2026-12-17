@@ -58,7 +58,7 @@ diffdrive_controller:
     linear:
       x:
         has_velocity_limits: true
-        max_velocity: 0.5
+        max_velocity: 1.0   # 11/18 시나리오 1.0 m/s (= 실물 LIMO 최대). 전: 0.5
 
 
 arm_controller:
