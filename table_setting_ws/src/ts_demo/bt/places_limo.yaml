@@ -1,0 +1,136 @@
+frame: map
+holder:
+  x: -0.3
+  y: 0.0
+  yaw_deg: 0
+holder_spots:
+  holder_s1:
+    approach:
+      x: 0.3
+      y: -0.34
+      yaw_deg: 0
+    side: 1
+    side_len_m: 0.6
+  holder_s2:
+    approach:
+      x: 0.3
+      y: 0.34
+      yaw_deg: 180
+    approach_alt:
+      x: 0.3
+      y: 0.64
+      yaw_deg: 180
+    side: 2
+    side_len_m: 0.6
+  holder_s3:
+    approach:
+      x: 0.74
+      y: 0.0
+      yaw_deg: 90
+    blocked: 벽까지 10 cm 라 설 수 없음 (ADR-10)
+    side: 3
+    side_len_m: 0.4
+  holder_s4:
+    approach:
+      x: -0.14
+      y: 0.0
+      yaw_deg: -90
+    side: 4
+    side_len_m: 0.4
+home:
+  x: -0.3952
+  y: 0.8595
+  yaw_deg: 9.900710699860626
+tables:
+  1:
+    seats:
+      1:
+        approach:
+          x: -0.69
+          y: -0.86
+          yaw_deg: 0
+        place:
+          chopsticks:
+            x: -0.775
+            y: -1.11
+            yaw_deg: -90
+          cup:
+            x: -0.535
+            y: -1.16
+            yaw_deg: 0
+          plate:
+            x: -0.65
+            y: -1.15
+            yaw_deg: 0
+          spoon:
+            x: -0.74
+            y: -1.105
+            yaw_deg: -90
+      2:
+        approach:
+          x: -0.58
+          y: -1.74
+          yaw_deg: 0
+        place:
+          chopsticks:
+            x: -0.525
+            y: -1.49
+            yaw_deg: 90
+          cup:
+            x: -0.765
+            y: -1.44
+            yaw_deg: 0
+          plate:
+            x: -0.65
+            y: -1.45
+            yaw_deg: 0
+          spoon:
+            x: -0.56
+            y: -1.495
+            yaw_deg: 90
+  2:
+    seats:
+      1:
+        approach:
+          x: -0.69
+          y: -2.06
+          yaw_deg: 0
+        place:
+          chopsticks:
+            x: -0.775
+            y: -2.31
+            yaw_deg: -90
+          cup:
+            x: -0.535
+            y: -2.36
+            yaw_deg: 0
+          plate:
+            x: -0.65
+            y: -2.35
+            yaw_deg: 0
+          spoon:
+            x: -0.74
+            y: -2.305
+            yaw_deg: -90
+      2:
+        approach:
+          x: -0.58
+          y: -2.94
+          yaw_deg: 0
+        place:
+          chopsticks:
+            x: -0.525
+            y: -2.69
+            yaw_deg: 90
+          cup:
+            x: -0.765
+            y: -2.64
+            yaw_deg: 0
+          plate:
+            x: -0.65
+            y: -2.65
+            yaw_deg: 0
+          spoon:
+            x: -0.56
+            y: -2.695
+            yaw_deg: 90
