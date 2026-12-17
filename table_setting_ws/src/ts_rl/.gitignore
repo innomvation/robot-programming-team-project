@@ -1,0 +1,6 @@
+runs/
+*.zip
+*.pkl
+*.npz
+__pycache__/
+*.log

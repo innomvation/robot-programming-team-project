@@ -1,0 +1,32 @@
+frame: home
+home_in_map:
+- -0.3952
+- 0.8595
+- 0.1728
+furniture:
+- id: holder
+  kind: holder
+  x: 1.2902
+  y: 0.451
+  yaw: -0.5999
+  w: 0.6
+  h: 0.4
+  hits: 4
+  map_x: 0.7982
+  map_y: 1.5256
+  map_yaw: -0.4271
+- id: table1
+  kind: table
+  x: 1.0019
+  y: -1.0783
+  yaw: -0.6301
+  w: 0.65
+  h: 0.61
+  hits: 4
+  map_x: 0.7772
+  map_y: -0.0305
+  map_yaw: -0.4573
+  number: 1
+saved: 2026-12-15T14:37:55+0900
+saved_unix: 1797313075.694633
+by: 'Claude: room_1215b 지도에서 뽑음 (저장 순간 LIMO 자세 = 출발 자리 = 홈, 홈 좌표는 기존 map 틀 고정값)'

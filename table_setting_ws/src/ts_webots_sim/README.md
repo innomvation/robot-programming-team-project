@@ -1,5 +1,9 @@
 # ts_webots_sim — Webots LIMO + OMX-F (WIP)
 
+> **요약:** Webots에서 LIMO와 OMX-F 팔을 한 로봇으로 묶은 통합 시뮬이다. 집기·이동·놓기 실험 스크립트(`scripts/check_*.sh`)와, 같은 스크립트를 실물 LIMO에 보내는 실물 모드(`ROBOT_MODE=real`)가 들어 있다.
+> 설치는 [docs/setup/sim_install.md](../../../docs/setup/sim_install.md)를 따른다 (본문의 "저장소 README '시뮬 설치'"는 이 파일로 옮겼다).
+> 작성: 권혁신. 아래 본문은 날짜별 실험 기록이라 길다. 지금 상태를 알고 싶으면 맨 위 "실행" 절과 [진행 기록 목록](../../../docs/status/README.md)을 먼저 본다.
+
 Webots LIMO(Jazzy 포팅본) 위에 OMX-F 팔을 단 시뮬. 2026-10-29 가능성 시험, 10-30 주행·팔 폭주 수정.
 
 ## 실행 (데스크탑, Jazzy)
@@ -580,3 +584,16 @@ ROBOTIS `open_manipulator` (jazzy) `open_manipulator_description/ros2_control/om
 - [ ] 차선 이동의 90° 회전 두 번으로 방향 오차 ~1° → 실물은 카메라로 식탁·자세 보정
 - [x] 젓가락 방향(손님 기준 세로) 제어 — 옆으로 서서 눕혀 놓기, 방향 오차 0.3~2.5° (10-31 2차)
 - [ ] colcon 패키지로 만들기 (`package.xml` 없음)
+
+## 12/04 시연장 월드 `worlds/room_1204.wbt`
+- 실물 시연장(검은 쿠션 펜스로 둘러싼 방)을 그대로 옮긴 월드. 월드 좌표 = room_1204 SLAM 지도 좌표, LIMO 는 최종 출발 자리에 선다.
+- 만들기: `python3 scripts/gen_room_1204.py` (직접 고치지 말고 스크립트 값을 고친 뒤 다시 실행)
+- 재료: `worlds/room_1204/` (펜스 꼭짓점 `room_1204_walls.json`, 출발 자리 `home_1204.json`), 텍스처 `worlds/textures/room_1204/` (LIMO 녹화 사진의 바닥·펜스 색. 배경 사진은 쓰지 않음)
+- 실측: 식기함 60×40, 식탁 65×61, 배치 좌표. **확인 필요(추정값)**: 식기함·식탁 높이(0.114), 펜스 지름(0.30), 꼬깔콘 크기(높이 0.70)
+- 미리보기: `worlds/room_1204/preview_top.png`, 식탁 `preview_table.png` (윗면 검정 + 흰 스커트) / 실물 사진 `real_photo_f000.jpg`
+- 열기: `webots worlds/room_1204.wbt` (LIMO 컨트롤러는 `<extern>`)
+
+### 식탁 옮긴 시험용 배치 `worlds/room_1204_swap.wbt` (12/15 하민, 실제 시연장 배치 아님)
+- `room_1204.wbt` 에서 고깔 2개를 지우고 식탁을 출발 자리 앞 2.23 m, 오른쪽 0.16 m (지운 고깔 자리) 로 옮김. 식기함·펜스·출발 자리는 그대로
+- `worlds/room_1204_swap/`: 벽 지도 `walls.yaml`·`walls.pgm` (방 지도 좌표), 출발 자리 `home.json`, 가구 자리 `furniture.yaml` (출발 자리 기준)
+- 열기: `webots worlds/room_1204_swap.wbt`. `gen_room_1204.py` 는 이 월드를 만들지 않는다 (원본만 만듦)

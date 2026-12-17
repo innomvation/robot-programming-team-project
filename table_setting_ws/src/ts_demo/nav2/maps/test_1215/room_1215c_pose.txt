@@ -1,0 +1,4 @@
+- Translation: [-5.154, 7.261, 0.000]
+- Rotation: in Quaternion (xyzw) [0.000, 0.000, 0.193, 0.981]
+- Rotation: in RPY (radian) [0.000, -0.000, 0.389]
+- Rotation: in RPY (degree) [0.000, -0.000, 22.299]
