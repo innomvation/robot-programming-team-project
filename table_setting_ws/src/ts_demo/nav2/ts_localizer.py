@@ -80,6 +80,48 @@ def fit_rigid(q, p):
     return pc - R @ qc, th
 
 
+def v_holder(angle_min, angle_inc, ranges, dims=(0.6, 0.4)):
+    """12/16 리드: 라이다 원본 점에서 앞 왼쪽(-10°~100°) 2 m 안의 V자 모서리(두 직선 변, 60~120°)를 식기함으로 본다.
+    geom_detect 는 식기함을 잘 못 잡아 (11/28 45 장 중 6 장) 직접 찾는다. 긴 변 = dims[0] 방향.
+    반환: 관측 후보 dict (center, yaw, dims, kind='holder') 또는 None"""
+    R = np.asarray(ranges, float); ang = angle_min + angle_inc * np.arange(len(R))
+    ok = np.isfinite(R) & (R > 0.05) & (R < 2.0) & (ang > math.radians(-10)) & (ang < math.radians(100))
+    P = np.c_[R * np.cos(ang), R * np.sin(ang)][ok]
+    if len(P) < 8:
+        return None
+    segs = [[P[0]]]
+    for p in P[1:]:
+        (segs[-1].append(p) if np.linalg.norm(p - segs[-1][-1]) < 0.08 else segs.append([p]))
+    def resid(q):
+        c = q.mean(0); return np.linalg.svd(q - c)[1][-1] / math.sqrt(len(q))
+    best = None
+    for sg in segs:
+        sg = np.array(sg)
+        if len(sg) < 8:
+            continue
+        a, b = sg[0], sg[-1]; ab = b - a
+        dist = np.abs(ab[0] * (sg[:, 1] - a[1]) - ab[1] * (sg[:, 0] - a[0])) / max(np.linalg.norm(ab), 1e-6)
+        k = int(dist.argmax())
+        if dist[k] < 0.05 or k < 3 or len(sg) - k < 4:
+            continue
+        A, B = sg[:k + 1], sg[k:]
+        if resid(A) > 0.015 or resid(B) > 0.015:
+            continue
+        apex = sg[k]; v1, v2 = a - apex, b - apex; l1, l2 = np.linalg.norm(v1), np.linalg.norm(v2)
+        th = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(v1, v2) / l1 / l2)))))
+        if not (60 <= th <= 120 and min(l1, l2) >= 0.12):
+            continue
+        u1, u2 = v1 / l1, v2 / l2
+        if l1 < l2:
+            u1, u2 = u2, u1                       # u1 = 긴 변 방향
+        c = apex + u1 * dims[0] / 2 + u2 * dims[1] / 2
+        cand = {'kind': 'holder', 'center': [float(c[0]), float(c[1])], 'yaw': math.atan2(u1[1], u1[0]),
+                'dims': list(dims), 'apex': [float(apex[0]), float(apex[1])], 'legs': [round(max(l1, l2), 2), round(min(l1, l2), 2)]}
+        if best is None or np.linalg.norm(apex) < np.linalg.norm(best['apex']):
+            best = cand
+    return best
+
+
 class LocCore:
     """가구로 위치 고치기 (ROS 없음: 노드와 오프라인 시험 test_localizer_reloc.py 가 같이 씀).
 
@@ -131,26 +173,26 @@ class LocCore:
             (now, tuple(o), (c['center'][0], c['center'][1])) for _, _, c in obs if c['kind'] == 'table']
         regs = [r for r in furn if r['kind'] == 'holder']
         dist = lambda cd: math.hypot(cd['center'][0], cd['center'][1])
-        holders = [cd for _, f, cd in obs if cd['kind'] == 'holder' and f.get('how') in ('corner', 'legs') and self._dims_ok(cd, regs[0])] \
-            if len(regs) == 1 else []
-        tables = [r for r in furn if r['kind'] == 'table']
-        if not holders or not tables or not self.start_tabs:
+        # 12/16 리드: 최종 배치 고정. 출발 자리에서 앞 왼쪽(0~100°) 2 m 안의 가장 가까운 V자 모서리 = 식기함.
+        # 종류 분류·'가장 가까워야'·식탁 보임 조건은 뺀다. 상자 180° 대칭은 '출발 자리(poses start)에 가까운 해' 로 가린다
+        if len(regs) != 1:
+            return None
+        left = lambda cd: -math.radians(10) <= math.atan2(cd['center'][1], cd['center'][0]) <= math.radians(100)
+        holders = [cd for _, f, cd in obs if f.get('how') == 'corner' and left(cd) and dist(cd) <= 2.0]
+        if not holders:
             return None
         cd = min(holders, key=dist)
-        if dist(cd) > self.start_near_m or any(c['kind'] != 'holder' and dist(c) < dist(cd) - 0.3 for _, _, c in obs):
-            return None
+        H = getattr(self, 'start_home', None) or (0.0, 0.0, 0.0)
         rg, sym, sols = regs[0], SYM['holder'], []
         for k in range(int(round(2 * math.pi / sym))):
             th = wrap(rg['yaw'] + k * sym - cd['yaw'])
             cx, cy = cd['center'][0], cd['center'][1]
             Q = (rg['center'][0] - (math.cos(th) * cx - math.sin(th) * cy),
                  rg['center'][1] - (math.sin(th) * cx + math.cos(th) * cy), th)
-            err = min(math.hypot(w[0] - r['center'][0], w[1] - r['center'][1]) for _, _, tc in self.start_tabs
-                      for w in [compose(Q, (tc[0], tc[1], 0.0))] for r in tables)
-            sols.append((err, Q))
+            sols.append((math.hypot(Q[0] - H[0], Q[1] - H[1]), Q))
         sols.sort(key=lambda x: x[0])
-        if not sols or sols[0][0] > self.start_tab_m or (len(sols) > 1 and sols[1][0] - sols[0][0] < self.start_tab_gap_m):
-            return None                    # 식탁 위치로 두 해를 못 가림
+        if not sols or (len(sols) > 1 and sols[1][0] - sols[0][0] < 0.3):
+            return None                    # 출발 자리로 두 해를 못 가림
         Q = sols[0][1]
         self.start_buf.append((now, tuple(o), Q))
         same = [h[2] for h in self.start_buf
@@ -649,6 +691,7 @@ def main():
             m = dr.load_yaml(path)
             home = (dr.load_yaml(cfg['poses_path']).get('poses') or {}).get(cfg['start'])
             H = tuple(home) if home is not None else (0.0, 0.0, 0.0)
+            self.core.start_home = H         # 12/16: 시작 위치 맞추기에서 180° 두 해를 가르는 기준
             out = []
             for f in m.get('furniture') or []:
                 w = compose(H, (float(f['x']), float(f['y']), float(f['yaw'])))
@@ -773,7 +816,11 @@ def main():
                                                       move_furniture=self.fw['move_furniture'] and self.phase in ('idle', '')):
                 return                             # 벽으로 로봇 위치를 정함 -> 아래 '가구로 로봇 위치 고치기' 는 안 함
             if self.phase == 'idle':               # 11/28: 대기 중 (멈춰 있음) 이면 눈앞의 식기함을 기준으로
-                Q = self.core.start_fix(now, o, self.core.observations(det), self.furn)
+                obs_s = list(self.core.observations(det))
+                hv = v_holder(float(m.angle_min), float(m.angle_increment), m.ranges)   # 12/16 리드: 앞 왼쪽 V자 = 식기함
+                if hv is not None:
+                    obs_s.append((None, {'how': 'corner'}, hv))
+                Q = self.core.start_fix(now, o, obs_s, self.furn)
                 if Q is not None:
                     P = compose(target, o)
                     dp, dw = math.hypot(Q[0] - P[0], Q[1] - P[1]), abs(wrap(Q[2] - P[2]))

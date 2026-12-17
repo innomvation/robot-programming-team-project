@@ -1,0 +1,32 @@
+frame: home
+home_in_map:
+- -0.4642
+- 0.8475
+- 0.1728
+furniture:
+- id: holder
+  kind: holder
+  x: 0.8772
+  y: 0.2736
+  yaw: -0.4728
+  w: 0.6
+  h: 0.4
+  hits: 4
+  map_x: 0.3528
+  map_y: 1.2679
+  map_yaw: -0.3
+- id: table1
+  kind: table
+  x: 1.1887
+  y: -1.6236
+  yaw: 1.0712
+  w: 0.65
+  h: 0.61
+  hits: 4
+  map_x: 0.986
+  map_y: -0.5475
+  map_yaw: 1.244
+  number: 1
+saved: 2026-12-15T18:27:26+0900
+saved_unix: 1797326846.7
+by: 'remap_furniture.py: room_1216b 지도에서 뽑음 (저장 순간 LIMO 자세 = 출발 자리)'

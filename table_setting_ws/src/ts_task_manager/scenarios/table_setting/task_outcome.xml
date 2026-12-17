@@ -76,6 +76,12 @@
               <CanDefer/>
               <Decide do="defer"/>
             </Sequence>
+            <!-- 12/16 리드: 남은 작업이 없어도 시도 횟수 (max_attempts) 안에서 식기함 서기를 다시 -->
+            <Sequence label="시도 횟수 남음 → 다시">
+              <AttemptsLeft/>
+              <RetryAllowed/>
+              <Decide do="retry"/>
+            </Sequence>
             <Decide do="giveup"/>
           </Fallback>
         </Sequence>

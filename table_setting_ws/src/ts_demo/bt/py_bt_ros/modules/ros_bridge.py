@@ -34,10 +34,17 @@ class ROSBridge:
         ROSBridge._instance = self
 
     def _spin(self):
-        try:
-            self.executor.spin()
-        except Exception as e:
-            print(f"[ROSBridge] Spin thread stopped: {e}")
+        # 12/16: 콜백 하나의 오류로 spin 스레드가 끝나면 BT 가 아무 메시지도 못 받는다 → 로그만 남기고 다시 돈다
+        import time as _t
+        while not getattr(self, '_closing', False):
+            try:
+                self.executor.spin()
+                return                      # shutdown() 으로 정상 종료
+            except Exception as e:
+                if getattr(self, '_closing', False):
+                    return
+                print(f"[ROSBridge] spin 오류, 다시 돎: {e}", flush=True)
+                _t.sleep(0.05)
 
     @classmethod
     def get(cls, node_name='space_bt_bridge', namespace=''):
@@ -50,6 +57,7 @@ class ROSBridge:
 
     def shutdown(self):
         """Stop executor thread and shutdown rclpy cleanly."""
+        self._closing = True
         try:
             self.executor.shutdown()
         except Exception:
