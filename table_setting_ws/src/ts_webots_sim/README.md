@@ -1,5 +1,9 @@
 # ts_webots_sim — Webots LIMO + OMX-F (WIP)
 
+> **요약:** Webots에서 LIMO와 OMX-F 팔을 한 로봇으로 묶은 통합 시뮬이다. 집기·이동·놓기 실험 스크립트(`scripts/check_*.sh`)와, 같은 스크립트를 실물 LIMO에 보내는 실물 모드(`ROBOT_MODE=real`)가 들어 있다.
+> 설치는 [docs/setup/sim_install.md](../../../docs/setup/sim_install.md)를 따른다 (본문의 "저장소 README '시뮬 설치'"는 이 파일로 옮겼다).
+> 작성: 권혁신. 아래 본문은 날짜별 실험 기록이라 길다. 지금 상태를 알고 싶으면 맨 위 "실행" 절과 [진행 기록 목록](../../../docs/status/README.md)을 먼저 본다.
+
 Webots LIMO(Jazzy 포팅본) 위에 OMX-F 팔을 단 시뮬. 2026-10-29 가능성 시험, 10-30 주행·팔 폭주 수정.
 
 ## 실행 (데스크탑, Jazzy)
