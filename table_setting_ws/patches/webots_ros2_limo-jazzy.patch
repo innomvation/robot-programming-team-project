@@ -1,0 +1,386 @@
+From bf60067c2d53cae7d18d1f98e2880c5b529e6c79 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=EA=B6=8C=ED=98=81=EC=8B=A0?= <gurtls20924@gmail.com>
+Date: Wed, 14 Oct 2026 20:43:20 +0900
+Subject: [PATCH] Port to ROS 2 Jazzy: stamped cmd_vel, Nav2 plugin names,
+ Jazzy Nav2 nodes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019fn6jmqjPPv4zvadbWjdDT
+---
+ launch/robot_launch.py            |  11 +++-
+ resource/diff/nav2_params.yaml    | 102 ++++++++++++++++++------------
+ resource/diff/ros2control.yaml    |   1 -
+ resource/mecanum/nav2_params.yaml | 102 ++++++++++++++++++------------
+ resource/mecanum/ros2control.yaml |   1 -
+ 5 files changed, 129 insertions(+), 88 deletions(-)
+
+diff --git a/launch/robot_launch.py b/launch/robot_launch.py
+index fe54dce..1aff3d9 100644
+--- a/launch/robot_launch.py
++++ b/launch/robot_launch.py
+@@ -25,18 +25,25 @@ from webots_ros2_driver.webots_launcher import WebotsLauncher
+ from webots_ros2_driver.webots_controller import WebotsController
+ from webots_ros2_driver.wait_for_controller_connection import WaitForControllerConnection
+ 
++# Humble controllers also offer an unstamped (Twist) input; from Jazzy on they
++# only take TwistStamped, so /cmd_vel carries TwistStamped there (as in the
++# Jazzy webots_ros2_turtlebot launch file).
++USE_TWIST_STAMPED = os.environ.get('ROS_DISTRO', 'humble') not in ('humble', 'iron')
++
+ # Per drive: default world, ros2_control controller and the topic on which
+ # that controller listens for velocity commands (remapped to /cmd_vel).
+ DRIVES = {
+     'diff': {
+         'world': 'limo_world.wbt',
+         'controller': 'diffdrive_controller',
+-        'cmd_vel_topic': '/diffdrive_controller/cmd_vel_unstamped',
++        'cmd_vel_topic': ('/diffdrive_controller/cmd_vel' if USE_TWIST_STAMPED
++                          else '/diffdrive_controller/cmd_vel_unstamped'),
+     },
+     'mecanum': {
+         'world': 'limo_world_mecanum.wbt',
+         'controller': 'mecanum_drive_controller',
+-        'cmd_vel_topic': '/mecanum_drive_controller/reference_unstamped',
++        'cmd_vel_topic': ('/mecanum_drive_controller/reference' if USE_TWIST_STAMPED
++                          else '/mecanum_drive_controller/reference_unstamped'),
+     },
+ }
+ 
+diff --git a/resource/diff/nav2_params.yaml b/resource/diff/nav2_params.yaml
+index fc5e076..5d5e608 100644
+--- a/resource/diff/nav2_params.yaml
++++ b/resource/diff/nav2_params.yaml
+@@ -58,44 +58,8 @@ bt_navigator:
+     global_frame: map
+     robot_base_frame: base_link
+     odom_topic: /odom
+-    default_bt_xml_filename: "navigate_w_replanning_and_recovery.xml"
+     bt_loop_duration: 10
+     default_server_timeout: 20
+-    enable_groot_monitoring: True
+-    groot_zmq_publisher_port: 1666
+-    groot_zmq_server_port: 1667
+-    plugin_lib_names:
+-    - nav2_compute_path_to_pose_action_bt_node
+-    - nav2_compute_path_through_poses_action_bt_node
+-    - nav2_follow_path_action_bt_node
+-    - nav2_back_up_action_bt_node
+-    - nav2_spin_action_bt_node
+-    - nav2_wait_action_bt_node
+-    - nav2_clear_costmap_service_bt_node
+-    - nav2_is_stuck_condition_bt_node
+-    - nav2_goal_reached_condition_bt_node
+-    - nav2_goal_updated_condition_bt_node
+-    - nav2_initial_pose_received_condition_bt_node
+-    - nav2_reinitialize_global_localization_service_bt_node
+-    - nav2_rate_controller_bt_node
+-    - nav2_distance_controller_bt_node
+-    - nav2_speed_controller_bt_node
+-    - nav2_truncate_path_action_bt_node
+-    - nav2_goal_updater_node_bt_node
+-    - nav2_recovery_node_bt_node
+-    - nav2_pipeline_sequence_bt_node
+-    - nav2_round_robin_node_bt_node
+-    - nav2_transform_available_condition_bt_node
+-    - nav2_time_expired_condition_bt_node
+-    - nav2_distance_traveled_condition_bt_node
+-    - nav2_single_trigger_bt_node
+-    - nav2_is_battery_low_condition_bt_node
+-    - nav2_navigate_through_poses_action_bt_node
+-    - nav2_navigate_to_pose_action_bt_node
+-    - nav2_remove_passed_goals_action_bt_node
+-    - nav2_planner_selector_bt_node
+-    - nav2_controller_selector_bt_node
+-    - nav2_goal_checker_selector_bt_node
+ 
+ bt_navigator_rclcpp_node:
+   ros__parameters:
+@@ -103,6 +67,7 @@ bt_navigator_rclcpp_node:
+ 
+ controller_server:
+   ros__parameters:
++    enable_stamped_cmd_vel: true
+     use_sim_time: False
+     controller_frequency: 10.0
+     min_x_velocity_threshold: 0.001
+@@ -314,7 +279,7 @@ planner_server:
+     use_sim_time: False
+     planner_plugins: ["GridBased"]
+     GridBased:
+-      plugin: "nav2_navfn_planner/NavfnPlanner"
++      plugin: "nav2_navfn_planner::NavfnPlanner"
+       tolerance: 0.5
+       use_astar: false
+       allow_unknown: true
+@@ -326,18 +291,19 @@ planner_server_rclcpp_node:
+ # Humble's nav2_bringup starts `behavior_server` (the former recoveries_server).
+ behavior_server:
+   ros__parameters:
++    enable_stamped_cmd_vel: true
+     costmap_topic: local_costmap/costmap_raw
+     footprint_topic: local_costmap/published_footprint
+     cycle_frequency: 10.0
+     behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
+     spin:
+-      plugin: "nav2_behaviors/Spin"
++      plugin: "nav2_behaviors::Spin"
+     backup:
+-      plugin: "nav2_behaviors/BackUp"
++      plugin: "nav2_behaviors::BackUp"
+     drive_on_heading:
+-      plugin: "nav2_behaviors/DriveOnHeading"
++      plugin: "nav2_behaviors::DriveOnHeading"
+     wait:
+-      plugin: "nav2_behaviors/Wait"
++      plugin: "nav2_behaviors::Wait"
+     global_frame: odom
+     robot_base_frame: base_link
+     transform_tolerance: 0.1
+@@ -347,9 +313,11 @@ behavior_server:
+     min_rotational_vel: 0.4
+     rotational_acc_lim: 3.2
+ 
+-# Humble's nav2_bringup routes controller_server -> velocity_smoother -> /cmd_vel.
++# Humble: controller_server -> velocity_smoother -> /cmd_vel.
++# Jazzy: ... -> velocity_smoother -> collision_monitor -> /cmd_vel.
+ velocity_smoother:
+   ros__parameters:
++    enable_stamped_cmd_vel: true
+     use_sim_time: True
+     smoothing_frequency: 20.0
+     scale_velocities: False
+@@ -376,3 +344,53 @@ waypoint_follower:
+       plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+       enabled: True
+       waypoint_pause_duration: 200
++
++# --- Jazzy additions (nav2_bringup on Jazzy also starts these) ---
++# Adapted from the Jazzy webots_ros2_turtlebot nav2_params.yaml.
++collision_monitor:
++  ros__parameters:
++    use_sim_time: True
++    base_frame_id: "base_link"
++    odom_frame_id: "odom"
++    cmd_vel_in_topic: "cmd_vel_smoothed"
++    cmd_vel_out_topic: "cmd_vel"
++    state_topic: "collision_monitor_state"
++    transform_tolerance: 0.5
++    source_timeout: 5.0
++    base_shift_correction: true
++    stop_pub_timeout: 2.0
++    enable_stamped_cmd_vel: true
++    use_realtime_priority: false
++    # Only the footprint-based approach check: fixed polygons sized for the
++    # TB3 would sit inside the LIMO body.
++    polygons: ["FootprintApproach"]
++    FootprintApproach:
++      type: "polygon"
++      action_type: "approach"
++      footprint_topic: "/local_costmap/published_footprint"
++      time_before_collision: 2.0
++      simulation_time_step: 0.02
++      min_points: 6
++      visualize: False
++      enabled: true
++    observation_sources: ["scan"]
++    scan:
++      # TB3 uses 0.2 s; scans can lag more than that when the PC is busy,
++      # which makes the monitor stop the robot.
++      source_timeout: 0.5
++      type: "scan"
++      topic: "/scan"
++      enabled: true
++
++docking_server:
++  ros__parameters:
++    use_sim_time: True
++    dock_plugins: ['simple_dock']
++    simple_dock:
++      plugin: 'opennav_docking::SimpleChargingDock'
++    docks: ['home_dock']
++    home_dock:
++      type: 'simple_dock'
++      frame: map
++      pose: [0.0, 0.0, 0.0]
++    enable_stamped_cmd_vel: true
+diff --git a/resource/diff/ros2control.yaml b/resource/diff/ros2control.yaml
+index 9cd1993..9e35cd9 100644
+--- a/resource/diff/ros2control.yaml
++++ b/resource/diff/ros2control.yaml
+@@ -48,7 +48,6 @@ diffdrive_controller:
+     # there. The controller's own estimate stays on /diffdrive_controller/odom.
+     enable_odom_tf: false
+ 
+-    use_stamped_vel: false
+ 
+     linear:
+       x:
+diff --git a/resource/mecanum/nav2_params.yaml b/resource/mecanum/nav2_params.yaml
+index dd983c9..f514c39 100644
+--- a/resource/mecanum/nav2_params.yaml
++++ b/resource/mecanum/nav2_params.yaml
+@@ -58,44 +58,8 @@ bt_navigator:
+     global_frame: map
+     robot_base_frame: base_link
+     odom_topic: /odom
+-    default_bt_xml_filename: "navigate_w_replanning_and_recovery.xml"
+     bt_loop_duration: 10
+     default_server_timeout: 20
+-    enable_groot_monitoring: True
+-    groot_zmq_publisher_port: 1666
+-    groot_zmq_server_port: 1667
+-    plugin_lib_names:
+-    - nav2_compute_path_to_pose_action_bt_node
+-    - nav2_compute_path_through_poses_action_bt_node
+-    - nav2_follow_path_action_bt_node
+-    - nav2_back_up_action_bt_node
+-    - nav2_spin_action_bt_node
+-    - nav2_wait_action_bt_node
+-    - nav2_clear_costmap_service_bt_node
+-    - nav2_is_stuck_condition_bt_node
+-    - nav2_goal_reached_condition_bt_node
+-    - nav2_goal_updated_condition_bt_node
+-    - nav2_initial_pose_received_condition_bt_node
+-    - nav2_reinitialize_global_localization_service_bt_node
+-    - nav2_rate_controller_bt_node
+-    - nav2_distance_controller_bt_node
+-    - nav2_speed_controller_bt_node
+-    - nav2_truncate_path_action_bt_node
+-    - nav2_goal_updater_node_bt_node
+-    - nav2_recovery_node_bt_node
+-    - nav2_pipeline_sequence_bt_node
+-    - nav2_round_robin_node_bt_node
+-    - nav2_transform_available_condition_bt_node
+-    - nav2_time_expired_condition_bt_node
+-    - nav2_distance_traveled_condition_bt_node
+-    - nav2_single_trigger_bt_node
+-    - nav2_is_battery_low_condition_bt_node
+-    - nav2_navigate_through_poses_action_bt_node
+-    - nav2_navigate_to_pose_action_bt_node
+-    - nav2_remove_passed_goals_action_bt_node
+-    - nav2_planner_selector_bt_node
+-    - nav2_controller_selector_bt_node
+-    - nav2_goal_checker_selector_bt_node
+ 
+ bt_navigator_rclcpp_node:
+   ros__parameters:
+@@ -103,6 +67,7 @@ bt_navigator_rclcpp_node:
+ 
+ controller_server:
+   ros__parameters:
++    enable_stamped_cmd_vel: true
+     use_sim_time: False
+     controller_frequency: 10.0
+     min_x_velocity_threshold: 0.001
+@@ -315,7 +280,7 @@ planner_server:
+     use_sim_time: False
+     planner_plugins: ["GridBased"]
+     GridBased:
+-      plugin: "nav2_navfn_planner/NavfnPlanner"
++      plugin: "nav2_navfn_planner::NavfnPlanner"
+       tolerance: 0.5
+       use_astar: false
+       allow_unknown: true
+@@ -327,18 +292,19 @@ planner_server_rclcpp_node:
+ # Humble's nav2_bringup starts `behavior_server` (the former recoveries_server).
+ behavior_server:
+   ros__parameters:
++    enable_stamped_cmd_vel: true
+     costmap_topic: local_costmap/costmap_raw
+     footprint_topic: local_costmap/published_footprint
+     cycle_frequency: 10.0
+     behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
+     spin:
+-      plugin: "nav2_behaviors/Spin"
++      plugin: "nav2_behaviors::Spin"
+     backup:
+-      plugin: "nav2_behaviors/BackUp"
++      plugin: "nav2_behaviors::BackUp"
+     drive_on_heading:
+-      plugin: "nav2_behaviors/DriveOnHeading"
++      plugin: "nav2_behaviors::DriveOnHeading"
+     wait:
+-      plugin: "nav2_behaviors/Wait"
++      plugin: "nav2_behaviors::Wait"
+     global_frame: odom
+     robot_base_frame: base_link
+     transform_tolerance: 0.1
+@@ -348,9 +314,11 @@ behavior_server:
+     min_rotational_vel: 0.4
+     rotational_acc_lim: 3.2
+ 
+-# Humble's nav2_bringup routes controller_server -> velocity_smoother -> /cmd_vel.
++# Humble: controller_server -> velocity_smoother -> /cmd_vel.
++# Jazzy: ... -> velocity_smoother -> collision_monitor -> /cmd_vel.
+ velocity_smoother:
+   ros__parameters:
++    enable_stamped_cmd_vel: true
+     use_sim_time: True
+     smoothing_frequency: 20.0
+     scale_velocities: False
+@@ -377,3 +345,53 @@ waypoint_follower:
+       plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+       enabled: True
+       waypoint_pause_duration: 200
++
++# --- Jazzy additions (nav2_bringup on Jazzy also starts these) ---
++# Adapted from the Jazzy webots_ros2_turtlebot nav2_params.yaml.
++collision_monitor:
++  ros__parameters:
++    use_sim_time: True
++    base_frame_id: "base_link"
++    odom_frame_id: "odom"
++    cmd_vel_in_topic: "cmd_vel_smoothed"
++    cmd_vel_out_topic: "cmd_vel"
++    state_topic: "collision_monitor_state"
++    transform_tolerance: 0.5
++    source_timeout: 5.0
++    base_shift_correction: true
++    stop_pub_timeout: 2.0
++    enable_stamped_cmd_vel: true
++    use_realtime_priority: false
++    # Only the footprint-based approach check: fixed polygons sized for the
++    # TB3 would sit inside the LIMO body.
++    polygons: ["FootprintApproach"]
++    FootprintApproach:
++      type: "polygon"
++      action_type: "approach"
++      footprint_topic: "/local_costmap/published_footprint"
++      time_before_collision: 2.0
++      simulation_time_step: 0.02
++      min_points: 6
++      visualize: False
++      enabled: true
++    observation_sources: ["scan"]
++    scan:
++      # TB3 uses 0.2 s; scans can lag more than that when the PC is busy,
++      # which makes the monitor stop the robot.
++      source_timeout: 0.5
++      type: "scan"
++      topic: "/scan"
++      enabled: true
++
++docking_server:
++  ros__parameters:
++    use_sim_time: True
++    dock_plugins: ['simple_dock']
++    simple_dock:
++      plugin: 'opennav_docking::SimpleChargingDock'
++    docks: ['home_dock']
++    home_dock:
++      type: 'simple_dock'
++      frame: map
++      pose: [0.0, 0.0, 0.0]
++    enable_stamped_cmd_vel: true
+diff --git a/resource/mecanum/ros2control.yaml b/resource/mecanum/ros2control.yaml
+index 5a75f8f..e0e7c3f 100644
+--- a/resource/mecanum/ros2control.yaml
++++ b/resource/mecanum/ros2control.yaml
+@@ -42,4 +42,3 @@ mecanum_drive_controller:
+     # (wheel encoders + IMU heading), not from this controller.
+     enable_odom_tf: false
+ 
+-    use_stamped_vel: false
+-- 
+2.43.0
+

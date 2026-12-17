@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 12/11 시험용 (이미 식기함 옆에 도킹해 있을 때): 도킹은 건너뛰고 찾기(스캔·탐지) → 집기만 한다. 놓기·식탁 이동 없음, 바퀴는 안 움직인다.
+     쥔 자세 그대로 끝난다 (운반 자세 없음, 쥠 판정 없음). 빈손 실패(못 찾음 포함)면 팔을 접고 끝, 쥔 채 실패면 아무것도 안 움직임. -->
+<root BTCPP_format="4">
+  <BehaviorTree ID="holder_scan_pick_test">
+    <Sequence label="이미 도킹한 채로 찾기 → 집기 (12/11 시험, 바퀴 안 움직임)">
+      <OrderReceived/>
+      <ReactiveSequence label="매 tick 안전 확인">
+        <NoEStop/>
+        <BatteryOk/>
+        <SortQueue/>
+        <ForEachTask>
+          <Fallback label="찾기 → 집기">
+            <Sequence label="본 흐름">
+              <SafeArm when="unfolded"/>
+              <FindObject/>
+              <PickObject/>
+            </Sequence>
+            <Sequence label="빈손이면 팔 접고 끝">
+              <HoldingIs state="no"/>
+              <SafeArm/>
+              <AlwaysFailure/>
+            </Sequence>
+            <AlwaysFailure/>
+          </Fallback>
+          <Fallback label="결과 기록 (다시 시도 없음)" quiet="true">
+            <Sequence label="성공">
+              <TaskSucceeded/>
+              <Decide do="done"/>
+            </Sequence>
+            <Decide do="giveup"/>
+          </Fallback>
+        </ForEachTask>
+      </ReactiveSequence>
+    </Sequence>
+  </BehaviorTree>
+</root>

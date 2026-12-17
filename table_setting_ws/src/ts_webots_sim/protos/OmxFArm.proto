@@ -1,0 +1,478 @@
+#VRML_SIM R2025a utf8
+# license: Apache License 2.0
+# license url: http://www.apache.org/licenses/LICENSE-2.0
+# This is a proto file for Webots for the OmxF
+# Extracted with urdf2webots 2025.0.0 from the OMX-F URDF (ROBOTIS open_manipulator, jazzy)
+
+PROTO OmxFArm [
+  field  SFVec3f     translation     0 0 0
+  field  SFRotation  rotation        0 0 1 0
+  field  SFFloat     cameraBracketExtension 0.05   # 손목 카메라 브래킷 연장 (m) = environment.yaml robot.camera_bracket_extension (실측 확인 필요)
+  field  SFBool      cameraBracketCollision TRUE   # 브래킷(지지대·카메라 머리) 충돌 모양. FALSE = 예전처럼 그리퍼 몸통 상자만 (SCEN_BRACKET_COLLIDE=0)
+  # 11/18 실물 겉모습 (SCEN_LOOK=real, scripts/real_look/). 기본값 = 예전 그대로
+  field  SFFloat     cameraFieldOfView 1.22        # 손목 카메라 가로 화각 (rad)
+  field  SFFloat     cameraPitch     0.6435        # 카메라 아래로 숙인 각 (rad, 메시 렌즈 축 36.9도)
+  field  SFVec3f     cameraOffset    0 0 0         # 렌즈 위치 보정 (m, link5 축: x 손끝 쪽, y 왼쪽, z 위)
+  field  SFFloat     cameraRoll      0             # 카메라 자기 축 돌림 (rad)
+  field  SFFloat     cameraYaw       0             # 카메라 좌우 돌림 (rad, + = 왼쪽)
+  field  MFFloat     cameraRadial    []            # 렌즈 방사 왜곡 계수 [k1 k2] (비우면 왜곡 없음)
+  field  SFFloat     cameraNoise     0             # 영상 잡음 (Webots Camera.noise)
+  field  SFFloat     cameraExposure  1             # 노출 (Webots Camera.exposure)
+  field  SFColor     armColor        0.2 0.2 0.2   # 팔·그리퍼 색
+]
+{
+  Pose {
+    translation IS translation
+    rotation IS rotation
+    children [
+      Solid {
+        children [
+          Transform {
+            scale 0.001000 0.001000 0.001000
+            children [
+              Shape {
+                castShadows FALSE  # mesh has >21845 triangles (Webots cannot cast its shadow)
+                appearance DEF grey PBRAppearance {
+                  baseColor IS armColor
+                  roughness 1.000000
+                  metalness 0
+                }
+                geometry DEF follower_01_base Mesh {
+                  url "meshes/omx_f/follower_01_base.stl"
+                }
+              }
+            ]
+          }
+          HingeJoint {
+            jointParameters HingeJointParameters {
+              axis 0.000000 0.000000 1.000000
+              anchor -0.011250 0.000000 0.034000
+              dampingConstant 0.05
+            }
+            device [
+              RotationalMotor {
+                name "joint1"
+                maxVelocity 6.39
+                minPosition -3.1416
+                maxPosition 3.1416
+                maxTorque 1.5
+              }
+              PositionSensor {
+                name "joint1_sensor"
+              }
+            ]
+            endPoint DEF LINK1 Solid {
+              translation -0.011250 0.000000 0.034000
+              children [
+                Transform {
+                  scale 0.001000 0.001000 0.001000
+                  children [
+                    Shape {
+                      appearance USE grey
+                      geometry DEF follower_02_base_tilt_Revised Mesh {
+                        url "meshes/omx_f/follower_02_base_tilt_Revised.stl"
+                      }
+                    }
+                  ]
+                }
+                HingeJoint {
+                  jointParameters HingeJointParameters {
+                    axis 0.000000 1.000000 0.000000
+                    anchor 0.000000 0.000000 0.063500
+                    dampingConstant 0.1
+                  }
+                  device [
+                    RotationalMotor {
+                      name "joint2"
+                      maxVelocity 6.39
+                      minPosition -1.8684
+                      maxPosition 1.6582
+                      maxTorque 1.5
+                    }
+                    PositionSensor {
+                      name "joint2_sensor"
+                    }
+                  ]
+                  endPoint DEF LINK2 Solid {
+                    translation 0.000000 0.000000 0.063500
+                    children [
+                      Transform {
+                        scale 0.001000 0.001000 0.001000
+                        children [
+                          Shape {
+                            appearance USE grey
+                            geometry DEF follower_03_middle_verticle Mesh {
+                              url "meshes/omx_f/follower_03_middle_verticle.stl"
+                            }
+                          }
+                        ]
+                      }
+                      HingeJoint {
+                        jointParameters HingeJointParameters {
+                          axis 0.000000 1.000000 0.000000
+                          anchor 0.041500 0.000000 0.113150
+                          dampingConstant 0.1
+                        }
+                        device [
+                          RotationalMotor {
+                            name "joint3"
+                            maxVelocity 6.39
+                            minPosition -1.5708
+                            maxPosition 1.6751
+                            maxTorque 1.5
+                          }
+                          PositionSensor {
+                            name "joint3_sensor"
+                          }
+                        ]
+                        endPoint DEF LINK3 Solid {
+                          translation 0.041500 0.000000 0.113150
+                          children [
+                            Transform {
+                              scale 0.001000 0.001000 0.001000
+                              children [
+                                Shape {
+                                  castShadows FALSE  # mesh has >21845 triangles (Webots cannot cast its shadow)
+                                  appearance USE grey
+                                  geometry DEF follower_04_middle_horizontal Mesh {
+                                    url "meshes/omx_f/follower_04_middle_horizontal.stl"
+                                  }
+                                }
+                              ]
+                            }
+                            HingeJoint {
+                              jointParameters HingeJointParameters {
+                                axis 0.000000 1.000000 0.000000
+                                anchor 0.162000 0.000000 0.000000
+                                dampingConstant 0.1
+                              }
+                              device [
+                                RotationalMotor {
+                                  name "joint4"
+                                  maxVelocity 10.8
+                                  minPosition -3.1416
+                                  maxPosition 3.1401
+                                  maxTorque 0.52
+                                }
+                                PositionSensor {
+                                  name "joint4_sensor"
+                                }
+                              ]
+                              endPoint DEF LINK4 Solid {
+                                translation 0.162000 0.000000 0.000000
+                                children [
+                                  Transform {
+                                    scale 0.001000 0.001000 0.001000
+                                    children [
+                                      Shape {
+                                        appearance USE grey
+                                        geometry DEF follower_05_tip Mesh {
+                                          url "meshes/omx_f/follower_05_tip.stl"
+                                        }
+                                      }
+                                    ]
+                                  }
+                                  HingeJoint {
+                                    jointParameters HingeJointParameters {
+                                      anchor 0.028700 0.000000 0.000000
+                                      dampingConstant 0.1
+                                    }
+                                    device [
+                                      RotationalMotor {
+                                        name "joint5"
+                                        maxVelocity 10.8
+                                        minPosition -3.1416
+                                        maxPosition 3.1401
+                                        maxTorque 0.52
+                                      }
+                                      PositionSensor {
+                                        name "joint5_sensor"
+                                      }
+                                    ]
+                                    endPoint DEF LINK5 Solid {  # DEF lets the supervisor probe read the wrist pose (IK check)
+                                      translation 0.028700 0.000000 0.000000
+                                      children [
+                                        %< const E = fields.cameraBracketExtension.value; >%
+                                        # 손목 카메라 브래킷 (11/18): ROBOTIS follower_06_pan_Revised.stl 을 z 19 mm 에서 두 조각으로 나눔
+                                        # (scripts/split_wrist_bracket_mesh.py). 아래 조각은 그대로, 위 조각(지지대 위 + 카메라 머리)과 카메라는
+                                        # cameraBracketExtension 만큼 link5 +z 로 옮기고, 그 사이 곧은 지지대(x 14.5~20.7, y ±10 mm)를 상자로 늘려 그린다.
+                                        # 카메라 머리 방향(36.9도 아래)은 그대로. 실물 연장 길이는 확인 필요. 아이디어 참고: boss123516/limo-omx-webots
+                                        Transform {
+                                          scale 0.001000 0.001000 0.001000
+                                          children [
+                                            Shape {
+                                              appearance USE grey
+                                              geometry Mesh {
+                                                url "meshes/omx_f/follower_06_pan_base.stl"
+                                              }
+                                            }
+                                          ]
+                                        }
+                                        Pose {
+                                          translation 0.0176 0 %<= (0.0140 + 0.026 + E) / 2 >%
+                                          children [
+                                            Shape {
+                                              appearance USE grey
+                                              geometry Box { size 0.0062 0.020 %<= 0.026 + E - 0.0140 >% }
+                                            }
+                                          ]
+                                        }
+                                        Pose {
+                                          translation 0 0 %<= E >%
+                                          children [
+                                            Transform {
+                                              scale 0.001000 0.001000 0.001000
+                                              children [
+                                                Shape {
+                                                  appearance USE grey
+                                                  geometry Mesh {
+                                                    url "meshes/omx_f/follower_06_pan_camera_head.stl"
+                                                  }
+                                                }
+                                              ]
+                                            }
+                                            # USB camera (no depth) on the lens cylinder of the head: lens front centre (49.1, -0.3, 36.1) mm
+                                            # before the extension, axis (0.8, 0, -0.6) = pitched 36.9 deg down, radius 6.5 mm (fitted from the mesh).
+                                            # Webots cameras look along +x (FLU). Resolution/FOV: 확인 필요 (placeholder 640x480, ~70 deg).
+                                            %< const O = fields.cameraOffset.value; const P = fields.cameraPitch.value;
+                                               const Y = fields.cameraYaw.value; const RL = fields.cameraRoll.value;
+                                               const K = fields.cameraRadial.value; >%
+                                            Pose {
+                                              translation %<= 0.0491 + O.x >% %<= -0.0003 + O.y >% %<= 0.0361 + O.z >%
+                                              rotation 0 0 1 %<= Y >%
+                                              children [
+                                                Pose {
+                                                  rotation 0 1 0 %<= P >%
+                                                  children [
+                                                    Pose {
+                                                      rotation 1 0 0 %<= RL >%
+                                                      children [
+                                                        Camera {
+                                                          name "wrist_camera"
+                                                          fieldOfView IS cameraFieldOfView
+                                                          width 640
+                                                          height 480
+                                                          near 0.01
+                                                          noise IS cameraNoise
+                                                          exposure IS cameraExposure
+                                                          %< if (K.length > 0) { >%
+                                                          lens Lens { radialCoefficients %<= K[0] >% %<= K.length > 1 ? K[1] : 0 >% }
+                                                          %< } >%
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                        HingeJoint {
+                                          jointParameters HingeJointParameters {
+                                            axis 0.000000 0.000000 1.000000
+                                            anchor 0.029500 0.007500 0.000000
+                                            dampingConstant 0.1
+                                          }
+                                          device [
+                                            RotationalMotor {
+                                              name "gripper_joint_1"
+                                              maxVelocity 10.8
+                                              minPosition -0.2000
+                                              maxPosition 1.0000
+                                              maxTorque 0.52
+                                            }
+                                            PositionSensor {
+                                              name "gripper_joint_1_sensor"
+                                            }
+                                          ]
+                                          endPoint DEF FINGER1 Solid {
+                                            translation 0.029500 0.007500 0.000000
+                                            children [
+                                              Transform {
+                                                scale 0.001000 0.001000 0.001000
+                                                children [
+                                                  Shape {
+                                                    appearance USE grey
+                                                    geometry DEF follower_07_gripper_motorized Mesh {
+                                                      url "meshes/omx_f/follower_07_gripper_motorized.stl"
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                            name "link6"
+                                            # Fingertip pad only (mesh colliders made the physics explode, see README).
+                                            # Pad = inner face of the finger tip: x 53..65 mm, 6 mm thick toward the other finger, 18 mm tall.
+                                            contactMaterial "finger"
+                                            boundingObject Pose {
+                                              translation 0.059 -0.006 0
+                                              children [ Box { size 0.012 0.006 0.018 } ]
+                                            }
+                                            physics Physics {
+                                              density -1
+                                              mass 0.012091
+                                              centerOfMass [ 0.016165 0.001273 0.000273 ]
+                                              inertiaMatrix [
+                                                2.708329e-06 6.873373e-06 4.694188e-06
+                                                1.397245e-07 5.888794e-08 1.537071e-08
+                                              ]
+                                            }
+                                          }
+                                        }
+                                        HingeJoint {
+                                          jointParameters HingeJointParameters {
+                                            axis 0.000000 0.000000 1.000000
+                                            anchor 0.029500 -0.010800 0.000000
+                                            dampingConstant 0.1
+                                          }
+                                          device [
+                                            RotationalMotor {
+                                              name "gripper_joint_2"
+                                              maxVelocity 10.8
+                                              minPosition -1.0000
+                                              maxPosition 0.2000
+                                              maxTorque 0.52
+                                            }
+                                            PositionSensor {
+                                              name "gripper_joint_2_sensor"
+                                            }
+                                          ]
+                                          endPoint DEF FINGER2 Solid {
+                                            translation 0.029500 -0.010800 0.000000
+                                            children [
+                                              Transform {
+                                                scale 0.001000 0.001000 0.001000
+                                                children [
+                                                  Shape {
+                                                    appearance USE grey
+                                                    geometry DEF follower_08_gripper_gear Mesh {
+                                                      url "meshes/omx_f/follower_08_gripper_gear.stl"
+                                                    }
+                                                  }
+                                                ]
+                                              }
+                                            ]
+                                            name "link7"
+                                            # Fingertip pad only (mesh colliders made the physics explode, see README).
+                                            # Pad = inner face of the finger tip: x 53..65 mm, 6 mm thick toward the other finger, 18 mm tall.
+                                            contactMaterial "finger"
+                                            boundingObject Pose {
+                                              translation 0.059 0.006 0
+                                              children [ Box { size 0.012 0.006 0.018 } ]
+                                            }
+                                            physics Physics {
+                                              density -1
+                                              mass 0.012091
+                                              centerOfMass [ 0.016165 0.001273 0.000273 ]
+                                              inertiaMatrix [
+                                                2.708329e-06 6.873373e-06 4.694188e-06
+                                                1.397245e-07 5.888794e-08 1.537071e-08
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ]
+                                      name "link5"
+                                      # simple collider (box/capsule, real-size approximation); mesh colliders made the physics explode (see README)
+                                      contactMaterial "arm"
+                                      # + 늘어난 브래킷: 곧은 지지대 상자와 카메라 머리 상자 (메시 범위, 11/18)
+                                      boundingObject Group {
+                                        children [
+                                          Pose { translation 0.017 0 0 children [ Box { size 0.034 0.034 0.026 } ] }
+                                          %< if (fields.cameraBracketCollision.value) { >%
+                                          Pose { translation 0.0176 0 %<= (0.0140 + 0.026 + E) / 2 >% children [ Box { size 0.0062 0.020 %<= 0.026 + E - 0.0140 >% } ] }
+                                          Pose { translation 0.03235 0 %<= (0.025 + 0.0665) / 2 + E >% children [ Box { size 0.0435 0.032 0.0415 } ] }
+                                          %< } >%
+                                        ]
+                                      }
+                                      physics Physics {
+                                        density -1
+                                        mass 0.043811
+                                        centerOfMass [ 0.028072 0.000024 0.013529 ]
+                                        inertiaMatrix [
+                                          2.369446e-05 2.323692e-05 7.180629e-06
+                                          -2.614253e-08 -2.939284e-06 7.543040e-08
+                                        ]
+                                      }
+                                    }
+                                  }
+                                ]
+                                name "link4"
+                                # simple collider (box/capsule, real-size approximation); mesh colliders made the physics explode (see README)
+                                contactMaterial "arm"
+                                boundingObject Pose { translation 0.0145 0 0 children [ Box { size 0.03 0.035 0.03 } ] }
+                                physics Physics {
+                                  density -1
+                                  mass 0.029975
+                                  centerOfMass [ 0.023235 0.000068 0.005976 ]
+                                  inertiaMatrix [
+                                    5.099513e-06 7.099047e-06 6.311950e-06
+                                    2.633167e-08 -7.760320e-07 1.637968e-09
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                          name "link3"
+                          # simple collider (box/capsule, real-size approximation); mesh colliders made the physics explode (see README)
+                          contactMaterial "arm"
+                          boundingObject Pose { translation 0.081 0 0 rotation 0 1 0 1.5708 children [ Capsule { height 0.12 radius 0.013 } ] }
+                          physics Physics {
+                            density -1
+                            mass 0.083759
+                            centerOfMass [ 0.087399 0.000413 -0.003583 ]
+                            inertiaMatrix [
+                              1.520310e-05 2.260616e-04 2.306689e-04
+                              -5.856958e-07 -8.201398e-06 4.169928e-07
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                    name "link2"
+                    # simple collider (box/capsule, real-size approximation); mesh colliders made the physics explode (see README)
+                    contactMaterial "arm"
+                    boundingObject Pose { translation 0.02075 0 0.05658 rotation 0 1 0 0.3515 children [ Capsule { height 0.09 radius 0.014 } ] }
+                    physics Physics {
+                      density -1
+                      mass 0.087221
+                      centerOfMass [ 0.018090 0.000298 0.099005 ]
+                      inertiaMatrix [
+                        1.030792e-04 1.208633e-04 4.199368e-05
+                        -9.237870e-07 -2.259658e-05 -1.937414e-06
+                      ]
+                    }
+                  }
+                }
+              ]
+              name "link1"
+              # simple collider (box/capsule, real-size approximation); mesh colliders made the physics explode (see README)
+              contactMaterial "arm"
+              boundingObject Pose { translation 0 0 0.035 children [ Box { size 0.035 0.05 0.07 } ] }
+              physics Physics {
+                density -1
+                mass 0.065987
+                centerOfMass [ -0.000006 0.000605 0.047419 ]
+                inertiaMatrix [
+                  2.173167e-05 2.135151e-05 1.165795e-05
+                  -7.670221e-09 6.604698e-09 -3.790672e-07
+                ]
+              }
+            }
+          }
+        ]
+        name "link0"
+        # boundingObject removed: Mesh colliders made the physics explode (see README)
+        physics Physics {
+          density -1
+          mass 0.223891
+          centerOfMass [ -0.014413 -0.003150 0.019277 ]
+          inertiaMatrix [
+            3.568046e-04 2.194193e-04 4.557590e-04
+            -3.297179e-06 1.907677e-05 1.407164e-06
+          ]
+        }
+      }
+    ]
+  }
+}

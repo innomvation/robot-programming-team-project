@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>ts_bringup</name>
+  <version>0.1.0</version>
+  <description>자리 세팅 로봇 통합 launch (월드·팔·인식·작업 관리를 한 번에 실행)</description>
+  <maintainer email="gurtls20924@gmail.com">권혁신</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <!-- 아래 패키지는 실행할 때만 필요하다. 없으면 그 부분은 건너뛰고 경고만 낸다 -->
+  <!-- webots_ros2_limo (월드), open_manipulator_bringup / open_manipulator_moveit_config (팔) -->
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
