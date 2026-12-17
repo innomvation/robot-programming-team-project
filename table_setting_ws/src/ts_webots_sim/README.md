@@ -589,10 +589,7 @@ ROBOTIS `open_manipulator` (jazzy) `open_manipulator_description/ros2_control/om
 - 미리보기: `worlds/room_1204/preview_top.png`, 식탁 `preview_table.png` (윗면 검정 + 흰 스커트) / 실물 사진 `real_photo_f000.jpg`
 - 열기: `webots worlds/room_1204.wbt` (LIMO 컨트롤러는 `<extern>`)
 
-## 12/14 시연장 배치 월드 `worlds/room_1214.wbt`
-- 12/14 사진(`worlds/room_1214/real_photo_1214.jpg`)의 배치를 옮긴 월드. 식기함(왼쪽)·식탁(위)·LIMO 출발 자리가 사진과 같고, 방 경계는 쿠션 펜스 대신 **곧은 벽 4개**.
-- 월드 좌표: LIMO 출발 자리 = 원점, LIMO 가 +x 를 봄. 식기함 (0.83, 0.75), 식탁 (2.66, -0.44, 사진값에서 LIMO 기준 오른쪽 60 cm 옮김), 벽 안쪽 약 6.98 x 4.95 m (사진의 펜스 선에서 네 방향 0.5 m 넓힌 뒤 가로·세로 1.5배, 12/14 요청. 조금 기울어 있음, 꼭짓점은 스크립트 출력).
-- 만들기: `python3 scripts/gen_room_1214.py` (값은 `worlds/room_1214/layout_1214.json` 에서만 고친다. 식기함 모양 함수는 `gen_room_1204.py` 를 그대로 씀)
-- 값을 구한 방법: 식기함 윗면(60x40 cm)으로 사진의 카메라 자세를 풀고, 식탁·LIMO·펜스를 바닥에 되돌려 계산 (식탁 변 길이 오차 1~2 cm). 자세한 것은 스크립트 맨 위.
-- **확인 필요:** 벽은 실물 펜스보다 넓게 잡았다 (요청). 먼 쪽 위치 오차 10~20 cm 가능. 줄자로 재면 json 만 고친다.
-- 미리보기: `worlds/room_1214/preview_compare.jpg` (왼쪽 실물 사진, 가운데 같은 자리에서 본 월드, 오른쪽 위에서 본 월드. 식탁은 요청으로 사진보다 오른쪽 60 cm, 벽은 넓힌 크기). 월드를 열면 처음 시점이 사진을 찍은 자리다.
+### 식탁 옮긴 시험용 배치 `worlds/room_1204_swap.wbt` (12/15 하민, 실제 시연장 배치 아님)
+- `room_1204.wbt` 에서 고깔 2개를 지우고 식탁을 출발 자리 앞 2.23 m, 오른쪽 0.16 m (지운 고깔 자리) 로 옮김. 식기함·펜스·출발 자리는 그대로
+- `worlds/room_1204_swap/`: 벽 지도 `walls.yaml`·`walls.pgm` (방 지도 좌표), 출발 자리 `home.json`, 가구 자리 `furniture.yaml` (출발 자리 기준)
+- 열기: `webots worlds/room_1204_swap.wbt`. `gen_room_1204.py` 는 이 월드를 만들지 않는다 (원본만 만듦)

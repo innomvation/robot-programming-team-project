@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 12/12 접시 흐름 전용 서기 (at_holder 를 바탕으로): "예상 자리로 가서 식기함을 찾고, 찾은 자리에 도킹".
+     가구 지도 값으로 대기 자리까지 간 뒤 (GoTo holder_stage) 제자리에서 라이다로 식기함이 예상 자리 근처 (1.0 m·20°) 에 있는지 보고
+     (CheckFurniture), 찾은 자리가 예상과 다르면 서는 자리·주차 자리를 찾은 자리로 다시 계산한 뒤 도킹한다 (dock_holder = Dock).
+     없으면 도킹하지 않고 다음 가지로 (위치 다시 맞추기 → 길 막힘 → 실패 남기기). 팀 공용 at_holder·dock_holder 는 그대로 둔다.
+     CheckFurniture 는 config 의 table_setting.furniture_check.enabled=false 로 끌 수 있다 (그러면 GoTo 한 번 더 간 뒤 바로 도킹). -->
+<root BTCPP_format="4">
+  <BehaviorTree ID="plate_at_holder">
+    <Fallback label="식기함 옆에 서기" quiet="true">
+      <AtStation target="holder"/>
+      <ReactiveSequence label="사람 비키면 움직이기">
+        <WaitPersonClear target="holder"/>
+        <Fallback label="식기함 옆에 서기 방법">
+          <Sequence label="빠지기 → 예상 자리 → 식기함 찾기 → 도킹">
+            <LeaveStation/>
+            <Turn target="holder" toward="stage"/>  <!-- 12/15 리드: 대기 자리 쪽으로 먼저 돌기 다시 연결 (turn_first_deg 60° 넘게 다를 때만) -->
+            <GoTo target="holder_stage"/>
+            <CheckFurniture target="holder"/>
+            <SubTree ID="dock_holder"/>
+          </Sequence>
+          <Sequence label="위치 다시 맞추고 다시">
+            <WaitFor seconds="3"/>
+            <LeaveStation/>
+            <Relocalize/>
+            <GoTo target="holder_stage"/>
+            <CheckFurniture target="holder"/>
+            <SubTree ID="dock_holder"/>
+          </Sequence>
+          <Sequence label="기다렸다 다시 (길 막힘)">
+            <LeaveStation/>
+            <WaitFor/>
+            <ClearCostmap/>
+            <GoTo target="holder_stage"/>
+            <CheckFurniture target="holder"/>
+            <SubTree ID="dock_holder"/>
+          </Sequence>
+          <Sequence label="잠깐 멈춘 뒤 실패 남기기">
+            <WaitFor seconds="3"/>
+            <StationFailed what="holder"/>
+          </Sequence>
+        </Fallback>
+      </ReactiveSequence>
+    </Fallback>
+  </BehaviorTree>
+</root>

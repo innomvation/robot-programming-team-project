@@ -1,0 +1,158 @@
+--- /home/hyeokshin-kwon/limo_snapshot_1212_2030/bt/ts_task_manager/scenarios/table_setting/furniture_check.py	2026-12-12 19:44:32.000000000 +0900
++++ src/table_setting_ws/src/ts_task_manager/scenarios/table_setting/furniture_check.py	2026-12-12 22:28:11.411712524 +0900
+@@ -29,6 +29,13 @@
+     'apply_min_deg': 2.0,
+     'refl_split': 25.0,     # 라이다 반사 세기 경계 (검은 식기함 < 경계 < 흰 식탁), finder 와 같은 값
+     'lidar_x': 0.103,       # base_link 앞 라이다 위치 (m)
++    # 12/12 시뮬 시험에서 고침: 한 변만 본 판별은 변 방향 위치·방향을 믿지 못한다 (검은 면이 반사로 빠지면 가운데 장만 남아 변이 짧고 끝이 가짜).
++    'robust': True,         # 받아들이는 조건 강화 (아래). False 면 예전처럼 hits_min 장이 맞으면 바로 받아들임. 환경변수 TS_CHECK_ROBUST=0 도 끔
++    'agree_m': 0.05,        # 장들이 같은 자리로 볼 거리
++    'agree_deg': 3.0,       # 같은 자리로 볼 방향 차 (예전 6°)
++    'agree_frac': 0.5,      # 본 장의 이 비율 넘게 같은 자리여야 받아들임
++    'sides_ok': ['corner', 'legs'],   # 이 근거 (두 변이 만나는 모서리 · 다리 4 개) 일 때만 자리를 고침. 'side' (한 변) 만 보면 예상 자리 그대로
++    'max_shift_m': 0.30,    # 이보다 많이 옮기자는 값은 버림 (지도 오차가 이만큼 크지 않다)
+ }
+ 
+ 
+@@ -93,7 +100,7 @@
+         self.spec = copy.deepcopy(self.gd.DEFAULT_SPEC)
+         self.spec['table']['refl_split'] = float(self.o['refl_split'])
+         self.fpo = {'radius_m': self.o['radius_m'], 'yaw_deg': self.o['yaw_deg'], 'size_tol_m': self.o['size_tol_m'],
+-                    'hits_min': self.o['hits_min']}
++                    'hits_min': self.o['hits_min'], 'agree_m': self.o['agree_m'], 'agree_deg': 6.0 if os.environ.get('TS_CHECK_ROBUST') == '0' else self.o['agree_deg']}
+         self.vote = self.fp.PriorVote([self.prior], self.fpo)
+         self.frames = 0
+ 
+@@ -106,6 +113,18 @@
+         m = self.fp.match_frame(self.gd, det, [self.fp.to_robot(self.prior, robot)], self.spec, self.fpo)
+         self.vote.frame(robot, m)
+         self.frames += 1
++        lp = os.environ.get('TS_CHECK_LOG')          # [진단] 장마다 맞춘 값 (LIMO 틀) 을 jsonl 로 남김
++        if lp:
++            try:
++                import json, time as _t
++                F = det['features']
++                with open(lp, 'a') as fh:
++                    fh.write(json.dumps({'t': round(_t.time(), 2), 'key': self.prior['key'], 'robot': [round(v, 3) for v in robot], 'match': m.get(self.prior['key']),
++                                         'n_valid': int(np.sum(np.isfinite(r) & (r > 0.05))), 'n_feats': len(det['feats']),
++                                         'feats': [{'how': f.get('how'), 'kinds': sorted({c['kind'] for c in f.get('cands') or [] if not c.get('reject')})} for f in det['feats']]},
++                                        ensure_ascii=False) + '\n')
++            except Exception:  # noqa: BLE001
++                pass
+ 
+     def result(self):
+         """None (한 장도 안 맞음) 또는 {confirmed, x, y, yaw, moved_m, dyaw_deg, frames_agreed, frames_looked, how, refl}. map 틀."""
+@@ -121,6 +140,21 @@
+         return bool(r and r['confirmed'] and (r['moved_m'] >= float(self.o['apply_min_m']) or r['dyaw_deg'] >= float(self.o['apply_min_deg'])))
+ 
+ 
++def accept_check(o, r):
++    """찾은 값 r (NearCheck.result) 을 받아들여도 되나 -> (받아들임, 이유 문장). robust 가 꺼져 있으면 예전 규칙 (confirmed 만)."""
++    if r is None or not r['confirmed']:
++        return False, '같은 자리로 맞은 장이 모자람'
++    if os.environ.get('TS_CHECK_ROBUST') == '0' or not o.get('robust', True):
++        return True, ''
++    if r['frames_agreed'] < float(o.get('agree_frac', 0.5)) * r['frames_looked']:
++        return False, '맞은 장 %d/%d 가 절반 이하' % (r['frames_agreed'], r['frames_looked'])
++    if r['how'] not in (o.get('sides_ok') or ['corner', 'legs']):
++        return False, '한 변만 봄 (%s)' % r['how']
++    if r['moved_m'] > float(o.get('max_shift_m', 0.30)):
++        return False, '예상보다 %d cm 나 어긋남 (상한 %d cm)' % (r['moved_m'] * 100, 100 * float(o.get('max_shift_m', 0.30)))
++    return True, ''
++
++
+ def corrected_list(lst, item, r):
+     """가구 목록 사본에서 item 한 개의 자리·방향만 찾은 값 (map 틀) 으로 바꾼다. 나머지는 그대로."""
+     out = copy.deepcopy(lst)
+@@ -130,3 +164,91 @@
+             f['yaw'] = float(r['yaw'])
+             return out
+     return out
++
++
++# ---------------------------------------------------------------- 12/12 가는 동안 계속 찾기 (GoTo *_stage 가 씀)
++TRACK_DEFAULTS = {
++    'enabled': True,
++    'hits_min': 3,           # 같은 자리 (5 cm·6°) 로 이만큼의 장이 맞으면 확인 ("같은 자리로 3 번")
++    'min_dt_s': 0.3,         # 장 사이 최소 간격 (Jetson CPU: 판별은 장마다 돌린다)
++    'resend_min_m': 0.03,    # 새 대기 자리가 지금 목표보다 이만큼 넘게 다르면 Nav2 목표를 다시 보냄
++    'resend_min_deg': 3.0,
++    'resend_max': 3,         # 한 번 가는 동안 다시 보내는 횟수 상한
++    'pose_lag_s': 0.5,       # 장 시각의 자세를 구할 때 odom 이력이 이만큼 어긋나도 허용
++}
++
++
++class PoseHistory:
++    """odom 자세 이력. 라이다 한 장이 찍힌 시각의 자세를 보간한다 (움직이는 중에 맞는 자세로 map 에 옮기려고)."""
++
++    def __init__(self, keep_s=3.0):
++        self.keep_s = keep_s
++        self.h = []                      # [(t, x, y, yaw)]
++
++    def add(self, t, x, y, yaw):
++        if self.h and t <= self.h[-1][0]:
++            return
++        self.h.append((t, x, y, yaw))
++        while len(self.h) > 2 and self.h[-1][0] - self.h[0][0] > self.keep_s:
++            self.h.pop(0)
++
++    def at(self, t, lag=0.5):
++        """시각 t 의 odom 자세 (x, y, yaw). 이력 밖으로 lag 넘게 벗어나면 None."""
++        h = self.h
++        if not h or t < h[0][0] - lag or t > h[-1][0] + lag:
++            return None
++        if t <= h[0][0]:
++            return h[0][1:]
++        if t >= h[-1][0]:
++            return h[-1][1:]
++        for a, b in zip(h, h[1:]):
++            if a[0] <= t <= b[0]:
++                k = (t - a[0]) / (b[0] - a[0]) if b[0] > a[0] else 0.0
++                return (a[1] + k * (b[1] - a[1]), a[2] + k * (b[2] - a[2]), wrap(a[3] + k * wrap(b[3] - a[3])))
++        return h[-1][1:]
++
++
++def odom_to_map(m2o, o):
++    """map->odom (x, y, yaw) ∘ odom 자세 -> map 자세."""
++    c, s = math.cos(m2o[2]), math.sin(m2o[2])
++    return (m2o[0] + c * o[0] - s * o[1], m2o[1] + s * o[0] + c * o[1], wrap(m2o[2] + o[2]))
++
++
++class DriveTrack:
++    """가는 동안 가구 하나를 계속 판별한다 (NearCheck 와 같은 판별·같은 창, 다만 멈춰 있을 때만이 아니라 움직이는 중에도).
++    add() 로 라이다 장을 넣고, 같은 자리로 hits_min 장이 맞으면 propose() 가 찾은 자리 (map 틀) 를 낸다. 받아들이면 accept() 로
++    예상 자리를 찾은 자리로 바꾸고 투표를 새로 시작한다 (그 뒤에도 더 어긋나면 또 낸다)."""
++
++    def __init__(self, item, opts=None, mods=None):
++        self.o = dict(TRACK_DEFAULTS)
++        self.o.update({k: v for k, v in (opts or {}).items() if v is not None})
++        self.opts, self.mods = dict(opts or {}), mods
++        self.item = item
++        self.n_accept = 0
++        self.last_t = None
++        self.looked = 0
++        self._new()
++
++    def _new(self):
++        o = dict(self.opts)
++        o['hits_min'] = int(self.o['hits_min'])
++        self.chk = NearCheck(self.item, o, self.mods)
++
++    def add(self, t, robot, angle_min, angle_inc, ranges, intensities=None):
++        """t = 장의 시각 (초), robot = 그 시각의 LIMO map 자세. 너무 촘촘한 장은 버린다."""
++        if robot is None or (self.last_t is not None and t - self.last_t < float(self.o['min_dt_s'])):
++            return False
++        self.last_t = t
++        self.chk.add(robot, angle_min, angle_inc, ranges, intensities)
++        self.looked += 1
++        return True
++
++    def propose(self):
++        """확인되고 예상과 apply_min (3 cm·2°) 넘게 다르면 결과 dict, 아니면 None."""
++        r = self.chk.result()
++        return r if self.chk.worth_applying(r) else None
++
++    def accept(self, r):
++        self.item = dict(self.item, center=[float(r['x']), float(r['y'])], yaw=float(r['yaw']))
++        self.n_accept += 1
++        self._new()

@@ -1,0 +1,33 @@
+frame: home
+home_in_map:
+- -0.3952
+- 0.8595
+- 0.1728
+furniture:
+- id: holder
+  kind: holder
+  x: 0.818
+  y: 0.917
+  yaw: 0.0349
+  w: 0.6
+  h: 0.4
+  hits: 4
+  map_x: 0.2529
+  map_y: 1.9035
+  map_yaw: 0.2077
+- id: table1
+  kind: table
+  x: 2.133
+  y: -0.464
+  yaw: -0.0035
+  w: 0.65
+  h: 0.61
+  map_x: 1.7858
+  map_y: 0.7692
+  map_yaw: 0.1693
+  hits: 4
+  number: 1
+saved: 2026-12-11T15:57:22+0900
+saved_unix: 1796971932.7
+by: '12/14 리드: 시연장 SLAM 지도 room_1214 에서 뽑음 (LIMO 출발 자리 기준). 식기함 앞 0.82 왼 0.92, 식탁
+  앞 2.13 오른 0.46'

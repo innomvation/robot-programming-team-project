@@ -1,0 +1,444 @@
+# demo_runner.py 설정 (LIMO 혼자 시연, 1명 자리: 물건마다 식기함 주차 -> 집기(carry) -> 식탁 주차 -> 놓기, 끝나면 복귀).
+# 자리 위치(poses_path)와 다리 모양(라이다 stations, lidar_align.py teach)은 메인 세션/리드가 LIMO 를 그 자리에 세웠을 때
+#   demo.sh pose <이름>   와   demo.sh teach <이름>   으로 기록한다 (둘 다 읽기만, 바퀴·팔 안 움직임).
+
+poses_path: ~/.config/ts_demo/poses.yaml   # 자리별 odom 자세 (demo.sh pose 가 씀)
+pose_topic: /odometry/filtered # 자세 피드백 = EKF(바퀴 + IMU). 회전·직진을 시간이 아니라 이 값으로 닫힌 고리 제어 (리드 11/18: 시간 기반 회전은 각도가 부정확).
+                               # 11/18 에 /odom 과 y 가 1.4 m 달랐음 (따로 적분) -> 기록(pose)과 주행에 같은 토픽만 쓰면 된다
+cmd_vel_topic: /cmd_vel
+log_root: ~/ts_demo/logs
+body_image_topic: /camera/color/image_raw/compressed
+
+# 자리 (이름 = poses.yaml 이름 = 라이다 stations 이름)
+start: home                    # 출발 자리. 시작할 때 LIMO 가 이 자리에 있다고 보고 자세를 맞춘다 (--start-at 으로 바꿈)
+holder: holder                 # 식기함 자리 하나 (리드 11/19 밤: 물건마다 정한 주차 자리 없음). 식기함 옆면 위 앞뒤 위치 s 로 표현 -> edge_geom.holder, pick
+table: table1_seat1            # 1번 식탁 1번 자리 = 접시를 놓을 때 서는 자리 (식탁이 LIMO 오른쪽). 다른 물건은 면을 따라 앞뒤로 옮긴 자리
+approach:                      # 자리 뒤쪽 몇 m 의 같은 줄(lane, '<자리>#pre')에서 줄을 맞춘 뒤 곧게 들어간다.
+  holder: 0.75                 #   줄 맞추기(비스듬히 옮기기)는 여기서만 (park_mode geo 일 때)
+  table1_seat1: 1.00           #   식탁 65 cm, 자리 = 면 가운데 근처 -> 면 뒤 끝이 앞 약 0.65 m (가짜 세상: 0.8 이면 비스듬히 옮기다 모서리에 막힘)
+via: {}                       # 자리로 갈 때 먼저 지날 경유점 (기록한 자세 이름). 예: {table1_seat1: [via_table]}
+depart: {m: 0.55}              # 자리를 떠날 때 같은 줄로 앞으로 max(m, 주차 때 잰 '판 앞 끝 + 회전 여유'). 판 옆 제자리 회전 금지 (11/18 식기함 쓰러뜨림)
+                               # 11/18 메모: 실물 식탁 자리 앞 0.65 m 에 벽이 있었다 -> 앞으로 못 빠지면 장애물 정지 후 중단. 식탁 배치/들어가는 방향 리드 확인 필요
+max_reverse_m: 0.2             # 후진 최대 (메인 세션 safe_move.py 와 같은 규칙). 판 옆을 벗어나기엔 모자라 빠지기에는 안 씀
+retries: 1                     # 실패하면 한 번 더 (주차는 빠졌다가 다시, 집기·놓기는 그대로 다시). 그래도 안 되면 음성 알리고 다음 물건
+lane_out_m: 0.05               # 식탁(직선 자리): 줄 맞추는 곳보다 이만큼 바깥에 먼저 선다 (면 연장선에 붙으면 옆면 점이 모자람)
+retry_out_m: 0.35              # 다시 주차할 때 지나는 바깥 경유점 (자리 옆 바깥쪽 m)
+rotate_body_r: 0.195           # LIMO 제자리 회전 반지름 (322 x 220 mm 모서리)
+exit_margin_m: 0.06            # 빠질 때 판 모서리와 회전 검사 원(rotate_clear_m 0.22) 사이 여유 (odom 3 % 오차 포함)
+holder_overhang_m: 0.05        # 식기함 판이 다리(종이컵 가운데)보다 밖으로 나온 길이 (가정, 확인 필요)
+
+# 1명 자리 배치 (시뮬 ~/rpt-simworld config/environment.yaml scenario.seat 와 같은 틀: u = 손님 오른쪽, v = 손님 쪽 가장자리에서 안쪽, m)
+# 손님은 LIMO 쪽 가장자리에 앉는다 -> 식탁이 LIMO 오른쪽이면 손님 왼쪽 = LIMO 앞. 면 가운데 = 자리 가운데 (u 0)
+objects: [plate, cup, spoon, chopsticks]   # 놓는 순서 (--items 로 바꿈)
+items:
+  # yaw (리드 11/22): 놓는 방향. inward = 자리 변과 수직으로 곧게 (숟가락 머리·젓가락 끝이 식탁 안쪽, 서로 나란히), edge = 변과 나란히.
+  #   place 요청에 'yaw' (LIMO 틀 rad) 로 실어 보낸다 (팔이 모르면 무시 = 예전과 같음, 팔 담당 확인 필요)
+  plate:      {object: plate,      preset: plate_1,      uv: [0.0, 0.11],    yaw: edge}     # 면 가운데, 가장자리에서 0.11 (리드 11/18: ≥ 0.11)
+  cup:        {object: cup,        preset: cup_1,        uv: [-0.125, 0.11], yaw: edge}     # 접시 왼쪽 12.5 cm (접시 반지름 7.5 + 컵 3.5 + 1.5 틈) (리드 11/22 바로잡음: 자리에서 보아 오른쪽부터 수저 -> 접시 -> 물컵 (가장 왼쪽))
+  spoon:      {object: spoon,      preset: spoon_1,      uv: [0.09, 0.10],   yaw: inward}   # 접시 오른쪽. 손잡이 = 손님 쪽(LIMO 쪽). 길이 17 -> 끝이 가장자리 안 1.5 cm
+  chopsticks: {object: chopsticks, preset: chopsticks_1, uv: [0.14, 0.115],  yaw: inward}   # 숟가락 오른쪽, 숟가락과 나란히. 길이 21 -> 끝이 가장자리 안 1 cm. 11/22: 0.125 -> 0.14 (숟가락 머리 지름 4 cm 와 겹침, Webots 사진)
+#   어느 식기함 자리에 설지는 물건마다 정하지 않는다: 옆면 가운데에 서서 scan -> 팔이 알려 준 만큼 옆면 따라 옮겨 섬 (pick 아래).
+#   preset·놓을 때 손끝 보정(cmd_offset: [dx, dy], 기본 0)과 at(기본 place.at) 은 팔 세션 teach 뒤 채운다
+layout:
+  arm_x: 0.078                 # 놓을 점이 LIMO 앞 이 x 에 오게 선다 (11/18 실물 place 성공 x 0.078 ~ 0.16)
+  arm_x_tol: 0.03              # 이보다 어긋나면 면을 따라 앞뒤로 옮김
+  reach_m: 0.25                # 팔이 닿는 옆 거리 (LIMO 중심에서, 리드 11/18) -> 간격 3 cm 이면 접시 가운데가 가장자리 안 0.11
+  reach_tol_m: 0.015
+  max_phi_deg: 3.0             # 면과 이보다 비스듬하면 안 놓음
+  max_shift_m: 0.20            # 면 따라 옮기기 최대
+
+# 주행 (넓은 곳 / 목표 50 cm 안)
+speed:                         # 속도 계획 (리드 11/19): 등록 가구에서 near_furniture_m 밖·쥔 물체가 라이다를 안 가릴 때만 빠르게 (깊이 카메라도 봄)
+  fast_linear: 0.40            # 11/22 리드 '모두 빠르게': 0.25 -> 0.40 (넓은 곳)
+  fast_angular: 0.8            #   0.6 -> 0.8
+  near_furniture_m: 1.0
+  accel_mps2: 0.5              # 속도 올리기 한계 (빨라진 만큼 출발이 튀지 않게). 줄이기·정지는 바로
+  carry_accel_mps2: 0.2        # 물체를 쥐었을 때 올리기 한계 (최고 속도는 그대로, 리드 11/22: 가속만 부드럽게)
+  carry_decel_mps2: 0.3        # 쥐었을 때 남은 거리로 줄이기: v <= sqrt(2 a 남은 거리) (목표 앞에서 급정지 안 함)
+park_speed:                    # 주차 들어가기 (목표 near_m 안, 옆면 따라가기·줄 따라가기): 리드 11/22 0.2 m/s 로 들어가 마지막 0.10~0.15 m 만 ~0.1 m/s
+  entry_linear: 0.20           #   (예전: near_m 0.5 안 전부 0.08 m/s 평평하게). v = min(entry, final + k (남은 - final_m)), 남은 final_m 안은 final 에서 0 으로
+  final_linear: 0.10
+  final_m: 0.12
+  k: 1.0
+stop:                          # 장애물 정지 거리를 속도에 맞춤: max(obstacle_m, latency_s v + v^2 / (2 brake_mps2) + stop_margin_m)
+  latency_s: 0.2               #   라이다 한 장 + 판단 + 바퀴 반응 (가정, 확인 필요). 0.4 m/s 면 0.08 + 0.13 + 0.06 = 0.27 m
+  brake_mps2: 0.6
+overlap: {enabled: true}       # 동작 겹치기 (팔 feature/arm-daemon d5b2d3f, arm_daemon.md 9-19): /ts/arm/vision_events 'clear' (팔이 가구에서 빠짐) 받는 즉시
+                               #   다음 이동, 결과(쥠 판단·사진)는 다음 팔 요청 전에 받음. 집기는 'grasped' (held 가 false 아님) 도 있어야. 쥔 물체 라이다 가림 정지 규칙은 그대로
+nav:                           # 가는 길·장애물 피하기. 11/22·11/23 리드: 모든 이동 (run·serve·goto·앱 목표) 은 실행기 길 찾기 (지역 지도 5 cm 칸 + A*)
+  backend: legacy              # legacy = 실행기 길 찾기 (geo_drive, 기본·유일하게 씀) | nav2 = 비교한 대안 Nav2 NavigateToPose (안 씀, 아래 Nav2 값은 그때만)
+  goal_time_s: 300             # /ts/nav/goal 목표 하나 제한 (넘으면 failed). goto·serve 쉬는 중 목표 이동
+  finish_m: 0.45               # 11/22: Nav2 로 가다 목표 이 안이면 Nav2 를 멈추고 실행기 닫힌 고리로 마무리 (MPPI 가 가까운 목표를 지나쳐 맴돎)
+  short_m: 0.5                 # 11/22: 이보다 가까운 목표는 Nav2 대신 실행기 닫힌 고리 (돌고 -> 곧게). MPPI 가 0.3 m 비스듬한 목표 둘레를 맴돌거나 제자리걸음 (Webots)
+  timeout_s: 60                # Nav2 이동 하나 제한 (넘으면 취소 -> 막힘). 11/22 리드: 180 -> 60 (보는 자리에서 180 s 제자리걸음)
+  no_progress_s: 30            # 11/19: 이 시간 동안 목표까지 거리가 5 cm 넘게 안 줄면 취소 -> 막힘 (목표 0.25 m 안에서는 방향 10° 도 진행)
+  server_wait_s: 30            # Nav2 가 아직 활성화 중이면 이 안에서 다시 (LIMO 는 Nav2 를 실행기보다 먼저 띄움)
+  depth_step: 8                # 깊이 영상 8 칸마다 점 하나 (640x480 -> 최대 4800 점, 5 Hz)
+  depth_max_m: 2.5
+  furniture_pad_m: 0.0         # 등록 가구 윤곽을 costmap 에 넣을 때 키울 양 (inflation 이 따로 키움)
+max_linear: 0.30               # 가구 가까이 (near_furniture_m 안). 11/22 리드: 0.15 -> 0.30
+max_angular: 0.6               #   0.4 -> 0.6
+near_m: 0.5                    # 목표 이 안 = 주차 들어가기 속도 (park_speed)
+near_linear: 0.08             # 후진 (뒤 라이다 없음, max_reverse_m 안 짧게만) 최고 속도
+near_angular: 0.3              # 11/22: 0.2 -> 0.3
+min_angular: 0.12              # 실물은 느린 회전에 반응이 늦음 (메인 세션 safe_move.py 0.12~0.35 rad/s 로 27° -> 25.6°, 11/18)
+k_lin: 1.0
+k_ang: 1.5
+k_head: 2.0
+pos_tol_m: 0.02
+yaw_tol_deg: 2.0
+search_deg: [25, -50, 25]      # 다리가 안 보이면 제자리에서 이만큼씩 돌며 찾기 (마지막에 원래 방향)
+
+# 본체 깊이 카메라 (/camera/depth/image_raw 는 color 에 맞춰진 16UC1 mm, frame camera_color_optical_frame)
+depth_topic: /camera/depth/image_raw
+depth_info_topic: /camera/depth/camera_info
+cam_xyz: [0.230, 0.020, 0.060]  # base_link -> camera_color_optical_frame (LIMO tf 11/18). 방향은 표준 optical (기울기 없음)
+depth_max_m: 3.2
+depth_band_m: [0.03, 0.12]     # 바닥 위 이 높이의 점만 = 판 아래 종이컵 다리 (판 윗면 16 cm). 바닥 높이는 사진마다 가까운 바닥 점으로 잼
+depth_bin_deg: 0.25            # 가상 스캔 각도 칸
+floor_z: -0.105                # base_link 기준 바닥 높이 (11/18 깊이로 잼)
+depth_fov_deg: 33.0            # 본체 깊이 카메라 가로 반 시야 (fx 490, 폭 640)
+depth_check_min_v: 0.06        # 이보다 빠르게 앞으로 갈 때는 깊이 장애물 검사도 (주차 마지막 0.05 m/s 는 라이다만: 판 옆 3 cm 를 장애물로 볼 수 있어서)
+depth_obstacle_m: 0.6          # 깊이 카메라 최소 거리(약 0.2 m)보다 멀리서 미리 본다
+depth_obstacle_px: 20
+depth_hole_rows: [20, 40]      # 지평선(cy) 위 20 ~ 아래 40 줄 = 카메라 높이(판 높이 근처). 11/18 사진 2장: 벽 6 % 빔, 검은 판 66 % 빔 (표본 2장, 확인 필요)
+depth_hole_cols: 120           # 가운데 ±120 px (0.6 m 에서 통로 폭)
+depth_hole_frac: 0.4           # 이보다 많이 비면 검은 물체로 보고 멈춤. 단 '같은 열 아래(가까운 쪽)로 처음 나온 유효 점이 검사 거리(앞면 + depth_obstacle_m)보다
+                               #   먼' 빈칸은 바닥 반사로 빼고 센다 (11/19 실물: 밝은 콘크리트 바닥 0.8~2 m 가 82 % 0 이라 출발 자리에서 못 나감).
+                               #   통로 안 검사 거리 안에 라이다·가구 모델 점이 있으면 예전처럼 모든 빈칸을 센다 (다리 위 검은 상판). demo_runner.depth_holes
+carry_self_r: 0.24             # 쥔 물체: 라이다 이 거리 안 점은 무시 (safe_move.py 와 같은 규칙. 그 방향은 깊이 카메라가 봄)
+confirm_min_edge_pts: 2        # 직선 자리: 라이다 직선을 화면에 비춘 점 중 어두워야(검은 판) 하는 수
+edge_check_h: 0.12             # 직선 확인할 높이 (바닥 위 m, 식탁 윗면 16.2 cm 바로 아래 옆면)
+dark_max: 90                   # 검은 판 밝기 (회색 0~255, 확인 필요)
+confirm_min_legs: 1            # 라이다로 맞춘 다리 중 본체 카메라(깊이 다리 + 흰색)로 확인돼야 하는 수
+white_min: 120                 # 종이컵 밝기 (회색 0~255)
+carry_occ_m: 0.35              # 집기 전보다 0.1 m 넘게 가까워지고 이 거리 안이면 쥔 물체가 가린 빔
+carry_block_deg: 70.0          # 이 각도 안(진행 방향)인데 깊이 시야 밖이 가려지면 주행 안 함
+far:                           # 멀리서 찾기 (깊이 + 라이다 다리 -> 가르친 다리 모양)
+  check_every_m: 1.0           # 자리 뒤 들어갈 점까지 이보다 멀면, 이만큼마다 멈춰서 다시 찾고 자세를 고친다
+  max_offset_m: 4.0
+  match_tol_m: 0.05
+  min_legs: 3                  # 직사각형 다리 3개 이상 맞아야 씀 (2개면 엉뚱한 짝이 잘 맞음)
+  max_fix_m: 0.6               # odom 예상과 이보다 다르면 잘못 맞춘 것으로 보고 안 씀
+  max_fix_deg: 30.0
+
+# 라이다 주차 (lidar_align.py 의 LidarAlignController 그대로, 값만 덮어씀). 두 단계:
+#   lane = 자리 뒤 approach m 에서 줄 맞추기 (좌우 1 cm, 비스듬히 옮기기 허용 - 판 앞이라 안전)
+#   in   = 그 줄로 곧게 들어가기 (tol_side 1 m = 좌우는 안 고침 -> 판 옆에서 비스듬히/제자리 크게 돌지 않음). 끝나고 park_ok 넘으면 빠졌다가 다시
+park:
+  contact_gap_m: 0.003         # 11/23 리드: 주차 옆면 따라가기·들어가기에서 몸 모서리가 판에 이 간격 이하일 때만 '닿음' -> 물러나 다시 (라이다 잡음 3 mm).
+                               #   0 < 간격 < geom.side_min_gap_m 는 물러나지 않고 판 쪽 수정만 멈춘 채 계속 (판 윗면 높이에 몸·바퀴가 있고 라이다는 치마를 봄)
+park_mode: side_follow          # 11/19 저녁 리드: 식기함·식탁 옆 주차 = 라이다 옆면 따라가기 (park_side). geo 면 예전 앞 끝면 줄 맞추기 (park_geo)
+side_follow:
+  redrive_side_away_m: 0.10    # 11/23 리드 (시간): 출발점에서 다시 본 자세가 판 반대쪽 (간격이 큼) 으로 이만큼 안 틀리면 다시 안 가고 따라가기가 줄임.
+                               #   판 쪽 오차는 redrive_side_m 그대로 (출발 간격 8 cm - 최소 1.2 cm)
+  redrive_yaw_deg: 8.0         # 방향 오차 이만큼 넘으면 다시 감 (안 넘으면 제자리 회전만)
+  look_if_verified: false      # 11/23 리드 (시간): 확인한 가구면 출발 전 '보는 자리' 를 안 들르고 출발점으로 바로 (출발점에서 다시 보기는 그대로)
+  start_gap_m: 0.08            # 출발점: 판 긴 옆면과 나란히, 옆면에서 8 cm (몸 옆 기준), 판 뒤 끝보다 start_back_m 뒤 (몸 앞 끝 기준)
+                               #   11/22 리드: 13 -> 8 cm (따라가기는 선을 지키는 일만, 10 cm 를 줄이다 판 쪽으로 꺾이지 않게. 출발점 옆 오차 3 cm 여도 5 cm 남음)
+  start_back_m: 0.35           #   (따라가며 간격을 줄일 거리를 주려고 판 뒤 끝보다 35 cm 뒤에서 시작. 11/22 밤 25 -> 35: 출발점 옆 오차 몇 cm 도 줄일 길이)
+  start_back_min: [0.25, 0.15]  # 그 출발점으로 길이 없으면 (판 뒤가 좁음) 차례로 이만큼 뒤로 당겨 다시
+  relocal_scans: 4             # 따라가기 전 (출발 전·출발점) 그 가구를 이만큼 보고 LIMO 자세를 가구 기준으로 고침 (geo_look)
+  redrive_side_m: 0.04         # 고친 자세로 출발점과 옆 이보다·앞뒤 redrive_fwd_m 보다 틀리면 출발점으로 다시 감 (작으면 따라가기가 줄임). 11/22: 0.08 -> 0.04 (출발 간격 8 cm)
+  redrive_max: 2               # 11/22: 다시 간 뒤 다시 보고 아직 틀리면 이만큼까지 더
+  redrive_fwd_m: 0.15
+  look_unc_m: 0.10             # 따라가기 전 자세 불확실성이 이보다 (또는 look_unc_deg 보다) 크고 그 가구가 지금 안 보이면, 출발점 대신 판 뒤 모서리를
+  look_unc_deg: 6.0            #   비스듬히 보는 자리 (출발점 뒤 look_back_m, 바깥 look_out_m) 에 먼저 서서 그 가구로 자세를 고침
+  look_back_m: 0.5
+  look_out_m: 0.45
+  v: 0.20                      # 따라가는 최고 속도 (m/s). 11/22 리드: 0.06 -> 0.20, 남은 거리로 줄임 (park_speed: 마지막 0.12 m 는 0.1 아래)
+  conv_m: 0.15                 # 11/22: 0.12 -> 0.15 (0.12 는 끝에서 회전 응답 늦음 때문에 목표 3 cm 를 1 cm 넘어 2.0~2.3 cm 로 붙음 (Webots), 0.18 은 판 옆 안에서 다 못 줄여 4.4 cm 로 섬 (가짜 세상)). 간격 오차가 이 거리 (간 거리, 속도와 상관없음) 마다 1/e 로 줄게 (임계 감쇠, 넘침 없음): 목표 각 atan(y / 2D),
+                               #   굽음 = (목표 각 - 각) / (D/2), 각속도 = 지금 속도 x 굽음. 출발 13 cm -> 판 옆 0.6 m 안에서 3 ± 0.5 cm
+  conv_frac: 0.3               # 11/22: 수렴 거리 D = clamp(이것 x 남은 앞뒤, conv_m, conv_max_m) - 남은 길이에 나누어 줄임 (고정 0.12 m 는 판 쪽으로 17° 꺾임)
+  conv_max_m: 0.25
+  corner_margin_m: 0.02        # 11/22 (1.5 -> 2 cm): 판 쪽 각 상한 = 몸 앞 모서리 간격이 최소 간격 + 이것 아래로 안 가게 (간격 4 cm 에서 약 4°)
+  max_steer_deg: 15.0          # 판 쪽으로 이보다 비스듬히 가지 않음. 11/22: 20 -> 15° (10° 는 출발점 오차가 14 cm 일 때 판 옆 안에서 다 못 줄임, 가짜 세상. 판 가까이는 corner_margin_m 상한이 더 작음)
+  max_w: 0.6                   # 각속도 한계 (rad/s, near_angular 이상이어야 0.2 m/s 에서 굽음이 잘리지 않음)
+  trust_unc_m: 0.06            # 11/23 리드 (위치 믿기): 출발점에서 가구가 안 보여도 자세 불확실성이 이 안 + trust_unc_deg 안 + 마지막 가구 맞춤이 trust_age_s 안
+  trust_unc_deg: 3.0           #   + 그 뒤 막힘 없음이면 보는 자리 다녀오기 (약 25 s) 를 건너뛰고 따라가기. 근거 (Webots 11/23 18:39~20:05, 101 번):
+  trust_age_s: 60.0            #   출발점에서 다시 보고 고친 양 중앙 1.6 cm·0.9°, 90 % 7.5 cm·2.9° / 참값 대비 실행기 자세 오차 docs/status/2026-11-23-benchmark.md
+  start_rotate_deg: 10.0       # 11/23 리드: 출발점에서 줄 방향과 이보다 틀릴 때만 제자리 회전 (아래는 따라가기가 들어가며 고침, 추적 시작 init_deg 10° 안)
+  w_rate: 2.0                  # 11/23 리드: 따라가기 각속도 변화 한계 rad/s^2 (18:54 Webots 면 각도 +2 -> +7.9 -> +0.9° 출렁임 줄이기)
+  end_yaw_deg: 2.0             # 멈춘 뒤 면과 이보다 비스듬하면 제자리에서 작게 돌려 나란히 (회전 쓸기 검사 있음)
+  gate_m: 0.03                 # 옆면 추적: 새 장이 추적값 (odom 으로 옮긴 예측) 과 간격 이 안·각도 gate_deg 안일 때만 받음 (판 끝에서 다른 선, 반대쪽 다리
+  gate_deg: 4.0                #   직사각형을 잡은 장은 버림). 끝 확인도 이 안의 장만 (모두 다르면 추적값)
+  init_m: 0.10                 # 추적 시작: 등록 가구와 이 안·init_deg 안이면서 서로 gate 안인 라이다 3 장. init_wait_s 동안 없으면 서로 맞는 3 장만으로
+  init_deg: 10.0
+  init_wait_s: 1.0
+  board_noise_m: 0.025         # 옆 판 면 직선에서 LIMO 쪽 이 안의 라이다 점은 판 면 잡음 (상판 모서리 끝점 흔들림, 가짜 세상 σ 약 7 mm 의 3.5 배): 몸 옆 1.2 cm 검사에서 빼고 판과의 간격은
+                               #   직선 값으로 본다 (따라가기 몸 모서리 간격). 앞 검사는 판 면에서 max(목표 간격, 이 값) 안을 판으로 뺌
+  front_agree_m: 0.10          # 라이다로 본 판 앞 끝이 등록+odom 과 이 안이면 그것으로 멈춤 (아니면 등록+odom)
+lane_follow:                   # 11/19 저녁: 줄 맞추기를 차동 구동(옆으로 못 감)에 맞게 (park_geo, line_fix). 짧은 옆 이동(회전-직진-회전) 없음
+  back_side_m: 0.05            # 줄 맞추는 곳에서 좌우가 이보다 크거나
+  back_yaw_deg: 20.0           #   각도가 이보다 크면 지금 방향으로 back_m 물러나 앞으로 갈 거리를 늘린 뒤 S 자로 붙음
+  back_m: 0.35                 # (뒤 검사: 라이다·가구 모델·지역 지도, 29884a0). 판 앞 0.55 m 다시 맞추기(line_fix)도 이만큼 물러남
+  clear_rot_m: 0.30            # 판 앞에서 실패해 다시 갈 때 판에서 이만큼 떨어질 때까지 먼저 곧게 물러남 (Nav2 회전이 판에 막혀 느려지지 않게)
+  k_y: 5.0                     # 줄 따라가기 목표 방향 = -atan(k_y * 좌우). 감쇠비 sqrt(k_head / (4 k_y v)) = 1.12 (v 0.08) -> 진동 없음,
+                               #   좌우 오차가 0.15 m 갈 때마다 1/e (follow_line 설명)
+  k_head: 2.0
+  max_steer_deg: 15.0
+  end_yaw_deg: 1.5             # 따라가기 끝에서 줄과 이보다 틀리면 작게 돌려 맞춤
+lane:
+  max_offset_m: 0.6
+  max_offset_deg: 45.0
+  max_fwd_m: 0.20              # 줄 맞추는 동안 앞뒤 이동 제한 (식탁 뒤 끝이 앞 0.65 m 라 0.2 m 다가가도 앞 끝과 0.29 m)
+  max_side_m: 0.25
+  max_turn_deg: 40.0
+  side_alpha_deg: 30.0
+  tol_xy_m: 0.03
+  tol_side_m: 0.01
+  tol_yaw_deg: 1.5
+  max_linear: 0.05
+  max_angular: 0.2
+  time_limit_s: 90.0
+in:
+  max_offset_deg: 35.0
+  extra_fwd_m: 0.15            # 앞뒤 이동 제한 = approach + 이것
+  max_side_m: 0.10
+  max_turn_deg: 10.0
+  tol_xy_m: 0.01
+  tol_side_m: 1.0
+  tol_yaw_deg: 1.5
+  max_linear: 0.05
+  max_angular: 0.15
+  time_limit_s: 90.0
+park_ok: {gap_range_m: [0.005, 0.08], yaw_deg: 5.0, fwd_m: 0.05, side_m_jump: 0.025, accept_yaw_deg: 6.0, fail_yaw_deg: 10.0}
+                               # 11/23 리드: 옆면 따라가기 끝 면 각도가 yaw_deg 넘고 fail_yaw_deg 안이며 간격이 맞으면 빠지지 않고 그 자리에서 한 번 돌려 고침,
+                               #   남은 각 accept_yaw_deg 안 + 몸 모서리 간격이 park.contact_gap_m 넘으면 받아들임 (자세에 각도 반영). 그 밖이면 예전처럼 빠졌다 다시
+                               # 리드 11/19 저녁: 도착이 먼저. 들어간 뒤 간격 0.5~8 cm, 면과 ±5°, 앞뒤 ±5 cm 면 성공 (목표 간격은 3 cm 그대로).
+                               #   모서리 다시 재기에서 좌우 2.5 cm·앞뒤 5 cm 안 차이는 튐으로 안 보고 받아 이어 감
+# 아래 coarse·fine 은 예전 한 단계 주차 값 (지금은 안 씀, 비교용)
+coarse:                        # 들어가기: 0.5~0.7 m 뒤 -> 3 cm·3°
+  max_offset_m: 0.9
+  max_offset_deg: 45.0
+  max_fwd_m: 0.85
+  max_side_m: 0.25
+  max_turn_deg: 40.0
+  side_alpha_deg: 30.0
+  tol_xy_m: 0.03
+  tol_side_m: 0.03
+  tol_yaw_deg: 3.0
+  max_linear: 0.05
+  max_angular: 0.2
+  time_limit_s: 90.0
+fine:                          # 평행 맞추기: 1 cm·2°, 최대 2번
+  max_offset_m: 0.30
+  max_offset_deg: 35.0
+  tol_xy_m: 0.01
+  tol_side_m: 0.01
+  tol_yaw_deg: 2.0
+  attempts: 2
+
+# 크기로 찾기 (리드 11/18: "손으로 보여주지(teach) 말고, 라이다로 잰 크기가 등록한 식기함·식탁 크기와 같으면 그걸로 등록하고 옆에 평행 주차").
+# 식기함·식탁 모두 스커트(가림판)로 라이다에 곧은 옆면 = 직사각형 윤곽. 직선 조각 -> 직각 모서리/두 끝이 진짜 끝인 변 -> 변 길이를 아래 치수 ± tol 과 맞춤.
+# 한쪽 끝이 가려졌거나 시야 밖·비스듬(검은 면은 45° 넘게 비스듬하면 끝이 일찍 끊김, 실측 scan10)이면 그 변은 '최소 길이'로만 씀.
+# 식기함 긴 변 60 ≈ 식탁 61 이라 한 변만 보이면 애매 -> 직각 모서리의 다른 변(40 vs 61/65) 또는 등록 위치 근처일 때만 그 종류로 봄.
+geom:
+  enabled: true                # false 면 예전 방식 (demo.sh pose + teach 로 기록한 자리)
+  learned_path: ~/.config/ts_demo/furniture_geom.yaml   # 실행기가 잰 가구 크기 (다리 간격·표준편차·상판 크기·상판 높이). 다음 실행부터 기준.
+                               #   다리 간격이 3 cm 넘게 바뀌면 3 번 연속 확인한 뒤에만 바꿈 (가구 교체). 지우면 설정 대략값부터 다시 잼
+  objects_path: ~/.config/ts_demo/objects.yaml   # 등록 위치 (자리 기록과 같은 틀 = 출발 자리 home 기준). 다음 실행에는 '먼저 확인할 곳'
+  holder:
+    size: [0.60, 0.40]         # 스커트 윤곽 (긴 변, 짧은 변). 스커트가 판보다 안쪽일 수 있음 -> 확인 필요 (demo.sh detect 로 재서 고침)
+    tol_m: 0.03
+    legs: [0.497, 0.312]       # 종이컵 다리 중심 간격 (긴 쪽, 짧은 쪽) 대략값 (11/18 스캔 9장 가운데값). 처음 찾을 때 ± legs_tol 로만 쓰고,
+                               #   실행기가 여러 각도에서 잰 값을 geom.learned_path 에 기억해 다음부터 그 값을 기준으로 쓴다 (사람이 줄자로 안 잼).
+                               #   상판 = 잰 다리 간격 + 2 x (size - legs)/2. null 이면 다리 모델 안 씀
+    legs_tol: 0.07             # 다리 간격 후보 허용 (대략값 ± 7 cm). 3 cm 넘게 다르면 '확인 필요' 이벤트, 다리 4 개 다 보여야 씀
+    board_z: [0.09, 0.162]     # 상자 상판 아래·윗면 높이 대략값 (바닥 위 m, 윗면 = place.z_top). 실행기가 깊이로 재서 기억 (learned_path). 깊이로 상판 끝면/다리를 가르는 띠. 라이다(바닥 위 12 cm, 리드 실측 11/23)가 상판 아래 끝 바로 위
+  table:
+    size: [0.65, 0.61]         # 리드 실측 65.1 x 60.9. 11/18 스캔: 정면 2.2 m 에서 한 변 0.643
+    tol_m: 0.03
+    board_z: [0.09, 0.162]     # 대략값 (실행기가 재서 기억)
+    legs: [0.547, 0.522]       # 대략값 (식기함과 같은 다리 놓기로 65 x 61 에서 추정). 실행기가 재서 기억 (geom.learned_path)
+    legs_tol: 0.07
+    graze_deg: 45.0            # 면을 이보다 비스듬히 보는 끝은 길이 측정에 안 씀
+    refl: [0.45, 0.2, 0.85, 0.1]
+    merged_sizes: [[1.30, 0.61], [1.22, 0.65]]   # 식탁 두 개가 붙은 직사각형 (긴 변끼리 / 짧은 변끼리). 0.8 m 넘는 변을 봤을 때만 이 가정을 씀   # 검은 면 반사 모델 (11/18 실측): cos(입사각) > clip(k·거리, lo, hi) 일 때만 보임. + margin 보다 비스듬한 끝은 '뒤가 안 보였을 수 있음'
+  use_map: true                # 정해진 맵이 기본 (리드 11/19): map_path 의 가구 위치·번호로 시작, 없거나 옮겨졌으면 찾아서 갱신
+  map_path: ~/.config/ts_demo/map.yaml
+  merged_order: reject         # 합쳐진 식탁 때문에 없어진 번호 주문: reject (이유 알리고 거절) | use_merged (합쳐진 식탁 번호로 진행)
+  item_radius: {plate: 0.07, cup: 0.035, spoon: 0.02, chopsticks: 0.02}   # 합쳐진 식탁 이음새에서 비킬 물건 크기
+  table_seat_side: near_holder # 식탁의 어느 변 옆에 서나: 식기함에 가장 가까운 변 (시뮬 scenario 자리 1 = 식기함 쪽 변)
+  look_scans: 6                # 한 번 볼 때 스캔 장 수
+  confirm_scans: 3             # 같은 자리(±match_m, ±match_deg)로 이만큼 나와야 등록
+  match_m: 0.06
+  match_deg: 6.0
+  amb_m: 0.25                  # 애매한 후보는 그 종류 등록 위치에서 이 안(방향 amb_deg 안)일 때 그 종류로
+  amb_deg: 10.0
+  amb_excl_m: 1.0              # 또는 그 종류가 아직 없고, 다른 종류 등록 위치에서 이보다 멀면 그 종류로 (식기함이 아닌 60 cm 윤곽 = 식탁)
+  reregister_max_m: 0.3        # 11/23: 식기함이 등록 위치에서 이보다 멀리 보이면 (비슷한 물체) 등록한 식기함이 지금 자리에서 보여야 하는데 안 보일 때만 다시 등록
+  max_fix_m: 0.5               # 등록한 물체가 이 안에서 보이면 물체는 그대로 두고 LIMO 자세를 고침 (넘으면 다시 등록)
+  max_fix_deg: 15.0
+  look_m: {holder: 1.15, table: 1.35}   # 자리 뒤 이 거리의 같은 줄에서 윤곽으로 줄을 맞춘다 (판 앞 끝면을 정면 가까이 봐야 두 끝이 다 보임.
+                               #   더 가까우면 검은 옆면·끝면을 비스듬히 봐서 반사가 안 옴: 가짜 세상 0.75 m 에서 식기함 윤곽 못 봄). 그 뒤 곧게 들어감
+  near_m: {holder: 0.55, table: 0.65}   # 들어가다가 자리 이만큼 뒤(판 끝 바로 앞, 아직 판 옆 아님)에서 멈춰 판 모서리로 앞뒤를 다시 잼 (좌우는 안 고침)
+  grid_res_m: 0.05             # 작은 지역 지도 (점유 격자): 라이다로 본 것 전부 (의자·책상·사람). 출발 자리 가운데 20 m
+  grid_size_m: 20.0
+  clear_body_m: 0.15           # 길: 곧게 갈 선분은 장애물에서 이만큼 (몸 반폭 0.11 + 4 cm)
+  clear_rot_m: 0.25            # 길: 꺾는 점(제자리 회전)은 이만큼 (회전 반지름 0.195 + 5 cm)
+  turn_spot_margin_m: 0.04     # 11/23 (Webots 사람): 경유점 (돌 자리) 으로 가는 동안 그 둘레 회전 반지름 + 이만큼 안에 새 점 (등록 가구 아님) 이 들어오면 멈추고 다른 길
+  plan_age_s: 30.0             # 11/23 (Webots): 길이 없을 때 이만큼 넘게 다시 안 본 지도 칸 (가구 뒤 등에 남은 사람 자국) 을 빼고 한 번 더 고름. 등록 가구·지금 라이다 정지는 그대로
+  blocked_short_s: 4.0         # 길 따라 가다 막히면 이만큼 기다렸다가(사람은 지나감) 지도로 다른 길
+  replan_max: 6
+  view_m: 1.3                  # 못 가린 윤곽을 볼 때 그 둘레 이 거리, 45° 옆에서
+  inflate_m: 0.25              # 길 고르기: 등록한 물체 둘레를 이만큼 키워 피함 (몸 반폭 0.11 + 회전 여유)
+  track: {enabled: false}      # 보조 기준 자리 (리드 11/18: 시연장 바닥 트랙 선, 본체 카메라). 아직 인식 없음 -> RosIO.track_line() 을 채우면 로그부터
+  noreturn_free_m: 3.0         # 11/19: 반사 없는 빔은 이 거리까지 빈 칸 (등록 가구 둘레 protect_pad_m 와 15 번 넘게 찍힌 칸은 안 지움). 사람 자국이 남아 '길 없음'
+  protect_pad_m: 0.10
+  blocked_static_s: 2.0        # 11/22 (리드, Webots 사람 막아서기): 지도 길 가다 움직이지 않는 것이 막으면 이만큼 기다려 보고 다른 길 (예전 0 s = 바로 다른 길)
+  depth_explain: true         # 11/23 리드: 깊이 빈칸이 확인한 등록 가구 (깊이 검사 거리 안 + 라이다가 그 치마를 봄) 로 설명되면 막힘으로 안 봄 (판 자체는 라이다·가구 점이 막음)
+  side_min_gap_m: 0.012        # 11/19: 주차 들어가기 중 옆 간격(라이다 옆면) 이 이보다 작거나 몸 앞 모서리가 곧 닿으면 멈춤 -> 빠졌다가 다시.
+                               #   그 전에는 옆면에 맞춰 진행 방향을 ±6° 안에서 고침 (회귀: 몸이 판에 0.2 cm 까지 붙음)
+  enter_side_m: 0.02           # 11/19 저녁: 0.5 cm -> 2 cm (성공 범위 안이면 다시 맞추지 않고 들어감; 들어가며 옆면으로 방향 고침)
+  enter_yaw_deg: 3.0           #   0.8 -> 3.0°. 판 끝 앞 마지막 점에서 이보다 크면 물러나 다시 맞춤 (line_fix)
+  pose_unc: {start_m: 0.06, start_deg: 4.0, per_m: 0.03, per_rad: 0.05}   # 11/19: 자세 불확실성 (가구 하나가 이보다 훨씬 다르게 보이면 가구가 옮겨진 것)
+  search:                      # 안 보이면: 주변 0.22 m 가 비었을 때만 제자리 훑기 -> 없으면 가장 빈 쪽으로 move_m 이동 후 다시 (odom 닫힌 고리, 장애물 정지 유지)
+    spin_w: 0.6                # 11/19 저녁 리드 (15 s 안): 0.6 rad/s 연속 회전하며 매 장 판별, 후보가 크기 검사를 통과하면 바로 멈춰 2~3 장 확인 (0 = 끔)
+    step_deg: 120              # 11/19 저녁: 45 -> 120° (라이다 시야 ±110° 라 세 방향이면 한 바퀴. 20:04 실물 45° 씩 훑기가 28 s)
+    move_m: 0.5
+    max_moves: 5
+    wide:                      # 11/22 (Webots 시연): 기억 자리·고정 배치 구역·보이는 윤곽으로 못 찾으면 '가장 빈 쪽 0.5 m' 대신 출발 자리 둘레를 차례로 넓혀 감
+      enabled: true            #   (가까운 고리부터, 라이다 판별 거리 3 m 라 이미 한 바퀴 둘러본 자리 cover_m 안 경유점은 건너뜀). 가는 중 후보를 보면 멈춰 확인
+      rings_m: [1.5, 3.0, 4.5]
+      step_m: 1.5              # 고리 위 경유점 간격
+      cover_m: 1.5
+      max_wp: 16               # 경유점 최대 수 (넘으면 못 찾음)
+
+# 고정 배치 (리드 11/22): 시연 가구는 손으로 놓지만 늘 같은 틀. 출발 자세(LIMO 를 놓은 start 자리) 기준 x 앞, y 왼쪽 (m).
+#   식기함 = 앞 왼쪽 구역, 긴 변(60)이 LIMO 를 보게 90° 돌림. 식탁 = 앞 오른쪽, 식기함보다 멂. 위치·각도는 대략 (±0.3 m, ±20° 넘게 틀릴 수 있음).
+#   1) 출발하면 제자리 훑기 없이 그 자리 (이번·지난번 정확히 본 자리가 있으면 그것) 쪽으로 곧게 가며 매 장 판별 (보이면 멈춰 확인)
+#   2) 도착해서 없으면 그 종류 구역 안 후보 (못 가린 윤곽 > 라이다 덩어리) 만 보는 자리에서 봄. '가장 빈 쪽으로 가기' 는 구역이 비었을 때 마지막 수단
+#   3) 구역 안 60 cm 긴 변 하나 = 그 종류로 바로 등록 (식기함 긴 변 60 ≈ 식탁 61 애매를 구역으로 가름). 구역 밖 식기함 같은 윤곽은 무시
+#   (가짜 세상 무작위 배치 시험은 이 틀이 아니어서 끔: FAKE_SCENE=layout / live1119 만 켬, FAKE_PRIOR=0/1 로 바꿈)
+prior:
+  enabled: true
+  allow_outside_last_resort: false   # 11/23: 구역 안에서 못 찾아도 구역 밖 윤곽은 안 받음 (넓게 찾기는 하되 구역 필터 유지). true 면 예전처럼 구역 밖도 받음
+  zone_pad_m: 0.15             # 구역 판정 여유 (후보 가운데가 구역 밖 이만큼까지는 안으로 봄)
+  max_visits: 4                # 구역 안 후보를 보러 가는 최대 수 (넘으면 마지막 수단)
+  end_min_m: 0.45              # 한 끝만 진짜 끝인 변 (다른 끝은 비스듬해 안 보임) 도 이보다 길면 구역으로 가름 (식기함 짧은 변 40 보다 김 = 긴 변)
+  holder:
+    zone_x: [0.25, 1.6]
+    zone_y: [0.1, 1.7]
+    center: [1.05, 0.75]       # 대략 자리 (처음 곧게 갈 곳)
+    yaw_deg: 90                # 긴 변 방향 (180° 대칭). 구역으로 가를 때 후보 방향이 이보다 yaw_tol_deg 넘게 다르면 안 가름
+    yaw_tol_deg: 45
+    view_m: 1.0                # 그 자리 가운데에서 이 거리 앞(LIMO 쪽)까지 가서 봄
+    outside: ignore            # 구역 밖 같은 크기 윤곽: ignore = 새로 등록 안 함 (마지막 수단 뒤에는 받음)
+  table:
+    zone_x: [1.3, 3.2]
+    zone_y: [-1.9, -0.15]
+    center: [2.3, -1.05]
+    yaw_deg: null              # 식탁 방향은 안 정함
+    view_m: 1.2
+    outside: low               # low = 구역 밖은 애매하지 않은 윤곽만 (예전 규칙, 2번 식탁 등)
+  depth_cue:                   # 구역으로도 못 가른 애매의 둘째 단서: 본체 깊이. 라이다 후보 종류와 같을 때만 받음 (깊이 혼자서는 등록 안 함)
+    enabled: true
+    holder_top_z: 0.167        # 식기함 윗면 (11/19 실물 깊이로 잼, furniture_geom board_z)
+    table_top_z: 0.162         # 식탁 윗면 (리드 실측 16.2 cm, 확인 필요). 식기함과 5 mm 차이라 지금은 높이로 못 가름 (min_diff_m 아래면 높이 단서 안 씀)
+    min_diff_m: 0.025
+    items_min_pts: 25          # 상판 안 윗면 위 3~15 cm 깊이 점 (식기) 이 이만큼 넘으면 식기함 쪽 (처음 식탁은 비어 있다고 봄, 확인 필요)
+
+# 식탁 직선 자리 (계산, 가르치지 않음). 11/18 실물: 1번 식탁은 라이다에 다리가 아니라 곧은 옆면으로 보이고 ("다리 0개"로 teach 실패),
+# 간격 10 cm 로 서서 접시가 가장자리에 걸쳤다 -> 옆면 직선(방향·간격) + 선 양 끝(길이·가운데)으로 맞추고, 놓을 점도 주차 뒤 직선으로 다시 계산한다.
+edge_geom:
+  holder:                      # 식기함 옆면 자리 하나 (리드 11/19 밤). 자세는 geom 등록 위치로 계산. 처음 서는 긴 옆면은 줄이 비는 쪽 (geo_station_poses), 그 뒤 물체마다 네 옆면 중 고름 (pick)
+    kind: holder
+    side: left                 # 판이 LIMO 왼쪽 (팔이 가르친 컵 쥐기 자세 cup_* 가 이 쪽, 지금 집을 수 있는 것은 종이컵뿐)
+    gap_m: 0.03                # 바퀴 바깥 ~ 판 (시뮬 scenario holder.wheel_gap). 물체가 옆으로 멀면 pick.close_gap_m 로 줄여 다시 붙음
+    s0_m: 0.0                  # 처음 설 옆면 위 앞뒤 위치 s (LIMO 가운데 - 판 가운데, LIMO 앞 +). 물체마다 정하지 않음: 찍은 뒤 팔이 알려 준 만큼 s 를 옮김
+    length_m: 0.60             # 긴 변 (스커트 실측 전: 판 60. 확인 필요 -> demo.sh detect 로 잰 값으로)
+    length_range_m: [0.55, 0.65]
+  table1_seat1:
+    kind: table
+    side: right
+    gap_m: 0.03                # 옆면 ↔ 바퀴 바깥 3 cm (리드 11/18: 팔 0.25 m 라 3 cm 여야 접시가 가장자리 안 0.11)
+    length_m: 0.63             # 옆면 길이를 못 잴 때 쓰는 값 (식탁 65 x 61 거의 정사각, 어느 면인지 확인 안 함 - 리드 11/18)
+    length_range_m: [0.58, 0.68]   # 줄 맞추는 자리(뒤 0.8 m)에서 두 모서리로 잰 길이가 이 안이면 그 값을 쓴다
+place_check:                   # 놓은 뒤 손목 카메라로 위에서 보기 (메인 세션 11/18 자세, 접시 전체가 보임). 팔 세션 확인 전이라 끔
+  enabled: false
+  q: [-1.30, -1.075, 1.248, -0.172, 0.0]
+  t: 3.0
+  hold_s: 4.0
+
+# 팔 (wrist_vision_node, /ts/arm/vision_req -> /ts/arm/vision)
+pick:                          # 식기함에서 집기 (리드 11/19 밤): 옆면 가운데 park_side -> scan -> 목표 고르기 -> (안 닿으면) 옆면 따라 옮겨 서기 -> scan -> get object_id
+  cmd: get                     # get = {cmd: get, object_id (scan 으로 고른 물체) 또는 object, mode: carry}. pick 이면 예비 방식 {cmd: pick, object, preset, tol_px, mode: carry}
+  tol_px: 25
+  scan_timeout_s: 40           # scan 한 번 (실물 14~17 s) 제한
+  objects_wait_s: 3.0          # scan 끝난 뒤 /ts/arm/objects 를 이 안에 받음 (2 Hz). 못 받으면 scan 결과의 seen·reach 로
+  max_restop_m: 0.40           # 옆면 따라 옮겨 서기 최대 (팔 reach 가 40 cm 까지 찾음). 넘으면 그 물체는 건너뜀
+  side_end_m: 0.10             # 옆면 위 s (LIMO 가운데 - 옆면 가운데) 한계 = 옆면 길이/2 - 이 값: 긴 옆면 60 cm 0.20, 짧은 옆면 40 cm 0.10
+                               #   (LIMO 가운데가 판 끝 10 cm 안까지, 옆면이 라이다에 보이게, 가정·확인 필요). 가르친 자리로 가면 넘을 때는 가장 작은 이동(along_x_m),
+                               #   그래도 넘으면 다른 옆면 후보로, 없으면 그 물체는 건너뜀 (restop_too_far)
+  close_gap_m: 0.015           # 물체가 옆으로 멀어 along_x 가 None 이고 그 물체 구역이 지금 옆면이면 옆면 간격 목표를 이만큼으로 줄여 다시 붙음 (최소 간격 geom.side_min_gap_m 1.2 cm 는 그대로)
+  # 식기함 네 옆면 (리드 11/22): 벽 없는 곳이라 네 옆면 어디로든 들어감. 물체 구역 = 가장 가까운 옆면 (모서리에서 45° 선으로 나눔: 긴 옆면 사다리꼴,
+  #   짧은 옆면 삼각형). 지금 옆면에서 닿으면 (옮겨 서기·간격 줄이기 포함) 그 자리에서 집고, 아니면 구역 옆면으로 (막히면 다음으로 가까운 옆면).
+  #   어느 옆면이든 판이 LIMO 왼쪽 (edge_geom.holder.side) 이 되게 들어가므로 팔 가르친 자세 그대로. 11/19 밤 '반대쪽 긴 옆면' 은 이 규칙의 한 경우
+  reach_depth_m: 0.16          # 팔 닿기 예측: 옆면에서 판 안쪽으로 이 깊이까지 (가짜 팔: 옆 0.30 - (몸 반폭 0.11 + 간격 0.03)). 다른 옆면 후보 고를 때만 씀, 실물 팔 확인 필요
+  reach_along_m: 0.05          # 팔 닿기 예측: s 를 한계로 자른 뒤 가르친 자리와 앞뒤로 이만큼까지 (가짜 팔 FAKE_ARM_REACH 0.05, 실물 확인 필요)
+  taught_x_m: 0.0              # 팔 가르친 쥐기 자리의 LIMO 앞 x (처음 값). scan 의 reach(along_x_to_taught_m) 와 물체 위치로 다시 잼
+  side_lane_m: 0.60            # 옆면 바깥 통로: 옆면 길이 + 양쪽 0.3 m, 옆면에서 이 거리까지 가구·지도 막힌 칸·라이다 점(의자·사람) 3 개 이상 있거나
+                               #   들어가는 줄이 막히면 그 옆면은 막힘 -> 다음 옆면 (모두 막히면 side_blocked, next other)
+  grid_age_s: 30.0             # 11/22: 옆면 통로·들어가는 줄 검사의 지도 칸은 이 안에 다시 본 것만 (식기함 뒤에 남은 오래된 사람 자국이 먼 옆면을 계속 막던 것)
+  reselect_m: 0.10             # 다른 옆면에서 다시 scan 한 뒤 종류 + 위치(이 안)로 대상을 다시 고름 (돌아가는 동안 id 가 바뀔 수 있음)
+  group_by_side: true          # 물건 여럿이면 지난 scan 위치로 같은 옆면에서 닿는 물건끼리 묶어 먼저 (옆면 바꾸기 줄임). 한 자리(seat) 안에서만 순서를 바꿈
+  allow_right: true            # 리드 11/22 (Webots 시연 뒤): 켬 - 물체 자리가 무작위라 판을 LIMO 왼쪽·오른쪽 어느 쪽에 두고도 섬. 옆면마다 두 방향 중
+                               #   그 물체에 팔이 닿는 방향만, 그중 park_side 출발점이 가까운 쪽 (짧은 길). get 요청에 side (left|right) 를 실어 보냄.
+                               #   실물 팔의 오른쪽 집기는 팔 담당이 할 일 (확인 필요: 오른쪽 자세를 배우기 전에는 실물에서 false 로)
+  side_choice: shorter         # allow_right 일 때: shorter = 출발점이 가까운 쪽 | right = 되면 늘 오른쪽 (팔 오른쪽 시험용)
+  skip_reuse_scan: true       # 11/23 리드 (시간): 집기 건너뜀일 때 첫 scan 의 물체 자리로 이 옆면·s 에서 닿음이 예측되면 다시 scan 안 함
+  skip: false                  # 11/23 리드: true = 집기 건너뜀 (--skip-pick). 식기함 주차 -> scan (결과 로그) -> 집지 않음 -> 식탁 주차 -> 놓기 건너뜀 -> 다음 물건. 팔은 주행 자세 그대로
+  search_step_m: 0.08         # 11/23 실물: 보였지만 reach 가 없고 자리 힌트도 없으면 옆면을 따라 이 간격 자리로 옮겨 가며 다시 scan
+                               #   (팔 앞뒤 닿는 폭 ±5 cm 가정 -> 0.08 이면 빈틈 없음). 다 봐도 안 닿으면 판 먼 쪽 반이라 보고 다른 옆면
+place: {side: right, z_top: 0.162, at: tip}   # 보내는 것: {cmd: place, object, preset, side, x, y (주차 뒤 계산), z_top, at}
+#   11/18 실물 성공: place right x 0.078 ~ 0.16, y -0.27 ~ -0.32, z_top 0.162, at tip (간격 약 8~10 cm 일 때)
+arm_timeout_s: 150
+arm:                           # 11/23 리드: 목표 (/ts/nav/goal) 시작·실행 (run) 시작 때 주행 전에 팔을 더 확인 (Runner.arm_drive_check)
+  #   /ts/arm/status 가 옴 + busy 아님 + enabled + locked 아님 + alarm.state 가 멈춤 상태 아님 (ok·warn 통과, unknown 은 통과하되 로그)
+  #   + 관절값 q (5 개, rad) 가 아래 자세 중 하나의 허용 안. 일 하는 중 (실행기가 시킨 팔 자세로 가는 주행) 에는 안 봄
+  drive_check: true
+  idle_wait_s: 20              # 11/23 실물 15:08: 팔이 결과를 낸 뒤에도 접는 동안 busy -> 주행·다음 팔 요청 전에 이만큼 기다림 (경보·잠김·꺼짐이면 바로 중단)
+  fold_on_start: true          # 11/23 리드: 주행 시작 (주문·/ts/nav/goal) 때 팔이 주행 자세가 아니면 (쥐고 있음·경보·잠김·꺼짐·q 없음 아니면) 내려놓기 자세로 접고 출발
+  auto_rest_q: [0.0, -1.64, 1.66, 1.15, 0.0]   # = arm_safe_stop.sh REST_Q
+  grip_open: 0.0184            # 11/23 15:00 실물 /ts/arm/status g (열림·쉼). 접기 전 쥔 것 판정: g 가 이 값 ± grip_open_tol 밖이면 쥔 것
+  grip_open_tol: 0.01
+  required: true               # 11/23 리드: false = 팔 없이 주행·주차만 시험 (arm_drive_check·접기를 안 봄). Webots 시뮬 SIM_ARM_OFF=1 일 때만 false, 실물은 true
+  auto_rest_min_t: 6.0         # 접는 시간 최소 (실제 = max(이 값, |Δj1| / 0.4 rad/s))
+  drive_safe_poses:            # 이름: {label (상태 why 에 나옴), q [j1..j5], tol [j1..j5]}
+    fold:                      # 접기 = 들고 다니는 자세. 출처: LIMO ~/ts_sim/config/arm_daemon.yaml fold_q, 11/18 리드 규칙 (물건은 팔을 든 채 나름)
+      label: 접기
+      q: [0.0, -0.798, 0.983, 0.939, 0.0]
+      tol: [0.2, 0.15, 0.15, 0.35, 0.3]
+    rest:                      # 내려놓기. 출처: arm_safe_stop.sh REST_Q (전원 끄기 전 내려놓는 자세)
+      label: 내려놓기
+      q: [0.0, -1.64, 1.66, 1.15, 0.0]
+      tol: [0.25, 0.25, 0.2, 0.35, 0.3]
+    stand:                     # 전원 켠 뒤 받침 위 자세 (11/23 실측 15:00, 실물 /ts/arm/status q)
+      label: 받침
+      q: [-0.1166, -1.9972, 1.672, 1.4281, 0.1304]
+      tol: [0.25, 0.25, 0.2, 0.35, 0.3]
+
+# 안전
+obstacle_m: 0.25               # 진행 방향 이 거리 안에 라이다 점 -> 정지
+corridor_half_m: 0.13          # 몸 반폭 0.11 + 2 cm
+body_front_m: 0.161            # base_link -> 앞면 (LIMO PRO 322 mm 의 절반, 가정)
+rotate_clear_m: 0.22           # 제자리 회전 전 이 반지름 안에 점이 있으면 회전 안 함 (판 윗면은 라이다에 안 보임 -> approach 거리로 막는다)
+blocked_wait_s: 10.0           # 막히면 이만큼 기다렸다가 비면 계속
+blocked_max_s: 40.0            # 11/22: 다른 길이 없는 동작 (판 옆 빠지기·옆면 따라가기·회전) 은 사람이 비킬 때까지 이만큼까지 더 기다림 (지도 길은 다른 길로)
+total_time_s: 1800             # 1명 4개 (가짜 세상 약 16~17분: 팔 동작을 15 s 로 흉내. 실물은 더 걸릴 수 있음)
+step_time_s: 45                # 주행 한 동작(회전·직진·옆면 따라가기) 제한. 11/22 리드: 막히면 ~30 s 안에 다른 보는 자리로 (120 -> 45)
+
+say:                           # ~/.local/share/ts_voice/manifest.json 에 있는 문장만 (없는 문장은 기본음)
+  fold_start: 팔을 주행 자세로 접고 출발합니다
+  start: 1번 테이블 세팅을 시작합니다
+  done: 1번 테이블 세팅을 완료했습니다
+  done_partial: 안내 내용을 확인해 주세요
+  fail_plate: 1번 테이블 1번 자리에 접시를 놓지 못했습니다. 접시를 직접 놓아 주세요
+  fail_cup: 1번 테이블 1번 자리에 컵을 놓지 못했습니다. 컵을 직접 놓아 주세요
+  fail_spoon: 1번 테이블 1번 자리에 숟가락을 놓지 못했습니다. 숟가락을 직접 놓아 주세요
+  fail_chopsticks: 1번 테이블 1번 자리에 젓가락을 놓지 못했습니다. 젓가락을 직접 놓아 주세요
+  blocked: 사람이 가까이에 있습니다. 잠시 멈추겠습니다
+  check: 안내 내용을 확인해 주세요
+  pick_skip: 집기 건너뜀
+  place_skip: 놓기 건너뜀
