@@ -414,6 +414,14 @@ def overview_go(rid, ov_q, q_now, speed=0.5):
             'tol': [0.12, 0.15, 0.12, 0.2, 0.15], 'timeout_s': 90}
 
 
+def shift_z(q, dz):
+    """자세 q 의 손끝만 dz m 수직으로 옮긴 자세 (숙임·손목 돌림 그대로). 11/26 실물: 접시를 컵의 가르친 쥐기 자세 높이로 잡아
+    손끝이 접시 위에서 닫힘 (리드: 3 cm 더 밑으로). 안 닿으면 ValueError."""
+    import math, omx_ik
+    x, y, z = omx_ik.fk(list(q))
+    return [round(v, 4) for v in omx_ik.ik_q5(x, y, z + dz, q[4], q[1] + q[2] + q[3])]
+
+
 def above_grasp(grasp_q, lift=0.14):
     """쥐기 자세에서 손끝만 lift m 수직으로 올린 자세 (숙임·손목 그대로). 11/19 실물: 첫 번째 컵 쥐기 자세에서 14 cm 올리기를 부딪힘 없이 함."""
     import math, omx_ik

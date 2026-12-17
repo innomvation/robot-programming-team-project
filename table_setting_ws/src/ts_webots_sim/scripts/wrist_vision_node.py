@@ -59,6 +59,13 @@ MODELS = {   # 물체 → (모델 파일, imgsz). 근거: 11/18 손목 사진 �
     'cup': (os.environ.get('WV_CUP_MODEL', 'paper_cup_detector_wrist_1119.engine'), int(os.environ.get('WV_CUP_IMGSZ', 640))),
 }
 TEACH_DIR = os.environ.get('WV_TEACH_DIR', os.path.join(HERE, '..', 'config', 'visual_teach'))
+GRASP_DZ = {'plate': -0.03}
+# 물건별 '쥠' 판정 그리퍼 기준 (이보다 크면 쥠). 가르친 자세 파일 값(컵 0.10)보다 먼저. 11/26 실물: 접시를 실제로 쥐었는데 얇아서
+# 그리퍼가 0.10 아래까지 닫혀 '빈손' 으로 보고 접은 뒤 다시 집으러 감. 허공 닫힘은 -0.14 → 접시는 그 사이 -0.11
+GRIP_HELD_MIN = {'plate': -0.11}
+# 손목 카메라로 쥠 확인 (11/26 리드: "손목 카메라로 집는 걸 확인하면 안 되니"). 쥐고 든 직후 사진에서 그 물건 상자가 화면의
+# 이만큼 넘게 차지하면 쥠. 얇아서 그리퍼 값으로는 빈손과 구별이 어려운 물건만 (값은 첫 실물 기록으로 맞출 것: 확인 필요)
+CAM_HELD_MIN_AREA = {'plate': float(os.environ.get('WV_CAM_HELD_PLATE', 0.12))}   # 물건별 쥐는 높이 보정 m (가르친 쥐기 자세가 컵 것이라 접시는 낮춤, 11/26 리드)
 OUT_DIR = os.environ.get('WV_OUT_DIR', '/tmp/ts_vision')
 CONF_MIN = float(os.environ.get('WV_CONF', 0.5))
 # 물체마다 '이 정도면 그 물체' 로 보는 신뢰도 (LIMO ~/ts_models/wy_yolo_backup_1118/README.txt 의 추천값: 숟가락·젓가락은 실제 물체도 0.4~0.55 로 낮게 나온다)
@@ -1083,7 +1090,8 @@ class Vision(Node):
                 tries.append(info)
                 if dxy is None:
                     return dict({'ok': False, 'tries': tries, 'why': info.get('why')}, **({'need_move': info['need_move']} if 'need_move' in info else {}))
-                gmin = float(T.get('grip_held_min', 0.10))
+                gmin = float(GRIP_HELD_MIN.get(obj, T.get('grip_held_min', 0.10)))
+                info['grip_held_min'] = gmin
             else:
                 dxy, info = self.overview_locate(ov, ref_px, obj, rid, k, key='%s_px' % preset.replace('_', ''))
                 tries.append(info)
@@ -1094,6 +1102,12 @@ class Vision(Node):
             d = [dxy[0] + dxy_fix[0], dxy[1] + dxy_fix[1]]
             try:
                 gq = vr.shift_by_world(gref, d)
+                # 물건마다 쥐는 높이 보정 (11/26 리드: 접시는 컵의 가르친 자세 높이라 손끝이 위에서 닫힘 → 3 cm 아래).
+                # req 의 grasp_dz 가 먼저, 없으면 GRASP_DZ (접시 -0.03). 손끝만 수직으로 옮기고 숙임·손목은 그대로
+                gdz = float(req['grasp_dz']) if req.get('grasp_dz') is not None else GRASP_DZ.get(obj, 0.0)
+                if gdz:
+                    gq = vr.shift_z(gq, gdz)
+                    info['grasp_dz'] = gdz
                 dn = vr.overview_descend('%s_d%d' % (rid, k), ovq, gq, speed=sp, obj=obj)
             except ValueError as e:
                 out = {'ok': False, 'tries': tries, 'why': '쥐기 길을 못 만듦 (팔이 안 닿음): %s' % e}
@@ -1113,6 +1127,13 @@ class Vision(Node):
                 self.arm_wait(lambda s_: cl['id'] in self.results and not s_.get('busy'), 90, '쥐기·들기 끝', rid=cl['id'])
                 r = self.results[cl['id']]; held = r.get('holding_object')
                 info.update(held=held, grip=r.get('grip_pos'))
+                if obj in CAM_HELD_MIN_AREA:
+                    cam = self.held_by_camera(obj, rid, k)
+                    info['cam'] = cam
+                    g_now = r.get('grip_pos')
+                    if cam.get('held') is not None and not (g_now is not None and float(g_now) < -0.13):   # 허공 끝까지 닫힘은 카메라보다 먼저 빈손
+                        held = cam['held']
+                        info['held'] = held
                 if held:
                     return {'ok': True, 'held': True, 'n_tries': k + 1, 'tries': tries, 'grasp_q': gq}
                 g_end = r.get('grip_pos')
@@ -1134,6 +1155,35 @@ class Vision(Node):
             self.send_chained(bk)
             self.arm_wait(lambda s_: s_.get('ros_run_id') == bk['id'] and max(abs(x - y) for x, y in zip(s_['q'], ovq)) < 0.2, 60, '전체 보기로 돌아옴', rid=bk['id'])
         return {'ok': False, 'held': False, 'tries': tries, 'why': '%d 번 다 못 잡음 (쥐기 사진 확인 또는 빈손)' % len(tries)}
+
+    def held_by_camera(self, obj, rid, k):
+        """쥐고 든 직후 손목 사진으로 쥠 확인 → {'held': True|False|None, 'area': 화면 비율, 'conf', 'box', 'photo'}.
+        사진은 OUT_DIR/<rid>_held<k>.jpg 로 남긴다 (기준값 맞추기용). 사진이나 모델이 없으면 held None (그리퍼 판정을 그대로 씀)."""
+        try:
+            self.arm_settle(1.5)
+            with self.lock:
+                img = None if self.frame is None else self.frame.copy()
+            if img is None:
+                return {'held': None, 'why': '사진 없음'}
+            name = '%s_held%d.jpg' % (rid, k)
+            self.save(name, img)
+            m, self.markers = getattr(self, 'markers', None), None     # 손에 든 물건을 식기함 목록에 넣지 않게 잠깐 끔
+            try:
+                _, boxes = self.feature(obj, img, 'yolo', conf_min=0.25)
+            finally:
+                self.markers = m
+            h, w = img.shape[:2]
+            best = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None)
+            area = 0.0 if best is None else (best[2] - best[0]) * (best[3] - best[1]) / float(w * h)
+            held = area >= CAM_HELD_MIN_AREA[obj]
+            out = {'held': held, 'area': round(area, 3), 'conf': None if best is None else best[4],
+                   'box': None if best is None else best[:4], 'n': len(boxes), 'photo': name, 'min_area': CAM_HELD_MIN_AREA[obj]}
+            self.get_logger().info('카메라 쥠 확인 %s: %s (상자 %d 개, 가장 큰 것 화면 %.1f %%, 기준 %.0f %%) %s' % (
+                obj, '쥠' if held else '빈손', len(boxes), area * 100, CAM_HELD_MIN_AREA[obj] * 100, name))
+            return out
+        except Exception as e:
+            self.get_logger().warn('카메라 쥠 확인 실패: %r' % e)
+            return {'held': None, 'why': repr(e)}
 
     # ---- '어디서든 집기' 도움 함수 (11/19)
     def target_of(self, tid):
@@ -1252,10 +1302,14 @@ class Vision(Node):
             good = [b for b in good if not any(math.dist((self.markers.box_world(b) or (9, 9, 0))[:2], p) < om_.PLATE_CUP for p in plates)]
         ws = [self.markers.box_world(b) for b in good]
         cands = sorted((math.dist(w[:2], target['xy']), i) for i, w in enumerate(ws) if w)
+        if len(cands) == 1:
+            # 11/26 실물: 같은 종류가 하나뿐인데 scan 때 자리와 6.9 cm 달라 (scan 확신도 0.50) 못 찾음 → 하나뿐이면 10 cm 까지 그것으로 본다
+            tol = max(tol, 0.10)
         if not cands or cands[0][0] > tol:
             return (None, {'why': '전체 보기에서 %s 를 %s 근처 %.0f cm 안에서 못 찾음 (가장 가까운 것 %s)' % (
                 target['id'], [round(v, 3) for v in target['xy']], tol * 100, cands and '%.1f cm' % (cands[0][0] * 100)), 'boxes': good[:4]})
         i = cands[0][1]; w = ws[i]
+        self.get_logger().info('locate_seen %s: 후보 %d 개, 가장 가까운 것 %.1f cm (허용 %.0f cm)' % (target['id'], len(cands), cands[0][0] * 100, tol * 100))
         near = [round(math.dist(w2[:2], w[:2]) * 100, 1) for j, w2 in enumerate(ws) if w2 and j != i and math.dist(w2[:2], w[:2]) < clear]
         info = {'target': target['id'], 'seen_xy': [round(w[0], 3), round(w[1], 3)], 'box': good[i][:5], 'how': 'target'}
         if near:
