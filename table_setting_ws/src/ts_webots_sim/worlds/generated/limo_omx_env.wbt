@@ -53,16 +53,16 @@ DEF HOLDER Solid {
   rotation 0 0 1 0
   name "tray"
   children [
-    Pose { translation 0 0 0.057 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.394 0.279 0.114 } } ] }
+    Pose { translation 0 0 0.08 children [ Shape { appearance PBRAppearance { baseColor 0.7 0.7 0.75 roughness 1 metalness 0 } geometry Box { size 0.394 0.279 0.16 } } ] }
   ]
   boundingObject Group {
     children [
-      Pose { translation 0 0 0.057 children [ Box { size 0.394 0.279 0.114 } ] }
+      Pose { translation 0 0 0.08 children [ Box { size 0.394 0.279 0.16 } ] }
     ]
   }
 }
 DEF CUP1 Solid {
-  translation 0.5888 0.2205 0.2065
+  translation 0.5888 0.2205 0.2525
   name "paper_cup1"
   contactMaterial "cup"
   children [
@@ -82,7 +82,7 @@ DEF CUP1 Solid {
   physics Physics { density -1 mass 0.005 }
 }
 DEF CUP2 Solid {
-  translation 0.58879 0.185 0.1145
+  translation 0.58879 0.185 0.1605
   name "paper_cup2"
   contactMaterial "cup"
   children [
@@ -102,7 +102,7 @@ DEF CUP2 Solid {
   physics Physics { density -1 mass 0.005 }
 }
 DEF CUP3 Solid {
-  translation 0.58881 0.256 0.1145
+  translation 0.58881 0.256 0.1605
   name "paper_cup3"
   contactMaterial "cup"
   children [
@@ -126,9 +126,9 @@ DEF TABLE Solid {
   rotation 0 0 1 0
   name "table"
   children [
-    Pose { translation 0 0 0.057 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.4 0.25 roughness 1 metalness 0 } geometry Box { size 0.396 0.401 0.114 } } ] }
+    Pose { translation 0 0 0.08 children [ Shape { appearance PBRAppearance { baseColor 0.55 0.4 0.25 roughness 1 metalness 0 } geometry Box { size 0.396 0.401 0.16 } } ] }
   ]
-  boundingObject Pose { translation 0 0 0.057 children [ Box { size 0.396 0.401 0.114 } ] }
+  boundingObject Pose { translation 0 0 0.08 children [ Box { size 0.396 0.401 0.16 } ] }
 }
 Robot {
   name "grasp_probe"
