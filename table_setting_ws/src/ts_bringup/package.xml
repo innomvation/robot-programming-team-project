@@ -5,7 +5,7 @@
   <version>0.1.0</version>
   <description>자리 세팅 로봇 통합 launch (월드·팔·인식·작업 관리를 한 번에 실행)</description>
   <maintainer email="gurtls20924@gmail.com">권혁신</maintainer>
-  <license>Apache-2.0</license>
+  <license>Proprietary</license>
 
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

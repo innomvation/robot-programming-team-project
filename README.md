@@ -142,3 +142,7 @@ git switch dev && git pull
 
 시뮬을 처음 돌린다면 [docs/setup/sim_install.md](docs/setup/sim_install.md)를 따라 설치한다.
 Webots R2025a, webots_ros2, Jazzy 패치를 적용한 webots_ros2_limo 순서로 깐다.
+
+## 라이선스
+
+열람용으로만 공개한다. 허락 없이 코드·문서·모델을 사용, 복제, 수정, 배포할 수 없다 ([LICENSE](LICENSE)). 외부에서 가져온 파일(LIMO·OMX-F 메시 등)은 각각의 원래 라이선스를 따른다.

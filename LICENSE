@@ -1,0 +1,29 @@
+Copyright (c) 2026 권혁신, 김정후, 송우주, 유하민. All rights reserved.
+
+[한국어]
+이 저장소는 열람용으로 공개한다. 저작권자의 사전 서면 허락 없이 이 저장소의
+코드, 문서, 이미지, 영상, 학습된 모델을 사용, 복제, 수정, 배포하거나
+다른 저작물에 포함할 수 없다.
+
+GitHub 서비스 약관이 공개 저장소에 대해 다른 이용자에게 허용하는 범위
+(GitHub 안에서 보기와 fork)와 법이 허용하는 이용은 제한하지 않는다.
+
+제3자 저작물에는 위 조건을 적용하지 않으며, 각각의 원래 라이선스를 따른다.
+예: Apache License 2.0으로 배포된 LIMO 메시와 OMX-F 메시, 그 표시가 있는
+.proto 파일, 외부 저장소에 대한 패치의 원본 부분. 자세한 내용은 각 파일의
+머리말과 같은 폴더의 NOTICE 파일에 있다.
+
+[English]
+This repository is public for viewing only. No permission is granted to use,
+copy, modify, distribute, or incorporate into other works any code, document,
+image, video, or trained model in this repository without prior written
+permission from the copyright holders.
+
+This does not limit the rights that the GitHub Terms of Service grant to other
+users of public repositories (viewing and forking on GitHub), or any use
+permitted by law.
+
+Third-party material is excluded from these terms and remains under its
+original license, for example the LIMO and OMX-F meshes and the .proto files
+marked Apache License 2.0, and the upstream portions of the patches. See the
+file headers and the NOTICE files next to the material.

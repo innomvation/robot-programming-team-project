@@ -18,5 +18,5 @@ setup(
     maintainer='권혁신',
     maintainer_email='gurtls20924@gmail.com',
     description='자리 세팅 로봇 통합 launch',
-    license='Apache-2.0',
+    license='Proprietary',
 )
